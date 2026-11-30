@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for .arch-indexer.toml rule overrides, boundaries shorthand, and D9 proposals isolation."""
+"""Tests for .arch-indexer.toml rule overrides, boundaries, and proposals isolation (spec §6.1)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def test_repo_entrypoint_and_boundaries_shorthand_and_proposals_ignored(tmp_path
         'match = { decorator = "acme_job" }\n',
         encoding="utf-8",
     )
-    # D9: .arch-indexer.proposals.toml must NEVER take effect automatically.
+    # Spec §6.1: .arch-indexer.proposals.toml must NEVER take effect automatically.
     (repo / ".arch-indexer.proposals.toml").write_text(
         '[boundaries."unaccepted-llm-pkg"]\n'
         'boundary = "sink"\n'

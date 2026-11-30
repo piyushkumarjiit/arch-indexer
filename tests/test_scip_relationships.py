@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for SCIP SymbolInformation.relationships ingestion (spec §4.3)."""
+"""Tests for SCIP SymbolInformation.relationships ingestion (spec §4.3, §4.5)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for docs/arch/dependencies.json determinism, site capping, and sources (spec §3.4)."""
+"""Tests for docs/arch/dependencies.json determinism, site capping, and sources (spec §6.4)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for the ranked runtime overlay joiner and `trace ingest` CLI (spec §3.6 & §4.7)."""
+"""Tests for the ranked runtime overlay joiner and `trace ingest` CLI (spec §6.3, §7.1)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for optional read-only `arch-indexer serve` (Decision D5)."""
+"""Tests for optional read-only `arch-indexer serve` (spec §6.3, §7.1)."""
 
 from __future__ import annotations
 

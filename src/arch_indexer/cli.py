@@ -662,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     trace_ingest.add_argument("--cache-dir", default=None, help="Cache directory override")
 
-    # 9. serve (Decision D5: optional read-only localhost HTTP server)
+    # 9. serve (spec §6.3, §7.1: optional read-only localhost HTTP server)
     serve_parser = subparsers.add_parser(
         "serve", help="Optional read-only localhost HTTP server for live overlay polling"
     )

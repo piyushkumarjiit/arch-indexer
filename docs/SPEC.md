@@ -555,7 +555,7 @@ arch-indexer trace ingest <repo> \
   (--otlp-file <path> | --collector-file <path> | --jaeger <url> --service <name>) \
   [--lookback 1h] [--limit 200] [--path-prefix-map SRC=DST]... [--docs-dir docs] [--cache-dir <dir>]
 
-# 11. Optional read-only localhost server for live overlay polling (Decision D5)
+# 11. Optional read-only localhost server for live overlay polling (§6.3)
 arch-indexer serve <repo> [--docs-dir docs] [--host 127.0.0.1] [--port 8765] \
   [--jaeger <url> --service <name>] [--lookback 1h] [--limit 200] \
   [--poll-interval 15] [--path-prefix-map SRC=DST]... [--cache-dir <dir>]
@@ -755,6 +755,6 @@ Execute sequentially against real repositories, gating each stage on passing `ch
    - *Position*: Keep Mermaid generation 100% deterministic in code as requested, **provided** strict node/edge aggregation budgets (`35` nodes, `60` edges) are enforced.
    - *Reason*: Rendering a raw unaggregated call graph for a 1,000-file multi-module Java + TS repo into Mermaid produces unreadable diagrams that fail to communicate architecture. Code-generated Mermaid should show bounded module-level and focused entrypoint-to-sink slices, deferring full-graph exploration to `docs/flow-viewer.html`.
 
-4. **Deep dataflow engines (D7)**:
+4. **Deep dataflow engines**:
    - *Position*: Use **Opengrep as the default** deep-dataflow engine and **Joern as opt-in**, installed only on request (`toolchain ensure --with opengrep|joern`) and invoked strictly as subprocesses—never linked, vendored or bundled. Opengrep is LGPL-2.1; Joern is Apache-2.0 and needs JDK >= 17.
    - *Reason*: The owner explicitly approved adding both engines and asked why an LGPL licence would be a barrier, because subprocess invocation keeps the licence boundary at the process boundary and adds no linked code to `arch-indexer`'s FSL-1.1-ALv2 distribution. Keeping both engines opt-in leaves the default install path unchanged, and Joern stays opt-in so its JDK 17 prerequisite never becomes part of that path.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for the evidence invariant across nodes, edges, parts, and boundaries (spec §5.2)."""
+"""Tests for the evidence invariant across nodes, edges, parts, and boundaries (spec §6.3.1)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Verify THIRD_PARTY_NOTICES.md covers JS production deps and toolchain (spec §5.5)."""
+"""Verify THIRD_PARTY_NOTICES.md covers JS production deps and toolchain."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def test_third_party_notices_covers_viewer_lock_and_toolchain() -> None:
                 f"Missing runtime {rt_name} version in THIRD_PARTY_NOTICES.md"
             )
 
-    # Owner decision 2026-11-26 (§5.5): copied-source floorplan files are never listed.
+    # Owner decision 2026-11-26: copied-source floorplan files are never listed.
     assert "floorplan" not in notices.lower()
 
 

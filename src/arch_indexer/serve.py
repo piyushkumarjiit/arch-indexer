@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Optional read-only stdlib HTTP server for live viewer overlay polling (Decision D5)."""
+"""Optional read-only stdlib HTTP server for live viewer overlay polling (spec §6.3, §7.1)."""
 
 from __future__ import annotations
 

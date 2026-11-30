@@ -820,7 +820,7 @@ def run_plan(
         )
         return EXIT_ERROR
 
-    # D6: 'parts' is default for repos with >= 2 parts, 'modules' otherwise.
+    # 'parts' is default for repos with >= 2 parts, 'modules' otherwise (spec §9.2).
     effective_by = by if by is not None else ("parts" if len(overview_parts) >= 2 else "modules")
     active_parts: list[dict[str, Any]] | None = (
         overview_parts if effective_by == "parts" and overview_parts else None

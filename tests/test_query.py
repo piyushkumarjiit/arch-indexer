@@ -729,7 +729,7 @@ def call():
 
 
 def test_flow_trace_resolves_module_scope_entrypoint_via_synthetic_symbols(tmp_path: Path, capsys):
-    """Slice 3 (§4.3): flow-trace resolves main/cli via synthetic_symbols."""
+    """Spec §7.1: flow-trace resolves main/cli via synthetic_symbols."""
     repo = tmp_path / "repo"
     (repo / "app").mkdir(parents=True)
     (repo / "app" / "__init__.py").write_text("")
@@ -780,7 +780,7 @@ if __name__ == "__main__":
 
 
 def test_flow_trace_roots_at_synthetic_block_instead_of_a_later_symbol(tmp_path: Path, capsys):
-    """Slice 3 (§4.3): main entrypoint resolves its __main__ block, never a later function."""
+    """Spec §7.1: main entrypoint resolves its __main__ block, never a later function."""
     repo = tmp_path / "repo"
     (repo / "app").mkdir(parents=True)
     (repo / "app" / "__init__.py").write_text("")

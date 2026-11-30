@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests that dataflow is optional and index outputs stay byte-identical (spec §3.7, §4.8)."""
+"""Tests that dataflow is optional and index outputs stay byte-identical (spec §3.3, §7.1)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Synthetic ``<module>`` and block symbols (spec 3.1 ``synthetic_symbols``, slice 2).
+"""Synthetic ``<module>`` and block symbols (spec §4.5 ``synthetic_symbols``, §6.1).
 
 Top-level and ``if __name__ == "__main__":`` code belongs to no function, so its calls had
 no caller and were dropped from the graph. These symbols give that code an owner without

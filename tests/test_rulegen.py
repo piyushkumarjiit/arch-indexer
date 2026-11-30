@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for deterministic Opengrep rule generation (spec §4.8)."""
+"""Tests for deterministic Opengrep rule generation (spec §2.1, §7.1)."""
 
 from __future__ import annotations
 

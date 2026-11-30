@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 class LineColumns:
-    """Convert tree-sitter ``(row, utf8 byte column)`` to a 0-based str index (spec 3.0).
+    """Convert tree-sitter ``(row, utf8 byte column)`` to a 0-based str index (spec §4.5).
 
     ``scip._utf8_column_index`` stays the only converter; ASCII prefixes skip it entirely.
     """
