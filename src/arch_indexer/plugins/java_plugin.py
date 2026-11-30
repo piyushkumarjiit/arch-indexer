@@ -133,6 +133,31 @@ def _unit_build_tool(unit: IndexUnit) -> str:
     return "maven"
 
 
+def _gradle_root_dir(unit: IndexUnit) -> Path:
+    """The directory Gradle runs from: the ``settings.gradle*`` root when one is known."""
+    gradle_root_rel = unit.metadata.get("gradle_root")
+    if not gradle_root_rel or gradle_root_rel == ".":
+        return unit.root_dir
+    return unit.root_dir / gradle_root_rel
+
+
+def _gradle_project_path(unit: IndexUnit, gradle_root: Path) -> str | None:
+    """The ``:sub`` project path of a unit under ``gradle_root``, or ``None`` at the root."""
+    project = unit.metadata.get("gradle_project")
+    if project:
+        return project
+    build_file = unit.metadata.get("gradle")
+    if not build_file:
+        return None
+    try:
+        rel_parts = (
+            (unit.root_dir / build_file).parent.resolve().relative_to(gradle_root.resolve()).parts
+        )
+    except ValueError:
+        return None
+    return ":" + ":".join(rel_parts) if rel_parts else None
+
+
 def _gradle_argv(limits: dict[str, Any], *, gradle_project: str | None = None) -> list[str]:
     """Gradle arguments for a scip-java run."""
     prefix = f"{gradle_project}:" if gradle_project else ""
@@ -657,23 +682,9 @@ class JavaPlugin(LanguagePlugin):
 
         build_tool = _unit_build_tool(unit)
         if build_tool == "gradle":
-            gradle_path = unit.metadata.get("gradle")
-            gradle_root_rel = unit.metadata.get("gradle_root")
-            if gradle_path:
-                work_dir = (unit.root_dir / gradle_path).parent
-            elif gradle_root_rel:
-                work_dir = (
-                    unit.root_dir if gradle_root_rel == "." else unit.root_dir / gradle_root_rel
-                )
-            else:
-                work_dir = unit.root_dir
-            wrapper_root = (
-                (unit.root_dir if gradle_root_rel == "." else unit.root_dir / gradle_root_rel)
-                if gradle_root_rel
-                else work_dir
-            )
+            work_dir = _gradle_root_dir(unit)
             tooling = self._tier1_tooling(
-                unit.root_dir, limits, build_tool="gradle", work_dir=wrapper_root
+                unit.root_dir, limits, build_tool="gradle", work_dir=work_dir
             )
         else:
             pom_path = unit.metadata.get("pom")
@@ -688,16 +699,13 @@ class JavaPlugin(LanguagePlugin):
         scip_file.unlink(missing_ok=True)
 
         if build_tool == "gradle":
-            gradle_project = (
-                None if unit.metadata.get("gradle") else unit.metadata.get("gradle_project")
-            )
             failure = self._run_scip_java_gradle(
                 tooling,
                 scip_file,
                 work_dir,
                 limits,
                 tooling.timeout,
-                gradle_project=gradle_project,
+                gradle_project=_gradle_project_path(unit, work_dir),
             )
         else:
             failure = self._run_scip_java(tooling, scip_file, work_dir, limits, tooling.timeout)
@@ -1015,7 +1023,7 @@ class JavaPlugin(LanguagePlugin):
             if len(group_units) < 2:
                 continue
             root_dir = group_units[0].root_dir
-            work_dir = root_dir if gradle_root_rel == "." else (root_dir / gradle_root_rel)
+            work_dir = _gradle_root_dir(group_units[0])
             tooling = self._tier1_tooling(root_dir, limits, build_tool="gradle", work_dir=work_dir)
             if isinstance(tooling, FallbackSignal):
                 _gradle_note(f"{tooling.message}; indexing each Gradle subproject separately")

@@ -453,6 +453,77 @@ def test_gradle_tier1_single_and_multiproject_and_fallback(tmp_path: Path, capsy
     assert "java:beta" in capsys.readouterr().err
 
 
+def test_gradle_subproject_with_build_file_falls_back_from_gradle_root(tmp_path: Path) -> None:
+    """An omitted subproject build-file fallback runs at the root the wrapper was verified in."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    (repo / "settings.gradle.kts").write_text('include(":api", ":lib")\n', encoding="utf-8")
+    (repo / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+    for sub in ("api", "lib"):
+        (repo / sub).mkdir()
+        (repo / sub / "build.gradle.kts").write_text("plugins { java }\n", encoding="utf-8")
+    api_java = _write_java(
+        repo / "api" / "src" / "main" / "java" / "com" / "example" / "Api.java",
+        "com.example",
+        "Api",
+    )
+    lib_java = _write_java(
+        repo / "lib" / "src" / "main" / "java" / "com" / "example" / "Lib.java",
+        "com.example",
+        "Lib",
+    )
+
+    plugin = JavaPlugin()
+    units = plugin.detect(repo)
+    assert [u.unit_id for u in units] == ["java:api", "java:lib"]
+    launcher = tmp_path / "scip-java"
+    launcher.touch()
+    # Wrapper-only repository: gradlew at the settings root satisfies Gradle tooling.
+    mock_rt = {
+        "java": MagicMock(available=True),
+        "mvn": MagicMock(available=False, message="no mvn"),
+        "gradle": MagicMock(available=False, message="no gradle"),
+    }
+    calls: list[tuple[list[str], Path]] = []
+
+    def stub_run(cmd, cwd, **kwargs):
+        calls.append((list(cmd), Path(cwd)))
+        out = Path(cmd[cmd.index("--output") + 1])
+        # The root run omits api, so api alone must fall back to a per-subproject run.
+        emitted = [lib_java, api_java] if ":api:" in " ".join(cmd) else [lib_java]
+        out.write_bytes(_scip_for_files(repo, emitted))
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    limits = {"cache_dir": tmp_path / "cache", "scip_tmp_dir": tmp_path / "scip-tmp"}
+    (tmp_path / "scip-tmp").mkdir()
+
+    with (
+        patch(
+            "arch_indexer.plugins.java_plugin._effective_runtimes",
+            return_value=(mock_rt, MagicMock(env={}), {}),
+        ),
+        patch("arch_indexer.plugins.java_plugin.check_tool_status") as status,
+        patch("subprocess.run", side_effect=stub_run),
+    ):
+        status.return_value = MagicMock(installed=True, install_path=launcher)
+        plugin.prepare_tier1(units, limits)
+        results = [plugin.index_unit_tier1(u, limits) for u in units]
+
+    assert len(calls) == 2
+    root_cmd, root_cwd = calls[0]
+    assert root_cwd == repo
+    assert ":api:" not in " ".join(root_cmd)
+    cmd, cwd = calls[1]
+    assert cwd == repo
+    assert cmd[cmd.index("--") + 1 :] == [
+        "--no-daemon",
+        ":api:clean",
+        ":api:compileJava",
+        "--offline",
+    ]
+    assert all(r.tier == IndexingTier.TIER1 for r in results)
+
+
 def test_gradle_failure_classification(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES_DIR / "java_gradle", repo)
@@ -616,20 +687,17 @@ def test_incremental_gradle_manifest_hashing(tmp_path: Path) -> None:
     launcher = tmp_path / "scip-java"
     launcher.touch()
     mock_rt = {"java": MagicMock(available=True), "gradle": MagicMock(available=True)}
-    calls: list[Path] = []
+    calls: list[tuple[Path, list[str]]] = []
     real_run = subprocess.run
 
     def stub_run(cmd, cwd=None, **kwargs):
         if cmd[0] != str(launcher):
             return real_run(cmd, cwd=cwd, **kwargs)
         cwd_path = Path(cwd)
-        calls.append(cwd_path)
+        gradle_argv = list(cmd[cmd.index("--") + 1 :])
+        calls.append((cwd_path, gradle_argv))
         out = Path(cmd[cmd.index("--output") + 1])
-        files = (
-            [a_java, b_java]
-            if cwd_path == repo
-            else ([a_java] if cwd_path.name == "alpha" else [b_java])
-        )
+        files = [a_java, b_java] if ":alpha:" not in " ".join(gradle_argv) else [a_java]
         out.write_bytes(_scip_for_files(repo, files))
         return MagicMock(returncode=0, stderr="", stdout="")
 
@@ -643,26 +711,31 @@ def test_incremental_gradle_manifest_hashing(tmp_path: Path) -> None:
     ):
         status.return_value = MagicMock(installed=True, install_path=launcher)
         assert run_index(repo, offline=True, cache_dir=cache) == EXIT_DELTA_DETECTED
-        assert calls == [repo]
+        assert [cwd for cwd, _ in calls] == [repo]
+        assert ":alpha:" not in " ".join(calls[0][1])
 
         # No-change run invokes zero scip-java calls
         calls.clear()
         assert run_index(repo, offline=True, cache_dir=cache) == EXIT_DELTA_DETECTED
         assert calls == []
 
-        # Edit alpha/build.gradle.kts -> only alpha runs
+        # Edit alpha/build.gradle.kts -> only alpha runs, at the Gradle root
         (repo / "alpha" / "build.gradle.kts").write_text(
             "plugins { java }\n// bump\n", encoding="utf-8"
         )
         calls.clear()
         assert run_index(repo, offline=True, cache_dir=cache) == EXIT_DELTA_DETECTED
-        assert calls == [repo / "alpha"]
+        assert [cwd for cwd, _ in calls] == [repo]
+        assert ":alpha:compileJava" in calls[0][1]
+        assert ":beta:" not in " ".join(calls[0][1])
 
         # Edit gradle.properties -> both units affected -> multi-project root runs once
         (repo / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx2g\n", encoding="utf-8")
         calls.clear()
         assert run_index(repo, offline=True, cache_dir=cache) == EXIT_DELTA_DETECTED
-        assert calls == [repo]
+        assert [cwd for cwd, _ in calls] == [repo]
+        assert ":alpha:" not in " ".join(calls[0][1])
+        assert ":beta:" not in " ".join(calls[0][1])
 
 
 def test_prime_toolchain_and_cli_gradle_flags(tmp_path: Path, capsys) -> None:
