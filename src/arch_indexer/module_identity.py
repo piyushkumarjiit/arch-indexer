@@ -30,6 +30,7 @@ REPO_CONFIG_NAME = ".arch-indexer.toml"
 
 # Source roots that should not become a module name on their own.
 SOURCE_ROOTS = frozenset({"src", "lib", "app", "apps", "pkg", "packages", "services", "modules"})
+GO_SOURCE_ROOTS = SOURCE_ROOTS | {"internal", "cmd"}
 # Reverse-domain prefixes that Java packages share with every other package.
 REVERSE_DOMAIN_TLDS = frozenset({"com", "org", "net", "io", "dev", "edu", "gov", "co"})
 
@@ -206,6 +207,11 @@ def _segments_by_file(
             segments = tuple(_strip_roots(parts)) if parts else ()
             maven = maven_names.get(maven_module_dir(path))
             result[path] = ((maven,) + segments) if maven else segments
+        elif language == "go":
+            parts = _split_dots(row["module"])
+            while len(parts) > 1 and parts[0] in GO_SOURCE_ROOTS:
+                parts = parts[1:]
+            result[path] = tuple(parts)
         else:
             result[path] = _package_segments(path, _strip_roots(_split_dots(row["module"])))
     return result

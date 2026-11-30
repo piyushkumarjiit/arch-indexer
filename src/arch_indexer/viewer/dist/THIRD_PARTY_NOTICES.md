@@ -40,6 +40,7 @@ Also included as TypeScript declaration dependencies in `viewer-app/package-lock
 | `tree-sitter-python` | `0.23.6` | `MIT` | https://github.com/tree-sitter/tree-sitter-python | `src/arch_indexer/plugins/python_plugin.py`, `src/arch_indexer/facts/` |
 | `tree-sitter-typescript` | `0.23.2` | `MIT` | https://github.com/tree-sitter/tree-sitter-typescript | `src/arch_indexer/plugins/typescript_plugin.py`, `src/arch_indexer/facts/` |
 | `tree-sitter-java` | `0.23.5` | `MIT` | https://github.com/tree-sitter/tree-sitter-java | `src/arch_indexer/plugins/java_plugin.py`, `src/arch_indexer/facts/` |
+| `tree-sitter-go` | `0.23.4` | `MIT` | https://github.com/tree-sitter/tree-sitter-go | `src/arch_indexer/plugins/go_plugin.py`, `src/arch_indexer/facts/` |
 
 ## External Tools (Invoked as Subprocesses, Not Distributed)
 
@@ -50,6 +51,7 @@ Also included as TypeScript declaration dependencies in `viewer-app/package-lock
 | `scip-python` (`@sourcegraph/scip-python`) | `0.6.8` | `MIT` | https://github.com/sourcegraph/scip-python | `src/arch_indexer/plugins/python_plugin.py` |
 | `scip-typescript` (`@sourcegraph/scip-typescript`) | `0.6.2` | `Apache-2.0` | https://github.com/sourcegraph/scip-typescript | `src/arch_indexer/plugins/typescript_plugin.py` |
 | `scip-java` (`com.sourcegraph:scip-java_2.13`) | `0.10.2` | `Apache-2.0` | https://github.com/sourcegraph/scip-java | `src/arch_indexer/plugins/java_plugin.py` |
+| `scip-go` | `0.2.10` | `Apache-2.0` | https://github.com/scip-code/scip-go | `src/arch_indexer/plugins/go_plugin.py` |
 | `coursier` | `2.1.27` | `Apache-2.0` | https://github.com/coursier/coursier | `src/arch_indexer/toolchain.py` |
 | Eclipse Temurin JDK (`jdk`) | `17.0.21.1+2` | `GPL-2.0-with-classpath-exception` | https://github.com/adoptium/temurin17-binaries | `src/arch_indexer/toolchain.py` (`--fetch-runtime`) |
 | Apache Maven (`maven`) | `3.9.16` | `Apache-2.0` | https://maven.apache.org/ | `src/arch_indexer/toolchain.py` (`--fetch-runtime`) |

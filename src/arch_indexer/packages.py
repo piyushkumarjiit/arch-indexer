@@ -48,7 +48,17 @@ def canonical_root(symbol: str, language: str | None = None) -> str:
     if "/" in text:
         parts = text.split("/")
         if "." in parts[0]:
-            return "/".join(parts[:3]).lower()
+            kept = parts[:3]
+            if not re.fullmatch(r".*\.v\d+", kept[-1]):
+                if re.match(r"^[^.]+\.v\d+\.", kept[-1]):
+                    kept[-1] = re.sub(r"^([^.]+\.v\d+)\..*$", r"\1", kept[-1])
+                else:
+                    kept[-1] = kept[-1].split(".", 1)[0]
+            return "/".join(kept).lower()
+        if (language or "").lower() == "go":
+            kept = parts[:2]
+            kept[-1] = kept[-1].split(".", 1)[0]
+            return "/".join(kept).lower()
         return parts[0].lower()
 
     segments = text.split(".")

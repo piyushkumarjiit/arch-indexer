@@ -23,6 +23,7 @@ _TS_EXACT_MANIFESTS = frozenset(
     }
 )
 _PY_EXACT_MANIFESTS = frozenset({"pyproject.toml", "setup.cfg"})
+_GO_EXACT_MANIFESTS = frozenset({"go.mod", "go.sum", "go.work"})
 
 
 def _toolchain_pins_sha256() -> str:
@@ -43,7 +44,7 @@ def _ancestor_dirs(unit: IndexUnit) -> list[Path]:
     root = unit.root_dir.resolve()
     dirs: set[Path] = {root}
     seeds: list[Path] = [f.resolve().parent for f in unit.files]
-    for meta_key in ("pom", "tsconfig"):
+    for meta_key in ("pom", "tsconfig", "go_mod"):
         rel = unit.metadata.get(meta_key)
         if rel:
             seeds.append((root / rel).resolve().parent)
@@ -112,6 +113,17 @@ def _collect_manifest_files(language: str, unit: IndexUnit) -> list[Path]:
                 name = entry.name
                 if name in _PY_EXACT_MANIFESTS or fnmatch.fnmatch(name, "requirements*.txt"):
                     found.add(entry.resolve())
+    elif language == "go":
+        go_mod_rel = unit.metadata.get("go_mod")
+        if go_mod_rel:
+            go_mod_path = (root / go_mod_rel).resolve()
+            if go_mod_path.is_file():
+                found.add(go_mod_path)
+        for directory in dirs:
+            for name in _GO_EXACT_MANIFESTS:
+                candidate = directory / name
+                if candidate.is_file():
+                    found.add(candidate.resolve())
 
     return sorted(found, key=lambda p: _relative_posix(p, root))
 

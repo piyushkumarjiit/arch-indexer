@@ -136,7 +136,8 @@ def classify_token_rule(
 ) -> tuple[str, str, str, str, str] | None:
     """Classify a symbol token and return ``(boundary, kind, canonical, label, rule_id)``."""
     lowered = token.lower()
-    root = canonical_root(token)
+    lang = "go" if (ecosystem or "").lower() == "go" else None
+    root = canonical_root(token, language=lang)
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else rules
 
     def _to_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:

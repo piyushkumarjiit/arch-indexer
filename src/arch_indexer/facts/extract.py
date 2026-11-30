@@ -27,6 +27,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
 import tree_sitter_typescript as tstypescript
@@ -45,6 +46,19 @@ _PY_LITERALS = frozenset(
 _TS_LITERALS = frozenset(
     {"string", "number", "true", "false", "null", "undefined", "regex", "template_string"}
 )
+_GO_LITERALS = frozenset(
+    {
+        "interpreted_string_literal",
+        "raw_string_literal",
+        "rune_literal",
+        "int_literal",
+        "float_literal",
+        "imaginary_literal",
+        "true",
+        "false",
+        "nil",
+    }
+)
 _FUNCTION_VALUES = frozenset(
     {"arrow_function", "function_expression", "function", "generator_function"}
 )
@@ -57,6 +71,7 @@ _CLASS_NODES = {
     "java": frozenset(
         {"class_declaration", "interface_declaration", "record_declaration", "enum_declaration"}
     ),
+    "go": frozenset({"type_spec"}),
 }
 _FUNCTION_NODES = {
     "python": frozenset({"function_definition"}),
@@ -64,6 +79,7 @@ _FUNCTION_NODES = {
         {"function_declaration", "generator_function_declaration", "method_definition"}
     ),
     "java": frozenset({"method_declaration", "constructor_declaration"}),
+    "go": frozenset({"function_declaration", "method_declaration"}),
 }
 _COMPARE_METHOD_OPS = {
     "startswith": "prefix",
@@ -88,6 +104,8 @@ def _language(key: str) -> Language:
         return Language(tstypescript.language_tsx())
     if key == "typescript":
         return Language(tstypescript.language_typescript())
+    if key == "go":
+        return Language(tsgo.language())
     return Language(tsjava.language())
 
 
@@ -100,7 +118,7 @@ def _query(key: str) -> Query:
 def _grammar_key(language: str, rel_path: str) -> str | None:
     if language == "typescript":
         return "tsx" if rel_path.endswith((".tsx", ".jsx")) else "typescript"
-    return language if language in ("python", "java") else None
+    return language if language in ("python", "java", "go") else None
 
 
 def _text(node: Node | None, source: bytes) -> str:
@@ -138,9 +156,45 @@ def _unquote_string(text: str) -> str | None:
 def _string_literal_value(node: Node | None, source: bytes, language: str) -> str | None:
     if node is None:
         return None
-    if node.type in ("string", "string_literal", "template_string"):
+    if node.type in (
+        "string",
+        "string_literal",
+        "template_string",
+        "interpreted_string_literal",
+        "raw_string_literal",
+    ):
         return _unquote_string(_text(node, source))
     return None
+
+
+def _go_default_pkg_name(import_path: str) -> str:
+    """Derive the default Go package identifier from an import path."""
+    parts = [p for p in import_path.strip("/").split("/") if p]
+    if not parts:
+        return ""
+    last = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
+    return re.sub(r"\.v\d+$", "", last)
+
+
+def _go_unwrap_type(node: Node | None, source: bytes) -> str:
+    """Strip leading pointer/slice/generic markers from a Go type or composite expression."""
+    if node is None:
+        return ""
+    txt = _compact(_text(node, source)).lstrip("*&")
+    return re.sub(r"\[.*\]$", "", txt)
+
+
+def _go_receiver_type(method_node: Node, source: bytes) -> str:
+    """Return the receiver base type name of a Go ``method_declaration``."""
+    recv_list = method_node.child_by_field_name("receiver")
+    if recv_list is None:
+        return ""
+    for param in recv_list.named_children:
+        if param.type == "parameter_declaration":
+            type_node = param.child_by_field_name("type")
+            if type_node is not None:
+                return _go_unwrap_type(type_node, source).rsplit(".", 1)[-1]
+    return ""
 
 
 def _regex_literal_value(node: Node | None, source: bytes) -> str | None:
@@ -190,6 +244,8 @@ class _Extractor:
                     specs.append((node, raw, None))
             elif self.language == "typescript" and node.type == "import_statement":
                 self._ts_import(node, imports, specs)
+            elif self.language == "go" and node.type == "import_declaration":
+                self._go_import(node, imports, specs)
         imports.update(self._explicit_imports)
         self.imports = imports
         self.import_specs = specs
@@ -247,6 +303,30 @@ class _Extractor:
                         if name:
                             imports[alias] = f"{specifier}.{name}"
 
+    def _go_import(
+        self, node: Node, imports: dict[str, str], specs: list[tuple[Node, str, str | None]]
+    ) -> None:
+        stack = [node]
+        import_specs: list[Node] = []
+        while stack:
+            cur = stack.pop()
+            if cur.type == "import_spec":
+                import_specs.append(cur)
+            else:
+                stack.extend(reversed(cur.named_children))
+        for spec in import_specs:
+            path_node = spec.child_by_field_name("path")
+            raw_path = _unquote_string(_text(path_node, self.source)) if path_node else None
+            if not raw_path:
+                continue
+            name_node = spec.child_by_field_name("name")
+            alias = _text(name_node, self.source).strip() if name_node is not None else None
+            if alias not in (".", "_"):
+                local_name = alias or _go_default_pkg_name(raw_path)
+                if local_name:
+                    imports[local_name] = raw_path
+            specs.append((spec, raw_path, alias or None))
+
     # -------------------------------------------------------------- resolution
     def _is_known(self, fqname: str) -> bool:
         return self.known is None or fqname in self.known
@@ -290,6 +370,10 @@ class _Extractor:
                 name = _text(current.child_by_field_name("name"), self.source)
                 if name:
                     chain.append((kind, name, current))
+                    if self.language == "go" and current.type == "method_declaration":
+                        recv_type = _go_receiver_type(current, self.source)
+                        if recv_type:
+                            chain.append(("class", recv_type, current))
             current = current.parent
         chain.reverse()
         names = [name for _, name, _ in chain]
@@ -351,6 +435,15 @@ class _Extractor:
                 pname = _text(child.child_by_field_name("name"), self.source)
                 if pname:
                     out.append(pname)
+            elif self.language == "go" and child.type in (
+                "parameter_declaration",
+                "variadic_parameter_declaration",
+            ):
+                for sub in child.named_children:
+                    if sub.type == "identifier":
+                        pname = _text(sub, self.source)
+                        if pname:
+                            out.append(pname)
         return out
 
     # ----------------------------------------------------------------- aliases
@@ -447,6 +540,61 @@ class _Extractor:
                 type_text = _strip_generics(_text(node.child_by_field_name("type"), self.source))
                 if name and type_text:
                     found.append((name, row, type_text))
+        elif self.language == "go":
+            if node.type == "short_var_declaration":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and right is not None:
+                    lhs_nodes = [c for c in left.named_children if c.type == "identifier"]
+                    rhs_nodes = list(right.named_children)
+                    for idx, lnode in enumerate(lhs_nodes):
+                        lname = _text(lnode, self.source)
+                        if not lname or lname == "_":
+                            continue
+                        rnode = (
+                            rhs_nodes[idx]
+                            if idx < len(rhs_nodes)
+                            else (rhs_nodes[0] if len(rhs_nodes) == 1 else None)
+                        )
+                        if rnode is None:
+                            continue
+                        callee = self._go_rhs_type_or_callee(rnode)
+                        if callee:
+                            found.append((lname, row, callee))
+            elif node.type == "var_spec":
+                type_node = node.child_by_field_name("type")
+                value_node = node.child_by_field_name("value")
+                declared = _go_unwrap_type(type_node, self.source)
+                rhs_list = list(value_node.named_children) if value_node is not None else []
+                name_nodes = [c for c in node.named_children if c.type == "identifier"]
+                for idx, nnode in enumerate(name_nodes):
+                    vname = _text(nnode, self.source)
+                    if not vname or vname == "_":
+                        continue
+                    rnode = rhs_list[idx] if idx < len(rhs_list) else None
+                    callee = self._go_rhs_type_or_callee(rnode) if rnode is not None else ""
+                    if callee or declared:
+                        found.append((vname, row, callee or declared))
+            elif node.type in ("parameter_declaration", "variadic_parameter_declaration"):
+                type_node = node.child_by_field_name("type")
+                type_text = _go_unwrap_type(type_node, self.source)
+                if type_text:
+                    for sub in node.named_children:
+                        if sub.type == "identifier":
+                            pname = _text(sub, self.source)
+                            if pname and pname != "_":
+                                found.append((pname, row, type_text))
+
+    def _go_rhs_type_or_callee(self, node: Node) -> str:
+        if node.type == "unary_expression":
+            operand = node.child_by_field_name("operand")
+            if operand is not None:
+                node = operand
+        if node.type == "call_expression":
+            return _compact(_text(node.child_by_field_name("function"), self.source))
+        if node.type == "composite_literal":
+            return _go_unwrap_type(node.child_by_field_name("type"), self.source)
+        return ""
 
     # --------------------------------------------------------------- arguments
     def classify_arguments(
@@ -507,6 +655,14 @@ class _Extractor:
             callee = node.child_by_field_name("constructor")
         elif node.type == "object_creation_expression":
             callee = node.child_by_field_name("type")
+        elif node.type == "unary_expression":
+            operand = node.child_by_field_name("operand")
+            if operand is not None and operand.type == "composite_literal":
+                callee = operand.child_by_field_name("type")
+            else:
+                return None
+        elif node.type == "composite_literal":
+            callee = node.child_by_field_name("type")
         else:
             return None
         text = _strip_generics(_compact(_text(callee, self.source)))
@@ -535,6 +691,16 @@ class _Extractor:
                 return "literal"
             if node_type == "identifier" or (
                 node_type == "member_expression" and "(" not in text and "[" not in text
+            ):
+                return "ref"
+            return "other"
+        if self.language == "go":
+            if node_type == "func_literal":
+                return "inline_callable"
+            if node_type in _GO_LITERALS:
+                return "literal"
+            if node_type == "identifier" or (
+                node_type == "selector_expression" and "(" not in text and "[" not in text
             ):
                 return "ref"
             return "other"
@@ -663,7 +829,7 @@ class _Extractor:
         out: list[dict[str, Any]] = []
         seen: set[tuple[int, str]] = set()
         for node, raw, alias in self.import_specs:
-            croot = canonical_root(raw)
+            croot = canonical_root(raw, language="go" if self.language == "go" else None)
             if not croot:
                 continue
             key = (node.start_point[0] + 1, raw)
@@ -799,6 +965,24 @@ class _Extractor:
                             )
                             if fname and val is not None:
                                 emit_const(decl, fname, val, class_names)
+                elif self.language == "go" and child.type in (
+                    "const_declaration",
+                    "var_declaration",
+                ):
+                    for spec in child.named_children:
+                        if spec.type not in ("const_spec", "var_spec"):
+                            continue
+                        val_list = spec.child_by_field_name("value")
+                        if val_list is None:
+                            continue
+                        name_nodes = [c for c in spec.named_children if c.type == "identifier"]
+                        val_nodes = list(val_list.named_children)
+                        for idx, nnode in enumerate(name_nodes):
+                            if idx >= len(val_nodes):
+                                break
+                            val = _string_literal_value(val_nodes[idx], self.source, "go")
+                            if val is not None:
+                                emit_const(spec, _text(nnode, self.source), val, class_names)
 
         scan_container(root, [])
         return out
@@ -877,6 +1061,29 @@ class _Extractor:
                                     btxt = _strip_generics(_compact(_text(item, self.source)))
                                     if btxt:
                                         bases.append(("extends", btxt))
+            elif self.language == "go":
+                type_node = node.child_by_field_name("type")
+                if type_node is not None and type_node.type == "struct_type":
+                    flist = next(
+                        (c for c in type_node.named_children if c.type == "field_declaration_list"),
+                        None,
+                    )
+                    if flist is not None:
+                        for fdecl in flist.named_children:
+                            if fdecl.type != "field_declaration":
+                                continue
+                            if any(c.type == "field_identifier" for c in fdecl.named_children):
+                                continue
+                            ft_node = fdecl.child_by_field_name("type")
+                            btxt = _go_unwrap_type(ft_node, self.source)
+                            if btxt:
+                                bases.append(("extends", btxt))
+                elif type_node is not None and type_node.type == "interface_type":
+                    for sub in type_node.named_children:
+                        if sub.type == "type_elem":
+                            btxt = _go_unwrap_type(sub, self.source)
+                            if btxt:
+                                bases.append(("extends", btxt))
 
             for rel_kind, btxt in bases:
                 resolved = (

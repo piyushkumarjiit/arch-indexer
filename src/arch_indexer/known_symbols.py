@@ -82,6 +82,21 @@ DATA_STORE_CLIENT_SYMBOLS: tuple[str, ...] = (
     "FAISS.from_documents",
     "FAISS.from_texts",
     "FAISS.similarity_search",
+    # Go persistence
+    "database/sql.Open",
+    "database/sql.DB.Query",
+    "database/sql.DB.QueryRow",
+    "database/sql.DB.Exec",
+    "gorm.Open",
+    "pgx.Connect",
+    "pgxpool.New",
+    "sqlx.Open",
+    "sqlx.Connect",
+    "redis.NewClient",
+    "redis.Client.Get",
+    "redis.Client.Set",
+    "go-redis/v9.Client.Get",
+    "go-redis/v9.Client.Set",
 )
 
 EXTERNAL_SINK_CLIENT_SYMBOLS: tuple[str, ...] = (
@@ -140,6 +155,18 @@ EXTERNAL_SINK_CLIENT_SYMBOLS: tuple[str, ...] = (
     # Messaging publishers treated as external sinks
     "sqs.send_message",
     "pubsub.v1.PublisherClient",
+    # Go outbound HTTP & external clients
+    "net/http.Get",
+    "net/http.Post",
+    "net/http.PostForm",
+    "net/http.Head",
+    "net/http.NewRequest",
+    "net/http.NewRequestWithContext",
+    "net/http.Client.Do",
+    "net/http.Client.Get",
+    "net/http.Client.Post",
+    "net/http.DefaultClient.Do",
+    "resty.New",
 )
 
 DATA_STORE = "datastore"

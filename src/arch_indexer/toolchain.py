@@ -25,6 +25,7 @@ from typing import Any
 from arch_indexer.config import (
     get_cache_dir,
     get_dataflow_tools_dir,
+    get_go_tools_dir,
     get_java_tools_dir,
     get_manifest_lock_path,
     get_node_tools_dir,
@@ -248,6 +249,7 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         "python": [],
         "typescript": [],
         "java": [],
+        "go": [],
         "infra": [],
     }
 
@@ -273,6 +275,10 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         if rel.endswith(".java") or basename == "pom.xml":
             matched["java"].append(rel)
 
+        # Go: go.mod, *.go (skip Go vendor trees)
+        if (rel.endswith(".go") or basename == "go.mod") and "vendor" not in Path(rel).parts:
+            matched["go"].append(rel)
+
         # Infra: unified via is_infra_file so scanner and repo detection stay in sync.
         if is_infra_file(rel, full_path=repo / rel):
             matched["infra"].append(rel)
@@ -281,7 +287,7 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
 
 
 def _languages_from_files(matched: dict[str, list[str]]) -> list[str]:
-    active = [lang for lang in ("python", "typescript", "java") if matched[lang]]
+    active = [lang for lang in ("python", "typescript", "java", "go") if matched.get(lang)]
     # Infra is always active (pure Python scanner per spec section 3.1)
     active.append("infra")
     return active
@@ -290,7 +296,7 @@ def _languages_from_files(matched: dict[str, list[str]]) -> list[str]:
 def detect_languages(repo_path: Path | str) -> list[str]:
     """Detect active languages in repo per spec section 3.1.
 
-    Infra is always active. Python, TypeScript, and Java are active if matched.
+    Infra is always active. Python, TypeScript, Java, and Go are active if matched.
     """
     return _languages_from_files(detect_repo_files(repo_path))
 
@@ -357,6 +363,7 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
     runtime_cfg = manifest["runtimes"]
     node_min = runtime_cfg["node_min_version"]
     java_min = runtime_cfg["java_min_version"]
+    go_min = runtime_cfg.get("go_min_version", "1.21")
     maven_pin = runtime_cfg.get("maven", {}).get("version")
     maven_requirement = detect_maven_requirement(repo_path)
     runtimes: dict[str, RuntimeStatus] = {}
@@ -491,6 +498,46 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
             message="mvn executable not found in PATH",
             required=maven_requirement.describe() if maven_requirement else None,
             pinned_version=maven_pin,
+        )
+
+    # Go
+    go_cmd = shutil.which("go")
+    if go_cmd:
+        try:
+            res = subprocess.run([go_cmd, "version"], capture_output=True, text=True, check=False)
+            raw = (res.stdout or res.stderr).strip()
+            m = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?)", raw)
+            if m:
+                ver = m.group(1)
+                ok = compare_versions(ver, go_min) >= 0
+                runtimes["go"] = RuntimeStatus(
+                    name="go",
+                    available=ok,
+                    version=ver,
+                    min_version=go_min,
+                    message="OK" if ok else f"Go {ver} < {go_min}",
+                )
+            else:
+                runtimes["go"] = RuntimeStatus(
+                    name="go",
+                    available=False,
+                    version=raw,
+                    min_version=go_min,
+                    message=f"Unable to parse Go version from {raw}",
+                )
+        except (subprocess.SubprocessError, OSError) as e:
+            runtimes["go"] = RuntimeStatus(
+                name="go",
+                available=False,
+                min_version=go_min,
+                message=f"Failed to execute go: {e}",
+            )
+    else:
+        runtimes["go"] = RuntimeStatus(
+            name="go",
+            available=False,
+            min_version=go_min,
+            message="go executable not found in PATH",
         )
 
     return runtimes
@@ -1311,6 +1358,60 @@ def _install_joern(
     return bin_path, archive_cfg
 
 
+def _scip_go_install_dir(cfg: dict[str, Any], cache_dir: str | Path | None) -> Path:
+    return get_go_tools_dir(cache_dir) / f"scip-go-{cfg['version']}"
+
+
+def _scip_go_bin_path(cfg: dict[str, Any], cache_dir: str | Path | None) -> Path:
+    return _scip_go_install_dir(cfg, cache_dir) / cfg.get("filename", "scip-go")
+
+
+def _install_scip_go(cfg: dict[str, Any], cache_dir: Path) -> tuple[Path, dict[str, str]]:
+    platform_key = _dataflow_archive_key()
+    archive_cfg = cfg.get("archives", {}).get(platform_key)
+    if not archive_cfg:
+        raise RuntimeError(f"toolchain.toml has no pinned scip-go asset for {platform_key}")
+
+    go_dir = get_go_tools_dir(cache_dir)
+    archives_dir = go_dir / "archives"
+    archive_path = archives_dir / archive_cfg["filename"]
+    if not (archive_path.is_file() and compute_file_sha256(archive_path) == archive_cfg["sha256"]):
+        archive_path.unlink(missing_ok=True)
+        _download_verified(archive_cfg["url"], archive_cfg["sha256"], archive_path)
+
+    install_dir = _scip_go_install_dir(cfg, cache_dir)
+    bin_path = _scip_go_bin_path(cfg, cache_dir)
+    temp_dir = Path(tempfile.mkdtemp(prefix=".scip-go.tmp-", dir=go_dir))
+    try:
+        _extract_tar_safely(archive_path, temp_dir)
+        extracted_bin = temp_dir / cfg.get("filename", "scip-go")
+        if not extracted_bin.is_file():
+            raise RuntimeError(
+                f"Extracted scip-go archive missing expected executable {cfg.get('filename')}"
+            )
+        os.chmod(extracted_bin, 0o755)
+        if not _tool_version_ok(extracted_bin, "-v"):
+            raise RuntimeError("Downloaded scip-go binary failed -v check")
+        marker = {
+            "tool": "scip-go",
+            "version": cfg["version"],
+            "sha256": archive_cfg["sha256"],
+            "url": archive_cfg["url"],
+            "installed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        (temp_dir / _DATAFLOW_TOOL_MARKER).write_text(
+            json.dumps(marker, indent=2) + "\n", encoding="utf-8"
+        )
+        if install_dir.exists() or install_dir.is_symlink():
+            _remove_path(install_dir)
+        temp_dir.rename(install_dir)
+    except BaseException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+    return bin_path, archive_cfg
+
+
 def resolve_dataflow_engine(
     engine: str,
     cache_dir: str | Path | None = None,
@@ -1412,6 +1513,30 @@ def check_tool_status(
             message="Launcher for pinned version missing or failed --help",
         )
 
+    if tool_name == "scip-go":
+        install_dir = _scip_go_install_dir(tool_info, cache_dir)
+        bin_path = _scip_go_bin_path(tool_info, cache_dir)
+        if bin_path.is_file() and (
+            _tool_marker_matches(install_dir, pinned_version)
+            or _tool_version_ok(bin_path, "-v", env=env)
+        ):
+            return ToolStatus(
+                name=tool_name,
+                package_or_tag=pkg_or_tag,
+                pinned_version=pinned_version,
+                installed=True,
+                install_path=bin_path,
+                message="Installed",
+            )
+        return ToolStatus(
+            name=tool_name,
+            package_or_tag=pkg_or_tag,
+            pinned_version=pinned_version,
+            installed=False,
+            install_path=bin_path if bin_path.is_file() else None,
+            message="Not installed in cache",
+        )
+
     if tool_name == "opengrep":
         install_dir = _opengrep_install_dir(tool_info, cache_dir)
         bin_path = _opengrep_bin_path(tool_info, cache_dir)
@@ -1494,6 +1619,7 @@ def get_toolchain_status(
     for tool_name in ("scip-python", "scip-typescript"):
         tools[tool_name] = check_tool_status(tool_name, cache_dir=c_dir)
     tools["scip-java"] = check_tool_status("scip-java", cache_dir=c_dir, env=java_env)
+    tools["scip-go"] = check_tool_status("scip-go", cache_dir=c_dir)
     tools["opengrep"] = check_tool_status("opengrep", cache_dir=c_dir)
     tools["joern"] = check_tool_status("joern", cache_dir=c_dir, env=java_env)
 
@@ -1524,7 +1650,7 @@ def format_status_report(report: ToolchainStatusReport) -> str:
 
     lines.append("")
     lines.append("Runtimes:")
-    for name in ("python", "node", "java", "mvn"):
+    for name in ("python", "node", "java", "mvn", "go"):
         rt = report.runtimes.get(name)
         if rt:
             ver = rt.version or "not found"
@@ -1617,7 +1743,7 @@ def ensure_toolchain(
         maven_repo = any(os.path.basename(path) == "pom.xml" for path in detected_files["java"])
     else:
         repo = None
-        detected_files = {"python": [], "typescript": [], "java": [], "infra": []}
+        detected_files = {"python": [], "typescript": [], "java": [], "go": [], "infra": []}
         active_langs = []
         maven_repo = False
     warnings: list[str] = []
@@ -1728,6 +1854,39 @@ def ensure_toolchain(
                 }
                 lock_dirty = True
                 installed_now.append("scip-java")
+
+    if lock_dirty:
+        save_manifest_lock(lock_data, cache_dir=c_dir)
+        lock_dirty = False
+
+    # 3b. Go -> scip-go
+    if "go" in active_langs and "scip-go" in tools_cfg:
+        go_min = manifest["runtimes"].get("go_min_version", "1.21")
+        go_rt = check_host_runtimes(repo).get("go")
+        if go_rt is not None and not go_rt.available:
+            warnings.append(
+                f"Host go >= {go_min} is absent; scip-go will not be installed and Go "
+                "indexing will fall back to Tier 2 tree-sitter."
+            )
+        else:
+            scip_go_cfg = tools_cfg["scip-go"]
+            status = check_tool_status("scip-go", cache_dir=c_dir)
+            if status.installed:
+                skipped_existing.append("scip-go")
+                if status.install_path is not None and _refresh_skipped_tool_lock(
+                    lock_data, "scip-go", scip_go_cfg, status.install_path
+                ):
+                    lock_dirty = True
+            else:
+                go_bin, archive_cfg = _install_scip_go(scip_go_cfg, c_dir)
+                lock_data["tools"]["scip-go"] = {
+                    **_lock_tool_entry(scip_go_cfg, go_bin),
+                    "sha256": archive_cfg["sha256"],
+                    "url": archive_cfg["url"],
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                }
+                lock_dirty = True
+                installed_now.append("scip-go")
 
     if lock_dirty:
         save_manifest_lock(lock_data, cache_dir=c_dir)

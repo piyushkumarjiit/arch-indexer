@@ -33,6 +33,7 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     truncate_fallback_message,
 )
+from arch_indexer.plugins.go_plugin import GoPlugin
 from arch_indexer.plugins.infra_scanner import InfraScanner
 from arch_indexer.plugins.java_plugin import JavaPlugin
 from arch_indexer.plugins.python_plugin import PythonPlugin
@@ -671,6 +672,7 @@ def run_index(
         PythonPlugin(),
         TypeScriptPlugin(),
         JavaPlugin(),
+        GoPlugin(),
         InfraScanner(),
     ]
 

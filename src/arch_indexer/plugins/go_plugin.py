@@ -1,0 +1,1448 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import tree_sitter_go as tsgo
+from tree_sitter import Language, Node, Parser
+
+from arch_indexer.config import (
+    DEFAULT_CHUNK_FILES,
+    DEFAULT_UNIT_TIMEOUT_SEC,
+    get_cache_dir,
+)
+from arch_indexer.facts import extract_facts
+from arch_indexer.facts.columns import LineColumns
+from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.plugins.base import (
+    FallbackSignal,
+    IndexingTier,
+    IndexResult,
+    IndexUnit,
+    LanguagePlugin,
+    build_name_table,
+    ecosystem_for_language,
+    relations_from_inherits_facts,
+)
+from arch_indexer.toolchain import (
+    EXCLUDED_DIR_NAMES,
+    check_host_runtimes,
+    check_tool_status,
+    get_repo_files,
+)
+
+_GO_LANGUAGE = Language(tsgo.language())
+_PACKAGE_CLAUSE_RE = re.compile(r"^\s*package\s+([A-Za-z_]\w*)", re.MULTILINE)
+_GO_MOD_MODULE_RE = re.compile(r"^\s*module\s+(\S+)", re.MULTILINE)
+_HTTP_METHOD_PREFIX_RE = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(.+)$")
+
+_GIN_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"})
+_CHI_VERBS = frozenset({"Get", "Post", "Put", "Delete", "Patch", "Options", "Head"})
+_AUTH_MIDDLEWARE_RE = re.compile(
+    r"(?:auth|jwt|oauth|oidc|rbac|acl|perm|guard|require|verify|token|session|policy)",
+    re.IGNORECASE,
+)
+
+
+def _get_node_text(node: Node, source_bytes: bytes) -> str:
+    return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _unquote_go_string(node: Node | None, source_bytes: bytes) -> str | None:
+    if node is None:
+        return None
+    if node.type == "interpreted_string_literal":
+        raw = _get_node_text(node, source_bytes)
+        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+            return raw[1:-1]
+    elif node.type == "raw_string_literal":
+        raw = _get_node_text(node, source_bytes)
+        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
+            return raw[1:-1]
+    return None
+
+
+def _parse_go_mod_module(go_mod_path: Path) -> str:
+    try:
+        text = go_mod_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = _GO_MOD_MODULE_RE.search(text)
+    return m.group(1).strip("\"'") if m else ""
+
+
+def _extract_go_package(root: Node | None, source_bytes: bytes) -> str:
+    if root is not None:
+        for child in root.children:
+            if child.type == "package_clause":
+                for sub in child.named_children:
+                    if sub.type == "package_identifier":
+                        return _get_node_text(sub, source_bytes).strip()
+    text = source_bytes.decode("utf-8", errors="replace")
+    m = _PACKAGE_CLAUSE_RE.search(text)
+    return m.group(1) if m else ""
+
+
+def _module_for_go_file(
+    repo_root: Path,
+    rel_path: str,
+    content_bytes: bytes | None,
+    unit: IndexUnit | None = None,
+    *,
+    tree_root: Node | None = None,
+) -> str:
+    """Derive the Go package module identifier for ``rel_path``."""
+    del repo_root, unit
+    parent = PurePosixPath(rel_path).parent.as_posix()
+    if parent not in ("", "."):
+        return parent.replace("/", ".")
+    if content_bytes is not None:
+        pkg = _extract_go_package(tree_root, content_bytes)
+        if pkg:
+            return pkg
+    return "main"
+
+
+def _default_pkg_ident(import_path: str) -> str:
+    parts = [p for p in import_path.strip("/").split("/") if p]
+    if not parts:
+        return ""
+    last = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
+    return re.sub(r"\.v\d+$", "", last)
+
+
+def _unwrap_type_name(node: Node | None, source_bytes: bytes) -> str:
+    if node is None:
+        return ""
+    txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes)).lstrip("*&")
+    return re.sub(r"\[.*\]$", "", txt)
+
+
+def _receiver_type_name(method_node: Node, source_bytes: bytes) -> str:
+    recv_list = method_node.child_by_field_name("receiver")
+    if recv_list is None:
+        return ""
+    for param in recv_list.named_children:
+        if param.type == "parameter_declaration":
+            t_node = param.child_by_field_name("type")
+            if t_node is not None:
+                return _unwrap_type_name(t_node, source_bytes).rsplit(".", 1)[-1]
+    return ""
+
+
+def _join_route(prefix: str, path: str) -> str:
+    if not prefix:
+        return path or "/"
+    if not path or path == "/":
+        return prefix if prefix.startswith("/") else f"/{prefix}"
+    joined = "/".join(part.strip("/") for part in (prefix, path) if part and part.strip("/"))
+    return f"/{joined}" if joined else "/"
+
+
+def _arg_nodes(args_node: Node | None) -> list[Node]:
+    if args_node is None:
+        return []
+    return [c for c in args_node.named_children if c.type != "comment"]
+
+
+def _split_http_pattern(pattern: str) -> tuple[str | None, str]:
+    """Parse Go 1.22+ ``'METHOD /path'`` patterns, falling back to ``(None, pattern)``."""
+    m = _HTTP_METHOD_PREFIX_RE.match(pattern.strip())
+    if m:
+        return m.group(1), m.group(2).strip()
+    return None, pattern
+
+
+def _visibility_for_go_name(name: str) -> str:
+    return "public" if name and name[:1].isupper() else "package"
+
+
+def _is_auth_middleware(name: str) -> bool:
+    return bool(name and _AUTH_MIDDLEWARE_RE.search(name))
+
+
+def _middleware_names(nodes: list[Node], source_bytes: bytes) -> list[str]:
+    names: list[str] = []
+    for node in nodes:
+        txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes))
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes)) if fn else txt
+        if txt and _is_auth_middleware(txt) and txt not in names:
+            names.append(txt)
+    return names
+
+
+class GoPlugin(LanguagePlugin):
+    """Two-tier language plugin for Go (Tier 1: scip-go, Tier 2: tree-sitter-go)."""
+
+    def __init__(self) -> None:
+        self.language = _GO_LANGUAGE
+        self._parser_local = threading.local()
+
+    @property
+    def parser(self) -> Parser:
+        p = getattr(self._parser_local, "parser", None)
+        if p is None:
+            p = Parser(self.language)
+            self._parser_local.parser = p
+        return p
+
+    @property
+    def name(self) -> str:
+        return "go"
+
+    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+        """Discover Go module units per ``go.mod`` (and any standalone root ``*.go`` files)."""
+        del chunk_files
+        repo_path = repo.resolve()
+        files = get_repo_files(repo_path)
+        all_go_files = [
+            repo_path / f for f in files if f.endswith(".go") and "vendor" not in Path(f).parts
+        ]
+        if not all_go_files:
+            return []
+
+        go_mods: list[Path] = []
+        for rel in files:
+            parts = Path(rel).parts
+            if (
+                os.path.basename(rel) == "go.mod"
+                and "vendor" not in parts
+                and not any(excluded in parts for excluded in EXCLUDED_DIR_NAMES)
+            ):
+                go_mods.append(repo_path / rel)
+
+        go_mods.sort(key=lambda p: (-len(p.parts), p.as_posix()))
+
+        assigned: set[Path] = set()
+        units: list[IndexUnit] = []
+        for gomod in go_mods:
+            mod_dir = gomod.parent
+            rel_dir = mod_dir.relative_to(repo_path).as_posix()
+            unit_key = rel_dir if rel_dir != "." else "root"
+            mod_path = _parse_go_mod_module(gomod)
+            unit_name = mod_path or unit_key
+            unit_id = f"go:{unit_key}"
+
+            unit_files = [
+                f for f in all_go_files if f not in assigned and f.is_relative_to(mod_dir)
+            ]
+            if unit_files:
+                assigned.update(unit_files)
+                meta: dict[str, Any] = {"go_mod": gomod.relative_to(repo_path).as_posix()}
+                if mod_path:
+                    meta["module_path"] = mod_path
+                units.append(
+                    IndexUnit(
+                        unit_id=unit_id,
+                        name=unit_name,
+                        language="go",
+                        root_dir=repo_path,
+                        files=sorted(unit_files),
+                        metadata=meta,
+                    )
+                )
+
+        remaining = [f for f in all_go_files if f not in assigned]
+        if remaining:
+            units.append(
+                IndexUnit(
+                    unit_id="go:root",
+                    name="root",
+                    language="go",
+                    root_dir=repo_path,
+                    files=sorted(remaining),
+                )
+            )
+
+        return sorted(units, key=lambda u: u.unit_id)
+
+    def extract_definitions(
+        self, unit: IndexUnit
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Extract Go file and symbol definitions using tree-sitter-go."""
+        repo_root = unit.root_dir.resolve()
+        file_records: list[dict[str, Any]] = []
+        symbol_records: list[dict[str, Any]] = []
+
+        for full_path in unit.files:
+            try:
+                rel_path = full_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_path = str(full_path)
+
+            try:
+                source_bytes = full_path.read_bytes()
+            except OSError:
+                continue
+
+            sha256 = hashlib.sha256(source_bytes).hexdigest()
+            line_count = len(source_bytes.splitlines())
+            tree = self.parser.parse(source_bytes)
+            root = tree.root_node
+            module_name = _module_for_go_file(
+                repo_root, rel_path, source_bytes, unit, tree_root=root
+            )
+            columns = LineColumns(source_bytes)
+
+            file_records.append(
+                {
+                    "path": rel_path,
+                    "language": "go",
+                    "sha256": sha256,
+                    "line_count": line_count,
+                    "module": module_name,
+                    "tier": IndexingTier.TIER2.value,
+                    "fallback_reason": "tool_unavailable",
+                    "ecosystem": ecosystem_for_language("go"),
+                }
+            )
+
+            self._extract_file_symbols(
+                root, source_bytes, rel_path, module_name, columns, symbol_records
+            )
+
+        return file_records, symbol_records
+
+    def _extract_file_symbols(
+        self,
+        root: Node,
+        source_bytes: bytes,
+        rel_path: str,
+        module_name: str,
+        columns: LineColumns,
+        symbol_records: list[dict[str, Any]],
+    ) -> None:
+        for child in root.named_children:
+            if child.type == "function_declaration":
+                name_node = child.child_by_field_name("name")
+                if name_node is None:
+                    continue
+                name = _get_node_text(name_node, source_bytes).strip()
+                if not name:
+                    continue
+                fqname = f"{module_name}.{name}" if module_name else name
+                body_sha = hashlib.sha256(
+                    _get_node_text(child, source_bytes).encode("utf-8")
+                ).hexdigest()
+                symbol_records.append(
+                    {
+                        "fqname": fqname,
+                        "name": name,
+                        "kind": "function",
+                        "file_path": rel_path,
+                        "start_line": child.start_point[0] + 1,
+                        "end_line": child.end_point[0] + 1,
+                        "body_sha256": body_sha,
+                        "visibility": _visibility_for_go_name(name),
+                        "decorators_json": "[]",
+                        **definition_extras("go", child, source_bytes, columns),
+                    }
+                )
+            elif child.type == "method_declaration":
+                name_node = child.child_by_field_name("name")
+                if name_node is None:
+                    continue
+                name = _get_node_text(name_node, source_bytes).strip()
+                recv_type = _receiver_type_name(child, source_bytes)
+                if not name:
+                    continue
+                parts = [p for p in (module_name, recv_type, name) if p]
+                fqname = ".".join(parts)
+                body_sha = hashlib.sha256(
+                    _get_node_text(child, source_bytes).encode("utf-8")
+                ).hexdigest()
+                symbol_records.append(
+                    {
+                        "fqname": fqname,
+                        "name": name,
+                        "kind": "method",
+                        "file_path": rel_path,
+                        "start_line": child.start_point[0] + 1,
+                        "end_line": child.end_point[0] + 1,
+                        "body_sha256": body_sha,
+                        "visibility": _visibility_for_go_name(name),
+                        "decorators_json": "[]",
+                        **definition_extras("go", child, source_bytes, columns),
+                    }
+                )
+            elif child.type == "type_declaration":
+                for spec in child.named_children:
+                    if spec.type not in ("type_spec", "type_alias"):
+                        continue
+                    name_node = spec.child_by_field_name("name")
+                    if name_node is None:
+                        continue
+                    tname = _get_node_text(name_node, source_bytes).strip()
+                    if not tname:
+                        continue
+                    type_node = spec.child_by_field_name("type")
+                    kind = (
+                        "interface"
+                        if type_node is not None and type_node.type == "interface_type"
+                        else "class"
+                    )
+                    tfq = f"{module_name}.{tname}" if module_name else tname
+                    body_sha = hashlib.sha256(
+                        _get_node_text(spec, source_bytes).encode("utf-8")
+                    ).hexdigest()
+                    extras = definition_extras("go", spec, source_bytes, columns)
+                    if (
+                        extras["docstring"] is None
+                        and len(
+                            [
+                                c
+                                for c in child.named_children
+                                if c.type in ("type_spec", "type_alias")
+                            ]
+                        )
+                        == 1
+                    ):
+                        extras["docstring"] = definition_extras("go", child, source_bytes, columns)[
+                            "docstring"
+                        ]
+                    symbol_records.append(
+                        {
+                            "fqname": tfq,
+                            "name": tname,
+                            "kind": kind,
+                            "file_path": rel_path,
+                            "start_line": spec.start_point[0] + 1,
+                            "end_line": spec.end_point[0] + 1,
+                            "body_sha256": body_sha,
+                            "visibility": _visibility_for_go_name(tname),
+                            "decorators_json": "[]",
+                            **extras,
+                        }
+                    )
+                    if kind == "interface" and type_node is not None:
+                        for elem in type_node.named_children:
+                            if elem.type != "method_elem":
+                                continue
+                            mname_node = elem.child_by_field_name("name")
+                            if mname_node is None:
+                                continue
+                            mname = _get_node_text(mname_node, source_bytes).strip()
+                            if not mname:
+                                continue
+                            mfq = f"{tfq}.{mname}"
+                            m_sha = hashlib.sha256(
+                                _get_node_text(elem, source_bytes).encode("utf-8")
+                            ).hexdigest()
+                            symbol_records.append(
+                                {
+                                    "fqname": mfq,
+                                    "name": mname,
+                                    "kind": "method",
+                                    "file_path": rel_path,
+                                    "start_line": elem.start_point[0] + 1,
+                                    "end_line": elem.end_point[0] + 1,
+                                    "body_sha256": m_sha,
+                                    "visibility": _visibility_for_go_name(mname),
+                                    "decorators_json": "[]",
+                                    **definition_extras("go", elem, source_bytes, columns),
+                                }
+                            )
+
+    def index_unit_tier1(
+        self,
+        unit: IndexUnit,
+        limits: dict[str, Any],
+        symbol_context: dict[str, Any] | None = None,
+        definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    ) -> IndexResult | FallbackSignal:
+        """Attempt precise Tier 1 indexing via ``scip-go`` (offline via GOPROXY=off)."""
+        from arch_indexer.scip import ingest_scip, scip_output_path
+
+        cache_dir = get_cache_dir(limits.get("cache_dir"))
+        go_runtime = check_host_runtimes(unit.root_dir).get("go")
+        if go_runtime is None or not go_runtime.available:
+            msg = go_runtime.message if go_runtime else "go executable not found in PATH"
+            return FallbackSignal(
+                reason="tool_unavailable", message=f"Go runtime unavailable: {msg}"
+            )
+
+        tool_status = check_tool_status("scip-go", cache_dir=cache_dir)
+        if not tool_status.installed or not tool_status.install_path:
+            return FallbackSignal(
+                reason="tool_unavailable",
+                message="scip-go binary is not installed in the cache",
+            )
+
+        go_mod_rel = unit.metadata.get("go_mod")
+        work_dir = (unit.root_dir / go_mod_rel).parent if go_mod_rel else unit.root_dir
+        if not (work_dir / "go.mod").is_file():
+            return FallbackSignal(
+                reason="build_failure",
+                message=f"No go.mod found in {work_dir} for scip-go",
+            )
+
+        scip_file = scip_output_path(limits.get("scip_tmp_dir"), unit, cache_dir)
+        scip_file.unlink(missing_ok=True)
+        timeout = limits.get("unit_timeout_sec", DEFAULT_UNIT_TIMEOUT_SEC)
+
+        cmd = [
+            str(tool_status.install_path),
+            "index",
+            "--module-root",
+            ".",
+            "--output",
+            str(scip_file),
+            "--quiet",
+        ]
+        if not limits.get("include_tests"):
+            cmd.append("--skip-tests")
+
+        env = dict(os.environ)
+        env["GOPROXY"] = "off"
+        env["GOSUMDB"] = "off"
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(work_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            scip_file.unlink(missing_ok=True)
+            return FallbackSignal(
+                reason="timeout",
+                message=f"scip-go timed out after {timeout}s in {work_dir}",
+            )
+        except OSError as exc:
+            scip_file.unlink(missing_ok=True)
+            return FallbackSignal(reason="build_failure", message=f"Failed to run scip-go: {exc}")
+
+        if proc.returncode != 0 or not scip_file.is_file() or scip_file.stat().st_size == 0:
+            scip_file.unlink(missing_ok=True)
+            output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+            return FallbackSignal(
+                reason="build_failure",
+                message=output.strip() or f"scip-go exited with code {proc.returncode}",
+            )
+
+        tier2_result = self.index_unit_tier2(
+            unit, symbol_context=symbol_context, definitions=definitions
+        )
+        try:
+            return ingest_scip(
+                scip_file,
+                unit,
+                work_dir=work_dir,
+                tier2_result=tier2_result,
+                symbol_context=symbol_context,
+            )
+        except Exception as exc:
+            scip_file.unlink(missing_ok=True)
+            return FallbackSignal(reason="build_failure", message=f"SCIP ingest failed: {exc}")
+
+    def _build_internal_import_map(
+        self,
+        unit: IndexUnit,
+        file_records: list[dict[str, Any]],
+        symbol_context: dict[str, Any] | None,
+    ) -> dict[str, str]:
+        """Map Go import paths belonging to this repo to internal stored module names."""
+        import_map: dict[str, str] = {}
+        repo_root = unit.root_dir.resolve()
+        mod_roots: list[tuple[str, str]] = []  # (mod_path, mod_rel_dir)
+
+        if unit.metadata.get("go_mod") and unit.metadata.get("module_path"):
+            mod_dir = PurePosixPath(str(unit.metadata["go_mod"])).parent.as_posix()
+            mod_roots.append((str(unit.metadata["module_path"]), mod_dir))
+
+        all_go_files = list(file_records)
+        if symbol_context:
+            for f in symbol_context.get("file_records", {}).get("go", ()):
+                all_go_files.append(f)
+
+        # Also discover any sibling go.mod in repo_root
+        for candidate in sorted(repo_root.glob("**/go.mod")):
+            if "vendor" in candidate.parts or any(
+                ex in candidate.parts for ex in EXCLUDED_DIR_NAMES
+            ):
+                continue
+            mp = _parse_go_mod_module(candidate)
+            if mp:
+                rel_dir = candidate.parent.relative_to(repo_root).as_posix()
+                pair = (mp, rel_dir)
+                if pair not in mod_roots:
+                    mod_roots.append(pair)
+
+        dir_to_module: dict[str, str] = {}
+        for f in all_go_files:
+            parent = PurePosixPath(f["path"]).parent.as_posix()
+            dir_to_module[parent] = f["module"]
+
+        for mod_path, mod_dir in mod_roots:
+            if mod_dir in dir_to_module:
+                import_map[mod_path] = dir_to_module[mod_dir]
+            for file_dir, mod_name in dir_to_module.items():
+                if mod_dir == ".":
+                    if file_dir != ".":
+                        import_map[f"{mod_path}/{file_dir}"] = mod_name
+                elif file_dir == mod_dir:
+                    import_map[mod_path] = mod_name
+                elif file_dir.startswith(f"{mod_dir}/"):
+                    sub = file_dir[len(mod_dir) + 1 :]
+                    import_map[f"{mod_path}/{sub}"] = mod_name
+
+        return import_map
+
+    def index_unit_tier2(
+        self,
+        unit: IndexUnit,
+        symbol_context: dict[str, Any] | None = None,
+        definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    ) -> IndexResult:
+        """Fallback Tier 2 tree-sitter indexing for Go."""
+        repo_root = unit.root_dir.resolve()
+        if definitions is not None:
+            file_records, symbol_records = definitions
+        else:
+            file_records, symbol_records = self.extract_definitions(unit)
+
+        known_fqnames: set[str] = set()
+        known_names: dict[str, str] = {}
+        if symbol_context:
+            known_fqnames.update(symbol_context.get("fqnames", {}).get("go", ()))
+            known_names.update(symbol_context.get("names", {}).get("go", {}))
+        else:
+            known_fqnames.update(s["fqname"] for s in symbol_records)
+            known_names.update(build_name_table(symbol_records, file_records))
+
+        internal_import_map = self._build_internal_import_map(unit, file_records, symbol_context)
+
+        # Index struct field types per package module so `s.db.Query(...)` resolves across files.
+        struct_fields: dict[tuple[str, str], str] = {}
+        parsed_files: list[tuple[str, bytes, Node, str]] = []
+        for full_path in unit.files:
+            try:
+                rel_path = full_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_path = str(full_path)
+            try:
+                source_bytes = full_path.read_bytes()
+            except OSError:
+                continue
+            tree = self.parser.parse(source_bytes)
+            root = tree.root_node
+            module_name = _module_for_go_file(
+                repo_root, rel_path, source_bytes, unit, tree_root=root
+            )
+            parsed_files.append((rel_path, source_bytes, root, module_name))
+            self._collect_struct_fields(
+                root, source_bytes, module_name, internal_import_map, struct_fields
+            )
+
+        references: list[dict[str, Any]] = []
+        unresolved_refs: list[dict[str, Any]] = []
+        entrypoints: list[dict[str, Any]] = []
+        facts: list[dict[str, Any]] = []
+
+        for rel_path, source_bytes, root, module_name in parsed_files:
+            self._analyze_file(
+                root,
+                source_bytes,
+                rel_path,
+                module_name,
+                known_fqnames,
+                known_names,
+                internal_import_map,
+                struct_fields,
+                references,
+                unresolved_refs,
+                entrypoints,
+                facts,
+            )
+
+        return IndexResult(
+            unit_id=unit.unit_id,
+            tier=IndexingTier.TIER2,
+            success=True,
+            symbols_count=len(symbol_records),
+            files_indexed=unit.files,
+            unresolved_refs=unresolved_refs,
+            fallback_reason="tool_unavailable",
+            files=file_records,
+            symbols=symbol_records,
+            references=references,
+            entrypoints=entrypoints,
+            infra_artifacts=[],
+            facts=facts,
+            symbol_relations=relations_from_inherits_facts(facts),
+        )
+
+    def _collect_struct_fields(
+        self,
+        root: Node,
+        source_bytes: bytes,
+        module_name: str,
+        internal_import_map: dict[str, str],
+        struct_fields: dict[tuple[str, str], str],
+    ) -> None:
+        local_imports: dict[str, str] = {}
+        for child in root.named_children:
+            if child.type == "import_declaration":
+                self._collect_import_bindings(
+                    child, source_bytes, internal_import_map, local_imports
+                )
+            elif child.type == "type_declaration":
+                for spec in child.named_children:
+                    if spec.type != "type_spec":
+                        continue
+                    tname_node = spec.child_by_field_name("name")
+                    type_node = spec.child_by_field_name("type")
+                    if tname_node is None or type_node is None or type_node.type != "struct_type":
+                        continue
+                    sname = _get_node_text(tname_node, source_bytes).strip()
+                    struct_fq = f"{module_name}.{sname}" if module_name else sname
+                    flist = next(
+                        (c for c in type_node.named_children if c.type == "field_declaration_list"),
+                        None,
+                    )
+                    if flist is None:
+                        continue
+                    for fdecl in flist.named_children:
+                        if fdecl.type != "field_declaration":
+                            continue
+                        ftype = _unwrap_type_name(fdecl.child_by_field_name("type"), source_bytes)
+                        if not ftype:
+                            continue
+                        resolved = self._resolve_type_fqname(ftype, module_name, local_imports)
+                        for sub in fdecl.named_children:
+                            if sub.type == "field_identifier":
+                                fname = _get_node_text(sub, source_bytes).strip()
+                                if fname and resolved:
+                                    struct_fields[(struct_fq, fname)] = resolved
+
+    def _collect_import_bindings(
+        self,
+        import_node: Node,
+        source_bytes: bytes,
+        internal_import_map: dict[str, str],
+        local_imports: dict[str, str],
+    ) -> list[tuple[Node, str, str]]:
+        specs: list[Node] = []
+        stack = [import_node]
+        while stack:
+            cur = stack.pop()
+            if cur.type == "import_spec":
+                specs.append(cur)
+            else:
+                stack.extend(reversed(cur.named_children))
+        out: list[tuple[Node, str, str]] = []
+        for spec in specs:
+            raw_path = _unquote_go_string(spec.child_by_field_name("path"), source_bytes)
+            if not raw_path:
+                continue
+            name_node = spec.child_by_field_name("name")
+            alias = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+            if alias not in (".", "_"):
+                local_name = alias or _default_pkg_ident(raw_path)
+                if local_name:
+                    local_imports[local_name] = internal_import_map.get(raw_path, raw_path)
+            out.append((spec, raw_path, alias))
+        return out
+
+    def _resolve_type_fqname(
+        self, type_text: str, module_name: str, local_imports: dict[str, str]
+    ) -> str:
+        if "." in type_text:
+            head, rest = type_text.split(".", 1)
+            if head in local_imports:
+                return f"{local_imports[head]}.{rest}"
+            return type_text
+        return f"{module_name}.{type_text}" if module_name else type_text
+
+    def _analyze_file(
+        self,
+        root: Node,
+        source_bytes: bytes,
+        rel_path: str,
+        module_name: str,
+        known_fqnames: set[str],
+        known_names: dict[str, str],
+        internal_import_map: dict[str, str],
+        struct_fields: dict[tuple[str, str], str],
+        references: list[dict[str, Any]],
+        unresolved_refs: list[dict[str, Any]],
+        entrypoints: list[dict[str, Any]],
+        facts: list[dict[str, Any]],
+    ) -> None:
+        pkg_name = _extract_go_package(root, source_bytes)
+        file_imports: dict[str, str] = {}
+        raw_imports_by_local: dict[str, str] = {}
+        imported_paths: set[str] = set()
+
+        for child in root.named_children:
+            if child.type != "import_declaration":
+                continue
+            for spec, raw_path, alias in self._collect_import_bindings(
+                child, source_bytes, internal_import_map, file_imports
+            ):
+                imported_paths.add(raw_path)
+                if alias not in (".", "_"):
+                    local_name = alias or _default_pkg_ident(raw_path)
+                    if local_name:
+                        raw_imports_by_local[local_name] = raw_path
+                line = spec.start_point[0] + 1
+                col = spec.start_point[1]
+                if raw_path in internal_import_map:
+                    references.append(
+                        {
+                            "symbol_fqname": internal_import_map[raw_path],
+                            "file_path": rel_path,
+                            "line": line,
+                            "col": col,
+                            "ref_kind": "import",
+                        }
+                    )
+                else:
+                    unresolved_refs.append(
+                        {
+                            "file_path": rel_path,
+                            "line": line,
+                            "raw_symbol": raw_path,
+                            "language": "go",
+                            "ref_kind": "import",
+                        }
+                    )
+
+        # Check `func main()` in `package main`
+        for child in root.named_children:
+            if child.type == "function_declaration":
+                fname_node = child.child_by_field_name("name")
+                if (
+                    pkg_name == "main"
+                    and fname_node is not None
+                    and _get_node_text(fname_node, source_bytes).strip() == "main"
+                ):
+                    main_fq = f"{module_name}.main" if module_name else "main"
+                    entrypoints.append(
+                        {
+                            "kind": "main",
+                            "name": "main",
+                            "method": None,
+                            "route_or_trigger": "package main",
+                            "file_path": rel_path,
+                            "line": child.start_point[0] + 1,
+                            "col": child.start_point[1],
+                            "symbol_fqname": main_fq,
+                            "auth_symbols_json": "[]",
+                            "confidence": "exact",
+                        }
+                    )
+
+        has_gin = any("gin-gonic/gin" in p for p in imported_paths)
+        has_echo = any("labstack/echo" in p for p in imported_paths)
+        has_chi = any("go-chi/chi" in p for p in imported_paths)
+        has_net_http = "net/http" in imported_paths
+        has_gorilla_mux = any("gorilla/mux" in p for p in imported_paths)
+        has_cobra = any("spf13/cobra" in p for p in imported_paths)
+
+        seen_refs: set[tuple[str, int, int, str, str]] = set()
+        seen_unresolved: set[tuple[str, int, str]] = set()
+        seen_eps: set[tuple[str, int, int, str, str]] = set()
+
+        def add_ref(fqname: str, line: int, col: int, ref_kind: str) -> None:
+            key = (rel_path, line, col, fqname, ref_kind)
+            if key not in seen_refs:
+                seen_refs.add(key)
+                references.append(
+                    {
+                        "symbol_fqname": fqname,
+                        "file_path": rel_path,
+                        "line": line,
+                        "col": col,
+                        "ref_kind": ref_kind,
+                    }
+                )
+
+        def add_unresolved(raw_symbol: str, line: int, ref_kind: str) -> None:
+            key = (rel_path, line, raw_symbol)
+            if key not in seen_unresolved:
+                seen_unresolved.add(key)
+                unresolved_refs.append(
+                    {
+                        "file_path": rel_path,
+                        "line": line,
+                        "raw_symbol": raw_symbol,
+                        "language": "go",
+                        "ref_kind": ref_kind,
+                    }
+                )
+
+        def add_ep(ep: dict[str, Any]) -> None:
+            key = (
+                ep["kind"],
+                int(ep["line"]),
+                int(ep.get("col") or 0),
+                str(ep.get("method") or ""),
+                str(ep["route_or_trigger"]),
+            )
+            if key not in seen_eps:
+                seen_eps.add(key)
+                entrypoints.append(ep)
+
+        def resolve_callee(
+            fn_text: str,
+            local_types: dict[str, str],
+            recv_struct_fq: str | None,
+        ) -> tuple[str, bool]:
+            """Return ``(resolved_fqname, is_internal)``."""
+            parts = fn_text.split(".")
+            head = parts[0]
+            # 1. Local variable / parameter type binding
+            if head in local_types:
+                base_type = local_types[head]
+                # Struct field chain: e.g. `s.db.Query` -> resolve `s`'s struct field `db`
+                if len(parts) >= 3 and (base_type, parts[1]) in struct_fields:
+                    field_type = struct_fields[(base_type, parts[1])]
+                    cand = ".".join([field_type, *parts[2:]])
+                    return cand, cand in known_fqnames
+                if len(parts) >= 2:
+                    cand = ".".join([base_type, *parts[1:]])
+                    return cand, cand in known_fqnames
+                return base_type, base_type in known_fqnames
+
+            # 2. Method receiver field shortcut
+            if recv_struct_fq and len(parts) >= 2 and (recv_struct_fq, head) in struct_fields:
+                field_type = struct_fields[(recv_struct_fq, head)]
+                cand = ".".join([field_type, *parts[1:]])
+                return cand, cand in known_fqnames
+
+            # 3. File imports (internal or external package)
+            if head in file_imports:
+                target_pkg = file_imports[head]
+                rest = ".".join(parts[1:])
+                cand = f"{target_pkg}.{rest}" if rest else target_pkg
+                is_int = raw_imports_by_local.get(head) in internal_import_map
+                return cand, is_int or cand in known_fqnames
+
+            # 4. Same-package function call
+            same_pkg = f"{module_name}.{fn_text}" if module_name else fn_text
+            if same_pkg in known_fqnames:
+                return same_pkg, True
+            if "." not in fn_text and fn_text in known_names:
+                return known_names[fn_text], True
+            return fn_text, False
+
+        def resolve_handler(
+            arg_node: Node | None,
+            enclosing_fq: str | None,
+            local_types: dict[str, str],
+            recv_struct_fq: str | None,
+        ) -> tuple[str, str | None]:
+            if arg_node is None:
+                return "", enclosing_fq
+            if arg_node.type == "func_literal":
+                return (
+                    enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler",
+                    enclosing_fq,
+                )
+            txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
+            if arg_node.type in ("identifier", "selector_expression"):
+                fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                short = txt.rsplit(".", 1)[-1]
+                if is_int:
+                    return short, fq
+                return short, f"{module_name}.{short}" if module_name else short
+            return txt.rsplit(".", 1)[-1], enclosing_fq
+
+        def router_info_from_type(type_text: str) -> str | None:
+            low = type_text.lower()
+            if "gin.engine" in low or "gin.routergroup" in low:
+                return "gin"
+            if "echo.echo" in low or "echo.group" in low:
+                return "echo"
+            if "chi.router" in low or "chi.mux" in low:
+                return "chi"
+            if "http.servemux" in low or "mux.router" in low:
+                return "net_http"
+            return None
+
+        def router_info_from_rhs(
+            node: Node | None,
+            routers: dict[str, tuple[str, str]],
+        ) -> tuple[str, str] | None:
+            if node is None or node.type != "call_expression":
+                return None
+            fn = node.child_by_field_name("function")
+            if fn is None:
+                return None
+            fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+            args = _arg_nodes(node.child_by_field_name("arguments"))
+            head, _, tail = fn_txt.rpartition(".")
+            resolved_pkg = raw_imports_by_local.get(head, "")
+            if fn_txt in ("gin.Default", "gin.New") or (
+                "gin-gonic/gin" in resolved_pkg and tail in ("Default", "New")
+            ):
+                return ("gin", "")
+            if fn_txt == "echo.New" or ("labstack/echo" in resolved_pkg and tail == "New"):
+                return ("echo", "")
+            if fn_txt == "chi.NewRouter" or ("go-chi/chi" in resolved_pkg and tail == "NewRouter"):
+                return ("chi", "")
+            if fn_txt in ("http.NewServeMux", "mux.NewRouter") or (
+                "gorilla/mux" in resolved_pkg and tail == "NewRouter"
+            ):
+                return ("net_http", "")
+            if tail == "Group" and head in routers:
+                fw, base_prefix = routers[head]
+                sub = _unquote_go_string(args[0], source_bytes) if args else ""
+                return (fw, _join_route(base_prefix, sub or ""))
+            return None
+
+        def seed_param_types(
+            params_node: Node | None,
+            local_types: dict[str, str],
+            routers: dict[str, tuple[str, str]],
+        ) -> None:
+            if params_node is None:
+                return
+            for pdecl in params_node.named_children:
+                if pdecl.type not in ("parameter_declaration", "variadic_parameter_declaration"):
+                    continue
+                tnode = pdecl.child_by_field_name("type")
+                ttext = _unwrap_type_name(tnode, source_bytes)
+                if not ttext:
+                    continue
+                resolved_type = self._resolve_type_fqname(ttext, module_name, file_imports)
+                r_fw = router_info_from_type(ttext)
+                for sub in pdecl.named_children:
+                    if sub.type == "identifier":
+                        pname = _get_node_text(sub, source_bytes).strip()
+                        if pname and pname != "_":
+                            local_types[pname] = resolved_type
+                            if r_fw is not None:
+                                routers[pname] = (r_fw, "")
+
+        def visit_block(
+            node: Node,
+            enclosing_fq: str | None,
+            recv_struct_fq: str | None,
+            local_types: dict[str, str],
+            routers: dict[str, tuple[str, str]],
+            router_auth: dict[str, list[str]],
+        ) -> None:
+            # Statements in a block are visited in source order so `v1 := r.Group(...)`
+            # and `r.Use(auth)` propagate sequentially.
+            if node.type == "short_var_declaration":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and right is not None:
+                    lhs_nodes = [c for c in left.named_children if c.type == "identifier"]
+                    rhs_nodes = list(right.named_children)
+                    for idx, lnode in enumerate(lhs_nodes):
+                        lname = _get_node_text(lnode, source_bytes).strip()
+                        if not lname or lname == "_":
+                            continue
+                        rnode = (
+                            rhs_nodes[idx]
+                            if idx < len(rhs_nodes)
+                            else (rhs_nodes[0] if len(rhs_nodes) == 1 else None)
+                        )
+                        if rnode is None:
+                            continue
+                        rinfo = router_info_from_rhs(rnode, routers)
+                        if rinfo is not None:
+                            routers[lname] = rinfo
+                            if rnode.type == "call_expression":
+                                fn = rnode.child_by_field_name("function")
+                                if fn is not None:
+                                    parent_var = re.sub(
+                                        r"\s+", "", _get_node_text(fn, source_bytes)
+                                    ).rpartition(".")[0]
+                                    if parent_var in router_auth:
+                                        router_auth[lname] = list(router_auth[parent_var])
+                        unwrapped = (
+                            rnode.child_by_field_name("operand")
+                            if rnode.type == "unary_expression"
+                            else rnode
+                        )
+                        if unwrapped is not None and unwrapped.type == "call_expression":
+                            fn = unwrapped.child_by_field_name("function")
+                            if fn is not None:
+                                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                                fq, _ = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                                local_types[lname] = fq
+                        elif unwrapped is not None and unwrapped.type == "composite_literal":
+                            tnode = unwrapped.child_by_field_name("type")
+                            ttext = _unwrap_type_name(tnode, source_bytes)
+                            if ttext:
+                                local_types[lname] = self._resolve_type_fqname(
+                                    ttext, module_name, file_imports
+                                )
+
+            elif node.type == "var_spec":
+                tnode = node.child_by_field_name("type")
+                ttext = _unwrap_type_name(tnode, source_bytes)
+                if ttext:
+                    resolved = self._resolve_type_fqname(ttext, module_name, file_imports)
+                    r_fw = router_info_from_type(ttext)
+                    for sub in node.named_children:
+                        if sub.type == "identifier":
+                            vname = _get_node_text(sub, source_bytes).strip()
+                            if vname and vname != "_":
+                                local_types[vname] = resolved
+                                if r_fw is not None:
+                                    routers[vname] = (r_fw, "")
+
+            elif node.type == "composite_literal" and has_cobra:
+                tnode = node.child_by_field_name("type")
+                ttext = _unwrap_type_name(tnode, source_bytes)
+                head = ttext.split(".", 1)[0]
+                if ttext == "cobra.Command" or (
+                    "spf13/cobra" in raw_imports_by_local.get(head, "")
+                    and ttext.endswith(".Command")
+                ):
+                    use_val: str | None = None
+                    run_node: Node | None = None
+                    lit_val = node.child_by_field_name("body")
+                    if lit_val is not None:
+                        for elem in lit_val.named_children:
+                            if elem.type != "keyed_element":
+                                continue
+                            children = elem.named_children
+                            if len(children) < 2:
+                                continue
+                            ktext = _get_node_text(children[0], source_bytes).strip()
+                            vnode = children[1]
+                            if vnode.type == "literal_element" and vnode.named_children:
+                                vnode = vnode.named_children[0]
+                            if ktext == "Use":
+                                use_val = _unquote_go_string(vnode, source_bytes)
+                            elif ktext in ("Run", "RunE"):
+                                run_node = vnode
+                    if use_val:
+                        h_name, h_fq = resolve_handler(
+                            run_node, enclosing_fq, local_types, recv_struct_fq
+                        )
+                        add_ep(
+                            {
+                                "kind": "cli",
+                                "name": h_name or use_val,
+                                "method": None,
+                                "route_or_trigger": use_val,
+                                "file_path": rel_path,
+                                "line": node.start_point[0] + 1,
+                                "col": node.start_point[1],
+                                "symbol_fqname": h_fq or enclosing_fq,
+                                "auth_symbols_json": "[]",
+                                "confidence": "exact",
+                            }
+                        )
+
+            elif node.type == "call_expression":
+                fn_node = node.child_by_field_name("function")
+                args_node = node.child_by_field_name("arguments")
+                if fn_node is not None:
+                    fn_txt = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
+                    line = node.start_point[0] + 1
+                    col = node.start_point[1]
+                    target_fq, is_internal = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                    add_ref(target_fq, line, col, "call")
+                    if not is_internal and "." in fn_txt:
+                        head = fn_txt.split(".", 1)[0]
+                        if (
+                            head in raw_imports_by_local
+                            or head in local_types
+                            or (recv_struct_fq and (recv_struct_fq, head) in struct_fields)
+                        ):
+                            add_unresolved(target_fq, line, "call")
+
+                    args = _arg_nodes(args_node)
+                    recv, _, method_name = fn_txt.rpartition(".")
+
+                    # Track `.Use(mw...)` auth middleware on router variables
+                    if method_name == "Use" and recv in routers:
+                        mw = _middleware_names(args, source_bytes)
+                        if mw:
+                            existing = router_auth.setdefault(recv, [])
+                            for m_item in mw:
+                                if m_item not in existing:
+                                    existing.append(m_item)
+
+                    # Handle chi `r.Route("/prefix", func(sub chi.Router) { ... })`
+                    # and `r.Group(func(sub chi.Router) { ... })`
+                    if (
+                        method_name in ("Route", "Group")
+                        and (recv in routers or has_chi)
+                        and args
+                        and args[-1].type == "func_literal"
+                    ):
+                        fn_lit = args[-1]
+                        base_fw, base_prefix = routers.get(recv, ("chi", ""))
+                        sub_prefix = (
+                            _unquote_go_string(args[0], source_bytes)
+                            if method_name == "Route" and len(args) >= 2
+                            else ""
+                        )
+                        joined_prefix = _join_route(base_prefix, sub_prefix or "")
+                        sub_routers = dict(routers)
+                        sub_auth = {k: list(v) for k, v in router_auth.items()}
+                        sub_types = dict(local_types)
+                        sub_params = fn_lit.child_by_field_name("parameters")
+                        seed_param_types(sub_params, sub_types, sub_routers)
+                        if sub_params is not None:
+                            for pdecl in sub_params.named_children:
+                                for sub in pdecl.named_children:
+                                    if sub.type == "identifier":
+                                        sub_name = _get_node_text(sub, source_bytes).strip()
+                                        if sub_name:
+                                            sub_routers[sub_name] = (base_fw, joined_prefix)
+                                            if recv in sub_auth:
+                                                sub_auth[sub_name] = list(sub_auth[recv])
+                        body = fn_lit.child_by_field_name("body")
+                        if body is not None:
+                            visit_block(
+                                body,
+                                enclosing_fq,
+                                recv_struct_fq,
+                                sub_types,
+                                sub_routers,
+                                sub_auth,
+                            )
+                        return
+
+                    self._detect_http_route(
+                        node=node,
+                        fn_txt=fn_txt,
+                        recv=recv,
+                        method_name=method_name,
+                        args=args,
+                        source_bytes=source_bytes,
+                        rel_path=rel_path,
+                        enclosing_fq=enclosing_fq,
+                        local_types=local_types,
+                        recv_struct_fq=recv_struct_fq,
+                        routers=routers,
+                        router_auth=router_auth,
+                        has_gin=has_gin,
+                        has_echo=has_echo,
+                        has_chi=has_chi,
+                        has_net_http=has_net_http,
+                        has_gorilla_mux=has_gorilla_mux,
+                        raw_imports_by_local=raw_imports_by_local,
+                        resolve_handler=resolve_handler,
+                        add_ep=add_ep,
+                    )
+
+            for child in node.named_children:
+                if child.type in ("function_declaration", "method_declaration"):
+                    fn_name_node = child.child_by_field_name("name")
+                    fn_name = (
+                        _get_node_text(fn_name_node, source_bytes).strip() if fn_name_node else ""
+                    )
+                    if child.type == "method_declaration":
+                        rtype = _receiver_type_name(child, source_bytes)
+                        child_struct = (
+                            f"{module_name}.{rtype}" if (module_name and rtype) else rtype or None
+                        )
+                        parts = [p for p in (module_name, rtype, fn_name) if p]
+                        child_fq = ".".join(parts) if parts else None
+                    else:
+                        child_struct = None
+                        child_fq = (
+                            f"{module_name}.{fn_name}"
+                            if (module_name and fn_name)
+                            else (fn_name or None)
+                        )
+                    fn_types = dict(local_types)
+                    fn_routers = dict(routers)
+                    fn_auth = {k: list(v) for k, v in router_auth.items()}
+                    seed_param_types(child.child_by_field_name("receiver"), fn_types, fn_routers)
+                    seed_param_types(child.child_by_field_name("parameters"), fn_types, fn_routers)
+                    body = child.child_by_field_name("body")
+                    if body is not None:
+                        visit_block(body, child_fq, child_struct, fn_types, fn_routers, fn_auth)
+                else:
+                    visit_block(
+                        child, enclosing_fq, recv_struct_fq, local_types, routers, router_auth
+                    )
+
+        visit_block(root, None, None, {}, {}, {})
+
+        facts.extend(
+            extract_facts(
+                "go",
+                rel_path,
+                source_bytes,
+                root,
+                module_name,
+                imports=file_imports,
+                known_fqnames=known_fqnames,
+                known_names=known_names,
+            )
+        )
+
+    def _detect_http_route(
+        self,
+        *,
+        node: Node,
+        fn_txt: str,
+        recv: str,
+        method_name: str,
+        args: list[Node],
+        source_bytes: bytes,
+        rel_path: str,
+        enclosing_fq: str | None,
+        local_types: dict[str, str],
+        recv_struct_fq: str | None,
+        routers: dict[str, tuple[str, str]],
+        router_auth: dict[str, list[str]],
+        has_gin: bool,
+        has_echo: bool,
+        has_chi: bool,
+        has_net_http: bool,
+        has_gorilla_mux: bool,
+        raw_imports_by_local: dict[str, str],
+        resolve_handler: Any,
+        add_ep: Any,
+    ) -> None:
+        if not args:
+            return
+        line = node.start_point[0] + 1
+        col = node.start_point[1]
+        fw, prefix = routers.get(recv, ("", ""))
+        auth_syms = list(router_auth.get(recv, ()))
+
+        http_method: str | None = None
+        route_path: str | None = None
+        handler_node: Node | None = None
+        extra_mw_nodes: list[Node] = []
+
+        # 1. net/http & gorilla/mux: HandleFunc / Handle
+        if method_name in ("HandleFunc", "Handle") and (
+            fw in ("net_http", "chi")
+            or "net/http" in raw_imports_by_local.get(recv, "")
+            or (
+                (has_net_http or has_gorilla_mux)
+                and not fw
+                and recv.lower().endswith(("mux", "router", "http"))
+            )
+        ):
+            raw_pat = _unquote_go_string(args[0], source_bytes)
+            if raw_pat is not None and len(args) >= 2:
+                parsed_method, parsed_path = _split_http_pattern(raw_pat)
+                http_method = parsed_method or "ANY"
+                route_path = _join_route(prefix, parsed_path)
+                handler_node = args[1]
+                # Check fluent gorilla/mux `.Methods("GET", "POST")` wrapper
+                parent = node.parent
+                if parent is not None and parent.type == "selector_expression":
+                    grand = parent.parent
+                    field = parent.child_by_field_name("field")
+                    if (
+                        grand is not None
+                        and grand.type == "call_expression"
+                        and field is not None
+                        and _get_node_text(field, source_bytes) == "Methods"
+                    ):
+                        m_args = _arg_nodes(grand.child_by_field_name("arguments"))
+                        methods = [
+                            m.upper() for a in m_args if (m := _unquote_go_string(a, source_bytes))
+                        ]
+                        if methods:
+                            http_method = ",".join(methods)
+
+        # 2. gin: GET/POST/.../Any/Handle/Match
+        elif (fw == "gin" or (not fw and has_gin)) and (
+            method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match")
+        ):
+            if method_name in _GIN_VERBS or method_name == "Any":
+                raw_pat = _unquote_go_string(args[0], source_bytes)
+                if raw_pat is not None and len(args) >= 2:
+                    http_method = "ANY" if method_name == "Any" else method_name
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[-1]
+                    extra_mw_nodes = args[1:-1]
+            elif method_name == "Handle" and len(args) >= 3:
+                m_str = _unquote_go_string(args[0], source_bytes)
+                raw_pat = _unquote_go_string(args[1], source_bytes)
+                if m_str and raw_pat is not None:
+                    http_method = m_str.upper()
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[-1]
+                    extra_mw_nodes = args[2:-1]
+            elif method_name == "Match" and len(args) >= 3:
+                raw_pat = _unquote_go_string(args[1], source_bytes)
+                if raw_pat is not None:
+                    methods = re.findall(r'"([A-Za-z]+)"', _get_node_text(args[0], source_bytes))
+                    http_method = ",".join(m.upper() for m in methods) if methods else "ANY"
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[-1]
+                    extra_mw_nodes = args[2:-1]
+
+        # 3. echo: GET/POST/.../Any/Add
+        elif (fw == "echo" or (not fw and has_echo)) and (
+            method_name in _GIN_VERBS or method_name in ("Any", "Add")
+        ):
+            if method_name in _GIN_VERBS or method_name == "Any":
+                raw_pat = _unquote_go_string(args[0], source_bytes)
+                if raw_pat is not None and len(args) >= 2:
+                    http_method = "ANY" if method_name == "Any" else method_name
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[1]
+                    extra_mw_nodes = args[2:]
+            elif method_name == "Add" and len(args) >= 3:
+                m_str = _unquote_go_string(args[0], source_bytes)
+                raw_pat = _unquote_go_string(args[1], source_bytes)
+                if m_str and raw_pat is not None:
+                    http_method = m_str.upper()
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[2]
+                    extra_mw_nodes = args[3:]
+
+        # 4. chi: Get/Post/.../Method/MethodFunc
+        elif (fw == "chi" or (not fw and has_chi)) and (
+            method_name in _CHI_VERBS or method_name in ("Method", "MethodFunc")
+        ):
+            if method_name in _CHI_VERBS:
+                raw_pat = _unquote_go_string(args[0], source_bytes)
+                if raw_pat is not None and len(args) >= 2:
+                    http_method = method_name.upper()
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[1]
+            elif method_name in ("Method", "MethodFunc") and len(args) >= 3:
+                m_str = _unquote_go_string(args[0], source_bytes)
+                raw_pat = _unquote_go_string(args[1], source_bytes)
+                if m_str and raw_pat is not None:
+                    http_method = m_str.upper()
+                    route_path = _join_route(prefix, raw_pat)
+                    handler_node = args[2]
+
+        if http_method is None or route_path is None:
+            return
+
+        h_name, h_fq = resolve_handler(handler_node, enclosing_fq, local_types, recv_struct_fq)
+        for m_item in _middleware_names(extra_mw_nodes, source_bytes):
+            if m_item not in auth_syms:
+                auth_syms.append(m_item)
+
+        add_ep(
+            {
+                "kind": "http",
+                "name": h_name or route_path,
+                "method": http_method,
+                "route_or_trigger": route_path,
+                "file_path": rel_path,
+                "line": line,
+                "col": col,
+                "symbol_fqname": h_fq,
+                "auth_symbols_json": json.dumps(auth_syms),
+                "confidence": "exact",
+            }
+        )
