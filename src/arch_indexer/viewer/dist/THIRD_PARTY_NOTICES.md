@@ -4,7 +4,7 @@ This project (`arch-indexer`) is licensed under `FSL-1.1-ALv2` (see [LICENSE](LI
 
 ## Distributed Frontend Dependencies (`viewer-app/package-lock.json`)
 
-The pre-built viewer assets in `src/arch_indexer/viewer/dist/` bundle or redistribute the following unmodified production packages. Full upstream license texts are included under `src/arch_indexer/viewer/dist/licenses/`.
+The pre-built viewer assets in `src/arch_indexer/viewer/dist/` bundle or redistribute the following unmodified production packages. The build copies the upstream license texts of `@xyflow/react`, `elkjs`, `react` and `zustand` into `src/arch_indexer/viewer/dist/licenses/`.
 
 | Package | Version | SPDX License | Upstream URL | Where Used |
 |---|---|---|---|---|
