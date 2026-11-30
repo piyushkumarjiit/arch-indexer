@@ -70,6 +70,7 @@ arch-indexer/
 │   │   │   ├── viewer.js
 │   │   │   └── viewer_logic.js
 │   │   └── dist/                    # Pre-built v2 viewer app assets (checked in, rebuilt by `make viewer`)
+│   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
 │   ├── query.py                     # Fast local query commands over index.db
 │   ├── known_symbols.py             # Known data-store & external-sink client symbol patterns
 │   ├── source_scope.py              # Test-vs-product path classification for architecture outputs
@@ -519,7 +520,7 @@ arch-indexer query <repo> flow-trace <entrypoint-id> [--depth 6] [--include-test
 
 `refs` and `flow-trace` respect the same test scope as `entrypoints`: unless `--include-tests` is passed, a reference or call edge located in a test file is neither returned nor counted, and a test-file entrypoint cannot start a trace.
 
-`flow-trace` starts at the entrypoint's `symbols` definition, or at its `synthetic_symbols` block when a `main` or CLI entry has no enclosing indexed symbol, and expands the same cross-component edges as `graph.json`: an in-repo interface call through its `implements`/`overrides` relations (bounded by the dispatch fan-out cap), `registers` callbacks, `boots` triggers and frontend-to-backend `http_request` links. Synthetic rows never appear in `query def` or `query file-symbols`.
+`flow-trace` starts at the entrypoint's `symbols` definition, or at its `synthetic_symbols` block when a `main` or CLI entry has no enclosing indexed symbol, and expands the same cross-component edges as `graph.json`: an in-repo interface call through its `implements`/`overrides` relations (bounded by the repository's `[graph] dispatch_fanout_cap` from `.arch-indexer.toml`, default `5`; a missing, malformed or invalid config falls back to `5` instead of failing the query), `registers` callbacks, `boots` triggers and frontend-to-backend `http_request` links. Synthetic rows never appear in `query def` or `query file-symbols`.
 
 `entrypoints --module` and `module-summary` accept three spellings of a module: the canonical id `mod:<key>` and the bare key `<key>` that `docs/graph.json` and `master-index.json` emit (`work-plan.json` lists the bare key in `assigned_modules`), and the dotted package namespace (`pkg.mod`) for a specific package slice.
 
