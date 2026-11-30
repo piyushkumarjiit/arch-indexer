@@ -40,7 +40,7 @@ function copyViewerAssetsAndNotices(): Plugin {
       );
 
       copyFileSync(
-        path.join(appRoot, "THIRD_PARTY_NOTICES.md"),
+        path.resolve(appRoot, "../THIRD_PARTY_NOTICES.md"),
         path.join(distDir, "THIRD_PARTY_NOTICES.md"),
       );
 

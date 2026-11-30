@@ -54,3 +54,15 @@ def test_third_party_notices_covers_viewer_lock_and_toolchain() -> None:
 
     # Owner decision 2026-11-26 (§5.5): copied-source floorplan files are never listed.
     assert "floorplan" not in notices.lower()
+
+
+def test_third_party_notices_single_source_in_viewer_dist() -> None:
+    root_notices = ROOT / "THIRD_PARTY_NOTICES.md"
+    deleted_copy = ROOT / "viewer-app" / "THIRD_PARTY_NOTICES.md"
+    dist_dir = ROOT / "src" / "arch_indexer" / "viewer" / "dist"
+    dist_notices = dist_dir / "THIRD_PARTY_NOTICES.md"
+
+    assert not deleted_copy.exists(), "viewer-app/THIRD_PARTY_NOTICES.md must not exist"
+    if dist_dir.is_dir():
+        assert dist_notices.is_file(), "Built viewer dist must ship THIRD_PARTY_NOTICES.md"
+        assert dist_notices.read_text(encoding="utf-8") == root_notices.read_text(encoding="utf-8")
