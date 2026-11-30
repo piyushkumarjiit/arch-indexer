@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -12,12 +13,6 @@ from typing import Any
 from arch_indexer.graph_rules import classify_token_rule
 from arch_indexer.packages import canonical_root
 from arch_indexer.rule_engine import BoundaryRule
-
-try:  # Python 3.11+
-    import tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[import-not-found,no-redef]
-
 
 DEPENDENCIES_SCHEMA_VERSION = "1.0"
 _MAX_SITES = 20

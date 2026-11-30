@@ -8,7 +8,7 @@ import json
 import os
 import posixpath
 import re
-import sys
+import tomllib
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -16,11 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.rule_engine import load_rule_overrides
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib
 
 _SKIP_DIRS = frozenset(
     {
