@@ -2177,3 +2177,236 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
     code, out, err = _query(capsys, str(repo), "refs", "cancel", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out == "# 0 references to app.svc.Svc.cancel\n"
+
+
+def _seed_same_name_receiver_repo(repo: Path, cache: Path) -> None:
+    """Tier-2 Python index where same-named methods are called via self/abbreviated receivers."""
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "app/named.py",
+                    "language": "python",
+                    "sha256": "n1",
+                    "line_count": 40,
+                    "module": "app.named",
+                    "tier": "tree-sitter",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "app.named.Runner",
+                    "name": "Runner",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 1,
+                    "end_line": 6,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "app.named.Runner.execute",
+                    "name": "execute",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "s2",
+                },
+                {
+                    "fqname": "app.named.Worker",
+                    "name": "Worker",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 8,
+                    "end_line": 20,
+                    "body_sha256": "s3",
+                },
+                {
+                    "fqname": "app.named.Worker.execute",
+                    "name": "execute",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 12,
+                    "end_line": 14,
+                    "body_sha256": "s4",
+                },
+                {
+                    "fqname": "app.named.Delta",
+                    "name": "Delta",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 22,
+                    "end_line": 28,
+                    "body_sha256": "s5",
+                },
+                {
+                    "fqname": "app.named.Delta.paint",
+                    "name": "paint",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 23,
+                    "end_line": 24,
+                    "body_sha256": "s6",
+                },
+                {
+                    "fqname": "app.named.Gamma",
+                    "name": "Gamma",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 30,
+                    "end_line": 36,
+                    "body_sha256": "s7",
+                },
+                {
+                    "fqname": "app.named.Gamma.paint",
+                    "name": "paint",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 31,
+                    "end_line": 32,
+                    "body_sha256": "s8",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "self.execute",
+                    "file_path": "app/named.py",
+                    "line": 39,
+                    "col": 8,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "d.paint",
+                    "file_path": "app/named.py",
+                    "line": 31,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+            ],
+        )
+
+
+def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(
+    tmp_path: Path, capsys
+):
+    """A bare ambiguous method name still reports Tier-2 calls made via self or a variable."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    _seed_same_name_receiver_repo(repo, cache)
+
+    code, out, err = _query(capsys, str(repo), "refs", "execute", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "# 1 refs across 2 symbols named execute; narrow with Owner.execute",
+        "app/named.py:39 call self.execute",
+    ]
+
+    code, out, err = _query(capsys, str(repo), "refs", "paint", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "# 1 refs across 2 symbols named paint; narrow with Owner.paint",
+        "app/named.py:31 call d.paint",
+    ]
+
+    # A qualified spelling names one owner; a self receiver does not prove it is that owner.
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Worker.execute", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out == "# 0 references to app.named.Worker.execute\n"
+
+
+def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
+    tmp_path: Path, capsys
+):
+    """Ambiguity metadata lists definitions, not the receiver-text keys used as row groups."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "app/named.py",
+                    "language": "python",
+                    "sha256": "n2",
+                    "line_count": 20,
+                    "module": "app.named",
+                    "tier": "tree-sitter",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "app.named.Alpha",
+                    "name": "Alpha",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 1,
+                    "end_line": 6,
+                    "body_sha256": "a1",
+                },
+                {
+                    "fqname": "app.named.Alpha.render",
+                    "name": "render",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "a2",
+                },
+                {
+                    "fqname": "app.named.Beta",
+                    "name": "Beta",
+                    "kind": "class",
+                    "file_path": "app/named.py",
+                    "start_line": 8,
+                    "end_line": 18,
+                    "body_sha256": "b1",
+                },
+                {
+                    "fqname": "app.named.Beta.render",
+                    "name": "render",
+                    "kind": "method",
+                    "file_path": "app/named.py",
+                    "start_line": 9,
+                    "end_line": 10,
+                    "body_sha256": "b2",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "beta.render",
+                    "file_path": "app/named.py",
+                    "line": 16,
+                    "col": 8,
+                    "ref_kind": "call",
+                },
+            ],
+        )
+
+    code, out, err = _query(capsys, str(repo), "refs", "render", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "# 1 refs across 2 symbols named render; narrow with Owner.render",
+        "app/named.py:16 call beta.render",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "render", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["ambiguous"] is True
+    assert payload["count"] == 1
+    assert payload["symbols"] == [
+        {"fqname": "app.named.Alpha.render", "count": 0},
+        {"fqname": "app.named.Beta.render", "count": 1},
+    ]
+
+    # A qualified spelling that does not own the receiver-keyed call stays honest about zero.
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Alpha.render", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out == "# 0 references to app.named.Alpha.render\n"

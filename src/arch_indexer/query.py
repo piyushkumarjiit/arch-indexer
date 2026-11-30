@@ -563,7 +563,7 @@ def _receiver_names_owner(receiver: str, fqname: str) -> bool:
 
 
 def _receiver_reference_fqnames(
-    conn: sqlite3.Connection, definitions: list[dict[str, Any]]
+    conn: sqlite3.Connection, definitions: list[dict[str, Any]], *, bare_name: bool = False
 ) -> list[str]:
     """Reference keys Tier-2 writes as receiver text for a method/function.
 
@@ -572,6 +572,10 @@ def _receiver_reference_fqnames(
     reference key. When a resolved definition has no direct rows, those keys are its
     call sites. A key that names an indexed symbol is a real target (for example an
     interface method) rather than a receiver-text alias.
+
+    A bare name resolves every definition with that name, so every matching receiver
+    key belongs to the result (``self.execute``, ``d.paint``). A qualified spelling
+    names one owner, so only receiver keys naming that owner are kept.
     """
     by_name: dict[str, list[dict[str, Any]]] = {}
     for definition in definitions:
@@ -596,7 +600,7 @@ def _receiver_reference_fqnames(
         for row in rows:
             key = row["symbol_fqname"]
             receiver = key.rsplit(".", 1)[0] if "." in key else ""
-            if len(all_defs) == 1 or any(
+            if bare_name or len(all_defs) == 1 or any(
                 _receiver_names_owner(receiver, definition["fqname"])
                 for definition in same_name_defs
             ):
@@ -660,16 +664,29 @@ def _query_refs_detail(
                 references.append(dict(row))
 
     collect(resolution.fqnames)
+    receiver_fqnames: list[str] = []
     if total == 0 and resolution.definitions:
-        receiver_fqnames = _receiver_reference_fqnames(conn, resolution.definitions)
+        receiver_fqnames = _receiver_reference_fqnames(
+            conn, resolution.definitions, bare_name="." not in resolution.normalised
+        )
         if receiver_fqnames:
             collect(receiver_fqnames)
 
-    symbol_counts = (
-        [{"fqname": fq, "count": counts_by_fq[fq]} for fq in sorted(counts_by_fq)]
-        if ambiguous
-        else []
-    )
+    # The ambiguity header and JSON ``symbols`` describe the resolved definitions, not
+    # the receiver text the index used as a reference key. Count a receiver keyed row
+    # against the definition whose owner it names, when it names one.
+    symbol_counts: list[dict[str, Any]] = []
+    if ambiguous:
+        attributed: set[str] = set()
+        for fq in resolution.fqnames:
+            count = counts_by_fq.get(fq, 0)
+            for key in receiver_fqnames:
+                if key not in attributed and _receiver_names_owner(
+                    key.rsplit(".", 1)[0], fq
+                ):
+                    count += counts_by_fq.get(key, 0)
+                    attributed.add(key)
+            symbol_counts.append({"fqname": fq, "count": count})
     via = (
         _find_override_via(conn, resolution.fqnames, include_tests=include_tests)
         if total == 0 and resolution.definitions
