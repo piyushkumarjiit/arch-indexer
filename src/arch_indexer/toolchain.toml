@@ -22,7 +22,7 @@ main_class = "com.sourcegraph.scip_java.ScipJava"
 install_type = "coursier-bootstrap"
 install_dir = "java"
 filename = "scip-java"
-purpose = "Tier 1 Java/Maven indexer"
+purpose = "Tier 1 Java (Maven/Gradle) indexer"
 
 [tools.coursier]
 version = "2.1.27"
@@ -180,3 +180,15 @@ executable = "bin/mvn"
 filename = "apache-maven-3.9.16-bin.tar.gz"
 url = "https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz"
 sha256 = "80ffca22aed9e8b9713a232f3394fd81d7f20322df75efdb2b047dbd3e3a23bb"
+
+# Gradle binary distribution. SHA-256 was read from the official
+# services.gradle.org/distributions/gradle-8.9-bin.zip.sha256 checksum.
+[runtimes.gradle]
+vendor = "Gradle"
+version = "8.9"
+install_name = "gradle-8.9"
+strip_components = 1
+executable = "bin/gradle"
+filename = "gradle-8.9-bin.zip"
+url = "https://services.gradle.org/distributions/gradle-8.9-bin.zip"
+sha256 = "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab"

@@ -25,6 +25,12 @@ _LANGUAGE_ECOSYSTEM = {
 }
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_GRADLE_COORD_RE = re.compile(
+    r"""['"]([A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::[^'"]*)?['"]"""
+)
+_GRADLE_NAMED_RE = re.compile(
+    r"""\bgroup\s*[:=]\s*['"]([A-Za-z0-9_.-]+)['"]\s*,\s*name\s*[:=]\s*['"]([A-Za-z0-9_.-]+)['"]"""
+)
 
 
 def _parse_package_json(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
@@ -143,15 +149,80 @@ def _parse_go_mod(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
     return out
 
 
+def _parse_gradle_build(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    cleaned = re.sub(
+        r"/\*.*?\*/",
+        lambda m: "\n" * m.group(0).count("\n"),
+        raw,
+        flags=re.DOTALL,
+    )
+    for idx, line in enumerate(cleaned.splitlines(), start=1):
+        code = line.split("//", 1)[0]
+        if not code.strip():
+            continue
+        for m in _GRADLE_COORD_RE.finditer(code):
+            prefix = code[: m.start()]
+            if prefix.rstrip().endswith(("://", ":")):
+                continue
+            gid, aid = m.group(1), m.group(2)
+            if not gid.startswith("${") and not aid.startswith("${"):
+                croot = canonical_root(f"{gid}.{aid}")
+                if croot:
+                    out.append(("maven", croot, idx))
+        for m in _GRADLE_NAMED_RE.finditer(code):
+            gid, aid = m.group(1), m.group(2)
+            if not gid.startswith("${") and not aid.startswith("${"):
+                croot = canonical_root(f"{gid}.{aid}")
+                if croot:
+                    out.append(("maven", croot, idx))
+    return out
+
+
+def _parse_gradle_catalog(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+    libraries = data.get("libraries")
+    if not isinstance(libraries, dict):
+        return out
+    for entry in libraries.values():
+        gid = ""
+        aid = ""
+        if isinstance(entry, str):
+            parts = entry.split(":")
+            if len(parts) >= 2:
+                gid, aid = parts[0].strip(), parts[1].strip()
+        elif isinstance(entry, dict):
+            module = entry.get("module")
+            if isinstance(module, str) and ":" in module:
+                gid, aid = (p.strip() for p in module.split(":", 1))
+            elif isinstance(entry.get("group"), str) and isinstance(entry.get("name"), str):
+                gid, aid = entry["group"].strip(), entry["name"].strip()
+        if gid and aid:
+            croot = canonical_root(f"{gid}.{aid}")
+            if croot:
+                out.append(("maven", croot, 1))
+    return out
+
+
 def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str, Path]]:
     """Return ``(rel_path, full_path)`` for supported package manifest files in ``rel_paths``."""
     out: list[tuple[str, Path]] = []
     for rel in sorted(rel_paths):
         name = Path(rel).name
+        norm_rel = rel.replace("\\", "/")
         if (
-            name == "package.json"
-            or name == "pyproject.toml"
-            or name == "pom.xml"
+            name
+            in ("package.json", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts")
+            or norm_rel == "gradle/libs.versions.toml"
+            or norm_rel.endswith("/gradle/libs.versions.toml")
             or name == "go.mod"
             or (name.startswith("requirements") and name.endswith(".txt"))
         ):
@@ -174,6 +245,10 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
             rows = _parse_pom_xml(full, rel)
         elif name == "go.mod":
             rows = _parse_go_mod(full, rel)
+        elif name in ("build.gradle", "build.gradle.kts"):
+            rows = _parse_gradle_build(full, rel)
+        elif name == "libs.versions.toml":
+            rows = _parse_gradle_catalog(full, rel)
         elif name.startswith("requirements") and name.endswith(".txt"):
             rows = _parse_requirements_txt(full, rel)
         else:

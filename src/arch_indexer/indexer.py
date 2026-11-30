@@ -649,6 +649,8 @@ def run_index(
     maven_args: Sequence[str] | None = None,
     maven_online: bool = False,
     maven_reactor: bool = False,
+    gradle_args: Sequence[str] | None = None,
+    gradle_online: bool = False,
 ) -> int:
     """Index the target repository, diff it against the previous snapshot (spec 4, 5 and 7)."""
     target_repo = Path(repo_path).resolve()
@@ -754,6 +756,8 @@ def run_index(
         "maven_args": list(maven_args or ()),
         "maven_online": maven_online,
         "maven_reactor": maven_reactor,
+        "gradle_args": list(gradle_args or ()),
+        "gradle_online": gradle_online,
         "include_tests": include_tests,
     }
     for plugin in plugins:

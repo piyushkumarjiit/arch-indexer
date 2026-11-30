@@ -182,9 +182,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help=(
             "Fetch the pinned Temurin JDK (min java "
-            f"{java_min}) into <cache>/runtimes/ when host java is missing or too old, and "
-            "Apache Maven too when the repo has a pom.xml and host mvn is "
-            "missing (Java repos only). Only "
+            f"{java_min}) into <cache>/runtimes/ when host java is missing or too old, "
+            "Apache Maven when the repo has a pom.xml and host mvn is missing, and "
+            "Gradle when the repo has Gradle build files without ./gradlew and host gradle "
+            "is missing (Java repos only). Only "
             "this flag downloads; an already fetched runtime is reused and "
             "reported without it"
         ),
@@ -193,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     # toolchain prime
     tc_prime = toolchain_sub.add_parser(
         "prime",
-        help="Prime the local Maven repository (online) so index --offline can build",
+        help="Prime the local Maven or Gradle cache (online) so index --offline can build",
     )
     tc_prime.add_argument("--repo", required=True, help="Target repository path")
     tc_prime.add_argument("--cache-dir", default=None, help="Cache directory override")
@@ -201,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fetch-runtime",
         action="store_true",
         default=False,
-        help="Fetch the pinned portable JDK/Maven when the host ones are missing or too old",
+        help="Fetch the pinned portable JDK/Maven/Gradle when the host ones are missing or too old",
     )
     tc_prime.add_argument(
         "--maven-arg",
@@ -210,6 +211,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="ARG",
         help="Extra Maven argument (repeatable; use '=' when it starts with '-')",
+    )
+    tc_prime.add_argument(
+        "--gradle-arg",
+        action="append",
+        dest="gradle_args",
+        default=None,
+        metavar="ARG",
+        help="Extra Gradle argument (repeatable; use '=' when it starts with '-')",
     )
 
     # 2. index
@@ -254,6 +263,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help=(
             "Do not pass Maven's offline flag (-o), so scip-java can resolve artifacts "
+            "from a remote repository"
+        ),
+    )
+    index_parser.add_argument(
+        "--gradle-arg",
+        action="append",
+        dest="gradle_args",
+        default=None,
+        metavar="ARG",
+        help=(
+            "Extra argument passed to Gradle by scip-java after '--' (repeatable; use '=' "
+            "when the argument starts with '-', e.g. --gradle-arg=--refresh-dependencies)"
+        ),
+    )
+    index_parser.add_argument(
+        "--gradle-online",
+        action="store_true",
+        default=False,
+        help=(
+            "Do not pass Gradle's --offline flag, so scip-java can resolve artifacts "
             "from a remote repository"
         ),
     )
@@ -849,16 +878,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cache_dir=args.cache_dir,
                     fetch_runtime=args.fetch_runtime,
                     maven_args=args.maven_args,
+                    gradle_args=args.gradle_args,
                 )
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
                 sys.stderr.write(f"Error priming toolchain: {e}\n")
                 return EXIT_ERROR
-            print(f"Maven prime: {' '.join(primed['argv'])}")
+            label = "Gradle" if primed.get("build_tool") == "gradle" else "Maven"
+            print(f"{label} prime: {' '.join(primed['argv'])}")
             if primed["returncode"] != 0:
                 sys.stderr.write(primed["output"][-2000:])
-                sys.stderr.write(f"Error: Maven prime exited {primed['returncode']}\n")
+                sys.stderr.write(f"Error: {label} prime exited {primed['returncode']}\n")
                 return EXIT_ERROR
-            print("Maven prime completed; index --offline can now run `clean compile -o`.")
+            if label == "Gradle":
+                print(
+                    "Gradle prime completed; "
+                    "index --offline can now run `clean compileJava --offline`."
+                )
+            else:
+                print("Maven prime completed; index --offline can now run `clean compile -o`.")
             return EXIT_OK
 
     elif args.command == "index":
@@ -892,6 +929,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 maven_args=args.maven_args,
                 maven_online=args.maven_online,
                 maven_reactor=args.maven_reactor,
+                gradle_args=args.gradle_args,
+                gradle_online=args.gradle_online,
             )
         except (OSError, RuntimeError, ValueError) as e:
             sys.stderr.write(f"Error during indexing: {e}\n")
