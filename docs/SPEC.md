@@ -508,8 +508,8 @@ arch-indexer query <repo> def <symbol> [--json]
 arch-indexer query <repo> refs <symbol> [--limit 100] [--include-tests] [--json]
 arch-indexer query <repo> file-symbols <rel-path> [--json]
 arch-indexer query <repo> units [--json]
-arch-indexer query <repo> entrypoints [--module <mod>] [--include-tests] [--json]
-arch-indexer query <repo> module-summary <mod> [--include-tests] [--json]
+arch-indexer query <repo> entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
+arch-indexer query <repo> module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
 arch-indexer query <repo> flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 ```
 
@@ -526,6 +526,8 @@ arch-indexer query <repo> flow-trace <entrypoint-id> [--depth 6] [--include-test
 `dataflow` runs only after `index` and only over in-scope entrypoints (`query entrypoints` scope; test files are always excluded, with no `--include-tests` equivalent). It keeps flows that start at an entry handler and end at a data-store or external-sink boundary, persists them in `dataflow_edges`, and writes `docs/arch/dataflow.v1.json` plus its `dataflow.v1.js` JSONP twin; it never rewrites `graph.json`, `flow-viewer.html` or `chunks/*.js`, and `index` never runs it. Its rows follow the normal `index.db` lifecycle: `index` purges rows for changed or deleted source files with every other table (§5.3), and a full rebuild (`--force-full` or a schema-major change) recreates the table empty, while `docs/arch/dataflow.v1.json` is replaced only by `dataflow`. Opengrep is the default engine (`--no-interfile` limits it to intra-file taint); `--engine joern` is opt-in. Both engines are pinned in `toolchain.toml`, resolved from `<cache>/tools/dataflow/`, and run as isolated offline subprocesses, never linked or bundled. An unfiltered run that covers every entrypoint replaces every stored edge; when `--max-entries` (default `50`) trims it, only the retained entrypoints are refreshed in sorted entry-id order and the edges of entrypoints beyond the cap are kept. Repeatable `--entry` (also subject to the `--max-entries` cap) refreshes only the matching entrypoints and keeps every other entrypoint's stored edges. The sidecar's `tool`/`tool_version` are `mixed` when the stored rows disagree. A missing engine, or a Joern JDK below 17, exits `4` before any edge is written; a missing `index.db` exits `1`.
 
 `entrypoints` rows expose two line numbers. `line` is the discovery line (the decorator, route registration, CLI block or `__main__` guard), while `symbol_line` is the indexed definition line of `symbol_fqname` in the row's own `file_path` (falling back to `line` when the symbol is not defined there); citations use `symbol_line` (§8.2). Text output appends `symbol_line=<n>` when it differs from `line`.
+
+`entrypoints` and `module-summary` follow the same row-budget contract as `refs`. `entrypoints` caps output at `--limit` (default `100`), optionally filters by comma-separated `--kind` and case-insensitive `--grep` (matched against `route_or_trigger`, `name`, and `symbol_fqname`), emits `count`, `returned`, `limit`, and `truncated` in `--json`, and prints `Warning: showing N of M entrypoints; raise --limit or filter with --kind/--grep` to stderr when truncated. `module-summary` returns a bounded summary by default (`counts`, `symbols_by_kind`, the first `20` entrypoints, and the `20` largest files by `line_count`, with no full `symbols` list); `--section files|symbols|entrypoints` returns that section capped at `--limit` (default `100`) with `count`/`returned`/`limit`/`truncated` and a stderr truncation warning, and `--section all` returns all three sections each capped at `--limit`.
 
 ```bash
 # 4. Bounded worker planning

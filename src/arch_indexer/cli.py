@@ -417,6 +417,22 @@ def build_parser() -> argparse.ArgumentParser:
     q_entry = query_sub.add_parser("entrypoints", help="List discovered entrypoints")
     q_entry.add_argument("--module", default=None, help="Optional module filter")
     q_entry.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=DEFAULT_QUERY_LIMIT,
+        help="Maximum entrypoints to return",
+    )
+    q_entry.add_argument(
+        "--kind",
+        default=None,
+        help="Comma-separated entrypoint kinds to include (e.g. http,job,event)",
+    )
+    q_entry.add_argument(
+        "--grep",
+        default=None,
+        help="Case-insensitive substring filter on route, name or symbol",
+    )
+    q_entry.add_argument(
         "--include-tests",
         action="store_true",
         default=False,
@@ -435,6 +451,18 @@ def build_parser() -> argparse.ArgumentParser:
     # query module-summary
     q_mod = query_sub.add_parser("module-summary", help="Summarize module contents and flows")
     q_mod.add_argument("module", help="Module identifier")
+    q_mod.add_argument(
+        "--section",
+        choices=["files", "symbols", "entrypoints", "all"],
+        default=None,
+        help="Section to list (default: bounded summary)",
+    )
+    q_mod.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=DEFAULT_QUERY_LIMIT,
+        help="Maximum rows per listed section",
+    )
     q_mod.add_argument(
         "--include-tests",
         action="store_true",
@@ -975,6 +1003,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 entrypoint_id=getattr(args, "entrypoint_id", None),
                 limit=getattr(args, "limit", DEFAULT_QUERY_LIMIT),
                 depth=getattr(args, "depth", DEFAULT_FLOW_DEPTH),
+                kind=getattr(args, "kind", None),
+                grep=getattr(args, "grep", None),
+                section=getattr(args, "section", None),
                 as_json=args.json,
                 include_tests=getattr(args, "include_tests", False),
                 cache_dir=args.cache_dir,
