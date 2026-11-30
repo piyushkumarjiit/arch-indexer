@@ -336,7 +336,7 @@ Generated deterministically by `arch-indexer index` (zero LLM involvement):
       "file_count": 12,
       "tier": "scip",
       "tier_mix": { "scip": 11, "tree-sitter": 1 },
-      "depends_on": ["mod:auth"]
+      "depends_on": ["mod:orders"]
     }
   ],
   "files": [
@@ -530,7 +530,7 @@ arch-indexer plan <repo> \
 arch-indexer assemble <repo> --drafts-dir <dir> [--docs-dir docs] [--diagrams <json>] \
   [--remove-slice <packet_id>]...
 
-# 6. Validation gates (standalone or run automatically by assemble)
+# 6. Validation gates (check-arch is standalone; check-citations and check-mermaid also run from assemble)
 arch-indexer check-citations <repo> [--docs-dir docs] [--file <path>] [--format json|text]
 arch-indexer check-mermaid <repo> [--docs-dir docs] [--format json|text]
 arch-indexer check-arch <repo> [--docs-dir docs] [--forbid "<src> -> <dst>"]... [--format json|text]
@@ -650,7 +650,7 @@ Writer and judge must come from different model families. `arch-indexer verify-c
 On completion (pass or fail) the gate rewrites `verified_by` in `docs/arch/descriptions.json` for every judged entry: an entry whose claims are all `supported`/`unprovable` gets `supported`, an entry with a `partial` claim gets `partial`, and an entry with a `contradicted` or `bad-citation` claim is cleared to `null`. The written object carries the judge model(s), the verdict and the repository HEAD commit; a writer must not hand-author it.
 
 ### 8.6 Deterministic Architecture Linter (`check-arch`)
-`arch-indexer check-arch <repo>` reads `<docs-dir>/graph.json` (plus `<docs-dir>/arch/overview.json` when present, falling back to `derive_parts`) and `.arch-indexer.toml`, and runs four deterministic checks:
+`arch-indexer check-arch <repo>` reads `<docs-dir>/graph.json` (plus `<docs-dir>/arch/overview.json` when present, otherwise the graph's own `parts`, and `derive_parts` when neither exists) and `.arch-indexer.toml`, and runs four deterministic checks:
 - **Dependency cycles (`DEPENDENCY_CYCLE`)**: strongly connected components of size `>= 2` and bounded elementary cycles over directed module-to-module edges (`mod:* -> mod:*`) built from graph edges and module-level `depends_on` import relationships, with per-hop `file:line` evidence for hops backed by a symbol edge (an import-only hop carries the `depends_on` kind and no evidence site).
 - **Dead or unreachable modules (`DEAD_MODULE`)**: non-infra modules (excluding `mod:infra` and modules exempted by `[arch] ignore_dead_modules`) not reachable from any `entrypoint` or `frontend_caller` node through forward graph edges or module-level `depends_on` import relationships (skipped with a note when the graph contains zero root nodes).
 - **Orphan entrypoints (`ORPHAN_ENTRYPOINT`)**: `entrypoint` or `frontend_caller` nodes (excluding `[arch] ignore_orphan_entrypoints`) with zero incoming and zero outgoing edges (including synthesized resource edges).
