@@ -125,12 +125,6 @@ def _resolve_repo_index(repo: str | Path, cache_dir: str | Path | None) -> tuple
             return ancestor, cand_db
 
     git_root = _git_toplevel(real_target)
-    if git_root is not None:
-        git_db = _index_db_path(git_root, cache_dir)
-        if git_db.is_file():
-            sys.stderr.write(f"Note: using index of {git_root} (queried from {real_target})\n")
-            return git_root, git_db
-
     advice_target = git_root if git_root is not None else requested
     raise QueryError(
         f"no index found for {requested} (expected {direct_db}); "
