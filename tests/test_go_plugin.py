@@ -92,6 +92,48 @@ def test_go_multi_gomod_and_standalone_detection(tmp_path: Path) -> None:
     assert [p.name for p in by_id["go:root"].files] == ["gen.go"]
 
 
+def test_go_nested_module_dirs_resolve_only_through_their_own_module(tmp_path: Path) -> None:
+    repo = tmp_path / "mono"
+    (repo / "cmd" / "api").mkdir(parents=True)
+    (repo / "services" / "billing" / "internal").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/root\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "services" / "billing" / "go.mod").write_text(
+        "module example.com/billing\n\ngo 1.22\n", encoding="utf-8"
+    )
+    (repo / "services" / "billing" / "internal" / "store.go").write_text(
+        "package internal\n\nfunc Open() {}\n", encoding="utf-8"
+    )
+    (repo / "cmd" / "api" / "main.go").write_text(
+        "package main\n"
+        "\n"
+        "import (\n"
+        '\t"example.com/billing/internal"\n'
+        '\t"example.com/root/services/billing/internal"\n'
+        ")\n"
+        "\n"
+        "func main() {\n"
+        "\tinternal.Open()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    units = {u.unit_id: u for u in plugin.detect(repo)}
+    nested_records, _ = plugin.extract_definitions(units["go:services/billing"])
+    res = plugin.index_unit_tier2(
+        units["go:root"], symbol_context={"file_records": {"go": nested_records}}
+    )
+
+    import_refs = {
+        (r["symbol_fqname"], r["line"]) for r in res.references if r["ref_kind"] == "import"
+    }
+    unresolved = {r["raw_symbol"] for r in res.unresolved_refs}
+    assert ("services.billing.internal", 4) in import_refs
+    assert "example.com/billing/internal" not in unresolved
+    assert ("services.billing.internal", 5) not in import_refs
+    assert "example.com/root/services/billing/internal" in unresolved
+
+
 def test_go_tier2_symbols_docstrings_and_visibility(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES_DIR / "go_service", repo)

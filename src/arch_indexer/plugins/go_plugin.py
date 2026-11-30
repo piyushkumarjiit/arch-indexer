@@ -221,6 +221,14 @@ class GoPlugin(LanguagePlugin):
                 go_mods.append(repo_path / rel)
 
         go_mods.sort(key=lambda p: (-len(p.parts), p.as_posix()))
+        go_mod_paths = {
+            gomod.relative_to(repo_path).as_posix(): _parse_go_mod_module(gomod)
+            for gomod in go_mods
+        }
+        module_roots = [
+            [PurePosixPath(rel).parent.as_posix(), mod_path]
+            for rel, mod_path in go_mod_paths.items()
+        ]
 
         assigned: set[Path] = set()
         units: list[IndexUnit] = []
@@ -228,7 +236,7 @@ class GoPlugin(LanguagePlugin):
             mod_dir = gomod.parent
             rel_dir = mod_dir.relative_to(repo_path).as_posix()
             unit_key = rel_dir if rel_dir != "." else "root"
-            mod_path = _parse_go_mod_module(gomod)
+            mod_path = go_mod_paths[gomod.relative_to(repo_path).as_posix()]
             unit_name = mod_path or unit_key
             unit_id = f"go:{unit_key}"
 
@@ -237,7 +245,10 @@ class GoPlugin(LanguagePlugin):
             ]
             if unit_files:
                 assigned.update(unit_files)
-                meta: dict[str, Any] = {"go_mod": gomod.relative_to(repo_path).as_posix()}
+                meta: dict[str, Any] = {
+                    "go_mod": gomod.relative_to(repo_path).as_posix(),
+                    "module_roots": module_roots,
+                }
                 if mod_path:
                     meta["module_path"] = mod_path
                 units.append(
@@ -260,6 +271,7 @@ class GoPlugin(LanguagePlugin):
                     language="go",
                     root_dir=repo_path,
                     files=sorted(remaining),
+                    metadata={"module_roots": module_roots},
                 )
             )
 
@@ -556,48 +568,45 @@ class GoPlugin(LanguagePlugin):
     ) -> dict[str, str]:
         """Map Go import paths belonging to this repo to internal stored module names."""
         import_map: dict[str, str] = {}
-        repo_root = unit.root_dir.resolve()
-        mod_roots: list[tuple[str, str]] = []  # (mod_path, mod_rel_dir)
-
-        if unit.metadata.get("go_mod") and unit.metadata.get("module_path"):
+        mod_roots: dict[str, str] = {}
+        for mod_dir, mod_path in unit.metadata.get("module_roots") or ():
+            mod_roots[str(mod_dir)] = str(mod_path)
+        if not mod_roots and unit.metadata.get("go_mod"):
             mod_dir = PurePosixPath(str(unit.metadata["go_mod"])).parent.as_posix()
-            mod_roots.append((str(unit.metadata["module_path"]), mod_dir))
+            mod_roots[mod_dir] = str(unit.metadata.get("module_path") or "")
 
         all_go_files = list(file_records)
         if symbol_context:
-            for f in symbol_context.get("file_records", {}).get("go", ()):
-                all_go_files.append(f)
-
-        # Also discover any sibling go.mod in repo_root
-        for candidate in sorted(repo_root.glob("**/go.mod")):
-            if "vendor" in candidate.parts or any(
-                ex in candidate.parts for ex in EXCLUDED_DIR_NAMES
-            ):
-                continue
-            mp = _parse_go_mod_module(candidate)
-            if mp:
-                rel_dir = candidate.parent.relative_to(repo_root).as_posix()
-                pair = (mp, rel_dir)
-                if pair not in mod_roots:
-                    mod_roots.append(pair)
+            all_go_files.extend(symbol_context.get("file_records", {}).get("go", ()))
 
         dir_to_module: dict[str, str] = {}
         for f in all_go_files:
             parent = PurePosixPath(f["path"]).parent.as_posix()
             dir_to_module[parent] = f["module"]
 
-        for mod_path, mod_dir in mod_roots:
-            if mod_dir in dir_to_module:
-                import_map[mod_path] = dir_to_module[mod_dir]
-            for file_dir, mod_name in dir_to_module.items():
-                if mod_dir == ".":
-                    if file_dir != ".":
-                        import_map[f"{mod_path}/{file_dir}"] = mod_name
-                elif file_dir == mod_dir:
-                    import_map[mod_path] = mod_name
-                elif file_dir.startswith(f"{mod_dir}/"):
-                    sub = file_dir[len(mod_dir) + 1 :]
-                    import_map[f"{mod_path}/{sub}"] = mod_name
+        # A package directory belongs to the deepest enclosing go.mod; a parent module
+        # must not claim import paths for packages owned by a nested module.
+        deepest_first = sorted(mod_roots, key=lambda d: -len(PurePosixPath(d).parts))
+        for file_dir, mod_name in dir_to_module.items():
+            owner = next(
+                (
+                    mod_dir
+                    for mod_dir in deepest_first
+                    if mod_dir == "." or file_dir == mod_dir or file_dir.startswith(f"{mod_dir}/")
+                ),
+                None,
+            )
+            if owner is None:
+                continue
+            mod_path = mod_roots[owner]
+            if not mod_path:
+                continue
+            if owner == ".":
+                import_map[mod_path if file_dir == "." else f"{mod_path}/{file_dir}"] = mod_name
+            elif file_dir == owner:
+                import_map[mod_path] = mod_name
+            else:
+                import_map[f"{mod_path}/{file_dir[len(owner) + 1 :]}"] = mod_name
 
         return import_map
 

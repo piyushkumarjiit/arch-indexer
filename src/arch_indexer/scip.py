@@ -805,17 +805,18 @@ def derive_ref_kind(
         return "type"
 
     is_local = occ.symbol.startswith("local ")
-    if (last_suffix in ("#", ".") or is_local) and line_text:
+    go_term = language == "go" and last_suffix == "."
+    if (last_suffix == "#" or is_local or go_term) and line_text:
         ranges = occ.range
         if len(ranges) >= 2:
             start_col = ranges[1]
             end_col = (
                 ranges[2] if len(ranges) == 3 else (ranges[3] if len(ranges) >= 4 else start_col)
             )
-        elif occ.HasField("single_line_range"):
+        elif language == "go" and occ.HasField("single_line_range"):
             start_col = occ.single_line_range.start_character
             end_col = occ.single_line_range.end_character
-        elif occ.HasField("multi_line_range"):
+        elif language == "go" and occ.HasField("multi_line_range"):
             start_col = occ.multi_line_range.start_character
             end_col = occ.multi_line_range.end_character
         else:
@@ -833,7 +834,7 @@ def derive_ref_kind(
             or re.search(r"\bnew$", before_text)
         ):
             return "call"
-        if last_suffix == ".":
+        if go_term:
             return "read"
         # A ": Type" annotation is never taken from inside a Python dict or set
         # literal, where the colon belongs to a key / value pair instead.

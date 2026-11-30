@@ -2687,6 +2687,24 @@ def test_derive_ref_kind_class_instantiation_vs_type_annotation():
     assert derive_ref_kind(value_occ, "#", line_text='x = {"k": User}\n') == "read"
 
 
+def test_derive_ref_kind_non_go_term_and_typed_range_stay_read():
+    """Non-Go term refs ('.') and typed ranges keep their pre-Go-plugin classification."""
+    term_occ = scip_pb2.Occurrence(
+        symbol="pkg/callback.",
+        symbol_roles=int(scip_pb2.SymbolRole.ReadAccess),
+        range=[5, 4, 12],
+    )
+    assert derive_ref_kind(term_occ, ".", line_text="    callback()\n") == "read"
+    assert derive_ref_kind(term_occ, ".", line_text="    new callback()\n") == "read"
+
+    typed_occ = scip_pb2.Occurrence(
+        symbol="pkg/User#",
+        symbol_roles=int(scip_pb2.SymbolRole.ReadAccess),
+        single_line_range=scip_pb2.SingleLineRange(line=5, start_character=4, end_character=8),
+    )
+    assert derive_ref_kind(typed_occ, "#", line_text="x = User()\n") == "read"
+
+
 def test_scip_python_local_symbol_aliased_import_resolves_call(tmp_path: Path):
     """Local symbol with 'from ... import ... as ...' resolves call to target symbol."""
     repo = tmp_path / "repo"
