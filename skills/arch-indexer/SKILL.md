@@ -98,8 +98,8 @@ Instruct every section worker to follow these rules:
    - `arch-indexer query <repo> refs <symbol> --limit 100`
    - `arch-indexer query <repo> file-symbols <rel-path>`
    - `arch-indexer query <repo> units`
-   - `arch-indexer query <repo> entrypoints --module <mod>`
-   - `arch-indexer query <repo> module-summary <mod>`
+   - `arch-indexer query <repo> entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
+   - `arch-indexer query <repo> module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query <repo> module-summary <mod> --section all --limit 100000` when the full listing is needed)
    - `arch-indexer query <repo> flow-trace <entrypoint-id>`
    Module commands accept the packet's `mod:<key>` id, its bare key, or a dotted package slice.
 4. **Never author or edit Mermaid**: Explain code and pre-rendered diagrams. Never create or edit ```` ```mermaid ```` diagram blocks (Mermaid is generated deterministically by the indexer).
@@ -133,8 +133,9 @@ Rules:
    - arch-indexer query <repo> refs <symbol> --limit 100
    - arch-indexer query <repo> file-symbols <rel-path>
    - arch-indexer query <repo> units
-   - arch-indexer query <repo> entrypoints --module <mod>
+   - arch-indexer query <repo> entrypoints --module <mod> --limit 100
    - arch-indexer query <repo> module-summary <mod>
+     (pass --section files|symbols|entrypoints|all --limit 100000 only when the full list is needed)
    - arch-indexer query <repo> flow-trace <entrypoint-id>
 6. NEVER author or edit Mermaid diagrams. Diagrams are generated deterministically by arch-indexer. Describe architectures and flows in direct explanatory text.
 7. Support every technical assertion with a footnote citation:

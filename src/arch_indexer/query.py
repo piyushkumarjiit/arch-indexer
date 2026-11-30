@@ -12,6 +12,7 @@ import json
 import sqlite3
 import sys
 from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,10 @@ from arch_indexer.route_link import link_calls
 from arch_indexer.source_scope import filter_rows, in_scope
 
 DEFAULT_QUERY_LIMIT: int = 100
+DEFAULT_MODULE_SUMMARY_CAP: int = 20
 DEFAULT_FLOW_DEPTH: int = 6
+
+_MODULE_SUMMARY_SECTIONS = ("files", "symbols", "entrypoints", "all")
 
 _REQUIRED_TABLES = {"entrypoints", "files", "references", "symbols"}
 
@@ -295,12 +299,38 @@ def query_file_symbols(
     return file_dict, [_symbol_dict(row) for row in rows]
 
 
+def _parse_kinds(kind: str | Sequence[str] | None) -> set[str] | None:
+    if kind is None:
+        return None
+    raw_parts = kind.split(",") if isinstance(kind, str) else kind
+    parsed = {str(part).strip().lower() for part in raw_parts if str(part).strip()}
+    if not parsed:
+        raise QueryError("--kind requires at least one entrypoint kind")
+    return parsed
+
+
+def _entrypoint_matches_grep(entrypoint: dict[str, Any], needle: str) -> bool:
+    return any(
+        needle in (entrypoint[field] or "").lower()
+        for field in ("route_or_trigger", "name", "symbol_fqname")
+    )
+
+
 def query_entrypoints(
     conn: sqlite3.Connection,
     module: str | None = None,
     *,
     include_tests: bool = False,
-) -> list[dict[str, Any]]:
+    limit: int = DEFAULT_QUERY_LIMIT,
+    kind: str | Sequence[str] | None = None,
+    grep: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return in-scope entrypoints matching optional filters, capped at ``limit``, plus total."""
+    if limit < 1:
+        raise QueryError("--limit must be a positive integer")
+    kinds = _parse_kinds(kind)
+    needle = grep.lower() if grep is not None else None
+
     where = ""
     params: list[Any] = []
     if module is not None:
@@ -314,8 +344,21 @@ def query_entrypoints(
     rows = conn.execute(
         f"{_ENTRYPOINT_SELECT} {where} ORDER BY e.file_path, e.line, e.kind, e.name, e.id",
         params,
-    ).fetchall()
-    return [_entrypoint_dict(row) for row in rows if in_scope(row["file_path"], include_tests)]
+    )
+    results: list[dict[str, Any]] = []
+    total = 0
+    for row in rows:
+        if not in_scope(row["file_path"], include_tests):
+            continue
+        entry = _entrypoint_dict(row)
+        if kinds is not None and (entry["kind"] or "").lower() not in kinds:
+            continue
+        if needle is not None and not _entrypoint_matches_grep(entry, needle):
+            continue
+        total += 1
+        if len(results) < limit:
+            results.append(entry)
+    return results, total
 
 
 def query_units(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -331,39 +374,115 @@ def query_units(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def query_module_summary(
-    conn: sqlite3.Connection, module: str, *, include_tests: bool = False
+    conn: sqlite3.Connection,
+    module: str,
+    *,
+    include_tests: bool = False,
+    section: str | None = None,
+    limit: int = DEFAULT_QUERY_LIMIT,
 ) -> dict[str, Any]:
+    """Return a bounded module summary by default, or one/all sections capped at ``limit``."""
+    if section is not None and section not in _MODULE_SUMMARY_SECTIONS:
+        raise QueryError(
+            f"invalid section: {section} (expected one of {', '.join(_MODULE_SUMMARY_SECTIONS)})"
+        )
+    if limit < 1:
+        raise QueryError("--limit must be a positive integer")
+
     paths = _resolve_module_paths(conn, module, include_tests)
     if not paths:
         raise QueryError(f"module not found: {module} (no indexed files in that module)")
     placeholders = ", ".join("?" for _ in paths)
-    files = [
-        dict(row)
-        for row in conn.execute(
-            f"SELECT path, language, module, tier, line_count, fallback_reason "
-            f"FROM files WHERE path IN ({placeholders}) ORDER BY path",
-            paths,
-        ).fetchall()
-    ]
-    symbols = [
-        _symbol_dict(row)
-        for row in conn.execute(
-            f"{_SYMBOL_SELECT} WHERE file_path IN ({placeholders}){_SYMBOL_ORDER}", paths
-        ).fetchall()
-    ]
-    entrypoints = [
-        _entrypoint_dict(row)
-        for row in conn.execute(
-            f"{_ENTRYPOINT_SELECT} WHERE e.file_path IN ({placeholders}) "
-            "ORDER BY e.file_path, e.line, e.kind, e.name, e.id",
-            paths,
-        ).fetchall()
-    ]
+
+    symbols_count = conn.execute(
+        f"SELECT COUNT(*) FROM symbols WHERE file_path IN ({placeholders})",
+        paths,
+    ).fetchone()[0]
+    entrypoints_count = conn.execute(
+        f"SELECT COUNT(*) FROM entrypoints WHERE file_path IN ({placeholders})",
+        paths,
+    ).fetchone()[0]
+    counts = {
+        "files": len(paths),
+        "symbols": symbols_count,
+        "entrypoints": entrypoints_count,
+    }
+
+    def fetch_files(order_by: str, row_limit: int) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in conn.execute(
+                f"SELECT path, language, module, tier, line_count, fallback_reason "
+                f"FROM files WHERE path IN ({placeholders}) ORDER BY {order_by} LIMIT ?",
+                [*paths, row_limit],
+            ).fetchall()
+        ]
+
+    def fetch_symbols(row_limit: int) -> list[dict[str, Any]]:
+        return [
+            _symbol_dict(row)
+            for row in conn.execute(
+                f"{_SYMBOL_SELECT} WHERE file_path IN ({placeholders}){_SYMBOL_ORDER} LIMIT ?",
+                [*paths, row_limit],
+            ).fetchall()
+        ]
+
+    def fetch_entrypoints(row_limit: int) -> list[dict[str, Any]]:
+        return [
+            _entrypoint_dict(row)
+            for row in conn.execute(
+                f"{_ENTRYPOINT_SELECT} WHERE e.file_path IN ({placeholders}) "
+                "ORDER BY e.file_path, e.line, e.kind, e.name, e.id LIMIT ?",
+                [*paths, row_limit],
+            ).fetchall()
+        ]
+
+    if section is None:
+        symbols_by_kind = {
+            row["kind"]: row["cnt"]
+            for row in conn.execute(
+                f"SELECT kind, COUNT(*) AS cnt FROM symbols "
+                f"WHERE file_path IN ({placeholders}) GROUP BY kind ORDER BY kind",
+                paths,
+            ).fetchall()
+        }
+        return {
+            "module": module,
+            "section": "summary",
+            "counts": counts,
+            "symbols_by_kind": symbols_by_kind,
+            "files": fetch_files("line_count DESC, path ASC", DEFAULT_MODULE_SUMMARY_CAP),
+            "entrypoints": fetch_entrypoints(DEFAULT_MODULE_SUMMARY_CAP),
+        }
+
+    if section == "files":
+        return {
+            "module": module,
+            "section": "files",
+            "counts": counts,
+            "files": fetch_files("path", limit),
+        }
+    if section == "symbols":
+        return {
+            "module": module,
+            "section": "symbols",
+            "counts": counts,
+            "symbols": fetch_symbols(limit),
+        }
+    if section == "entrypoints":
+        return {
+            "module": module,
+            "section": "entrypoints",
+            "counts": counts,
+            "entrypoints": fetch_entrypoints(limit),
+        }
     return {
         "module": module,
-        "files": files,
-        "symbols": symbols,
-        "entrypoints": entrypoints,
+        "section": "all",
+        "counts": counts,
+        "files": fetch_files("path", limit),
+        "symbols": fetch_symbols(limit),
+        "entrypoints": fetch_entrypoints(limit),
     }
 
 
@@ -757,6 +876,99 @@ def _print_entrypoint_row(entrypoint: dict[str, Any]) -> None:
     print(" ".join(parts))
 
 
+def _emit_truncation_warning(
+    returned: int,
+    total: int,
+    noun: str,
+    hint: str = "raise --limit to see more",
+) -> bool:
+    truncated = total > returned
+    if truncated:
+        sys.stderr.write(f"Warning: showing {returned} of {total} {noun}; {hint}\n")
+    return truncated
+
+
+def _print_file_row(file_dict: dict[str, Any]) -> None:
+    print(f"{file_dict['path']}:1 {file_dict['language']} {file_dict['tier']}")
+
+
+def _print_module_summary_text(summary: dict[str, Any]) -> None:
+    counts = summary["counts"]
+    print(
+        f"# module {summary['module']} files={counts['files']} "
+        f"symbols={counts['symbols']} entrypoints={counts['entrypoints']}"
+    )
+    if summary.get("symbols_by_kind"):
+        kinds_text = " ".join(
+            f"{kind_name}={cnt}" for kind_name, cnt in summary["symbols_by_kind"].items()
+        )
+        print(f"# symbols-by-kind {kinds_text}")
+    printers = {
+        "files": _print_file_row,
+        "symbols": _print_symbol_row,
+        "entrypoints": _print_entrypoint_row,
+    }
+    for sec_name, printer in printers.items():
+        for row in summary.get(sec_name, ()):
+            printer(row)
+
+
+def _handle_module_summary(
+    summary: dict[str, Any], *, section: str | None, limit: int, as_json: bool
+) -> None:
+    counts = summary["counts"]
+    if section is None:
+        if as_json:
+            _print_json(summary)
+        else:
+            _print_module_summary_text(summary)
+        return
+
+    if section in ("files", "symbols", "entrypoints"):
+        rows = summary[section]
+        total = counts[section]
+        truncated = _emit_truncation_warning(len(rows), total, section)
+        if as_json:
+            _print_json(
+                {
+                    "module": summary["module"],
+                    "section": section,
+                    "count": total,
+                    "returned": len(rows),
+                    "limit": limit,
+                    "truncated": truncated,
+                    section: rows,
+                }
+            )
+        else:
+            _print_module_summary_text(summary)
+        return
+
+    truncated = False
+    for sec_name in ("files", "symbols", "entrypoints"):
+        if _emit_truncation_warning(len(summary[sec_name]), counts[sec_name], sec_name):
+            truncated = True
+    if as_json:
+        _print_json(
+            {
+                "module": summary["module"],
+                "section": "all",
+                "counts": counts,
+                "returned": {
+                    sec_name: len(summary[sec_name])
+                    for sec_name in ("files", "symbols", "entrypoints")
+                },
+                "limit": limit,
+                "truncated": truncated,
+                "files": summary["files"],
+                "symbols": summary["symbols"],
+                "entrypoints": summary["entrypoints"],
+            }
+        )
+    else:
+        _print_module_summary_text(summary)
+
+
 def run_query(
     repo: str | Path,
     action: str,
@@ -767,6 +979,9 @@ def run_query(
     entrypoint_id: str | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
     depth: int = DEFAULT_FLOW_DEPTH,
+    kind: str | Sequence[str] | None = None,
+    grep: str | None = None,
+    section: str | None = None,
     as_json: bool = False,
     include_tests: bool = False,
     cache_dir: str | Path | None = None,
@@ -794,12 +1009,7 @@ def run_query(
             references, total = query_refs(
                 conn, symbol or "", limit=limit, include_tests=include_tests
             )
-            truncated = total > len(references)
-            if truncated:
-                sys.stderr.write(
-                    f"Warning: showing {len(references)} of {total} references; "
-                    "raise --limit to see more\n"
-                )
+            truncated = _emit_truncation_warning(len(references), total, "references")
             if as_json:
                 _print_json(
                     {
@@ -828,12 +1038,28 @@ def run_query(
             return 0
 
         if action == "entrypoints":
-            entrypoints = query_entrypoints(conn, module, include_tests=include_tests)
+            entrypoints, total = query_entrypoints(
+                conn,
+                module,
+                include_tests=include_tests,
+                limit=limit,
+                kind=kind,
+                grep=grep,
+            )
+            truncated = _emit_truncation_warning(
+                len(entrypoints),
+                total,
+                "entrypoints",
+                "raise --limit or filter with --kind/--grep",
+            )
             if as_json:
                 _print_json(
                     {
                         "module": module,
-                        "count": len(entrypoints),
+                        "count": total,
+                        "returned": len(entrypoints),
+                        "limit": limit,
+                        "truncated": truncated,
                         "entrypoints": entrypoints,
                     }
                 )
@@ -843,33 +1069,14 @@ def run_query(
             return 0
 
         if action == "module-summary":
-            summary = query_module_summary(conn, module or "", include_tests=include_tests)
-            if as_json:
-                _print_json(
-                    {
-                        "module": summary["module"],
-                        "counts": {
-                            "files": len(summary["files"]),
-                            "symbols": len(summary["symbols"]),
-                            "entrypoints": len(summary["entrypoints"]),
-                        },
-                        "files": summary["files"],
-                        "symbols": summary["symbols"],
-                        "entrypoints": summary["entrypoints"],
-                    }
-                )
-            else:
-                print(
-                    f"# module {summary['module']} files={len(summary['files'])} "
-                    f"symbols={len(summary['symbols'])} "
-                    f"entrypoints={len(summary['entrypoints'])}"
-                )
-                for file_dict in summary["files"]:
-                    print(f"{file_dict['path']}:1 {file_dict['language']} {file_dict['tier']}")
-                for item in summary["symbols"]:
-                    _print_symbol_row(item)
-                for entrypoint in summary["entrypoints"]:
-                    _print_entrypoint_row(entrypoint)
+            summary = query_module_summary(
+                conn,
+                module or "",
+                include_tests=include_tests,
+                section=section,
+                limit=limit,
+            )
+            _handle_module_summary(summary, section=section, limit=limit, as_json=as_json)
             return 0
 
         if action == "units":

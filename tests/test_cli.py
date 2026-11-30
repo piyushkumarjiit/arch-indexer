@@ -456,3 +456,20 @@ def test_cli_query_units_parses():
     assert args.command == "query"
     assert args.query_action == "units"
     assert args.json is True
+
+
+def test_cli_query_budget_flags_parse():
+    parser = build_parser()
+
+    ep_args = parser.parse_args(
+        ["query", "/tmp/repo", "entrypoints", "--limit", "25", "--kind", "http,job", "--grep", "x"]
+    )
+    assert ep_args.limit == 25
+    assert ep_args.kind == "http,job"
+    assert ep_args.grep == "x"
+
+    mod_args = parser.parse_args(
+        ["query", "/tmp/repo", "module-summary", "app", "--section", "symbols", "--limit", "50"]
+    )
+    assert mod_args.section == "symbols"
+    assert mod_args.limit == 50

@@ -216,7 +216,9 @@ def test_module_summary_text_and_json(tmp_path: Path, capsys):
     cache = tmp_path / "cache"
     _index(repo, cache, capsys)
 
-    code, out, _ = _query(capsys, str(repo), "module-summary", "app", "--cache-dir", str(cache))
+    code, out, _ = _query(
+        capsys, str(repo), "module-summary", "app", "--section", "all", "--cache-dir", str(cache)
+    )
     assert code == EXIT_OK
     lines = out.strip().splitlines()
     assert lines[0] == "# module app files=5 symbols=5 entrypoints=1"
@@ -1059,3 +1061,312 @@ def test_units_query_reports_tier_reason_and_message(tmp_path: Path, capsys):
         "message": "[ERROR] RequireMavenVersion 3.8.7 not in [3.9.0,4.0.0)",
     }
     assert payload["units"][1]["fallback_reason"] is None
+
+
+def _seed_budget_fixture(
+    tmp_path: Path,
+    *,
+    num_files: int = 3,
+    num_entrypoints: int = 3,
+) -> tuple[Path, Path]:
+    from arch_indexer.config import RepoCachePaths
+
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    cache = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    paths.ensure_dirs()
+
+    files = []
+    symbols = []
+    for idx in range(num_files):
+        rel = f"app/file_{idx:02d}.py"
+        files.append(
+            {
+                "path": rel,
+                "language": "python",
+                "sha256": f"{idx:064x}",
+                "line_count": (idx + 1) * 10,
+                "module": "app",
+                "tier": "tree-sitter",
+            }
+        )
+        symbols.append(
+            {
+                "fqname": f"app.file_{idx:02d}.func_{idx}",
+                "name": f"func_{idx}",
+                "kind": "function",
+                "file_path": rel,
+                "start_line": 1,
+                "end_line": 5,
+                "body_sha256": f"{idx:064x}",
+            }
+        )
+        if idx % 2 == 0:
+            symbols.append(
+                {
+                    "fqname": f"app.file_{idx:02d}.Cls_{idx}",
+                    "name": f"Cls_{idx}",
+                    "kind": "class",
+                    "file_path": rel,
+                    "start_line": 6,
+                    "end_line": 10,
+                    "body_sha256": f"{idx + 100:064x}",
+                }
+            )
+
+    entrypoints = []
+    kinds = ("http", "job", "event")
+    for idx in range(num_entrypoints):
+        rel = f"app/file_{idx % num_files:02d}.py"
+        kind = kinds[idx % len(kinds)]
+        if idx == 0:
+            name, route, fqname = "create_order", "/items", "app.file_00.handle"
+        elif idx == 1:
+            name, route, fqname = "submit", "/ORDER/batch", "app.file_01.submit"
+        elif idx == 2:
+            name, route, fqname = "process", "/events", "app.file_02.order_handler"
+        else:
+            name = f"ep_{idx:02d}"
+            route = f"/ep/{idx:02d}"
+            fqname = f"app.file_{idx % num_files:02d}.ep_{idx:02d}"
+        entrypoints.append(
+            {
+                "kind": kind,
+                "name": name,
+                "method": "POST" if kind == "http" else None,
+                "route_or_trigger": route,
+                "file_path": rel,
+                "line": idx + 1,
+                "symbol_fqname": fqname,
+                "auth_symbols_json": "[]",
+            }
+        )
+
+    with IndexStore(paths.index_db) as store:
+        store.insert_files(files)
+        store.insert_symbols(symbols)
+        store.insert_entrypoints(entrypoints)
+    return repo, cache
+
+
+def test_entrypoints_limit_and_truncation_contract(tmp_path: Path, capsys):
+    repo, cache = _seed_budget_fixture(tmp_path, num_files=3, num_entrypoints=3)
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--limit", "2", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    payload = _json(out)
+    assert payload["count"] == 3
+    assert payload["returned"] == 2
+    assert payload["limit"] == 2
+    assert payload["truncated"] is True
+    assert len(payload["entrypoints"]) == 2
+    assert "Warning: showing 2 of 3 entrypoints; raise --limit or filter with --kind/--grep" in err
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--limit", "2", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert len(out.strip().splitlines()) == 2
+    assert "Warning: showing 2 of 3 entrypoints; raise --limit or filter with --kind/--grep" in err
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--limit", "10", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    payload = _json(out)
+    assert payload["count"] == 3
+    assert payload["returned"] == 3
+    assert payload["truncated"] is False
+    assert err == ""
+
+
+def test_entrypoints_kind_and_grep_filters(tmp_path: Path, capsys):
+    repo, cache = _seed_budget_fixture(tmp_path, num_files=4, num_entrypoints=4)
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--kind", "http", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert err == ""
+    payload = _json(out)
+    assert payload["count"] == 2
+    assert {row["kind"] for row in payload["entrypoints"]} == {"http"}
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "entrypoints",
+        "--kind",
+        "http,event",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    assert err == ""
+    payload = _json(out)
+    assert payload["count"] == 3
+    assert {row["kind"] for row in payload["entrypoints"]} == {"http", "event"}
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--grep", "ORDER", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert err == ""
+    payload = _json(out)
+    assert payload["count"] == 3
+    assert [row["name"] for row in payload["entrypoints"]] == [
+        "create_order",
+        "submit",
+        "process",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "entrypoints", "--kind", "", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "--kind requires at least one entrypoint kind" in err
+
+
+def test_module_summary_default_is_bounded_summary(tmp_path: Path, capsys):
+    repo, cache = _seed_budget_fixture(tmp_path, num_files=25, num_entrypoints=25)
+
+    code, out, err = _query(
+        capsys, str(repo), "module-summary", "app", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert err == ""
+    payload = _json(out)
+    assert payload["section"] == "summary"
+    assert payload["counts"] == {"files": 25, "symbols": 38, "entrypoints": 25}
+    assert payload["symbols_by_kind"] == {"class": 13, "function": 25}
+    assert "symbols" not in payload
+    assert len(payload["files"]) == 20
+    assert [f["line_count"] for f in payload["files"]] == sorted(
+        [f["line_count"] for f in payload["files"]], reverse=True
+    )
+    assert payload["files"][0]["path"] == "app/file_24.py"
+    assert len(payload["entrypoints"]) == 20
+
+    code, out, err = _query(capsys, str(repo), "module-summary", "app", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert err == ""
+    lines = out.strip().splitlines()
+    assert lines[0] == "# module app files=25 symbols=38 entrypoints=25"
+    assert lines[1] == "# symbols-by-kind class=13 function=25"
+    assert not any(" function " in line or " class " in line for line in lines[2:])
+    assert len(lines) == 42  # 2 header lines + 20 files + 20 entrypoints
+
+
+def test_module_summary_section_and_limit(tmp_path: Path, capsys):
+    repo, cache = _seed_budget_fixture(tmp_path, num_files=4, num_entrypoints=4)
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "module-summary",
+        "app",
+        "--section",
+        "symbols",
+        "--limit",
+        "1",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    payload = _json(out)
+    assert payload["section"] == "symbols"
+    assert payload["count"] == 6
+    assert payload["returned"] == 1
+    assert payload["limit"] == 1
+    assert payload["truncated"] is True
+    assert len(payload["symbols"]) == 1
+    assert "Warning: showing 1 of 6 symbols; raise --limit to see more" in err
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "module-summary",
+        "app",
+        "--section",
+        "files",
+        "--limit",
+        "2",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    payload = _json(out)
+    assert payload["count"] == 4
+    assert payload["returned"] == 2
+    assert payload["truncated"] is True
+    assert [row["path"] for row in payload["files"]] == ["app/file_00.py", "app/file_01.py"]
+    assert "Warning: showing 2 of 4 files; raise --limit to see more" in err
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "module-summary",
+        "app",
+        "--section",
+        "entrypoints",
+        "--limit",
+        "2",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    assert len(out.strip().splitlines()) == 3  # header + 2 entrypoints
+    assert "Warning: showing 2 of 4 entrypoints; raise --limit to see more" in err
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "module-summary",
+        "app",
+        "--section",
+        "all",
+        "--limit",
+        "2",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    payload = _json(out)
+    assert payload["section"] == "all"
+    assert payload["counts"] == {"files": 4, "symbols": 6, "entrypoints": 4}
+    assert payload["returned"] == {"files": 2, "symbols": 2, "entrypoints": 2}
+    assert payload["limit"] == 2
+    assert payload["truncated"] is True
+    assert len(payload["files"]) == 2
+    assert len(payload["symbols"]) == 2
+    assert len(payload["entrypoints"]) == 2
+    assert "Warning: showing 2 of 4 files; raise --limit to see more" in err
+    assert "Warning: showing 2 of 6 symbols; raise --limit to see more" in err
+    assert "Warning: showing 2 of 4 entrypoints; raise --limit to see more" in err
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "module-summary",
+        "app",
+        "--section",
+        "all",
+        "--limit",
+        "100000",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    assert err == ""
+    payload = _json(out)
+    assert payload["truncated"] is False
+    assert payload["returned"] == {"files": 4, "symbols": 6, "entrypoints": 4}
