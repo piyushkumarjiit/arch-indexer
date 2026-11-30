@@ -665,12 +665,17 @@ def _query_refs_detail(
 
     collect(resolution.fqnames)
     receiver_fqnames: list[str] = []
+    match_kind: str | None = None
     if total == 0 and resolution.definitions:
         receiver_fqnames = _receiver_reference_fqnames(
             conn, resolution.definitions, bare_name="." not in resolution.normalised
         )
         if receiver_fqnames:
             collect(receiver_fqnames)
+            if total > 0:
+                match_kind = "name"
+                for ref in references:
+                    ref["match"] = match_kind
 
     # The ambiguity header and JSON ``symbols`` describe the resolved definitions, not
     # the receiver text the index used as a reference key. Count a receiver keyed row
@@ -699,6 +704,7 @@ def _query_refs_detail(
         "ambiguous": ambiguous,
         "symbols": symbol_counts,
         "via": via,
+        "match": match_kind,
     }
 
 
@@ -1333,6 +1339,8 @@ def run_query(
                     "truncated": truncated,
                     "references": references,
                 }
+                if detail["match"]:
+                    payload["match"] = detail["match"]
                 if ambiguous:
                     payload["ambiguous"] = True
                     payload["symbols"] = symbol_counts
@@ -1349,6 +1357,8 @@ def run_query(
                             f"— query refs {item['fqname']} to see callers"
                         )
                 else:
+                    if detail["match"]:
+                        print("# matched by name (receiver unresolved in Tier-2 index)")
                     if ambiguous:
                         bare_name = resolution.normalised.rsplit(".", 1)[-1]
                         if "." in resolution.normalised:

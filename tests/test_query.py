@@ -2140,6 +2140,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
         )
 
     expected_rows = [
+        "# matched by name (receiver unresolved in Tier-2 index)",
         "app/main.py:2 call Svc().submit",
         "app/svc.py:11 call svc.submit",
     ]
@@ -2157,6 +2158,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
     assert code == EXIT_OK, err
     payload = _json(out)
     assert payload["count"] == 2
+    assert payload["match"] == "name"
     assert payload["references"] == [
         {
             "symbol_fqname": "Svc().submit",
@@ -2164,6 +2166,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
             "line": 2,
             "col": 4,
             "ref_kind": "call",
+            "match": "name",
         },
         {
             "symbol_fqname": "svc.submit",
@@ -2171,6 +2174,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
             "line": 11,
             "col": 4,
             "ref_kind": "call",
+            "match": "name",
         },
     ]
 
@@ -2298,6 +2302,7 @@ def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(
     code, out, err = _query(capsys, str(repo), "refs", "execute", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out.splitlines() == [
+        "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named execute; narrow with Owner.execute",
         "app/named.py:39 call self.execute",
     ]
@@ -2305,6 +2310,7 @@ def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(
     code, out, err = _query(capsys, str(repo), "refs", "paint", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out.splitlines() == [
+        "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named paint; narrow with Owner.paint",
         "app/named.py:31 call d.paint",
     ]
@@ -2388,6 +2394,7 @@ def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
     code, out, err = _query(capsys, str(repo), "refs", "render", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out.splitlines() == [
+        "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named render; narrow with Owner.render",
         "app/named.py:16 call beta.render",
     ]
@@ -2399,6 +2406,7 @@ def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
     payload = _json(out)
     assert payload["ambiguous"] is True
     assert payload["count"] == 1
+    assert payload["match"] == "name"
     assert payload["symbols"] == [
         {"fqname": "app.named.Alpha.render", "count": 0},
         {"fqname": "app.named.Beta.render", "count": 1},
