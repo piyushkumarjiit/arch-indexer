@@ -1523,3 +1523,476 @@ def test_query_file_symbols_rebases_cwd_relative_after_root_relative(
     assert code == EXIT_ERROR
     assert out == ""
     assert "file not indexed: missing.py" in err
+
+
+def _seed_symbol_resolution_repo(repo: Path, cache: Path) -> None:
+    """Create a synthetic repo/index covering aliases, file:line, ambiguity, and overrides."""
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "svc.py").write_text(
+        "class Svc:\n    def submit(self, req):\n        return req\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "other.py").write_text(
+        "class Other:\n    def submit(self, req):\n        return req\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "caller.py").write_text(
+        "def run_calls():\n    Svc().submit(1)\n    Other().submit(2)\n    Port().run()\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "port.py").write_text(
+        "class Port:\n    def run(self):\n        pass\n\n"
+        "class Impl(Port):\n    def run(self):\n        return 1\n",
+        encoding="utf-8",
+    )
+    (repo / "tests").mkdir(parents=True, exist_ok=True)
+    (repo / "tests" / "test_port.py").write_text(
+        "def test_port():\n    Port().run()\n",
+        encoding="utf-8",
+    )
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "src/svc.py",
+                    "language": "python",
+                    "sha256": "f1",
+                    "line_count": 3,
+                    "module": "pkg",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/other.py",
+                    "language": "python",
+                    "sha256": "f2",
+                    "line_count": 3,
+                    "module": "a",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/caller.py",
+                    "language": "python",
+                    "sha256": "f3",
+                    "line_count": 4,
+                    "module": "pkg",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/port.py",
+                    "language": "python",
+                    "sha256": "f4",
+                    "line_count": 7,
+                    "module": "pkg",
+                    "tier": "scip",
+                },
+                {
+                    "path": "tests/test_port.py",
+                    "language": "python",
+                    "sha256": "f5",
+                    "line_count": 2,
+                    "module": "tests",
+                    "tier": "scip",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "pkg.Svc",
+                    "name": "Svc",
+                    "kind": "class",
+                    "file_path": "src/svc.py",
+                    "start_line": 1,
+                    "end_line": 3,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "pkg.Svc.submit",
+                    "name": "submit",
+                    "kind": "method",
+                    "file_path": "src/svc.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "s2",
+                },
+                {
+                    "fqname": "a.Other",
+                    "name": "Other",
+                    "kind": "class",
+                    "file_path": "src/other.py",
+                    "start_line": 1,
+                    "end_line": 3,
+                    "body_sha256": "s3",
+                },
+                {
+                    "fqname": "a.Other.submit",
+                    "name": "submit",
+                    "kind": "method",
+                    "file_path": "src/other.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "s4",
+                },
+                {
+                    "fqname": "pkg.Port",
+                    "name": "Port",
+                    "kind": "class",
+                    "file_path": "src/port.py",
+                    "start_line": 1,
+                    "end_line": 3,
+                    "body_sha256": "s5",
+                },
+                {
+                    "fqname": "pkg.Port.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/port.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "s6",
+                },
+                {
+                    "fqname": "pkg.Impl",
+                    "name": "Impl",
+                    "kind": "class",
+                    "file_path": "src/port.py",
+                    "start_line": 5,
+                    "end_line": 7,
+                    "body_sha256": "s7",
+                },
+                {
+                    "fqname": "pkg.Impl.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/port.py",
+                    "start_line": 6,
+                    "end_line": 7,
+                    "body_sha256": "s8",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "pkg.Svc.submit",
+                    "file_path": "src/caller.py",
+                    "line": 2,
+                    "col": 10,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "a.Other.submit",
+                    "file_path": "src/caller.py",
+                    "line": 3,
+                    "col": 12,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "pkg.Port.run",
+                    "file_path": "src/caller.py",
+                    "line": 4,
+                    "col": 11,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "pkg.Port.run",
+                    "file_path": "tests/test_port.py",
+                    "line": 2,
+                    "col": 11,
+                    "ref_kind": "call",
+                },
+            ],
+            symbol_relations=[
+                {
+                    "source_fqname": "pkg.Impl",
+                    "target_fqname": "pkg.Port",
+                    "kind": "implements",
+                    "file_path": "src/port.py",
+                    "line": 5,
+                    "tier": "scip",
+                },
+                {
+                    "source_fqname": "pkg.Impl.run",
+                    "target_fqname": "pkg.Port.run",
+                    "kind": "overrides",
+                    "file_path": "src/port.py",
+                    "line": 6,
+                    "tier": "scip",
+                },
+            ],
+        )
+
+
+def test_symbol_resolution_normalises_aliases_and_signature(tmp_path: Path, capsys):
+    """WP-01 test 1: #, ::, trailing (args), fqname and Owner.member match identically."""
+    from arch_indexer.query import _open_index, resolve_symbol
+
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    spellings = [
+        "Svc#submit",
+        "Svc::submit",
+        "Svc.submit(Req)",
+        "pkg.Svc.submit",
+        "Svc.submit",
+    ]
+    ref_outputs = []
+    def_outputs = []
+    for spelling in spellings:
+        code, out, err = _query(capsys, str(repo), "refs", spelling, "--cache-dir", str(cache))
+        assert code == EXIT_OK, err
+        assert err == ""
+        ref_outputs.append(out)
+
+        code, out, err = _query(capsys, str(repo), "def", spelling, "--cache-dir", str(cache))
+        assert code == EXIT_OK, err
+        assert err == ""
+        def_outputs.append(out)
+
+    assert ref_outputs == ["src/caller.py:2 call pkg.Svc.submit\n"] * len(spellings)
+    assert def_outputs == ["src/svc.py:2 method pkg.Svc.submit\n"] * len(spellings)
+
+    with _open_index(repo, cache) as conn:
+        res = resolve_symbol(conn, "Svc.submit(Req)")
+        assert res.normalised == "Svc.submit"
+        assert res.signature_hint == "(Req)"
+        assert res.fqnames == ["pkg.Svc.submit"]
+
+
+def test_symbol_resolution_file_line_picks_innermost_enclosing_symbol(tmp_path: Path, capsys):
+    """WP-01 test 2: path/to/File.ext:LINE resolves to innermost function/method/class."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    for action, expected in [
+        ("refs", "src/caller.py:2 call pkg.Svc.submit\n"),
+        ("def", "src/svc.py:2 method pkg.Svc.submit\n"),
+    ]:
+        code, out, err = _query(
+            capsys, str(repo), action, "src/svc.py:3", "--cache-dir", str(cache)
+        )
+        assert code == EXIT_OK, err
+        assert err == ""
+        assert out == expected
+
+    # Line on class header outside any method resolves to the enclosing class.
+    code, out, err = _query(capsys, str(repo), "def", "src/svc.py:1", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out == "src/svc.py:1 class pkg.Svc\n"
+
+    # Unindexed line misses cleanly with exit 1.
+    code, out, err = _query(capsys, str(repo), "refs", "src/svc.py:99", "--cache-dir", str(cache))
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "symbol not found: src/svc.py:99 (normalised: src/svc.py:99)" in err
+
+
+def test_symbol_miss_suggests_ranked_candidates_and_json_error(tmp_path: Path, capsys):
+    """WP-01 test 3: miss exits 1 with normalised form and ranked Did you mean candidates."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    for action in ("refs", "def"):
+        code, out, err = _query(capsys, str(repo), action, "Svc.submt", "--cache-dir", str(cache))
+        assert code == EXIT_ERROR
+        assert out == ""
+        lines = err.splitlines()
+        assert lines[0] == "Error: symbol not found: Svc.submt (normalised: Svc.submt)"
+        assert lines[1] == "Did you mean:"
+        assert lines[2] == "  pkg.Svc.submit  (src/svc.py:2)"
+        assert lines[3] == "  a.Other.submit  (src/other.py:2)"
+
+    # JSON miss prints structured error on stdout and exits 1.
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Svc#submt(Req)", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_ERROR
+    assert err == ""
+    payload = _json(out)
+    assert payload["error"] == "symbol_not_found"
+    assert payload["query"] == "Svc#submt(Req)"
+    assert payload["normalised"] == "Svc.submt"
+    assert payload["suggestions"][0] == {
+        "fqname": "pkg.Svc.submit",
+        "file_path": "src/svc.py",
+        "line": 2,
+    }
+
+    # Case-insensitive exact name ranks ahead of suffix, which ranks ahead of edit distance <= 2.
+    code, out, err = _query(capsys, str(repo), "def", "svc.submit", "--cache-dir", str(cache))
+    assert code == EXIT_ERROR
+    assert "  pkg.Svc.submit  (src/svc.py:2)" in err
+
+
+def test_ambiguous_bare_name_prints_header_grouped_rows_and_json_symbols(tmp_path: Path, capsys):
+    """WP-01 test 4: bare name matching multiple owners prints grouping header and JSON metadata."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    code, out, err = _query(capsys, str(repo), "refs", "submit", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert err == ""
+    assert out.splitlines() == [
+        "# 2 refs across 2 symbols named submit; narrow with Owner.submit",
+        "src/caller.py:3 call a.Other.submit",
+        "src/caller.py:2 call pkg.Svc.submit",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "submit", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["ambiguous"] is True
+    assert payload["count"] == 2
+    assert payload["symbols"] == [
+        {"fqname": "a.Other.submit", "count": 1},
+        {"fqname": "pkg.Svc.submit", "count": 1},
+    ]
+
+
+def test_zero_refs_on_override_points_to_interface_target(tmp_path: Path, capsys):
+    """WP-01 test 5: 0-ref override explains supertype refs via overrides and implements."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    code, out, err = _query(capsys, str(repo), "refs", "Impl.run", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert err == ""
+    assert out.splitlines() == [
+        "# 0 references to pkg.Impl.run",
+        "# overrides pkg.Port.run (1 references) — query refs pkg.Port.run to see callers",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Impl.run", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["count"] == 0
+    assert payload["references"] == []
+    assert payload["via"] == [
+        {"fqname": "pkg.Port.run", "count": 1, "relation": "overrides"},
+    ]
+
+    # --include-tests widens the via target reference count accordingly.
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "refs",
+        "Impl.run",
+        "--include-tests",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK, err
+    assert _json(out)["via"] == [
+        {"fqname": "pkg.Port.run", "count": 2, "relation": "overrides"},
+    ]
+
+    # Owner implements/extends relation works even when Tier 2 lacks method-level overrides rows.
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.conn.execute("DELETE FROM symbol_relations WHERE kind = 'overrides'")
+        store.conn.commit()
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Impl.run", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert _json(out)["via"] == [
+        {"fqname": "pkg.Port.run", "count": 1, "relation": "implements"},
+    ]
+
+
+def test_overloads_sharing_fqname_are_not_ambiguous_and_external_refs_resolve(
+    tmp_path: Path, capsys
+):
+    """Overloaded definitions sharing an fqname stay unambiguous; external refs work for refs."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "exec.py").write_text(
+        "class Exec:\n    def submit(self, a):\n        pass\n", encoding="utf-8"
+    )
+    (repo / "src" / "use.py").write_text(
+        "Exec().submit(1)\nexternal.pkg.ping()\n", encoding="utf-8"
+    )
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "src/exec.py",
+                    "language": "python",
+                    "sha256": "e1",
+                    "line_count": 3,
+                    "module": "pkg",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/use.py",
+                    "language": "python",
+                    "sha256": "e2",
+                    "line_count": 2,
+                    "module": "pkg",
+                    "tier": "scip",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "pkg.Exec.submit",
+                    "name": "submit",
+                    "kind": "method",
+                    "file_path": "src/exec.py",
+                    "start_line": 2,
+                    "end_line": 2,
+                    "body_sha256": "o1",
+                },
+                {
+                    "fqname": "pkg.Exec.submit",
+                    "name": "submit",
+                    "kind": "method",
+                    "file_path": "src/exec.py",
+                    "start_line": 3,
+                    "end_line": 3,
+                    "body_sha256": "o2",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "pkg.Exec.submit",
+                    "file_path": "src/use.py",
+                    "line": 1,
+                    "col": 7,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "external.pkg.ping",
+                    "file_path": "src/use.py",
+                    "line": 2,
+                    "col": 13,
+                    "ref_kind": "call",
+                },
+            ],
+        )
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "submit", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert "ambiguous" not in payload
+    assert payload["count"] == 1
+
+    code, out, err = _query(capsys, str(repo), "refs", "ping", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out == "src/use.py:2 call external.pkg.ping\n"
+
+    code, out, err = _query(capsys, str(repo), "def", "ping", "--cache-dir", str(cache))
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "symbol not found: ping (normalised: ping)" in err
