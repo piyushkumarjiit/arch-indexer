@@ -201,7 +201,7 @@ ecosystems = ["pypi"]
 confidence = "exact"
 examples = { positive = ["langchain_community.vectorstores.pgvector.Client"], negative = ["com.unrelated.langchain_community_vectorstores_pgvector_wrapper"] }
 
-# Slice 3 repository/ORM base package store rules (§4.3)
+# Repository/ORM base package store rules (spec §6.1)
 [[rule]]
 id = "builtin:org.springframework.data.jpa"
 kind = "data_store"

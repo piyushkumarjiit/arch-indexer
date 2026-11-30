@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for SARIF and Joern normalisation + sidecar export (spec §3.7, §4.8)."""
+"""Tests for SARIF and Joern normalisation + sidecar export (spec §4.5, §7.1)."""
 
 from __future__ import annotations
 

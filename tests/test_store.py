@@ -13,7 +13,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
     conn = sqlite3.connect(db_file)
     c = conn.cursor()
 
-    # Verify exact table names per spec 3.1 / 4.6 (v2 schema)
+    # Verify exact table names per spec §4.5 / §4.6
     c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
     tables = {r[0] for r in c.fetchall()}
     assert tables == {
@@ -123,7 +123,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
     cols = [r[1] for r in c.fetchall()]
     assert cols == ["id", "file_path", "line", "raw_symbol", "language", "ref_kind"]
 
-    # Slice 2 & 3 tables (spec 3.1)
+    # Index tables (spec §4.5)
     c.execute("PRAGMA table_info('meta')")
     assert [r[1] for r in c.fetchall()] == ["key", "value"]
     c.execute("PRAGMA table_info('facts')")

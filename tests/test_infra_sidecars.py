@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for Compose/K8s sidecars, SQL CREATE EXTENSION, and secret-safe config scan (spec §4.3)."""
+"""Tests for Compose/K8s sidecars, SQL extensions, and secret-safe config (spec §4.5, §6.1)."""
 
 from __future__ import annotations
 

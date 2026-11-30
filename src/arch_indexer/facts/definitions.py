@@ -1,4 +1,4 @@
-"""Span columns and docstrings for symbol rows (spec 3.1 ``symbols`` extra columns)."""
+"""Span columns and docstrings for symbol rows (spec §4.5 ``symbols`` columns)."""
 
 from __future__ import annotations
 

@@ -804,7 +804,7 @@ def _http_wrappers(
         else:
             literal_consts[(fact["file_path"], name)] = val
 
-    # Seed HTTP-client calls: fetch / axios / HTTP-client package roots from slice 1.
+    # Seed HTTP-client calls: fetch / axios / HTTP-client package roots (spec §6.1).
     def is_http_root_call(fact: dict[str, Any]) -> bool:
         name = str(fact.get("name_text") or "")
         tail = name.rsplit(".", 1)[-1].lower()
@@ -2223,7 +2223,7 @@ def _file_records(
     module_by_file: dict[str, str],
     symbol_rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """``files[]``: every in-scope file with its module, size and symbols (spec 3.2)."""
+    """``files[]``: every in-scope file with its module, size and symbols (spec §6.1)."""
     symbols_in_file: dict[str, list[dict[str, Any]]] = {}
     for symbol in sorted(symbol_rows, key=lambda r: (r["start_line"], r["name"], r["kind"])):
         symbols_in_file.setdefault(symbol["file_path"], []).append(

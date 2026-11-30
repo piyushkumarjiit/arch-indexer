@@ -1,4 +1,4 @@
-"""Tier 2 fact extractor: call, decorator and register facts for every language (slice 2)."""
+"""Tier 2 fact extractor: call, decorator and register facts for every language (spec §4.5)."""
 
 from __future__ import annotations
 

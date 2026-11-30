@@ -14,7 +14,7 @@ from typing import Any
 from arch_indexer.packages import canonical_root, root_head
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
-PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (D9).
+PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (spec §6.1).
 
 _VALID_BOUNDARY_KINDS = frozenset({"data_store", "external"})
 _VALID_RULE_KINDS = frozenset({"data_store", "external", "entrypoint", "callback_methods"})
@@ -330,7 +330,7 @@ def load_builtin_entrypoint_rules() -> tuple[EntrypointRule, ...]:
 def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     """Load ``[[rule]]``, ``[boundaries]``, and ``[graph]`` from ``.arch-indexer.toml``.
 
-    Never reads ``.arch-indexer.proposals.toml`` (D9: proposals require explicit
+    Never reads ``.arch-indexer.proposals.toml`` (spec §6.1: proposals require explicit
     human promotion into ``.arch-indexer.toml``).
     """
     cfg_path = Path(repo_path) / REPO_CONFIG_NAME

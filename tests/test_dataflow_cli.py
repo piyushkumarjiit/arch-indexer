@@ -48,7 +48,7 @@ def test_dataflow_cli_finds_unsanitised_path_and_skips_sanitised(
     unexpected_entry: str,
     expected_boundary: str,
 ) -> None:
-    # Enforce network-off guard in-process (spec §5.4).
+    # Enforce network-off guard in-process (spec §1, §3.3).
     def deny_socket(*args, **kwargs):
         raise AssertionError("Network access is forbidden during dataflow")
 

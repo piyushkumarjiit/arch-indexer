@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for Parts-first Mermaid generation and gate integration (spec §4.5)."""
+"""Tests for Parts-first Mermaid generation and gate integration (spec §6.2, §8.3)."""
 
 from __future__ import annotations
 

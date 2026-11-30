@@ -272,7 +272,7 @@ def link_calls(
             if narrowed:
                 keep = narrowed
 
-        # Spec §4.3: A tie gives no edge.
+        # Spec §6.1: A tie gives no edge.
         if len(keep) != 1:
             continue
 

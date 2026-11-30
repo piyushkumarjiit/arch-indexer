@@ -102,7 +102,7 @@ def load_parts_for_docs(
     repo_path: str | Path,
     docs_dir: str = DEFAULT_DOCS_DIR,
 ) -> list[dict[str, Any]] | None:
-    """Load ``overview.json['parts']`` when Parts-first docs mode is active (D6: >= 2 parts)."""
+    """Load ``overview.json['parts']`` when Parts-first docs mode is active (spec §6.2)."""
     docs = Path(docs_dir)
     ov_path = (docs if docs.is_absolute() else Path(repo_path) / docs) / "arch" / "overview.json"
     if not ov_path.is_file():

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Generic validation of TOML boundary/entrypoint rules and inline examples (spec §5.1)."""
+"""Generic validation of TOML boundary/entrypoint rules and inline examples (spec §6.1)."""
 
 from __future__ import annotations
 

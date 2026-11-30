@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for secret detection and masking in description packets (spec §4.5)."""
+"""Tests for secret detection and masking in description packets (spec §8.4)."""
 
 from __future__ import annotations
 
