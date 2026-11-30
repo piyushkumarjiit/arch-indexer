@@ -19,17 +19,12 @@ All outputs are deterministic functions of the file rows and options.
 
 from __future__ import annotations
 
-import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from arch_indexer.config import DEFAULT_MAX_LINES_PER_WORKER, DEFAULT_MAX_SYMBOLS_PER_WORKER
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised on Python 3.10 only
-    import tomli as tomllib
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 

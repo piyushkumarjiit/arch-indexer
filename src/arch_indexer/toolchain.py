@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 from collections.abc import Iterable
@@ -20,11 +21,6 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import Any
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 from arch_indexer.config import (
     get_cache_dir,
@@ -367,13 +363,13 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
 
     # Python
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    py_ok = sys.version_info >= (3, 10)
+    py_ok = sys.version_info >= (3, 11)
     runtimes["python"] = RuntimeStatus(
         name="python",
         available=py_ok,
         version=py_ver,
-        min_version="3.10.0",
-        message="OK" if py_ok else f"Python {py_ver} < 3.10",
+        min_version="3.11.0",
+        message="OK" if py_ok else f"Python {py_ver} < 3.11",
     )
 
     # Node

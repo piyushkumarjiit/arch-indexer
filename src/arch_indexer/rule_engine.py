@@ -6,17 +6,12 @@ from __future__ import annotations
 import importlib.resources
 import posixpath
 import re
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from arch_indexer.packages import canonical_root, root_head
-
-try:  # Python 3.11+
-    import tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[import-not-found,no-redef]
-
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (D9).
