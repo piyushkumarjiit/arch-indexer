@@ -2145,9 +2145,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
         "app/svc.py:11 call svc.submit",
     ]
     for spelling in ("submit", "Svc.submit", "app.svc.Svc.submit"):
-        code, out, err = _query(
-            capsys, str(repo), "refs", spelling, "--cache-dir", str(cache)
-        )
+        code, out, err = _query(capsys, str(repo), "refs", spelling, "--cache-dir", str(cache))
         assert code == EXIT_OK, err
         assert err == ""
         assert out.splitlines() == expected_rows
@@ -2290,9 +2288,7 @@ def _seed_same_name_receiver_repo(repo: Path, cache: Path) -> None:
         )
 
 
-def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(
-    tmp_path: Path, capsys
-):
+def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(tmp_path: Path, capsys):
     """A bare ambiguous method name still reports Tier-2 calls made via self or a variable."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -2316,9 +2312,7 @@ def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(
     ]
 
     # A qualified spelling names one owner; a self receiver does not prove it is that owner.
-    code, out, err = _query(
-        capsys, str(repo), "refs", "Worker.execute", "--cache-dir", str(cache)
-    )
+    code, out, err = _query(capsys, str(repo), "refs", "Worker.execute", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out == "# 0 references to app.named.Worker.execute\n"
 
@@ -2413,8 +2407,6 @@ def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
     ]
 
     # A qualified spelling that does not own the receiver-keyed call stays honest about zero.
-    code, out, err = _query(
-        capsys, str(repo), "refs", "Alpha.render", "--cache-dir", str(cache)
-    )
+    code, out, err = _query(capsys, str(repo), "refs", "Alpha.render", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out == "# 0 references to app.named.Alpha.render\n"

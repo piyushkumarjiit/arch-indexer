@@ -575,7 +575,8 @@ def _receiver_reference_fqnames(
 
     A bare name resolves every definition with that name, so every matching receiver
     key belongs to the result (``self.execute``, ``d.paint``). A qualified spelling
-    names one owner, so only receiver keys naming that owner are kept.
+    names one owner, so only receiver keys naming that owner are kept, unless the name
+    is defined once in the index and no other owner can be confused with it.
     """
     by_name: dict[str, list[dict[str, Any]]] = {}
     for definition in definitions:
@@ -600,9 +601,13 @@ def _receiver_reference_fqnames(
         for row in rows:
             key = row["symbol_fqname"]
             receiver = key.rsplit(".", 1)[0] if "." in key else ""
-            if bare_name or len(all_defs) == 1 or any(
-                _receiver_names_owner(receiver, definition["fqname"])
-                for definition in same_name_defs
+            if (
+                bare_name
+                or len(all_defs) == 1
+                or any(
+                    _receiver_names_owner(receiver, definition["fqname"])
+                    for definition in same_name_defs
+                )
             ):
                 fallback.add(key)
     return sorted(fallback)
@@ -686,9 +691,7 @@ def _query_refs_detail(
         for fq in resolution.fqnames:
             count = counts_by_fq.get(fq, 0)
             for key in receiver_fqnames:
-                if key not in attributed and _receiver_names_owner(
-                    key.rsplit(".", 1)[0], fq
-                ):
+                if key not in attributed and _receiver_names_owner(key.rsplit(".", 1)[0], fq):
                     count += counts_by_fq.get(key, 0)
                     attributed.add(key)
             symbol_counts.append({"fqname": fq, "count": count})
