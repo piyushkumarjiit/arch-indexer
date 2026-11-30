@@ -1940,9 +1940,7 @@ def test_zero_refs_without_override_still_reports_the_count(tmp_path: Path, caps
             ]
         )
 
-    code, out, err = _query(
-        capsys, str(repo), "refs", "ext.Helper.ping", "--cache-dir", str(cache)
-    )
+    code, out, err = _query(capsys, str(repo), "refs", "ext.Helper.ping", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert err == ""
     assert out == "# 0 references to ext.Helper.ping\n"
