@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.assembler import assemble
+from arch_indexer.checks.arch import run_check_arch
 from arch_indexer.checks.citations import run_check_citations
 from arch_indexer.checks.claims import (
     DEFAULT_JUDGES,
@@ -515,6 +516,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--format", choices=["json", "text"], default="text", help="Output format"
     )
 
+    # 7b. check-arch
+    arch_parser = subparsers.add_parser(
+        "check-arch",
+        help="Check graph for dependency cycles, dead modules, orphan entrypoints, and rules",
+    )
+    arch_parser.add_argument("repo", help="Target repository path")
+    arch_parser.add_argument(
+        "--docs-dir", default=DEFAULT_DOCS_DIR, help="Target docs output directory"
+    )
+    arch_parser.add_argument(
+        "--forbid",
+        action="append",
+        dest="forbid",
+        default=None,
+        metavar="RULE",
+        help="Additional forbidden dependency rule ('<source> -> <target>', repeatable)",
+    )
+    arch_parser.add_argument(
+        "--format", choices=["json", "text"], default="text", help="Output format"
+    )
+
     # 8. describe
     describe_parser = subparsers.add_parser(
         "describe", help="Plan and validate plain-language descriptions"
@@ -945,6 +967,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except Exception as e:
             sys.stderr.write(f"Error checking mermaid diagrams: {e}\n")
+            return EXIT_ERROR
+
+    elif args.command == "check-arch":
+        try:
+            return run_check_arch(
+                repo=args.repo,
+                docs_dir=args.docs_dir,
+                output_format=args.format,
+                forbid=args.forbid,
+            )
+        except Exception as e:
+            sys.stderr.write(f"Error checking architecture: {e}\n")
             return EXIT_ERROR
 
     elif args.command == "trace":

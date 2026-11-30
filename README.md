@@ -58,6 +58,7 @@ arch-indexer serve /path/to/repo [--docs-dir docs] [--host 127.0.0.1] [--port 87
 # Validation gates (offline; exits 0 on clean, 3 on validation failure)
 arch-indexer check-citations /path/to/repo [--docs-dir docs] [--file <path>] [--format text|json]
 arch-indexer check-mermaid /path/to/repo [--docs-dir docs] [--format text|json]
+arch-indexer check-arch /path/to/repo [--docs-dir docs] [--forbid "<src> -> <dst>"]... [--format text|json]
 
 # Bounded worker planning (offline; --by defaults to parts when the bundle holds 2+ parts)
 arch-indexer plan /path/to/repo [--by parts|modules] [--max-lines-per-worker 15000] \
@@ -81,6 +82,7 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 - **`check-citations`**: Parses footnote references (``[^n]: `file_path:line` — `symbol` ``) in `docs/DESIGN.md` and `docs/USER_GUIDE.md` (or specific files passed with `--file`). Verifies that each cited file exists within the repository, line numbers are in range, and symbols match definitions in `index.db` or literal line tokens. Detects dangling footnote references, duplicate definitions, format errors, drifted symbols (`SYMBOL_DRIFTED_TO:<line>`), and, in `docs/DESIGN.md`, technical sections that carry body text but no citations (`UNCITED_SECTION`). In both documents a required `SECTION` block — one without the `:exempt` flag — whose content is only headings, comments, fenced code or footnote definitions fails with `EMPTY_SECTION`.
 - **`check-mermaid`**: Pure-Python static validator for fenced ```` ```mermaid ```` diagram blocks in documentation. Verifies diagram declaration headers (`flowchart`, `graph`, `sequenceDiagram`, `classDiagram`, `erDiagram`, `stateDiagram-v2`), non-empty bodies, balanced `subgraph`/`end` blocks and delimiters, balanced `sequenceDiagram` blocks (`loop`, `alt`/`else`, `opt`, `par`/`and`, `rect`, `critical`/`option`, `break`, `box` each closed by `end`), node ID characters, edge arrows, and `AUTO-DIAGRAM` markers. When `docs/graph.json` exists, each `AUTO-DIAGRAM` block must exactly equal the diagram regenerated from that graph, and every deterministic diagram the graph produces must have a block in `docs/DESIGN.md`; edits or missing blocks fail with exit `3`.
+- **`check-arch`**: Deterministic architecture linter over `docs/graph.json` (plus `docs/arch/overview.json` when present) and `.arch-indexer.toml`. Reports module dependency cycles, non-infra modules unreachable from any entrypoint or frontend caller, orphan entrypoints with no incoming or outgoing edges, and violations of `[arch.rules] forbid` / `--forbid` rules (for example `"part:ui -> ds:postgres"`). Exits `0` when clean, `3` on any violation, and `1` when `docs/graph.json` is missing or config/rules are malformed; supports `--format text` and `--format json` for CI fitness functions (see [section 8.6 of the spec](docs/SPEC.md)).
 - **`describe check`**: Validates `docs/arch/descriptions.json` against `docs/arch/overview.json` and the indexed code, then writes its viewer twin `docs/arch/descriptions.js` on success. It enforces the bounded summary/details lengths, fresh-or-stale status, a non-empty in-repo citation inside the described entity's own files, span hashes for fresh entries, the flow title/step contract, and the plain-language jargon lint (with `[describe] allow_jargon` exemptions), and rejects keys for files, endpoints and symbols. Errors fail with exit `3`; see [section 8.4 of the spec](docs/SPEC.md).
 - **`verify-claims gate`**: Gates `docs/DESIGN.md`, `docs/USER_GUIDE.md` and the descriptions against independent judge verdicts from one or more JSONL files. It refuses a judge equal to the writer model (every row needs an explicit `judge_model`), requires the requested number of distinct judges and a verdict for every planned claim, rejects duplicate verdicts from one judge for a claim, writes `verified_by` back into `docs/arch/descriptions.json` for judged entries, and fails with exit `3` on any claim contradicted or on a partial-plus-bad-citation rate above `--max-partial`. See [section 8.5 of the spec](docs/SPEC.md).
 
@@ -118,6 +120,9 @@ editor_url = "vscode://file/{abs_path}:{line}"   # {abs_path}, {file} and {line}
 
 [describe]
 allow_jargon = ["dto", "middleware"]   # terms exempt from the plain-language jargon lint
+
+[arch.rules]
+forbid = ["part:ui -> ds:postgres"]    # forbidden dependency rules enforced by check-arch
 ```
 
 Parts are derived deterministically from deployable roots (`service`, `ui`, `worker`, `scripts`, `library` and `infra`), and an explicit `[parts."<name>"]` table wins over that derivation so a repository can name its own; `[viewer] editor_url` is the template the viewer uses to link evidence rows to an editor; its scheme must be one of the accepted schemes listed in [section 6.3 of the spec](docs/SPEC.md), and an unsupported scheme fails config load and never renders as a link. `[describe] allow_jargon` exempts repository vocabulary from the `describe check` jargon lint.
