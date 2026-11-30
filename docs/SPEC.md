@@ -235,7 +235,7 @@ Every indexed file row in `index.db` records:
 When a Tier 1 run covers only part of a unit, files for which SCIP emitted no document are indexed by Tier 2 in the same run and recorded with `tier="tree-sitter"` and `fallback_reason="partial_scip_coverage"`. Tier 1 SCIP `is_implementation` occurrences and the Tier 2 `inherits` facts are stored as `symbol_relations` rows (§4.5) for repository-store detection and polymorphic dispatch (§6.1).
 
 Unresolved external symbols/imports are stored in an `unresolved_refs` table (`file_path`, `line`, `raw_symbol`, `language`, `ref_kind`) and surfaced in `master-index.json` and `graph.json` rather than aborting indexing. Tier 1 TypeScript also records an import statement that resolves outside the repository as an unresolved ref at the import line, with the module specifier as `raw_symbol`: scip-typescript emits no occurrence for a package absent from `node_modules`, so the import statement is the only evidence that the code depends on it. An import statement SCIP did resolve, including a bare specifier resolved through `tsconfig` `baseUrl`/`paths` to a repository file, is never recorded as external. The `index` summary and `master-index.json` summary split that total into `unresolved_external_refs` (third-party/JDK symbols, expected) and `unresolved_in_repo_refs` (a symbol or package the repository owns, which is an index defect). `total_unresolved_refs` stays the machine-readable total, so existing consumers keep working. The printed summary reports the same in-scope counts as `master-index.json` (test files, their symbols, references, entrypoints, infra artifacts and unresolved refs excluded unless `--include-tests` was passed) and labels how many test files were excluded, so the CI log cannot disagree with the artifacts.
-Each indexing unit is also recorded in the `units` table (§4.5), whose `message` column holds the captured Tier 1 failure output (for Maven, its `[ERROR]` lines; for Gradle, its `* What went wrong:` block), whitespace-collapsed and truncated, so a silent all-Tier-2 fallback can be diagnosed. A unit row's `tier` is `tree-sitter` when every one of its files fell back, and its `fallback_reason` joins several distinct per-file reasons with commas. `index` prints its summary line followed by one tier line per unit and writes a loud warning when 100% of a unit's files fell back; `arch-indexer query <repo> units [--json]` exposes the same rows.
+Each indexing unit is also recorded in the `units` table (§4.5), whose `message` column holds the captured Tier 1 failure output (for Maven, its `[ERROR]` lines; for Gradle, its `* What went wrong:` block), whitespace-collapsed and truncated, so a silent all-Tier-2 fallback can be diagnosed. A unit row's `tier` is `tree-sitter` when every one of its files fell back, and its `fallback_reason` joins several distinct per-file reasons with commas. `index` prints its summary line followed by one tier line per unit and writes a loud warning when 100% of a unit's files fell back; `arch-indexer query [<repo>] units [--json]` exposes the same rows.
 
 ### 4.4 Memory & Timeout Controls (7 GB Host)
 All external indexer subprocesses receive strict, configurable caps:
@@ -505,14 +505,16 @@ arch-indexer index <repo> \
   [--gradle-arg=<arg>]... [--gradle-online]
 
 # 3. Local 0-overhead agent query CLI (reads <cache>/repos/<id>/index.db)
-arch-indexer query <repo> def <symbol> [--json]
-arch-indexer query <repo> refs <symbol> [--limit 100] [--include-tests] [--json]
-arch-indexer query <repo> file-symbols <rel-path> [--json]
-arch-indexer query <repo> units [--json]
-arch-indexer query <repo> entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
-arch-indexer query <repo> module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
-arch-indexer query <repo> flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
+arch-indexer query [<repo>] def <symbol> [--json]
+arch-indexer query [<repo>] refs <symbol> [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] file-symbols <rel-path> [--json]
+arch-indexer query [<repo>] units [--json]
+arch-indexer query [<repo>] entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
+arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 ```
+
+`query` accepts an optional `<repo>` path: when the first token after `query` is a known action and no directory of that name exists in the current working directory, `<repo>` defaults to `.`. If `<repo>` has no `index.db`, `query` walks up parent directories to the nearest indexed ancestor and notes `Note: using index of <ancestor> (queried from <path>)` on stderr. When no ancestor is indexed, it consults `git -C <path> rev-parse --show-toplevel` so the missing-index error advises indexing from the repository root rather than a subdirectory (the requested path when git cannot resolve one). Path arguments (`file-symbols <rel-path>`) remain relative to the resolved repository root; when run from a subdirectory below that root, root-relative is tried first and cwd-relative paths are re-based automatically.
 
 `index --strict-tier1-any` evaluates every unit before touching the store and exits `4` when any unit whose language has a Tier 1 indexer falls back, online or offline; `--offline --strict-tier1` remains the narrower tool/runtime-unavailable check.
 
@@ -634,7 +636,7 @@ Every footnote reference uses a strict machine-parseable format:
    - Verify `1 <= line <= total_lines`.
    - Verify `symbol` matches either (a) a symbol in `index.db` spanning or starting at `line` (or `start_line == line`), or (b) the literal token `symbol` appears on `line` of `file_path` (for infra/config lines).
 
-   **Citation line convention:** cite the symbol's definition line. `query <repo> entrypoints --json` reports it as `symbol_line`; the sibling `line` field is only the discovery line (decorator, route registration, CLI block or `__main__` guard) and is not a valid symbol citation unless it coincides with the definition or falls inside the symbol's span.
+   **Citation line convention:** cite the symbol's definition line. `query [<repo>] entrypoints --json` reports it as `symbol_line`; the sibling `line` field is only the discovery line (decorator, route registration, CLI block or `__main__` guard) and is not a valid symbol citation unless it coincides with the definition or falls inside the symbol's span.
 3. Report structured errors (`MISSING_FILE`, `LINE_OUT_OF_RANGE`, `SYMBOL_MISMATCH`, `SYMBOL_DRIFTED_TO:<new_line>`, `DANGLING_FOOTNOTE`, `DUPLICATE_FOOTNOTE`, `INVALID_FORMAT`, `UNCITED_SECTION`, `EMPTY_SECTION`) and exit **`3`** on any failure.
 
 ### 8.3 Lightweight Mermaid Validation (`check-mermaid`)

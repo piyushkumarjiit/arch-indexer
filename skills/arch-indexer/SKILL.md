@@ -50,7 +50,7 @@ Run offline deterministic indexing with automatic citation line-shift repair:
 ```bash
 arch-indexer index <repo> --offline --auto-relocate-citations
 ```
-*Optional flags: `--strict-tier1`, `--strict-tier1-any` (exit 4 when any Tier 1 unit falls back, for any reason, online or offline; `index.db` is left intact), `--force-full`, `--node-max-heap-mb 2048`, `--jvm-max-heap-mb 2048`, `--unit-timeout-sec 300`, `--max-parallel-units 1` (concurrent Tier 1 unit indexing; each holds its own Node/JVM heap), `--docs-dir docs`, `--maven-online` (drop Maven's `-o`), repeatable `--maven-arg=<arg>` (forward extra Maven arguments; use `=` when the value starts with `-`), `--maven-reactor` (one scip-java run at the Maven root instead of one per module; falls back per module when it yields nothing), `--gradle-online` (drop Gradle's `--offline`), and repeatable `--gradle-arg=<arg>` (forward extra Gradle arguments). Multi-project Gradle builds run once at `settings.gradle*` root and fall back per subproject when needed. `--include-tests` also compiles tests (`test-compile` / `compileTestJava`). Check `<cache>/repos/<id>/index.db` unit tiers with `arch-indexer query <repo> units`.*
+*Optional flags: `--strict-tier1`, `--strict-tier1-any` (exit 4 when any Tier 1 unit falls back, for any reason, online or offline; `index.db` is left intact), `--force-full`, `--node-max-heap-mb 2048`, `--jvm-max-heap-mb 2048`, `--unit-timeout-sec 300`, `--max-parallel-units 1` (concurrent Tier 1 unit indexing; each holds its own Node/JVM heap), `--docs-dir docs`, `--maven-online` (drop Maven's `-o`), repeatable `--maven-arg=<arg>` (forward extra Maven arguments; use `=` when the value starts with `-`), `--maven-reactor` (one scip-java run at the Maven root instead of one per module; falls back per module when it yields nothing), `--gradle-online` (drop Gradle's `--offline`), and repeatable `--gradle-arg=<arg>` (forward extra Gradle arguments). Multi-project Gradle builds run once at `settings.gradle*` root and fall back per subproject when needed. `--include-tests` also compiles tests (`test-compile` / `compileTestJava`). Check `<cache>/repos/<id>/index.db` unit tiers with `arch-indexer query [<repo>] units`.*
 
 Evaluate exit code:
 - **`0` (`EXIT_NO_CHANGES`)**: Documentation is up to date, either because the repository is unchanged and every required section has a body, or because the only change was line shifts that `--auto-relocate-citations` repaired with no section left impacted. Stop immediately; report documentation is up to date.
@@ -93,14 +93,14 @@ Read generated `<cache>/repos/<id>/work-plan.json`:
 Instruct every section worker to follow these rules:
 1. **Scope boundary**: Read only assigned packet definition, `master-index.json`, `index-delta.json`, and existing section text if updating an existing section.
 2. **Draft file contract**: Begin the draft with YAML front-matter declaring `packet_id`, `target_doc` and `section_ids`, and bound each section of a multi-section draft with `<!-- SECTION:<id>:START -->` / `<!-- SECTION:<id>:END -->` markers. A draft may end with one trailing `## References` heading for its local footnote definitions; any other prose outside the markers is rejected. Never author `SLICE` or `AUTO-DIAGRAM` markers. The full contract is spec §9.2.
-3. **Targeted reads & query CLI**: Never load entire large files into context. Use targeted line-range reads and local index queries:
-   - `arch-indexer query <repo> def <symbol>`
-   - `arch-indexer query <repo> refs <symbol> --limit 100`
-   - `arch-indexer query <repo> file-symbols <rel-path>`
-   - `arch-indexer query <repo> units`
-   - `arch-indexer query <repo> entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
-   - `arch-indexer query <repo> module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query <repo> module-summary <mod> --section all --limit 100000` when the full listing is needed)
-   - `arch-indexer query <repo> flow-trace <entrypoint-id>`
+3. **Targeted reads & query CLI**: Never load entire large files into context. Use targeted line-range reads and local index queries (`<repo>` is optional when running inside an indexed repo or subdirectory):
+   - `arch-indexer query [<repo>] def <symbol>`
+   - `arch-indexer query [<repo>] refs <symbol> --limit 100`
+   - `arch-indexer query [<repo>] file-symbols <rel-path>`
+   - `arch-indexer query [<repo>] units`
+   - `arch-indexer query [<repo>] entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
+   - `arch-indexer query [<repo>] module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query [<repo>] module-summary <mod> --section all --limit 100000` when the full listing is needed)
+   - `arch-indexer query [<repo>] flow-trace <entrypoint-id>`
    Module commands accept the packet's `mod:<key>` id, its bare key, or a dotted package slice.
 4. **Never author or edit Mermaid**: Explain code and pre-rendered diagrams. Never create or edit ```` ```mermaid ```` diagram blocks (Mermaid is generated deterministically by the indexer).
 5. **Cite every claim**: Format every citation as a local footnote:
@@ -128,15 +128,15 @@ Rules:
 2. Write ONLY to docs/.drafts/{{packet_id}}.md. Never edit docs/DESIGN.md or docs/USER_GUIDE.md directly.
 3. Begin the draft with YAML front-matter declaring packet_id: {{packet_id}}, target_doc: {{target_doc}}, and section_ids for {{section_ids}}. Bound each section with <!-- SECTION:<id>:START --> / <!-- SECTION:<id>:END --> markers when the draft spans several sections. A single trailing `## References` heading may hold the draft's footnote definitions; any other prose outside the markers is rejected. Never author SLICE or AUTO-DIAGRAM markers (see spec §9.2).
 4. Read only your packet definition, master-index.json, index-delta.json, and existing section text (if updating).
-5. Do not load large source files into context. Use targeted line-range reads and query commands:
-   - arch-indexer query <repo> def <symbol>
-   - arch-indexer query <repo> refs <symbol> --limit 100
-   - arch-indexer query <repo> file-symbols <rel-path>
-   - arch-indexer query <repo> units
-   - arch-indexer query <repo> entrypoints --module <mod> --limit 100
-   - arch-indexer query <repo> module-summary <mod>
+5. Do not load large source files into context. Use targeted line-range reads and query commands (`<repo>` is optional from inside an indexed repo or subdirectory):
+   - arch-indexer query [<repo>] def <symbol>
+   - arch-indexer query [<repo>] refs <symbol> --limit 100
+   - arch-indexer query [<repo>] file-symbols <rel-path>
+   - arch-indexer query [<repo>] units
+   - arch-indexer query [<repo>] entrypoints --module <mod> --limit 100
+   - arch-indexer query [<repo>] module-summary <mod>
      (pass --section files|symbols|entrypoints|all --limit 100000 only when the full list is needed)
-   - arch-indexer query <repo> flow-trace <entrypoint-id>
+   - arch-indexer query [<repo>] flow-trace <entrypoint-id>
 6. NEVER author or edit Mermaid diagrams. Diagrams are generated deterministically by arch-indexer. Describe architectures and flows in direct explanatory text.
 7. Support every technical assertion with a footnote citation:
    [^n]: `file_path:line` — `symbol`

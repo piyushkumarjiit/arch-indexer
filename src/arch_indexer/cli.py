@@ -124,6 +124,10 @@ def _load_otlp_auto(path: Path) -> tuple[list[Any], str]:
 class _ArchArgumentParser(argparse.ArgumentParser):
     """ArgumentParser enforcing cross-argument rules (e.g. ``toolchain ensure`` target)."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.query_actions: frozenset[str] = frozenset()
+
     def parse_known_args(
         self,
         args: Sequence[str] | None = None,
@@ -380,7 +384,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 3. query
     query_parser = subparsers.add_parser("query", help="Local 0-overhead agent query CLI")
-    query_parser.add_argument("repo", help="Target repository path")
+    query_parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help=(
+            "Target repository path (default: current directory); the index is discovered "
+            "from the nearest indexed ancestor"
+        ),
+    )
     query_sub = query_parser.add_subparsers(dest="query_action", required=True)
 
     # query def
@@ -489,6 +501,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_trace.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_trace.add_argument("--cache-dir", default=None, help="Cache directory override")
+    parser.query_actions = frozenset(query_sub.choices)
 
     # 4. plan
     plan_parser = subparsers.add_parser("plan", help="Bounded worker planning")
@@ -847,11 +860,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[str]) -> list[str]:
+    """Insert ``.`` as ``<repo>`` when ``query <action> ...`` omits it.
+
+    A first token that names an existing directory stays the ``<repo>``, so a repository
+    literally named like an action still wins over the implicit ``.``.
+    """
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if len(tokens) >= 2 and tokens[0] == "query":
+        first = tokens[1]
+        if first in query_actions and not Path(first).is_dir():
+            return ["query", ".", *tokens[1:]]
+    return tokens
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for arch-indexer."""
     parser = build_parser()
+    preprocessed = _preprocess_query_argv(argv, getattr(parser, "query_actions", frozenset()))
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(preprocessed)
     except SystemExit as e:
         return EXIT_OK if e.code in (0, None) else EXIT_ERROR
 

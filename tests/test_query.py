@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_ERROR, EXIT_OK, main
@@ -1370,3 +1371,155 @@ def test_module_summary_section_and_limit(tmp_path: Path, capsys):
     payload = _json(out)
     assert payload["truncated"] is False
     assert payload["returned"] == {"files": 4, "symbols": 6, "entrypoints": 4}
+
+
+def test_query_discovers_ancestor_index_from_subdirectory(tmp_path: Path, capsys):
+    repo = tmp_path / "repo"
+    _write_fixture(repo)
+    cache = tmp_path / "cache"
+    _index(repo, cache, capsys)
+
+    subdir = repo / "app"
+    code, out, err = _query(capsys, str(subdir), "def", "create_order", "--cache-dir", str(cache))
+
+    assert code == EXIT_OK
+    assert out.strip() == "app/service.py:5 function app.service.create_order"
+    assert f"Note: using index of {repo.resolve()} (queried from {subdir.resolve()})" in err
+
+
+def test_query_optional_repo_from_subdirectory_and_root(tmp_path: Path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    _write_fixture(repo)
+    cache = tmp_path / "cache"
+    _index(repo, cache, capsys)
+
+    monkeypatch.chdir(repo / "app")
+    code, out, err = _query(capsys, "def", "create_order", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert out.strip() == "app/service.py:5 function app.service.create_order"
+    assert f"Note: using index of {repo.resolve()}" in err
+
+    monkeypatch.chdir(repo)
+    code_omitted, out_omitted, err_omitted = _query(
+        capsys, "refs", "create_order", "--cache-dir", str(cache)
+    )
+    code_dot, out_dot, err_dot = _query(
+        capsys, ".", "refs", "create_order", "--cache-dir", str(cache)
+    )
+    assert code_omitted == EXIT_OK
+    assert code_dot == EXIT_OK
+    assert out_omitted == out_dot
+    assert err_omitted == ""
+    assert err_dot == ""
+
+
+def test_query_unindexed_git_subdir_advises_git_root_without_creating_cache(tmp_path: Path, capsys):
+    repo = tmp_path / "git-repo"
+    subdir = repo / "backend" / "sub"
+    subdir.mkdir(parents=True)
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    cache = tmp_path / "cache"
+
+    code, out, err = _query(capsys, str(subdir), "def", "anything", "--cache-dir", str(cache))
+
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "no index found" in err
+    assert f"run 'arch-indexer index {repo.resolve()}' from the repository root" in err
+    assert f"index {subdir}" not in err
+    assert not (cache / "repos").exists()
+
+
+def test_query_file_symbols_rebases_cwd_relative_after_root_relative(
+    tmp_path: Path, monkeypatch, capsys
+):
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "service.py").write_text("def root_fn():\n    return 1\n", encoding="utf-8")
+    (repo / "app" / "service.py").write_text("def sub_fn():\n    return 2\n", encoding="utf-8")
+    (repo / "app" / "only_sub.py").write_text("def nested_fn():\n    return 3\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_files(
+            [
+                {
+                    "path": "service.py",
+                    "language": "python",
+                    "sha256": "a" * 64,
+                    "line_count": 2,
+                    "module": "service",
+                    "tier": "tree-sitter",
+                },
+                {
+                    "path": "app/service.py",
+                    "language": "python",
+                    "sha256": "b" * 64,
+                    "line_count": 2,
+                    "module": "app.service",
+                    "tier": "tree-sitter",
+                },
+                {
+                    "path": "app/only_sub.py",
+                    "language": "python",
+                    "sha256": "c" * 64,
+                    "line_count": 2,
+                    "module": "app.only_sub",
+                    "tier": "tree-sitter",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "service.root_fn",
+                    "name": "root_fn",
+                    "kind": "function",
+                    "file_path": "service.py",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "body_sha256": "1" * 64,
+                },
+                {
+                    "fqname": "app.service.sub_fn",
+                    "name": "sub_fn",
+                    "kind": "function",
+                    "file_path": "app/service.py",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "body_sha256": "2" * 64,
+                },
+                {
+                    "fqname": "app.only_sub.nested_fn",
+                    "name": "nested_fn",
+                    "kind": "function",
+                    "file_path": "app/only_sub.py",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "body_sha256": "3" * 64,
+                },
+            ]
+        )
+
+    monkeypatch.chdir(repo / "app")
+
+    # Root-relative is tried first when both root-relative and cwd-relative exist.
+    code, out, _ = _query(capsys, "file-symbols", "service.py", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert out.strip() == "service.py:1 function service.root_fn"
+
+    # Explicit root-relative path works from the subdirectory.
+    code, out, _ = _query(capsys, "file-symbols", "app/service.py", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert out.strip() == "app/service.py:1 function app.service.sub_fn"
+
+    # Cwd-relative path is re-based to the resolved repo root when root-relative misses.
+    code, out, _ = _query(capsys, "file-symbols", "only_sub.py", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert out.strip() == "app/only_sub.py:1 function app.only_sub.nested_fn"
+
+    # Missing file keeps the original requested path in the error.
+    code, out, err = _query(capsys, "file-symbols", "missing.py", "--cache-dir", str(cache))
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "file not indexed: missing.py" in err

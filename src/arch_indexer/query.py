@@ -9,7 +9,9 @@ migrates an index.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 from collections import deque
 from collections.abc import Sequence
@@ -62,14 +64,52 @@ def _index_db_path(repo: str | Path, cache_dir: str | Path | None) -> Path:
     return get_cache_dir(cache_dir) / "repos" / repo_id / "index.db"
 
 
-def _open_index(repo: str | Path, cache_dir: str | Path | None) -> sqlite3.Connection:
-    """Open index.db read-only, with clear errors for a missing or incomplete index."""
-    db_path = _index_db_path(repo, cache_dir)
-    if not db_path.is_file():
-        raise QueryError(
-            f"no index found for {Path(repo)} (expected {db_path}); "
-            f"run 'arch-indexer index {repo}' first"
+def _git_toplevel(path: Path) -> Path | None:
+    """Return ``git -C <path> rev-parse --show-toplevel`` as a resolved Path, or ``None``."""
+    if not path.is_dir():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.strip()
+    if not raw:
+        return None
+    return Path(os.path.realpath(raw))
+
+
+def _resolve_repo_index(repo: str | Path, cache_dir: str | Path | None) -> tuple[Path, Path]:
+    """Locate ``index.db`` for ``repo`` or its nearest indexed ancestor directory."""
+    requested = Path(os.path.expanduser(str(repo)))
+    real_target = Path(os.path.realpath(requested))
+    direct_db = _index_db_path(real_target, cache_dir)
+    if direct_db.is_file():
+        return real_target, direct_db
+
+    for ancestor in real_target.parents:
+        cand_db = _index_db_path(ancestor, cache_dir)
+        if cand_db.is_file():
+            sys.stderr.write(f"Note: using index of {ancestor} (queried from {real_target})\n")
+            return ancestor, cand_db
+
+    git_root = _git_toplevel(real_target)
+    advice_target = git_root if git_root is not None else requested
+    raise QueryError(
+        f"no index found for {requested} (expected {direct_db}); "
+        f"run 'arch-indexer index {advice_target}' from the repository root"
+    )
+
+
+def _open_index(repo: str | Path, cache_dir: str | Path | None) -> tuple[sqlite3.Connection, Path]:
+    """Open index.db read-only and return ``(connection, resolved_repo_root)``."""
+    resolved_root, db_path = _resolve_repo_index(repo, cache_dir)
 
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
     try:
@@ -86,9 +126,9 @@ def _open_index(repo: str | Path, cache_dir: str | Path | None) -> sqlite3.Conne
         conn.close()
         raise QueryError(
             f"index at {db_path} is incomplete (missing tables: {', '.join(missing)}); "
-            f"re-run 'arch-indexer index {repo}'"
+            f"re-run 'arch-indexer index {resolved_root}'"
         )
-    return conn
+    return conn, resolved_root
 
 
 def _match_clause(column: str, text: str) -> tuple[str, list[Any]]:
@@ -757,6 +797,38 @@ def _handle_module_summary(
         _print_module_summary_text(summary)
 
 
+def _rebase_rel_path(rel_path: str, resolved_root: Path) -> str | None:
+    """Re-base a cwd-relative path to ``resolved_root`` when cwd is below ``resolved_root``."""
+    given = Path(rel_path)
+    if given.is_absolute():
+        return None
+    cwd_real = Path(os.path.realpath(Path.cwd()))
+    if not cwd_real.is_relative_to(resolved_root):
+        return None
+    candidate = Path(os.path.realpath(cwd_real / given))
+    if not candidate.is_relative_to(resolved_root):
+        return None
+    rebased = candidate.relative_to(resolved_root).as_posix()
+    if rebased in (".", rel_path):
+        return None
+    return rebased
+
+
+def _query_file_symbols_for_root(
+    conn: sqlite3.Connection, rel_path: str, resolved_root: Path
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    try:
+        return query_file_symbols(conn, rel_path)
+    except QueryError:
+        rebased = _rebase_rel_path(rel_path, resolved_root)
+        if rebased is not None:
+            try:
+                return query_file_symbols(conn, rebased)
+            except QueryError:
+                pass
+        raise
+
+
 def run_query(
     repo: str | Path,
     action: str,
@@ -780,7 +852,7 @@ def run_query(
     if depth < 0:
         raise QueryError("--depth must be zero or a positive integer")
 
-    conn = _open_index(repo, cache_dir)
+    conn, resolved_root = _open_index(repo, cache_dir)
     try:
         if action == "def":
             definitions = query_def(conn, symbol or "")
@@ -817,7 +889,7 @@ def run_query(
             return 0
 
         if action == "file-symbols":
-            file_dict, symbols = query_file_symbols(conn, rel_path or "")
+            file_dict, symbols = _query_file_symbols_for_root(conn, rel_path or "", resolved_root)
             if as_json:
                 _print_json({"file": file_dict, "count": len(symbols), "symbols": symbols})
             else:
