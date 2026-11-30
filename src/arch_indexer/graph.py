@@ -804,7 +804,7 @@ def _http_wrappers(
         else:
             literal_consts[(fact["file_path"], name)] = val
 
-    # Seed HTTP-client calls: fetch / axios / HTTP-client package roots from slice 1.
+    # Seed HTTP-client calls: fetch / axios / HTTP-client package roots (spec §6.1).
     def is_http_root_call(fact: dict[str, Any]) -> bool:
         name = str(fact.get("name_text") or "")
         tail = name.rsplit(".", 1)[-1].lower()

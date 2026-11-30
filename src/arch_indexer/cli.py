@@ -711,7 +711,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
-    # 10. dataflow (opt-in deep dataflow, slice 8)
+    # 10. dataflow (opt-in deep dataflow; spec §7.1)
     df_parser = subparsers.add_parser(
         "dataflow", help="Run opt-in deep taint/dataflow analysis over indexed entrypoints"
     )

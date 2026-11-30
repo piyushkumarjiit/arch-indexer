@@ -1,4 +1,4 @@
-"""Offline Maven without maven-clean-plugin: retry once without ``clean`` (slice 2)."""
+"""Offline Maven without maven-clean-plugin: retry once without ``clean`` (spec §4.2)."""
 
 from __future__ import annotations
 

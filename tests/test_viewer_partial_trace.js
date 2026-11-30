@@ -1,4 +1,4 @@
-/** Partial-trace behaviour of traceFlow when no boundary is reached (slice 1). */
+/** Partial-trace behaviour of traceFlow when no boundary is reached (spec §6.3). */
 const assert = require("assert");
 const { traceFlow } = require("../src/arch_indexer/viewer/assets/viewer_logic.js");
 
