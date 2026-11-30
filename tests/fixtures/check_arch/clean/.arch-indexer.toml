@@ -1,0 +1,8 @@
+[arch.rules]
+forbid = ["part:ui -> ds:postgres"]
+
+[parts."api"]
+paths = ["api/**", "orders/**"]
+
+[parts."ui"]
+paths = ["ui/**"]

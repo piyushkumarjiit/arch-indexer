@@ -127,6 +127,24 @@ class DescribeOptions:
 
 
 @dataclass(frozen=True)
+class ArchForbidRule:
+    """One forbidden dependency rule parsed from ``[arch.rules] forbid``."""
+
+    raw: str
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class ArchOptions:
+    """Configurable architecture lint rules from `.arch-indexer.toml` ``[arch]``."""
+
+    forbid: tuple[ArchForbidRule, ...] = ()
+    ignore_dead_modules: tuple[str, ...] = ()
+    ignore_orphan_entrypoints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RepoRuleConfig:
     """Overrides loaded from a repository `.arch-indexer.toml`."""
 
@@ -136,6 +154,27 @@ class RepoRuleConfig:
     part_overrides: tuple[tuple[str, tuple[str, ...]], ...] = ()
     viewer_options: ViewerOptions = field(default_factory=ViewerOptions)
     describe_options: DescribeOptions = field(default_factory=DescribeOptions)
+    arch_options: ArchOptions = field(default_factory=ArchOptions)
+
+
+def parse_forbid_rule(raw: str, *, origin: str = REPO_CONFIG_NAME) -> ArchForbidRule:
+    """Parse one ``'<source> -> <target>'`` forbidden-dependency rule."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{origin}: forbid rule must be a non-empty string")
+    parts = raw.split("->")
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise ValueError(f"{origin}: forbid rule {raw!r} must have format '<source> -> <target>'")
+    source = parts[0].strip()
+    target = parts[1].strip()
+    return ArchForbidRule(raw=f"{source} -> {target}", source=source, target=target)
+
+
+def _parse_string_list(raw: Any, label: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(v, str) and v.strip() for v in raw):
+        raise ValueError(f"{REPO_CONFIG_NAME}: {label} must be a list of non-empty strings")
+    return tuple(v.strip() for v in raw)
 
 
 def _slugify(text: str) -> str:
@@ -476,6 +515,33 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
                 )
             allow_jargon = [v.strip().lower() for v in raw_allow if v.strip()]
 
+    forbid_rules: list[ArchForbidRule] = []
+    ignore_dead_modules: tuple[str, ...] = ()
+    ignore_orphan_entrypoints: tuple[str, ...] = ()
+    raw_arch = data.get("arch")
+    if raw_arch is not None:
+        if not isinstance(raw_arch, dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [arch] must be a table")
+        ignore_dead_modules = _parse_string_list(
+            raw_arch.get("ignore_dead_modules"), "arch.ignore_dead_modules"
+        )
+        ignore_orphan_entrypoints = _parse_string_list(
+            raw_arch.get("ignore_orphan_entrypoints"), "arch.ignore_orphan_entrypoints"
+        )
+        raw_arch_rules = raw_arch.get("rules")
+        if raw_arch_rules is not None:
+            if not isinstance(raw_arch_rules, dict):
+                raise ValueError(f"{REPO_CONFIG_NAME}: [arch.rules] must be a table")
+            raw_forbid = raw_arch_rules.get("forbid")
+            if raw_forbid is not None:
+                if not isinstance(raw_forbid, list) or not all(
+                    isinstance(v, str) for v in raw_forbid
+                ):
+                    raise ValueError(
+                        f"{REPO_CONFIG_NAME}: arch.rules.forbid must be a list of strings"
+                    )
+                forbid_rules = [parse_forbid_rule(item) for item in raw_forbid]
+
     return RepoRuleConfig(
         boundary_rules=tuple(boundary_rules),
         entrypoint_rules=tuple(entrypoint_rules),
@@ -483,6 +549,11 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
         part_overrides=tuple(part_overrides),
         viewer_options=ViewerOptions(editor_url=editor_url),
         describe_options=DescribeOptions(allow_jargon=tuple(allow_jargon)),
+        arch_options=ArchOptions(
+            forbid=tuple(forbid_rules),
+            ignore_dead_modules=ignore_dead_modules,
+            ignore_orphan_entrypoints=ignore_orphan_entrypoints,
+        ),
     )
 
 

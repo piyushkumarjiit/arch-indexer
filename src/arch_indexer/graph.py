@@ -205,6 +205,52 @@ def _build_modules(
     return modules, module_by_file, tier_by_file
 
 
+def _module_dependencies(
+    ref_rows: list[dict[str, Any]],
+    unresolved_rows: list[dict[str, Any]],
+    file_rows: list[dict[str, Any]],
+    module_by_file: dict[str, str],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+) -> dict[str, set[str]]:
+    """Module ids referenced by each module's in-repo imports, types, reads and calls.
+
+    ``edges`` only connect callable symbols, so an import-only constants or types
+    module has no inbound edge; these module-level dependencies keep such modules
+    visible to reachability checks (spec §6.1).
+    """
+    files_by_module_name: dict[str, list[str]] = {}
+    for row in file_rows:
+        name = str(row.get("module") or "")
+        if name:
+            files_by_module_name.setdefault(name, []).append(row["path"])
+
+    def target_files(fqname: str) -> list[str]:
+        symbol = symbols_by_fqname.get(fqname)
+        if symbol is not None:
+            return [str(symbol["file_path"])]
+        parts = fqname.split(".")
+        for end in range(len(parts), 0, -1):
+            files = files_by_module_name.get(".".join(parts[:end]))
+            if files:
+                return list(files)
+        return []
+
+    references = [(row.get("file_path"), row.get("symbol_fqname")) for row in ref_rows] + [
+        (row.get("file_path"), row.get("raw_symbol")) for row in unresolved_rows
+    ]
+
+    dependencies: dict[str, set[str]] = {}
+    for source_path, fqname in references:
+        source_module = module_by_file.get(str(source_path or ""))
+        if not source_module or not fqname:
+            continue
+        for target_file in target_files(str(fqname)):
+            target_module = module_by_file.get(target_file)
+            if target_module and target_module != source_module:
+                dependencies.setdefault(source_module, set()).add(target_module)
+    return dependencies
+
+
 _REAL_KINDS = ("function", "method", "class")
 
 
@@ -1742,6 +1788,11 @@ def build_graph(
         ),
         include_tests,
     )
+    module_dependencies = _module_dependencies(
+        ref_rows, unresolved_rows, file_rows, module_by_file, symbols_by_fqname
+    )
+    for module in modules:
+        module["depends_on"] = sorted(module_dependencies.get(module["id"], ()))
     infra_rows = filter_rows(
         _row_dicts(
             store,
