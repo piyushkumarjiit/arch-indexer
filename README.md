@@ -32,14 +32,15 @@ arch-indexer toolchain prime --repo /path/to/repo    # online: install Maven/Gra
 # but excluded from modules, packets, entrypoints and diagrams unless --include-tests is passed)
 arch-indexer index /path/to/repo [--include-tests] [--strict-tier1-any] [--max-parallel-units N] [--viewer v2|v1] [--maven-arg=<arg>]... [--maven-online] [--maven-reactor] [--gradle-arg=<arg>]... [--gradle-online]
 
-# Read-only queries over the local index (offline, deterministic)
-arch-indexer query /path/to/repo def <symbol> [--json]
-arch-indexer query /path/to/repo refs <symbol> [--limit 100] [--include-tests] [--json]
-arch-indexer query /path/to/repo file-symbols <rel-path> [--json]
-arch-indexer query /path/to/repo units [--json]
-arch-indexer query /path/to/repo entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
-arch-indexer query /path/to/repo module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
-arch-indexer query /path/to/repo flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
+# Read-only queries over the local index (offline, deterministic; <repo> is optional from inside
+# an indexed repository or subdirectory)
+arch-indexer query [<repo>] def <symbol> [--json]
+arch-indexer query [<repo>] refs <symbol> [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] file-symbols <rel-path> [--json]
+arch-indexer query [<repo>] units [--json]
+arch-indexer query [<repo>] entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
+arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 
 # Opt-in deep dataflow over indexed entrypoints (offline; install an engine with toolchain ensure --with)
 arch-indexer dataflow /path/to/repo [--engine opengrep|joern] [--entry <id>]... [--max-entries 50] \
@@ -177,7 +178,7 @@ The v2 viewer loads the overlay through **Load Runtime** (a file picker) or from
 
 ### Querying
 
-`query` opens `<cache>/repos/<id>/index.db` read-only and prints deterministic, line-oriented rows with `path:line`; add `--json` for structured output. The cache location follows the same rules as `index`, so pass the same `--cache-dir` when one was used. Every command exits `1` with a clear message when the index is missing or the symbol, file, module or entrypoint is unknown.
+`query` takes an optional `<repo>` path (omitting it means the current directory) and opens `<cache>/repos/<id>/index.db` read-only, printing deterministic, line-oriented rows with `path:line`; add `--json` for structured output. Run from a subdirectory of an indexed repository and it walks up to the nearest indexed ancestor, noting the index it used on stderr; `file-symbols` paths resolve against that repository root, falling back to cwd-relative. When no ancestor is indexed, the error advises indexing from the git repository root, or from the path you passed when it is not inside a git checkout. The cache location follows the same rules as `index`, so pass the same `--cache-dir` when one was used. Every command exits `1` with a clear message when the index is missing or the symbol, file, module or entrypoint is unknown. [Section 7.1 of the spec](docs/SPEC.md) owns the discovery and path-resolution rules.
 
 - `def <symbol>` resolves an exact fqname, then an exact name, then a dotted suffix.
 - `refs <symbol> [--limit 100] [--include-tests]` lists imports, calls and other references; the limit caps output (`--json` reports the untruncated `count` and `truncated`). A symbol that is defined in the index but has no references exits `0` with an empty result. A reference located in a test file is neither returned nor counted unless `--include-tests` is passed.
