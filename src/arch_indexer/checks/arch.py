@@ -482,6 +482,17 @@ def _detect_dead_modules(
         for nid in visited
         if nid in nodes_by_id and nodes_by_id[nid].get("module_id")
     }
+    depends_on: dict[str, tuple[str, ...]] = {
+        str(m["id"]): tuple(str(dep) for dep in m.get("depends_on") or () if isinstance(dep, str))
+        for m in modules
+    }
+    live_queue: deque[str] = deque(sorted(reachable_modules))
+    while live_queue:
+        current = live_queue.popleft()
+        for dependency in depends_on.get(current, ()):
+            if dependency not in reachable_modules:
+                reachable_modules.add(dependency)
+                live_queue.append(dependency)
 
     files_by_mod: dict[str, list[Mapping[str, Any]]] = {}
     for f in graph.get("files", ()):

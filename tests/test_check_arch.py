@@ -366,6 +366,114 @@ def test_check_arch_dead_modules_library_skip_and_ignore(tmp_path: Path) -> None
     assert [m["module_id"] for m in app_report.dead_modules] == ["mod:dead"]
 
 
+def test_check_arch_dead_modules_follow_module_dependencies(tmp_path: Path) -> None:
+    # Oracle: a module imported by reachable code is live even without graph nodes or
+    # edges, and liveness does not flow backwards from an unreachable module.
+    repo = tmp_path / "deps"
+    repo.mkdir()
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {
+                    "id": "mod:api",
+                    "name": "api",
+                    "language": "python",
+                    "path": "api",
+                    "file_count": 1,
+                    "depends_on": ["mod:config", "mod:types"],
+                },
+                {
+                    "id": "mod:config",
+                    "name": "config",
+                    "language": "python",
+                    "path": "config",
+                    "file_count": 1,
+                    "depends_on": ["mod:shared"],
+                },
+                {
+                    "id": "mod:types",
+                    "name": "types",
+                    "language": "python",
+                    "path": "types",
+                    "file_count": 1,
+                },
+                {
+                    "id": "mod:shared",
+                    "name": "shared",
+                    "language": "python",
+                    "path": "shared",
+                    "file_count": 1,
+                },
+                {
+                    "id": "mod:stale",
+                    "name": "stale",
+                    "language": "python",
+                    "path": "stale",
+                    "file_count": 1,
+                    "depends_on": ["mod:orphan"],
+                },
+                {
+                    "id": "mod:orphan",
+                    "name": "orphan",
+                    "language": "python",
+                    "path": "orphan",
+                    "file_count": 1,
+                },
+            ],
+            nodes=[
+                {
+                    "id": "ep:GET:/orders",
+                    "kind": "entrypoint",
+                    "label": "GET /orders",
+                    "module_id": "mod:api",
+                    "file": "api/app.py",
+                    "line": 1,
+                }
+            ],
+        ),
+    )
+    report = check_arch(repo)
+    assert [m["module_id"] for m in report.dead_modules] == ["mod:orphan", "mod:stale"]
+
+
+def test_check_arch_import_only_module_stays_live(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Oracle: a constants module imported by a route handler is reachable code even
+    # though nothing calls into it; only the never-referenced module is dead.
+    repo = tmp_path / "imports"
+    (repo / "api").mkdir(parents=True)
+    (repo / "config").mkdir()
+    (repo / "legacy").mkdir()
+    for package in ("api", "config", "legacy"):
+        (repo / package / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "api" / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "from config.constants import MAX_RETRIES\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.get('/ping')\n"
+        "def ping():\n"
+        "    return {'max': MAX_RETRIES, 'ok': build_response()}\n\n\n"
+        "def build_response():\n"
+        "    return True\n",
+        encoding="utf-8",
+    )
+    (repo / "config" / "constants.py").write_text("MAX_RETRIES = 3\n", encoding="utf-8")
+    (repo / "legacy" / "unused.py").write_text(
+        "def helper() -> int:\n    return 1\n", encoding="utf-8"
+    )
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+    capsys.readouterr()
+
+    rc = main(["check-arch", str(repo), "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == EXIT_VALIDATION_FAILED
+    assert [m["module_id"] for m in payload["dead_modules"]] == ["mod:legacy"]
+
+
 def test_check_arch_orphan_entrypoints_incoming_resource_and_ignore(tmp_path: Path) -> None:
     repo = tmp_path / "eps"
     repo.mkdir()

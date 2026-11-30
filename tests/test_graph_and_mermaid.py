@@ -113,6 +113,7 @@ def test_graph_schema_conformance_on_fixture(tmp_path):
             "file_count",
             "tier",
             "tier_mix",
+            "depends_on",
         }
         assert module["id"].startswith("mod:")
         assert module["tier"] in VALID_TIERS
