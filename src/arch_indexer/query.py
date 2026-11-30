@@ -552,6 +552,58 @@ def _find_override_via(
     return via
 
 
+def _receiver_names_owner(receiver: str, fqname: str) -> bool:
+    """Whether a receiver expression names the owner type of ``fqname``."""
+    owner = fqname.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+    owner_key = owner.lower().replace("_", "")
+    return any(
+        token.lower().replace("_", "") == owner_key
+        for token in re.findall(r"[A-Za-z_]\w*", receiver)
+    )
+
+
+def _receiver_reference_fqnames(
+    conn: sqlite3.Connection, definitions: list[dict[str, Any]]
+) -> list[str]:
+    """Reference keys Tier-2 writes as receiver text for a method/function.
+
+    Tree-sitter cannot always resolve an instance call to its defining fqname, so the
+    index stores the source receiver text (``svc.submit``, ``Svc().submit``) as the
+    reference key. When a resolved definition has no direct rows, those keys are its
+    call sites. A key that names an indexed symbol is a real target (for example an
+    interface method) rather than a receiver-text alias.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for definition in definitions:
+        if definition["kind"] in ("function", "method"):
+            by_name.setdefault(definition["name"], []).append(definition)
+    if not by_name:
+        return []
+
+    fallback: set[str] = set()
+    for name, same_name_defs in by_name.items():
+        all_defs = conn.execute(
+            "SELECT fqname FROM symbols WHERE name = ? AND kind IN ('function', 'method')",
+            (name,),
+        ).fetchall()
+        clause, params = _match_clause("r.symbol_fqname", name)
+        rows = conn.execute(
+            f'SELECT DISTINCT r.symbol_fqname FROM "references" r WHERE {clause} '
+            "AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.fqname = r.symbol_fqname) "
+            "ORDER BY r.symbol_fqname",
+            params,
+        ).fetchall()
+        for row in rows:
+            key = row["symbol_fqname"]
+            receiver = key.rsplit(".", 1)[0] if "." in key else ""
+            if len(all_defs) == 1 or any(
+                _receiver_names_owner(receiver, definition["fqname"])
+                for definition in same_name_defs
+            ):
+                fallback.add(key)
+    return sorted(fallback)
+
+
 def query_def(conn: sqlite3.Connection, symbol: str) -> list[dict[str, Any]]:
     resolution = resolve_symbol(conn, symbol)
     if not resolution.definitions:
@@ -576,7 +628,6 @@ def _query_refs_detail(
         )
 
     ambiguous = len(resolution.fqnames) > 1
-    placeholders = ", ".join("?" for _ in resolution.fqnames)
     order_by = (
         "symbol_fqname, file_path, line, col, ref_kind"
         if ambiguous
@@ -586,23 +637,33 @@ def _query_refs_detail(
     counts_by_fq: dict[str, int] = {fq: 0 for fq in resolution.fqnames}
     references: list[dict[str, Any]] = []
     total = 0
-    rows = conn.execute(
-        f"""
-        SELECT symbol_fqname, file_path, line, col, ref_kind
-        FROM "references"
-        WHERE symbol_fqname IN ({placeholders})
-        ORDER BY {order_by}
-        """,
-        list(resolution.fqnames),
-    )
-    for row in rows:
-        if not in_scope(row["file_path"], include_tests):
-            continue
-        total += 1
-        fq = row["symbol_fqname"]
-        counts_by_fq[fq] = counts_by_fq.get(fq, 0) + 1
-        if len(references) < limit:
-            references.append(dict(row))
+
+    def collect(fqnames: list[str]) -> None:
+        nonlocal total
+        placeholders = ", ".join("?" for _ in fqnames)
+        rows = conn.execute(
+            f"""
+            SELECT symbol_fqname, file_path, line, col, ref_kind
+            FROM "references"
+            WHERE symbol_fqname IN ({placeholders})
+            ORDER BY {order_by}
+            """,
+            fqnames,
+        )
+        for row in rows:
+            if not in_scope(row["file_path"], include_tests):
+                continue
+            total += 1
+            fq = row["symbol_fqname"]
+            counts_by_fq[fq] = counts_by_fq.get(fq, 0) + 1
+            if len(references) < limit:
+                references.append(dict(row))
+
+    collect(resolution.fqnames)
+    if total == 0 and resolution.definitions:
+        receiver_fqnames = _receiver_reference_fqnames(conn, resolution.definitions)
+        if receiver_fqnames:
+            collect(receiver_fqnames)
 
     symbol_counts = (
         [{"fqname": fq, "count": counts_by_fq[fq]} for fq in sorted(counts_by_fq)]

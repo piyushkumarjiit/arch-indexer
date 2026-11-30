@@ -2046,3 +2046,134 @@ def test_overloads_sharing_fqname_are_not_ambiguous_and_external_refs_resolve(
     assert code == EXIT_ERROR
     assert out == ""
     assert "symbol not found: ping (normalised: ping)" in err
+
+
+def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
+    """Tier-2 stores instance calls by receiver text; refs must still report those call sites."""
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "svc.py").write_text(
+        "class Svc:\n"
+        "    def submit(self, req):\n"
+        "        return req\n"
+        "\n"
+        "    def cancel(self):\n"
+        "        return None\n"
+        "\n"
+        "\n"
+        "def run_via_var():\n"
+        "    svc = Svc()\n"
+        "    svc.submit(1)\n",
+        encoding="utf-8",
+    )
+    (repo / "app" / "main.py").write_text(
+        "def boot():\n    Svc().submit(3)\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "app/svc.py",
+                    "language": "python",
+                    "sha256": "r1",
+                    "line_count": 12,
+                    "module": "app.svc",
+                    "tier": "tree-sitter",
+                },
+                {
+                    "path": "app/main.py",
+                    "language": "python",
+                    "sha256": "r2",
+                    "line_count": 2,
+                    "module": "app.main",
+                    "tier": "tree-sitter",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "app.svc.Svc",
+                    "name": "Svc",
+                    "kind": "class",
+                    "file_path": "app/svc.py",
+                    "start_line": 1,
+                    "end_line": 6,
+                    "body_sha256": "t1",
+                },
+                {
+                    "fqname": "app.svc.Svc.submit",
+                    "name": "submit",
+                    "kind": "method",
+                    "file_path": "app/svc.py",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "body_sha256": "t2",
+                },
+                {
+                    "fqname": "app.svc.Svc.cancel",
+                    "name": "cancel",
+                    "kind": "method",
+                    "file_path": "app/svc.py",
+                    "start_line": 5,
+                    "end_line": 6,
+                    "body_sha256": "t3",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "Svc().submit",
+                    "file_path": "app/main.py",
+                    "line": 2,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "svc.submit",
+                    "file_path": "app/svc.py",
+                    "line": 11,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+            ],
+        )
+
+    expected_rows = [
+        "app/main.py:2 call Svc().submit",
+        "app/svc.py:11 call svc.submit",
+    ]
+    for spelling in ("submit", "Svc.submit", "app.svc.Svc.submit"):
+        code, out, err = _query(
+            capsys, str(repo), "refs", spelling, "--cache-dir", str(cache)
+        )
+        assert code == EXIT_OK, err
+        assert err == ""
+        assert out.splitlines() == expected_rows
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Svc.submit", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["count"] == 2
+    assert payload["references"] == [
+        {
+            "symbol_fqname": "Svc().submit",
+            "file_path": "app/main.py",
+            "line": 2,
+            "col": 4,
+            "ref_kind": "call",
+        },
+        {
+            "symbol_fqname": "svc.submit",
+            "file_path": "app/svc.py",
+            "line": 11,
+            "col": 4,
+            "ref_kind": "call",
+        },
+    ]
+
+    code, out, err = _query(capsys, str(repo), "refs", "cancel", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out == "# 0 references to app.svc.Svc.cancel\n"
