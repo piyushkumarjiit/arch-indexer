@@ -1263,14 +1263,13 @@ def run_query(
                 _print_json(payload)
             else:
                 if total == 0:
-                    if via:
-                        fq_label = ", ".join(resolution.fqnames)
-                        print(f"# 0 references to {fq_label}")
-                        for item in via:
-                            print(
-                                f"# overrides {item['fqname']} ({item['count']} references) "
-                                f"— query refs {item['fqname']} to see callers"
-                            )
+                    fq_label = ", ".join(resolution.fqnames)
+                    print(f"# 0 references to {fq_label}")
+                    for item in via:
+                        print(
+                            f"# overrides {item['fqname']} ({item['count']} references) "
+                            f"— query refs {item['fqname']} to see callers"
+                        )
                 else:
                     if ambiguous:
                         bare_name = resolution.normalised.rsplit(".", 1)[-1]

@@ -912,7 +912,7 @@ def preview():
     ]
 
 
-def test_refs_on_defined_unreferenced_symbol_returns_empty(tmp_path: Path, capsys):
+def test_refs_on_defined_unreferenced_symbol_reports_zero(tmp_path: Path, capsys):
     repo = tmp_path / "repo"
     _write_fixture(repo)
     cache = tmp_path / "cache"
@@ -920,7 +920,7 @@ def test_refs_on_defined_unreferenced_symbol_returns_empty(tmp_path: Path, capsy
 
     code, out, err = _query(capsys, str(repo), "refs", "handle_order", "--cache-dir", str(cache))
     assert code == EXIT_OK
-    assert out == ""
+    assert out == "# 0 references to app.main.handle_order\n"
     assert err == ""
 
     code, out, err = _query(
@@ -1906,6 +1906,58 @@ def test_zero_refs_on_override_points_to_interface_target(tmp_path: Path, capsys
     assert _json(out)["via"] == [
         {"fqname": "pkg.Port.run", "count": 1, "relation": "implements"},
     ]
+
+
+def test_zero_refs_without_override_still_reports_the_count(tmp_path: Path, capsys):
+    """WP-01 behaviour 4: a zero-reference result is stated even with no via target."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_symbol_resolution_repo(repo, cache)
+
+    code, out, err = _query(capsys, str(repo), "refs", "pkg.Svc", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert err == ""
+    assert out == "# 0 references to pkg.Svc\n"
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.Svc", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["count"] == 0
+    assert payload["references"] == []
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            references=[
+                {
+                    "symbol_fqname": "ext.Helper.ping",
+                    "file_path": "tests/test_port.py",
+                    "line": 2,
+                    "col": 1,
+                    "ref_kind": "call",
+                }
+            ]
+        )
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "ext.Helper.ping", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert err == ""
+    assert out == "# 0 references to ext.Helper.ping\n"
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "refs",
+        "ext.Helper.ping",
+        "--include-tests",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK, err
+    assert out == "tests/test_port.py:2 call ext.Helper.ping\n"
 
 
 def test_overloads_sharing_fqname_are_not_ambiguous_and_external_refs_resolve(
