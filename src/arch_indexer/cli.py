@@ -384,7 +384,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 3. query
     query_parser = subparsers.add_parser("query", help="Local 0-overhead agent query CLI")
-    query_parser.add_argument("repo", help="Target repository path")
+    query_parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help=(
+            "Target repository path (default: current directory); the index is discovered "
+            "from the nearest indexed ancestor"
+        ),
+    )
     query_sub = query_parser.add_subparsers(dest="query_action", required=True)
 
     # query def

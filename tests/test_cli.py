@@ -475,6 +475,15 @@ def test_cli_query_budget_flags_parse():
     assert mod_args.limit == 50
 
 
+def test_cli_query_help_marks_repo_optional(capsys):
+    assert main(["query", "--help"]) == EXIT_OK
+    collapsed = " ".join(capsys.readouterr().out.split())
+
+    assert "[repo]" in collapsed
+    assert "Target repository path (default: current directory)" in collapsed
+    assert build_parser().parse_args(["query", ".", "units"]).repo == "."
+
+
 def test_cli_query_dir_named_like_action_is_treated_as_repo(tmp_path: Path, monkeypatch, capsys):
     repo = tmp_path / "refs"
     repo.mkdir()
