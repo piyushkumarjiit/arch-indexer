@@ -24,6 +24,16 @@ _TS_EXACT_MANIFESTS = frozenset(
 )
 _PY_EXACT_MANIFESTS = frozenset({"pyproject.toml", "setup.cfg"})
 _GO_EXACT_MANIFESTS = frozenset({"go.mod", "go.sum", "go.work"})
+_JAVA_MANIFEST_RELPATHS = (
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "gradle/libs.versions.toml",
+    "gradle/wrapper/gradle-wrapper.properties",
+)
 
 
 def _toolchain_pins_sha256() -> str:
@@ -44,10 +54,13 @@ def _ancestor_dirs(unit: IndexUnit) -> list[Path]:
     root = unit.root_dir.resolve()
     dirs: set[Path] = {root}
     seeds: list[Path] = [f.resolve().parent for f in unit.files]
-    for meta_key in ("pom", "tsconfig", "go_mod"):
+    for meta_key in ("pom", "gradle", "tsconfig", "go_mod"):
         rel = unit.metadata.get(meta_key)
         if rel:
             seeds.append((root / rel).resolve().parent)
+    gradle_root = unit.metadata.get("gradle_root")
+    if gradle_root:
+        seeds.append((root if gradle_root == "." else root / gradle_root).resolve())
 
     for start in seeds:
         current = start
@@ -75,15 +88,17 @@ def _collect_manifest_files(language: str, unit: IndexUnit) -> list[Path]:
 
     dirs = _ancestor_dirs(unit)
     if language == "java":
-        pom_rel = unit.metadata.get("pom")
-        if pom_rel:
-            pom_path = (root / pom_rel).resolve()
-            if pom_path.is_file():
-                found.add(pom_path)
+        for meta_key in ("pom", "gradle"):
+            rel = unit.metadata.get(meta_key)
+            if rel:
+                manifest_path = (root / rel).resolve()
+                if manifest_path.is_file():
+                    found.add(manifest_path)
         for directory in dirs:
-            candidate = directory / "pom.xml"
-            if candidate.is_file():
-                found.add(candidate)
+            for rel_manifest in _JAVA_MANIFEST_RELPATHS:
+                candidate = directory / rel_manifest
+                if candidate.is_file():
+                    found.add(candidate.resolve())
     elif language == "typescript":
         tsconfig_rel = unit.metadata.get("tsconfig")
         if tsconfig_rel:

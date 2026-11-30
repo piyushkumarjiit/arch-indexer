@@ -76,6 +76,7 @@ EXCLUDED_DIR_NAMES = {
     ".venv",
     "target",
     "build",
+    ".gradle",
     "dist",
     ".git",
     "venv",
@@ -84,6 +85,10 @@ EXCLUDED_DIR_NAMES = {
     ".ruff_cache",
     ".mypy_cache",
 }
+
+GRADLE_BUILD_FILES = frozenset(
+    {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+)
 
 
 def load_toolchain_manifest() -> dict[str, Any]:
@@ -271,8 +276,8 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         ):
             matched["typescript"].append(rel)
 
-        # Java / Maven: pom.xml, *.java
-        if rel.endswith(".java") or basename == "pom.xml":
+        # Java (Maven / Gradle): pom.xml, build.gradle*, settings.gradle*, *.java
+        if rel.endswith(".java") or basename == "pom.xml" or basename in GRADLE_BUILD_FILES:
             matched["java"].append(rel)
 
         # Go: go.mod, *.go (skip Go vendor trees)
@@ -540,6 +545,61 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
             message="go executable not found in PATH",
         )
 
+    # Gradle
+    gradle_pin = runtime_cfg.get("gradle", {}).get("version")
+    gradle_cmd = shutil.which("gradle")
+    if gradle_cmd:
+        try:
+            res = subprocess.run(
+                [gradle_cmd, "--version"], capture_output=True, text=True, check=False
+            )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip()
+                first_line = detail.splitlines()[0] if detail else f"exit code {res.returncode}"
+                runtimes["gradle"] = RuntimeStatus(
+                    name="gradle",
+                    available=False,
+                    message=f"gradle --version failed: {first_line}",
+                    pinned_version=gradle_pin,
+                )
+            else:
+                raw = res.stdout.strip()
+                m = re.search(r"Gradle\s+([0-9][^\s()]*)", raw)
+                if m:
+                    ver = m.group(1)
+                    msg = "OK"
+                    if gradle_pin is not None and compare_versions(ver, gradle_pin) < 0:
+                        msg = f"host Gradle {ver} < pinned {gradle_pin}"
+                    runtimes["gradle"] = RuntimeStatus(
+                        name="gradle",
+                        available=True,
+                        version=ver,
+                        message=msg,
+                        pinned_version=gradle_pin,
+                    )
+                else:
+                    first = raw.splitlines()[0] if raw else ""
+                    runtimes["gradle"] = RuntimeStatus(
+                        name="gradle",
+                        available=False,
+                        message=f"Unable to parse Gradle version from {first}",
+                        pinned_version=gradle_pin,
+                    )
+        except (subprocess.SubprocessError, OSError) as e:
+            runtimes["gradle"] = RuntimeStatus(
+                name="gradle",
+                available=False,
+                message=f"Failed to execute gradle: {e}",
+                pinned_version=gradle_pin,
+            )
+    else:
+        runtimes["gradle"] = RuntimeStatus(
+            name="gradle",
+            available=False,
+            message="gradle executable not found in PATH",
+            pinned_version=gradle_pin,
+        )
+
     return runtimes
 
 
@@ -688,11 +748,12 @@ class RuntimeInstall:
 
 @dataclass
 class JavaRuntime:
-    """java/mvn commands plus the environment overlay used for their subprocesses."""
+    """java/mvn/gradle commands plus the environment overlay used for their subprocesses."""
 
     java_cmd: str
     mvn_cmd: str | None
     env: dict[str, str] = field(default_factory=dict)
+    gradle_cmd: str | None = None
 
 
 def _host_arch() -> str:
@@ -726,6 +787,11 @@ def _runtime_artifact(manifest: dict[str, Any], kind: str) -> RuntimeArtifact:
         cfg = runtimes_cfg.get("maven")
         if not cfg:
             raise RuntimeError("toolchain.toml is missing the [runtimes.maven] pin")
+        archive = cfg
+    elif kind == "gradle":
+        cfg = runtimes_cfg.get("gradle")
+        if not cfg:
+            raise RuntimeError("toolchain.toml is missing the [runtimes.gradle] pin")
         archive = cfg
     else:
         raise ValueError(f"Unknown portable runtime: {kind}")
@@ -872,7 +938,13 @@ def _install_runtime_archive(
     runtimes_dir.mkdir(parents=True, exist_ok=True)
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{artifact.install_name}.tmp-", dir=runtimes_dir))
     try:
-        _extract_tar_safely(archive, temp_dir, artifact.strip_components)
+        if artifact.filename.endswith(".zip"):
+            _extract_zip_safely(archive, temp_dir, artifact.strip_components)
+            exe_path = temp_dir / artifact.executable
+            if exe_path.is_file():
+                os.chmod(exe_path, 0o755)
+        else:
+            _extract_tar_safely(archive, temp_dir, artifact.strip_components)
         marker = {
             "vendor": artifact.vendor,
             "version": artifact.version,
@@ -951,7 +1023,7 @@ def _ready_portable_runtimes(
     manifest = load_toolchain_manifest()
     runtimes_dir = get_runtimes_dir(cache_dir)
     installed: dict[str, RuntimeInstall] = {}
-    for kind in ("jdk", "maven"):
+    for kind in ("jdk", "maven", "gradle"):
         try:
             artifact = _runtime_artifact(manifest, kind)
         except (KeyError, RuntimeError, ValueError):
@@ -991,6 +1063,7 @@ def _effective_runtimes(
     portable: dict[str, RuntimeInstall] = {}
     java_cmd = shutil.which("java")
     mvn_cmd = shutil.which("mvn")
+    gradle_cmd = shutil.which("gradle")
 
     jdk = installed.get("jdk")
     if jdk is not None and not runtimes["java"].available:
@@ -1028,11 +1101,28 @@ def _effective_runtimes(
             pinned_version=host_maven.pinned_version,
         )
 
+    gradle = installed.get("gradle")
+    host_gradle = runtimes.get("gradle")
+    if gradle is not None and (host_gradle is None or not host_gradle.available):
+        portable["gradle"] = gradle
+        gradle_cmd = str(gradle.executable)
+        path_entries.append(str(gradle.path / "bin"))
+        message = "portable runtime"
+        if host_gradle is not None and host_gradle.version:
+            message = f"portable runtime; {host_gradle.message}"
+        runtimes["gradle"] = RuntimeStatus(
+            name="gradle",
+            available=True,
+            version=gradle.version,
+            message=message,
+            pinned_version=host_gradle.pinned_version if host_gradle else gradle.version,
+        )
+
     if path_entries:
         env["PATH"] = os.pathsep.join([*path_entries, os.environ.get("PATH", "")])
     return (
         runtimes,
-        JavaRuntime(java_cmd=java_cmd or "java", mvn_cmd=mvn_cmd, env=env),
+        JavaRuntime(java_cmd=java_cmd or "java", mvn_cmd=mvn_cmd, env=env, gradle_cmd=gradle_cmd),
         portable,
     )
 
@@ -1043,11 +1133,17 @@ def _describe_portable_runtime(
     downloaded: dict[str, RuntimeInstall],
 ) -> str:
     """One user-facing line naming a cached portable runtime and how it got here."""
-    name = {"jdk": "java", "maven": "mvn"}[kind]
+    name = {"jdk": "java", "maven": "mvn", "gradle": "gradle"}[kind]
     install = portable[kind]
     fetched = downloaded.get(kind)
     action = "downloaded" if fetched is not None and not fetched.reused else "reused"
     return f"{name}: portable runtime {install.version} ({action}) at {install.path}"
+
+
+def _has_root_gradlew(repo_path: str | Path | None) -> bool:
+    if repo_path is None:
+        return False
+    return (Path(repo_path) / "gradlew").is_file()
 
 
 def _prepare_java_runtime(
@@ -1055,12 +1151,14 @@ def _prepare_java_runtime(
     fetch_runtime: bool = True,
     *,
     maven_repo: bool,
+    gradle_repo: bool = False,
     repo_path: str | Path | None = None,
 ) -> tuple[dict[str, RuntimeStatus], JavaRuntime, list[str]]:
-    """Resolve java/mvn for scip-java and report the portable runtimes in use.
+    """Resolve java/mvn/gradle for scip-java and report the portable runtimes in use.
 
-    Pinned runtimes are downloaded only when fetch_runtime is set, and Maven only
-    for a repo that contains a pom.xml. An already downloaded, checksum-verified
+    Pinned runtimes are downloaded only when fetch_runtime is set: Maven only for a
+    repo that contains a pom.xml, and Gradle only for a repo with Gradle build files
+    that lacks a root ``./gradlew`` wrapper. An already downloaded, checksum-verified
     runtime is reused without it, and the returned messages say which portable
     runtime was used and whether it was just fetched. A host Maven that is below
     the repository's declared requirement counts as unavailable, so the pinned
@@ -1083,16 +1181,23 @@ def _prepare_java_runtime(
                 or maven_requirement.accepts(pinned_maven)
             ):
                 kinds.append("maven")
+        gradle_rt = runtimes.get("gradle")
+        if (
+            gradle_repo
+            and not _has_root_gradlew(repo_path)
+            and (gradle_rt is None or not gradle_rt.available)
+        ):
+            kinds.append("gradle")
         if kinds:
             downloaded = ensure_portable_runtimes(cache_dir, kinds=tuple(kinds))
             runtimes, runtime, portable = _effective_runtimes(cache_dir, repo_path=repo_path)
 
     messages = []
-    for kind in ("jdk", "maven"):
+    for kind in ("jdk", "maven", "gradle"):
         if kind not in portable:
             continue
         line = _describe_portable_runtime(kind, portable, downloaded)
-        status = runtimes[{"jdk": "java", "maven": "mvn"}[kind]]
+        status = runtimes[{"jdk": "java", "maven": "mvn", "gradle": "gradle"}[kind]]
         detail = status.message.removeprefix("portable runtime; ")
         if status.message.startswith("portable runtime; ") and detail:
             line = f"{line} ({detail})"
@@ -1202,15 +1307,16 @@ def _tool_marker_matches(install_dir: Path, version: str, sha256: str | None = N
     return sha256 is None or data.get("sha256") == sha256
 
 
-def _extract_zip_safely(archive: Path, dest: Path) -> None:
+def _extract_zip_safely(archive: Path, dest: Path, strip_components: int = 0) -> None:
     """Extract a zip archive while refusing absolute paths, '..', and escaping symlinks."""
     root = dest.resolve()
     with zipfile.ZipFile(archive, "r") as zf:
         for info in zf.infolist():
             parts = _safe_member_parts(info.filename)
-            if not parts:
+            if len(parts) <= strip_components:
                 continue
-            target = dest.joinpath(*parts)
+            rel_parts = parts[strip_components:]
+            target = dest.joinpath(*rel_parts)
             _require_within(root, target, info.filename)
             mode = (info.external_attr >> 16) & 0o777
             is_symlink = ((info.external_attr >> 16) & 0o170000) == 0o120000
@@ -1650,7 +1756,7 @@ def format_status_report(report: ToolchainStatusReport) -> str:
 
     lines.append("")
     lines.append("Runtimes:")
-    for name in ("python", "node", "java", "mvn", "go"):
+    for name in ("python", "node", "java", "mvn", "go", "gradle"):
         rt = report.runtimes.get(name)
         if rt:
             ver = rt.version or "not found"
@@ -1658,7 +1764,7 @@ def format_status_report(report: ToolchainStatusReport) -> str:
             requirement = ""
             if rt.required:
                 requirement = f" (repo requires {rt.required})"
-            elif rt.pinned_version and name == "mvn":
+            elif rt.pinned_version and name in ("mvn", "gradle"):
                 requirement = f" (pinned {rt.pinned_version})"
             if not rt.available:
                 status_str = f"MISSING / INCOMPATIBLE ({rt.message})"
@@ -1711,10 +1817,11 @@ def ensure_toolchain(
       dataflow engines into <cache>/tools/dataflow/ with SHA-256 verification.
     - With fetch_runtime, downloads a pinned portable JDK into <cache>/runtimes/ for
       Java repos whose host java is missing or unusable, plus Maven when the repo
-      has a pom.xml and host mvn is missing; a runtime that is already downloaded
-      and verified is reused without the flag, and the summary names each portable
-      runtime used. The scip-java subprocess then uses it via JAVA_HOME/PATH for
-      that subprocess only.
+      has a pom.xml and host mvn is missing, and Gradle when the repo has Gradle
+      build files without a root ``./gradlew`` and host gradle is missing; a
+      runtime that is already downloaded and verified is reused without the flag,
+      and the summary names each portable runtime used. The scip-java subprocess
+      then uses it via JAVA_HOME/PATH for that subprocess only.
     - Updates <cache>/tools/manifest.lock.json; a runtime download failure exits
       non-zero only after the independent Node tools are installed and recorded
     """
@@ -1741,11 +1848,15 @@ def ensure_toolchain(
         detected_files = detect_repo_files(repo)
         active_langs = _languages_from_files(detected_files)
         maven_repo = any(os.path.basename(path) == "pom.xml" for path in detected_files["java"])
+        gradle_repo = any(
+            os.path.basename(path) in GRADLE_BUILD_FILES for path in detected_files["java"]
+        )
     else:
         repo = None
         detected_files = {"python": [], "typescript": [], "java": [], "go": [], "infra": []}
         active_langs = []
         maven_repo = False
+        gradle_repo = False
     warnings: list[str] = []
     lock_data = get_installed_manifest_lock(c_dir)
     if "tools" not in lock_data:
@@ -1814,6 +1925,7 @@ def ensure_toolchain(
             c_dir,
             fetch_runtime=fetch_runtime,
             maven_repo=maven_repo,
+            gradle_repo=gradle_repo,
             repo_path=repo,
         )
         # ensure_portable_runtimes records its installs in the lock after we read it;
@@ -1827,10 +1939,21 @@ def ensure_toolchain(
                 "indexing will fall back to Tier 2 tree-sitter."
             )
         else:
-            if not runtimes["mvn"].available:
+            if (maven_repo or not gradle_repo) and not runtimes["mvn"].available:
                 warnings.append(
                     f"Maven runtime unavailable ({runtimes['mvn'].message}); scip-java Maven "
                     "builds will fall back to Tier 2 tree-sitter."
+                )
+            gradle_rt = runtimes.get("gradle")
+            if (
+                gradle_repo
+                and not _has_root_gradlew(repo)
+                and (gradle_rt is None or not gradle_rt.available)
+            ):
+                detail = gradle_rt.message if gradle_rt else "gradle executable not found in PATH"
+                warnings.append(
+                    f"Gradle runtime unavailable ({detail}); scip-java Gradle builds without a "
+                    "wrapper will fall back to Tier 2 tree-sitter."
                 )
             scip_java_cfg = tools_cfg["scip-java"]
             runtime_env = java_runtime.env or None
@@ -1961,26 +2084,54 @@ def _maven_launcher(
     return [runtime.mvn_cmd or "mvn"], env
 
 
+def _gradle_launcher(
+    repo: Path, cache_dir: Path, fetch_runtime: bool
+) -> tuple[list[str], dict[str, str]]:
+    """The repo's resolved Gradle command (wrapper, host, or portable) and env."""
+    runtimes, runtime, _messages = _prepare_java_runtime(
+        cache_dir, fetch_runtime=fetch_runtime, maven_repo=False, gradle_repo=True, repo_path=repo
+    )
+    if not runtimes["java"].available:
+        raise RuntimeError(f"Java runtime unavailable: {runtimes['java'].message}")
+    env = dict(os.environ)
+    env.update(runtime.env)
+    gradlew = repo / "gradlew"
+    if gradlew.is_file():
+        cmd = [str(gradlew)] if os.access(gradlew, os.X_OK) else ["sh", str(gradlew)]
+        return cmd, env
+    gradle_rt = runtimes.get("gradle")
+    if gradle_rt is None or not gradle_rt.available:
+        detail = gradle_rt.message if gradle_rt else "gradle executable not found in PATH"
+        raise RuntimeError(f"Gradle runtime unavailable: {detail}")
+    return [runtime.gradle_cmd or "gradle"], env
+
+
 def prime_toolchain(
     repo_path: str | Path,
     cache_dir: str | Path | None = None,
     fetch_runtime: bool = False,
     maven_args: list[str] | None = None,
     timeout_sec: int = 3600,
+    gradle_args: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Prime the local Maven repository so a later ``index --offline`` can build.
+    """Prime the local Maven or Gradle cache so a later ``index --offline`` can build.
 
-    Runs the repository's resolved Maven (host or portable, as ``toolchain status``
-    picks) online with ``-B -DskipTests clean install``. That downloads
-    ``maven-clean-plugin`` and installs sibling modules, so the offline
-    ``clean compile -o`` run no longer fails on a cold local repository.
+    For Maven, runs the resolved Maven online with ``-B -DskipTests clean install``.
+    For Gradle, runs ``./gradlew`` or the resolved Gradle online with
+    ``--no-daemon classes testClasses``.
     """
     repo = Path(repo_path).resolve()
-    if not (repo / "pom.xml").is_file():
-        raise ValueError(f"No pom.xml at the root of {repo}; nothing to prime")
     c_dir = get_cache_dir(cache_dir)
-    mvn_cmd, env = _maven_launcher(repo, c_dir, fetch_runtime)
-    argv = [*mvn_cmd, "-B", "-DskipTests", "clean", "install", *(maven_args or [])]
+    if (repo / "pom.xml").is_file():
+        build_tool = "maven"
+        mvn_cmd, env = _maven_launcher(repo, c_dir, fetch_runtime)
+        argv = [*mvn_cmd, "-B", "-DskipTests", "clean", "install", *(maven_args or [])]
+    elif any((repo / name).is_file() for name in GRADLE_BUILD_FILES):
+        build_tool = "gradle"
+        gradle_cmd, env = _gradle_launcher(repo, c_dir, fetch_runtime)
+        argv = [*gradle_cmd, "--no-daemon", "classes", "testClasses", *(gradle_args or [])]
+    else:
+        raise ValueError(f"No pom.xml or Gradle build file at the root of {repo}; nothing to prime")
     proc = subprocess.run(
         argv,
         cwd=str(repo),
@@ -1991,6 +2142,7 @@ def prime_toolchain(
         check=False,
     )
     return {
+        "build_tool": build_tool,
         "argv": argv,
         "returncode": proc.returncode,
         "output": (proc.stdout or "") + (proc.stderr or ""),

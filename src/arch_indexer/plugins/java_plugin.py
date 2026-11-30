@@ -104,6 +104,135 @@ def _reactor_note(message: str) -> None:
     sys.stderr.write(f"Note: Maven reactor mode: {message}\n")
 
 
+def _gradle_note(message: str) -> None:
+    sys.stderr.write(f"Note: Gradle multi-project mode: {message}\n")
+
+
+_GRADLE_BUILD_FILENAMES = ("build.gradle.kts", "build.gradle")
+_GRADLE_SETTINGS_FILENAMES = ("settings.gradle.kts", "settings.gradle")
+_GRADLE_UNRESOLVED_PATTERNS = (
+    "Could not resolve all files",
+    "Could not resolve ",
+    "No cached version of",
+    "No cached version listing for",
+    "not available in offline mode",
+    "cannot be downloaded in offline mode",
+    "Could not find ",
+    "Could not download ",
+    "Could not GET ",
+)
+
+
+def _unit_build_tool(unit: IndexUnit) -> str:
+    if (
+        unit.metadata.get("build_tool") == "gradle"
+        or unit.metadata.get("gradle")
+        or unit.metadata.get("gradle_root")
+    ):
+        return "gradle"
+    return "maven"
+
+
+def _gradle_root_dir(unit: IndexUnit) -> Path:
+    """The directory Gradle runs from: the ``settings.gradle*`` root when one is known."""
+    gradle_root_rel = unit.metadata.get("gradle_root")
+    if not gradle_root_rel or gradle_root_rel == ".":
+        return unit.root_dir
+    return unit.root_dir / gradle_root_rel
+
+
+def _gradle_project_path(unit: IndexUnit, gradle_root: Path) -> str | None:
+    """The ``:sub`` project path of a unit under ``gradle_root``, or ``None`` at the root."""
+    project = unit.metadata.get("gradle_project")
+    if project:
+        return project
+    build_file = unit.metadata.get("gradle")
+    if not build_file:
+        return None
+    try:
+        rel_parts = (
+            (unit.root_dir / build_file).parent.resolve().relative_to(gradle_root.resolve()).parts
+        )
+    except ValueError:
+        return None
+    return ":" + ":".join(rel_parts) if rel_parts else None
+
+
+def _gradle_argv(limits: dict[str, Any], *, gradle_project: str | None = None) -> list[str]:
+    """Gradle arguments for a scip-java run."""
+    prefix = f"{gradle_project}:" if gradle_project else ""
+    tasks = [f"{prefix}clean", f"{prefix}compileJava"]
+    if limits.get("include_tests"):
+        tasks.append(f"{prefix}compileTestJava")
+    argv = ["--no-daemon", *tasks]
+    if not limits.get("gradle_online", False):
+        argv.append("--offline")
+    argv.extend(str(arg) for arg in limits.get("gradle_args") or ())
+    return argv
+
+
+def _summarize_gradle_failure(stderr: str, stdout: str) -> str:
+    combined = "\n".join(part for part in (stderr, stdout) if part)
+    lines = combined.splitlines()
+    captured: list[str] = []
+    in_what_went_wrong = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("* What went wrong:"):
+            in_what_went_wrong = True
+            continue
+        if in_what_went_wrong:
+            if stripped.startswith("* Try:") or stripped.startswith("* Exception is:"):
+                break
+            if stripped:
+                captured.append(stripped)
+        elif stripped.startswith(("> Task ", "FAILURE:", "e: ", "error:")):
+            captured.append(stripped)
+    if captured:
+        summary = "\n".join(captured)
+        if len(summary) <= DEFAULT_FALLBACK_MESSAGE_CHARS:
+            return summary
+        return "…" + summary[-(DEFAULT_FALLBACK_MESSAGE_CHARS - 1) :].lstrip()
+    text = " ".join(combined.split())
+    if len(text) <= DEFAULT_FALLBACK_MESSAGE_CHARS:
+        return text
+    return "…" + text[-(DEFAULT_FALLBACK_MESSAGE_CHARS - 1) :].lstrip()
+
+
+def _parse_gradle_settings(settings_path: Path) -> tuple[str | None, list[tuple[str, str]]]:
+    """Extract ``(rootProject.name, [(project_path, rel_dir), ...])`` from settings.gradle*."""
+    try:
+        raw = settings_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, []
+    cleaned = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
+    cleaned = re.sub(r"//[^\n]*", "", cleaned)
+
+    root_name: str | None = None
+    name_match = re.search(r"""rootProject\.name\s*=\s*['"]([^'"]+)['"]""", cleaned)
+    if name_match:
+        root_name = name_match.group(1).strip() or None
+
+    includes: list[tuple[str, str]] = []
+    seen_dirs: set[str] = set()
+    for stmt in re.finditer(r"""\binclude\b\s*(?:\(([^)]*)\)|([^\n;]+))""", cleaned):
+        arg_text = stmt.group(1) if stmt.group(1) is not None else (stmt.group(2) or "")
+        for spec in re.findall(r"""['"]([^'"]+)['"]""", arg_text):
+            cleaned_spec = spec.strip()
+            rel_sub = cleaned_spec.lstrip(":").replace(":", "/").strip("/")
+            if not rel_sub or rel_sub in seen_dirs:
+                continue
+            seen_dirs.add(rel_sub)
+            proj_path = cleaned_spec if cleaned_spec.startswith(":") else f":{cleaned_spec}"
+            includes.append((proj_path, rel_sub))
+
+    return root_name, includes
+
+
+def _has_gradlew(work_dir: Path | None, root_dir: Path) -> bool:
+    return any(base is not None and (base / "gradlew").is_file() for base in (work_dir, root_dir))
+
+
 def _relative_posix(path: Path, root: Path) -> str:
     try:
         return path.relative_to(root).as_posix()
@@ -360,13 +489,14 @@ def _extract_package_from_source(source_bytes: bytes) -> str:
 
 
 class JavaPlugin(LanguagePlugin):
-    """Tier 2 tree-sitter plugin for Java / Maven per spec section 4."""
+    """Tier 2 tree-sitter plugin for Java (Maven & Gradle) per spec section 4."""
 
     def __init__(self) -> None:
         self.language = _JAVA_LANGUAGE
         self._parser_local = threading.local()
         self._reactor_lock = threading.Lock()
         self._reactor: _ReactorRun | None = None
+        self._gradle_reactors: dict[str, _ReactorRun] = {}
 
     @property
     def parser(self) -> Parser:
@@ -381,7 +511,7 @@ class JavaPlugin(LanguagePlugin):
         return "java"
 
     def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
-        """Discover Java units per Maven module (pom.xml reactor modules)."""
+        """Discover Java units per Maven module (pom.xml) or Gradle subproject."""
         repo_path = repo.resolve()
         files = get_repo_files(repo_path)
         all_java_files = [repo_path / f for f in files if f.endswith(".java")]
@@ -389,38 +519,102 @@ class JavaPlugin(LanguagePlugin):
         if not all_java_files:
             return []
 
-        # Find all pom.xml files
         pom_files: list[Path] = []
+        gradle_build_by_dir: dict[Path, Path] = {}
+        gradle_settings_by_dir: dict[Path, Path] = {}
         for rel in files:
+            parts = Path(rel).parts
+            if any(excluded in parts for excluded in EXCLUDED_DIR_NAMES):
+                continue
             basename = os.path.basename(rel)
-            # Exclusions apply to repo-relative parts, never the checkout path.
-            if basename == "pom.xml" and not any(
-                excluded in Path(rel).parts for excluded in EXCLUDED_DIR_NAMES
-            ):
-                pom_files.append(repo_path / rel)
+            full = repo_path / rel
+            if basename == "pom.xml":
+                pom_files.append(full)
+            elif basename in _GRADLE_BUILD_FILENAMES:
+                prev = gradle_build_by_dir.get(full.parent)
+                if prev is None or basename == "build.gradle.kts":
+                    gradle_build_by_dir[full.parent] = full
+            elif basename in _GRADLE_SETTINGS_FILENAMES:
+                prev = gradle_settings_by_dir.get(full.parent)
+                if prev is None or basename == "settings.gradle.kts":
+                    gradle_settings_by_dir[full.parent] = full
 
-        # Sort pom.xml deepest first to assign to child modules before parents
-        pom_files.sort(key=lambda p: (-len(p.parts), p.as_posix()))
+        # Parse settings.gradle* for rootProject.name and include(...) subprojects
+        settings_root_names: dict[Path, str] = {}
+        gradle_project_by_dir: dict[Path, tuple[Path, str]] = {}
+        for settings_dir, settings_path in sorted(gradle_settings_by_dir.items()):
+            root_name, includes = _parse_gradle_settings(settings_path)
+            if root_name:
+                settings_root_names[settings_dir] = root_name
+            for proj_path, rel_sub in includes:
+                sub_dir = (settings_dir / rel_sub).resolve()
+                if sub_dir.is_dir() and sub_dir.is_relative_to(repo_path):
+                    gradle_project_by_dir[sub_dir] = (settings_dir, proj_path)
+
+        # Build unified candidate list: (module_dir, build_tool, build_file_or_None)
+        # Sort deepest first; at the exact same directory, Maven wins over Gradle.
+        candidates: list[tuple[Path, str, Path | None]] = [
+            (pom.parent, "maven", pom) for pom in pom_files
+        ]
+        maven_dirs = {pom.parent for pom in pom_files}
+        gradle_dirs = set(gradle_build_by_dir) | set(gradle_project_by_dir)
+        for gdir in gradle_dirs:
+            if gdir in maven_dirs:
+                continue
+            candidates.append((gdir, "gradle", gradle_build_by_dir.get(gdir)))
+        candidates.sort(
+            key=lambda item: (
+                -len(item[0].parts),
+                0 if item[1] == "maven" else 1,
+                item[0].as_posix(),
+            )
+        )
+
+        def find_gradle_root(module_dir: Path) -> Path:
+            if module_dir in gradle_project_by_dir:
+                return gradle_project_by_dir[module_dir][0]
+            current = module_dir
+            while current.is_relative_to(repo_path):
+                if current in gradle_settings_by_dir:
+                    return current
+                if current == repo_path:
+                    break
+                current = current.parent
+            return module_dir
 
         assigned_files: set[Path] = set()
         units: list[IndexUnit] = []
 
-        for pom in pom_files:
-            module_dir = pom.parent
+        for module_dir, build_tool, build_file in candidates:
             rel_dir = module_dir.relative_to(repo_path).as_posix()
             unit_name = rel_dir if rel_dir != "." else "root"
 
-            # Parse artifactId if possible
-            try:
-                pom_content = pom.read_text(encoding="utf-8", errors="replace")
-                pom_without_parent = re.sub(
-                    r"<parent\b[^>]*>.*?</parent>", "", pom_content, flags=re.DOTALL
+            if build_tool == "maven" and build_file is not None:
+                try:
+                    pom_content = build_file.read_text(encoding="utf-8", errors="replace")
+                    pom_without_parent = re.sub(
+                        r"<parent\b[^>]*>.*?</parent>", "", pom_content, flags=re.DOTALL
+                    )
+                    m = re.search(r"<artifactId>\s*([^<]+?)\s*</artifactId>", pom_without_parent)
+                    if m:
+                        unit_name = m.group(1).strip()
+                except OSError:
+                    pass
+                metadata: dict[str, Any] = {"pom": str(build_file.relative_to(repo_path))}
+            else:
+                gradle_root = find_gradle_root(module_dir)
+                if rel_dir == "." and gradle_root in settings_root_names:
+                    unit_name = settings_root_names[gradle_root]
+                gradle_root_rel = (
+                    "."
+                    if gradle_root == repo_path
+                    else gradle_root.relative_to(repo_path).as_posix()
                 )
-                m = re.search(r"<artifactId>\s*([^<]+?)\s*</artifactId>", pom_without_parent)
-                if m:
-                    unit_name = m.group(1).strip()
-            except OSError:
-                pass
+                metadata = {"build_tool": "gradle", "gradle_root": gradle_root_rel}
+                if build_file is not None:
+                    metadata["gradle"] = build_file.relative_to(repo_path).as_posix()
+                if module_dir in gradle_project_by_dir:
+                    metadata["gradle_project"] = gradle_project_by_dir[module_dir][1]
 
             unit_id = f"java:{rel_dir if rel_dir != '.' else 'root'}"
             unit_files = [
@@ -438,7 +632,7 @@ class JavaPlugin(LanguagePlugin):
                         language="java",
                         root_dir=repo_path,
                         files=sorted(unit_files),
-                        metadata={"pom": str(pom.relative_to(repo_path))},
+                        metadata=metadata,
                     )
                 )
 
@@ -465,22 +659,38 @@ class JavaPlugin(LanguagePlugin):
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 (SCIP) indexing within memory/timeout limits.
 
-        With ``maven_reactor`` a single reactor-root run may already hold this unit's
-        documents (see :meth:`prepare_tier1`); otherwise the unit builds on its own.
+        With ``maven_reactor`` or a multi-project Gradle build, a single root run
+        may already hold this unit's documents (see :meth:`prepare_tier1`);
+        otherwise the unit builds on its own.
         """
         from arch_indexer.scip import ingest_scip, scip_output_path
 
         with self._reactor_lock:
-            reactor = self._reactor
-            use_reactor = reactor is not None and unit.unit_id in reactor.pending
-        if use_reactor and reactor is not None:
+            reactor: _ReactorRun | None = None
+            if self._reactor is not None and unit.unit_id in self._reactor.pending:
+                reactor = self._reactor
+            elif unit.unit_id in self._gradle_reactors:
+                cand = self._gradle_reactors[unit.unit_id]
+                if unit.unit_id in cand.pending:
+                    reactor = cand
+        if reactor is not None:
             reactor_result = self._ingest_from_reactor(
                 reactor, unit, limits, symbol_context, definitions
             )
             if reactor_result is not None:
                 return reactor_result
 
-        tooling = self._tier1_tooling(unit.root_dir, limits)
+        build_tool = _unit_build_tool(unit)
+        if build_tool == "gradle":
+            work_dir = _gradle_root_dir(unit)
+            tooling = self._tier1_tooling(
+                unit.root_dir, limits, build_tool="gradle", work_dir=work_dir
+            )
+        else:
+            pom_path = unit.metadata.get("pom")
+            work_dir = (unit.root_dir / pom_path).parent if pom_path else unit.root_dir
+            tooling = self._tier1_tooling(unit.root_dir, limits, build_tool="maven")
+
         if isinstance(tooling, FallbackSignal):
             return tooling
 
@@ -488,10 +698,17 @@ class JavaPlugin(LanguagePlugin):
         scip_file = scip_output_path(limits.get("scip_tmp_dir"), unit, cache_dir)
         scip_file.unlink(missing_ok=True)
 
-        pom_path = unit.metadata.get("pom")
-        work_dir = (unit.root_dir / pom_path).parent if pom_path else unit.root_dir
-
-        failure = self._run_scip_java(tooling, scip_file, work_dir, limits, tooling.timeout)
+        if build_tool == "gradle":
+            failure = self._run_scip_java_gradle(
+                tooling,
+                scip_file,
+                work_dir,
+                limits,
+                tooling.timeout,
+                gradle_project=_gradle_project_path(unit, work_dir),
+            )
+        else:
+            failure = self._run_scip_java(tooling, scip_file, work_dir, limits, tooling.timeout)
         if failure is not None:
             return failure
 
@@ -512,8 +729,15 @@ class JavaPlugin(LanguagePlugin):
             scip_file.unlink(missing_ok=True)
             return FallbackSignal(reason="build_failure", message=f"SCIP ingest failed: {e}")
 
-    def _tier1_tooling(self, root_dir: Path, limits: dict[str, Any]) -> _Tooling | FallbackSignal:
-        """Resolve java, Maven and the scip-java launcher for a Tier 1 run."""
+    def _tier1_tooling(
+        self,
+        root_dir: Path,
+        limits: dict[str, Any],
+        *,
+        build_tool: str = "maven",
+        work_dir: Path | None = None,
+    ) -> _Tooling | FallbackSignal:
+        """Resolve java, Maven/Gradle and the scip-java launcher for a Tier 1 run."""
         cache_dir = get_cache_dir(limits.get("cache_dir"))
         runtimes, java_runtime, _portable = _effective_runtimes(cache_dir, repo_path=root_dir)
         if not runtimes["java"].available:
@@ -521,7 +745,17 @@ class JavaPlugin(LanguagePlugin):
                 reason="tool_unavailable",
                 message=f"Java runtime unavailable: {runtimes['java'].message}",
             )
-        if not runtimes["mvn"].available:
+        if build_tool == "gradle":
+            gradle_rt = runtimes.get("gradle")
+            if not _has_gradlew(work_dir, root_dir) and (
+                gradle_rt is None or not gradle_rt.available
+            ):
+                detail = gradle_rt.message if gradle_rt else "gradle executable not found in PATH"
+                return FallbackSignal(
+                    reason="tool_unavailable",
+                    message=f"Gradle runtime unavailable: {detail}",
+                )
+        elif not runtimes["mvn"].available:
             return FallbackSignal(
                 reason="tool_unavailable",
                 message=f"Maven runtime unavailable: {runtimes['mvn'].message}",
@@ -587,6 +821,30 @@ class JavaPlugin(LanguagePlugin):
             ),
         )
 
+    def _run_scip_java_gradle(
+        self,
+        tooling: _Tooling,
+        scip_file: Path,
+        work_dir: Path,
+        limits: dict[str, Any],
+        timeout: float,
+        *,
+        gradle_project: str | None = None,
+    ) -> FallbackSignal | None:
+        """Run scip-java over Gradle in ``work_dir``; ``None`` means ``scip_file`` was produced."""
+        failure, _output = self._scip_java_invoke(
+            tooling,
+            scip_file,
+            work_dir,
+            "gradle",
+            _gradle_argv(limits, gradle_project=gradle_project),
+            timeout,
+            summarizer=_summarize_gradle_failure,
+            unresolved_patterns=_GRADLE_UNRESOLVED_PATTERNS,
+            unresolved_reason="gradle_unresolved_artifact",
+        )
+        return failure
+
     def _scip_java_once(
         self,
         tooling: _Tooling,
@@ -595,15 +853,50 @@ class JavaPlugin(LanguagePlugin):
         maven_argv: list[str],
         timeout: float,
     ) -> tuple[FallbackSignal | None, str]:
-        """One scip-java invocation: ``(failure or None, combined process output)``."""
+        """One Maven scip-java invocation: ``(failure or None, combined process output)``."""
+        missing_patterns = (
+            "Could not find artifact",
+            "Cannot access central",
+            "in offline mode",
+            "Could not resolve dependencies",
+            "ResolutionException",
+            "ArtifactNotFoundException",
+            "Non-resolvable parent POM",
+        )
+        return self._scip_java_invoke(
+            tooling,
+            scip_file,
+            work_dir,
+            "maven",
+            maven_argv,
+            timeout,
+            summarizer=_summarize_maven_failure,
+            unresolved_patterns=missing_patterns,
+            unresolved_reason="maven_unresolved_artifact",
+        )
+
+    def _scip_java_invoke(
+        self,
+        tooling: _Tooling,
+        scip_file: Path,
+        work_dir: Path,
+        build_tool: str,
+        build_argv: list[str],
+        timeout: float,
+        *,
+        summarizer: Any,
+        unresolved_patterns: tuple[str, ...],
+        unresolved_reason: str,
+    ) -> tuple[FallbackSignal | None, str]:
+        """Execute ``scip-java index --build-tool=<tool>`` and map failures to FallbackSignal."""
         cmd = [
             str(tooling.launcher),
             "index",
-            "--build-tool=maven",
+            f"--build-tool={build_tool}",
             "--output",
             str(scip_file),
             "--",
-            *maven_argv,
+            *build_argv,
         ]
         try:
             proc = subprocess.run(
@@ -625,25 +918,17 @@ class JavaPlugin(LanguagePlugin):
         out = (proc.stderr or "") + (proc.stdout or "")
         if proc.returncode != 0:
             scip_file.unlink(missing_ok=True)
-            summary = _summarize_maven_failure(proc.stderr or "", proc.stdout or "")
+            summary = summarizer(proc.stderr or "", proc.stdout or "")
             if (
                 proc.returncode in (137, -9)
                 or "OutOfMemoryError" in out
                 or "Java heap space" in out
+                or "GC overhead limit exceeded" in out
             ):
                 return FallbackSignal(reason="oom_limit", message=summary), out
 
-            missing_patterns = (
-                "Could not find artifact",
-                "Cannot access central",
-                "in offline mode",
-                "Could not resolve dependencies",
-                "ResolutionException",
-                "ArtifactNotFoundException",
-                "Non-resolvable parent POM",
-            )
-            if any(pat in out for pat in missing_patterns):
-                return FallbackSignal(reason="maven_unresolved_artifact", message=summary), out
+            if any(pat in out for pat in unresolved_patterns):
+                return FallbackSignal(reason=unresolved_reason, message=summary), out
 
             return FallbackSignal(reason="build_failure", message=summary), out
 
@@ -658,16 +943,15 @@ class JavaPlugin(LanguagePlugin):
         return None, out
 
     def prepare_tier1(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
-        """Optionally index the whole Maven reactor with one scip-java invocation.
+        """Prepare shared Tier 1 runs for Maven reactors and multi-project Gradle builds."""
+        self._discard_reactor()
+        self._prepare_maven_reactor(units, limits)
+        self._prepare_gradle_reactors(units, limits)
 
-        Opt-in via ``maven_reactor``. The shared ``.scip`` is only trusted for the
-        units whose files actually appear in it; every other unit, and every unit
-        when the reactor run fails or yields nothing, keeps the per-module run.
-        Each such decision is reported on stderr, never swallowed.
-        """
+    def _prepare_maven_reactor(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
+        """Optionally index the whole Maven reactor with one scip-java invocation."""
         from arch_indexer.scip import scip_output_path
 
-        self._discard_reactor()
         if not limits.get("maven_reactor"):
             return
         maven_units = [u for u in units if u.metadata.get("pom")]
@@ -683,7 +967,7 @@ class JavaPlugin(LanguagePlugin):
             _reactor_note("no multi-module root pom.xml; indexing each Maven module separately")
             return
 
-        tooling = self._tier1_tooling(root_dir, limits)
+        tooling = self._tier1_tooling(root_dir, limits, build_tool="maven")
         if isinstance(tooling, FallbackSignal):
             _reactor_note(f"{tooling.message}; indexing each Maven module separately")
             return
@@ -725,10 +1009,87 @@ class JavaPlugin(LanguagePlugin):
             )
         self._reactor = _ReactorRun(scip_file=scip_file, work_dir=root_dir, pending=covered)
 
+    def _prepare_gradle_reactors(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
+        """Index multi-project Gradle builds with one root scip-java invocation per root."""
+        from arch_indexer.scip import scip_output_path
+
+        by_root: dict[str, list[IndexUnit]] = {}
+        for unit in units:
+            if _unit_build_tool(unit) == "gradle":
+                gradle_root = str(unit.metadata.get("gradle_root") or ".")
+                by_root.setdefault(gradle_root, []).append(unit)
+
+        for gradle_root_rel, group_units in sorted(by_root.items()):
+            if len(group_units) < 2:
+                continue
+            root_dir = group_units[0].root_dir
+            work_dir = _gradle_root_dir(group_units[0])
+            tooling = self._tier1_tooling(root_dir, limits, build_tool="gradle", work_dir=work_dir)
+            if isinstance(tooling, FallbackSignal):
+                _gradle_note(f"{tooling.message}; indexing each Gradle subproject separately")
+                continue
+
+            scip_file = scip_output_path(
+                limits.get("scip_tmp_dir"),
+                IndexUnit(
+                    unit_id=f"java:gradle:{gradle_root_rel}",
+                    name="gradle-root",
+                    language="java",
+                    root_dir=root_dir,
+                    files=[],
+                ),
+                tooling.cache_dir,
+            )
+            scip_file.unlink(missing_ok=True)
+            timeout = tooling.timeout * len(group_units)
+            failure = self._run_scip_java_gradle(tooling, scip_file, work_dir, limits, timeout)
+            if failure is not None:
+                _gradle_note(
+                    f"root run failed ({failure.reason}: {failure.message}); "
+                    "indexing each Gradle subproject separately"
+                )
+                continue
+
+            documents = _scip_document_paths(scip_file)
+            covered: set[str] = set()
+            for unit in group_units:
+                if any(
+                    _relative_posix(f, work_dir) in documents
+                    or _relative_posix(f, root_dir) in documents
+                    for f in unit.files
+                ):
+                    covered.add(unit.unit_id)
+            missing = sorted(u.unit_id for u in group_units if u.unit_id not in covered)
+            if not covered:
+                scip_file.unlink(missing_ok=True)
+                _gradle_note(
+                    "root run exited 0 but produced no per-subproject documents; "
+                    "indexing each Gradle subproject separately"
+                )
+                continue
+            if missing:
+                _gradle_note(
+                    f"root output has no documents for {', '.join(missing)}; "
+                    "those subprojects are indexed separately"
+                )
+            run = _ReactorRun(scip_file=scip_file, work_dir=work_dir, pending=covered)
+            for uid in covered:
+                self._gradle_reactors[uid] = run
+
+    def _discard_reactor_run(self, reactor: _ReactorRun) -> None:
+        reactor.scip_file.unlink(missing_ok=True)
+        if self._reactor is reactor:
+            self._reactor = None
+        for uid in [k for k, v in self._gradle_reactors.items() if v is reactor]:
+            self._gradle_reactors.pop(uid, None)
+
     def _discard_reactor(self) -> None:
         if self._reactor is not None:
             self._reactor.scip_file.unlink(missing_ok=True)
         self._reactor = None
+        for reactor in list(self._gradle_reactors.values()):
+            reactor.scip_file.unlink(missing_ok=True)
+        self._gradle_reactors.clear()
 
     def _ingest_from_reactor(
         self,
@@ -738,28 +1099,30 @@ class JavaPlugin(LanguagePlugin):
         symbol_context: dict[str, Any] | None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
     ) -> IndexResult | None:
-        """Ingest one unit from the shared reactor ``.scip``; ``None`` means run it alone."""
+        """Ingest one unit from a shared reactor/multi-project ``.scip``; ``None`` runs alone."""
         from arch_indexer.scip import ingest_scip, scip_output_path
 
         unit_copy = scip_output_path(
             limits.get("scip_tmp_dir"), unit, get_cache_dir(limits.get("cache_dir"))
         )
+        is_gradle = _unit_build_tool(unit) == "gradle"
+        note_fn = _gradle_note if is_gradle else _reactor_note
         with self._reactor_lock:
             if unit.unit_id not in reactor.pending:
                 return None
             reactor.pending.discard(unit.unit_id)
+            if is_gradle:
+                self._gradle_reactors.pop(unit.unit_id, None)
             try:
                 shutil.copyfile(reactor.scip_file, unit_copy)
             except OSError as e:
                 unit_copy.unlink(missing_ok=True)
-                _reactor_note(
-                    f"could not read {unit.unit_id} from reactor output ({e}); running it alone"
-                )
+                note_fn(f"could not read {unit.unit_id} from root output ({e}); running it alone")
                 if not reactor.pending:
-                    self._discard_reactor()
+                    self._discard_reactor_run(reactor)
                 return None
             if not reactor.pending:
-                self._discard_reactor()
+                self._discard_reactor_run(reactor)
         try:
             tier2_result = self.index_unit_tier2(
                 unit, symbol_context=symbol_context, definitions=definitions
@@ -773,9 +1136,7 @@ class JavaPlugin(LanguagePlugin):
             )
         except Exception as e:
             unit_copy.unlink(missing_ok=True)
-            _reactor_note(
-                f"could not read {unit.unit_id} from reactor output ({e}); running it alone"
-            )
+            note_fn(f"could not read {unit.unit_id} from root output ({e}); running it alone")
             return None
 
     def extract_definitions(

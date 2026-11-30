@@ -218,6 +218,17 @@ def _scan_repo_manifests(repo: Path) -> dict[str, dict[str, Any]]:
                 info["has_gradle"] = True
                 info["evidence_file"] = info["evidence_file"] or rel_file
 
+            elif fname in ("settings.gradle", "settings.gradle.kts"):
+                info = ensure_dir(norm_root)
+                info["has_gradle"] = True
+                info["evidence_file"] = info["evidence_file"] or rel_file
+                try:
+                    txt = fpath.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    txt = ""
+                if re.search(r"\binclude\b", txt):
+                    info["is_reactor_parent"] = True
+
             elif fname == "Cargo.toml":
                 info = ensure_dir(norm_root)
                 info["has_cargo"] = True
@@ -473,7 +484,7 @@ def derive_parts(
     # Detect reactor parent manifests whose subdirs also contain manifests
     manifest_dirs = sorted(manifests)
     for d in manifest_dirs:
-        if manifests[d]["has_pom"] and any(
+        if (manifests[d]["has_pom"] or manifests[d]["has_gradle"]) and any(
             other != d and (d == "." or other.startswith(f"{d}/")) for other in manifest_dirs
         ):
             manifests[d]["is_reactor_parent"] = True
