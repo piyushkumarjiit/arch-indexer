@@ -97,7 +97,7 @@ arch-indexer/
 │   ├── src/                         # App shell: drill-down views, ELKjs layout worker, state store, UI panels
 │   └── test/                        # Vitest component tests (run by `make viewer` and the CI viewer job)
 └── tests/
-    ├── fixtures/                    # Minimal Python, TS, Java/Maven, Infra fixture repos
+    ├── fixtures/                    # Minimal Python, TS, Java/Maven, Go, Infra fixture repos
     ├── test_indexing.py
     ├── test_delta.py
     ├── test_graph_and_mermaid.py
@@ -210,7 +210,7 @@ All external tools and parsers are pinned to exact versions:
 
 ### 4.1 Language Plugin Contract
 Each language implements a uniform interface:
-1. `detect(repo) -> list[IndexUnit]`: discovers logical units (e.g., Python top-level packages, each `tsconfig.json` project, each Maven `<module>`).
+1. `detect(repo) -> list[IndexUnit]`: discovers logical units (e.g., Python top-level packages, each `tsconfig.json` project, each Maven `<module>`, each `go.mod` module).
 2. `prepare_tier1(units, limits) -> None`: optional pre-pass run once before the plugin's first Tier 1 attempt, for work shared by all its units (Java's `--maven-reactor` build); the base implementation does nothing.
 3. `index_unit_tier1(unit, limits) -> IndexResult | FallbackSignal`: attempts precise SCIP indexing within memory/timeout limits, without installing project dependencies.
 4. `index_unit_tier2(unit) -> IndexResult`: parses all unit files with `tree-sitter` to extract definitions (classes, methods, functions, interfaces, routes/annotations), imports, call expressions, and basic cross-file symbol resolution.
@@ -476,7 +476,7 @@ Generated deterministically by `arch-indexer index` (zero LLM involvement):
   - Each part slugifies its bucket name into `part:<slug>` (lowercased `[a-z0-9-]+`, `-2`/`-3` suffix on collision), infers `kind` (`infra | scripts | ui | service | worker | library`), sets `root` to `commonpath` of non-`.` roots (else `.`), aggregates `counts`, and picks deterministic `evidence[]` (up to `3` entrypoints, else deployable manifest hint, else first file line `1`, else module path line `1`).
 
 ### 6.4 Dependency Catalog (`docs/arch/dependencies.json`)
-`index` also writes a deterministic package dependency catalog next to the graph (`docs/arch/dependencies.json`, schema version `1.0`). It groups the union of import facts, unresolved references and build-manifest declarations (`pyproject.toml`, `requirements*.txt`, `package.json`, `pom.xml`, `go.mod`) by `(ecosystem, package)` after canonicalising to the package root, and drops in-repo modules. Each package entry records its ecosystem (`pypi`, `npm`, `maven`, `go` or `unknown`), at most 20 `sites` (`path`, `line`) plus the untruncated `site_count`, the matched boundary `classification` (`rule_id`, `boundary`, `kind`, `label`, or `null`) and the rule `source` (`builtin`, `repo` or `none`). Packages are sorted by ecosystem and package and the file carries no timestamps, so repeated runs over an unchanged tree are byte-identical.
+`index` also writes a deterministic package dependency catalog next to the graph (`docs/arch/dependencies.json`, schema version `1.0`). It groups the union of import facts, unresolved references and build-manifest declarations (`pyproject.toml`, `requirements*.txt`, `package.json`, `pom.xml`, `go.mod`) by `(ecosystem, package)` after canonicalising to the package root (a Go import path canonicalises to its three-segment module root with any `/vN` major-version suffix removed), and drops in-repo modules, including any Go package under a `go.mod` `module` path. Each package entry records its ecosystem (`pypi`, `npm`, `maven`, `go` or `unknown`), at most 20 `sites` (`path`, `line`) plus the untruncated `site_count`, the matched boundary `classification` (`rule_id`, `boundary`, `kind`, `label`, or `null`) and the rule `source` (`builtin`, `repo` or `none`). Packages are sorted by ecosystem and package and the file carries no timestamps, so repeated runs over an unchanged tree are byte-identical.
 
 ---
 
@@ -695,12 +695,17 @@ The executable orchestrator instructions are owned by [`skills/arch-indexer/SKIL
 ## 10. Testing & Progressive Validation Plan
 
 ### 10.1 Unit & Component Tests (`pytest` in `arch-indexer`, `vitest` in `viewer-app`)
-Built against small, committed fixture repositories under `tests/fixtures/` (Python) and `viewer-app/fixtures/` (viewer app), running fully offline:
+Built against small, committed fixture repositories under `tests/fixtures/` (Python, TypeScript, Java/Maven, Go and infra) and `viewer-app/fixtures/` (viewer app), running fully offline:
 - **`test_indexing.py`**:
   - Python fixture: Tier 1 `scip-python` indexing without installing external packages; verifies unresolved external imports are recorded without error.
   - TypeScript fixture: Tier 1 `scip-typescript` indexing and Tier 2 `tree-sitter` fallback when `tsconfig`/deps fail.
   - Java/Maven fixture: multi-module detection, Tier 2 fallback when Maven build fails/offline, verifying per-file `tier` and `fallback_reason` recording.
   - Memory limit flags (`NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`) verified in subprocess invocations.
+- **`test_go_plugin.py`**:
+  - Go detection with `vendor/` skipped, one unit per `go.mod` (a nested module's packages resolve only through their own module path) and a root unit for standalone `*.go` files.
+  - Tier 2 `tree-sitter-go` symbols, docstrings and visibility; Tier 1 fallback when host `go`/`scip-go` is unavailable and synthetic SCIP ingest when it is.
+  - `net/http`/`gin`/`echo`/`chi` route entrypoints plus `package main` and `cobra` commands, with an in-repo HTTP server never classified as an outbound sink.
+  - `toolchain ensure`/`toolchain status` for `scip-go`, and an end-to-end `go_service` fixture run covering graph data stores/external sinks, `go.mod` dependency entries, queries and citation relocation.
 - **`test_delta.py`**:
   - First run (no prior state -> exit `2`, all files `added`, all sections impacted).
   - Unchanged second run (exit `0`, `NO_CHANGES`).
