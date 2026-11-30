@@ -473,3 +473,30 @@ def test_cli_query_budget_flags_parse():
     )
     assert mod_args.section == "symbols"
     assert mod_args.limit == 50
+
+
+def test_cli_query_dir_named_like_action_is_treated_as_repo(tmp_path: Path, monkeypatch, capsys):
+    repo = tmp_path / "refs"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    with patch("arch_indexer.cli.run_query", return_value=EXIT_OK) as mock_query:
+        monkeypatch.chdir(tmp_path)
+        code = main(["query", "refs", "def", "TargetSymbol", "--cache-dir", str(cache)])
+
+    assert code == EXIT_OK
+    mock_query.assert_called_once()
+    assert mock_query.call_args.args == ("refs", "def")
+    assert mock_query.call_args.kwargs["symbol"] == "TargetSymbol"
+    assert mock_query.call_args.kwargs["cache_dir"] == str(cache)
+
+
+def test_cli_query_omitted_repo_defaults_to_dot(tmp_path: Path, monkeypatch):
+    cache = tmp_path / "cache"
+    with patch("arch_indexer.cli.run_query", return_value=EXIT_OK) as mock_query:
+        monkeypatch.chdir(tmp_path)
+        code = main(["query", "refs", "TargetSymbol", "--cache-dir", str(cache)])
+
+    assert code == EXIT_OK
+    mock_query.assert_called_once()
+    assert mock_query.call_args.args == (".", "refs")
+    assert mock_query.call_args.kwargs["symbol"] == "TargetSymbol"

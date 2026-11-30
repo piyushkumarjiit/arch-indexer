@@ -504,14 +504,16 @@ arch-indexer index <repo> \
   [--gradle-arg=<arg>]... [--gradle-online]
 
 # 3. Local 0-overhead agent query CLI (reads <cache>/repos/<id>/index.db)
-arch-indexer query <repo> def <symbol> [--json]
-arch-indexer query <repo> refs <symbol> [--limit 100] [--include-tests] [--json]
-arch-indexer query <repo> file-symbols <rel-path> [--json]
-arch-indexer query <repo> units [--json]
-arch-indexer query <repo> entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
-arch-indexer query <repo> module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
-arch-indexer query <repo> flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
+arch-indexer query [<repo>] def <symbol> [--json]
+arch-indexer query [<repo>] refs <symbol> [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] file-symbols <rel-path> [--json]
+arch-indexer query [<repo>] units [--json]
+arch-indexer query [<repo>] entrypoints [--module <mod>] [--limit 100] [--kind <k>[,<k>...]] [--grep <substr>] [--include-tests] [--json]
+arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
+arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 ```
+
+`query` accepts an optional `<repo>` path: when the first token after `query` is a known action and no directory of that name exists in the current working directory, `<repo>` defaults to `.`. If `<repo>` has no `index.db`, `query` walks up parent directories to the nearest indexed ancestor, notes `Note: using index of <ancestor> (queried from <path>)` on stderr, and (if none is found) checks `git -C <path> rev-parse --show-toplevel` so the missing-index error advises indexing from the repository root rather than a subdirectory. Path arguments (`file-symbols <rel-path>`) remain relative to the resolved repository root; when run from a subdirectory below that root, root-relative is tried first and cwd-relative paths are re-based automatically.
 
 `index --strict-tier1-any` evaluates every unit before touching the store and exits `4` when any unit whose language has a Tier 1 indexer falls back, online or offline; `--offline --strict-tier1` remains the narrower tool/runtime-unavailable check.
 

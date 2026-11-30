@@ -93,14 +93,14 @@ Read generated `<cache>/repos/<id>/work-plan.json`:
 Instruct every section worker to follow these rules:
 1. **Scope boundary**: Read only assigned packet definition, `master-index.json`, `index-delta.json`, and existing section text if updating an existing section.
 2. **Draft file contract**: Begin the draft with YAML front-matter declaring `packet_id`, `target_doc` and `section_ids`, and bound each section of a multi-section draft with `<!-- SECTION:<id>:START -->` / `<!-- SECTION:<id>:END -->` markers. A draft may end with one trailing `## References` heading for its local footnote definitions; any other prose outside the markers is rejected. Never author `SLICE` or `AUTO-DIAGRAM` markers. The full contract is spec §9.2.
-3. **Targeted reads & query CLI**: Never load entire large files into context. Use targeted line-range reads and local index queries:
-   - `arch-indexer query <repo> def <symbol>`
-   - `arch-indexer query <repo> refs <symbol> --limit 100`
-   - `arch-indexer query <repo> file-symbols <rel-path>`
-   - `arch-indexer query <repo> units`
-   - `arch-indexer query <repo> entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
-   - `arch-indexer query <repo> module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query <repo> module-summary <mod> --section all --limit 100000` when the full listing is needed)
-   - `arch-indexer query <repo> flow-trace <entrypoint-id>`
+3. **Targeted reads & query CLI**: Never load entire large files into context. Use targeted line-range reads and local index queries (`<repo>` is optional when running inside an indexed repo or subdirectory):
+   - `arch-indexer query [<repo>] def <symbol>`
+   - `arch-indexer query [<repo>] refs <symbol> --limit 100`
+   - `arch-indexer query [<repo>] file-symbols <rel-path>`
+   - `arch-indexer query [<repo>] units`
+   - `arch-indexer query [<repo>] entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
+   - `arch-indexer query [<repo>] module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query [<repo>] module-summary <mod> --section all --limit 100000` when the full listing is needed)
+   - `arch-indexer query [<repo>] flow-trace <entrypoint-id>`
    Module commands accept the packet's `mod:<key>` id, its bare key, or a dotted package slice.
 4. **Never author or edit Mermaid**: Explain code and pre-rendered diagrams. Never create or edit ```` ```mermaid ```` diagram blocks (Mermaid is generated deterministically by the indexer).
 5. **Cite every claim**: Format every citation as a local footnote:
@@ -128,15 +128,15 @@ Rules:
 2. Write ONLY to docs/.drafts/{{packet_id}}.md. Never edit docs/DESIGN.md or docs/USER_GUIDE.md directly.
 3. Begin the draft with YAML front-matter declaring packet_id: {{packet_id}}, target_doc: {{target_doc}}, and section_ids for {{section_ids}}. Bound each section with <!-- SECTION:<id>:START --> / <!-- SECTION:<id>:END --> markers when the draft spans several sections. A single trailing `## References` heading may hold the draft's footnote definitions; any other prose outside the markers is rejected. Never author SLICE or AUTO-DIAGRAM markers (see spec §9.2).
 4. Read only your packet definition, master-index.json, index-delta.json, and existing section text (if updating).
-5. Do not load large source files into context. Use targeted line-range reads and query commands:
-   - arch-indexer query <repo> def <symbol>
-   - arch-indexer query <repo> refs <symbol> --limit 100
-   - arch-indexer query <repo> file-symbols <rel-path>
-   - arch-indexer query <repo> units
-   - arch-indexer query <repo> entrypoints --module <mod> --limit 100
-   - arch-indexer query <repo> module-summary <mod>
+5. Do not load large source files into context. Use targeted line-range reads and query commands (`<repo>` is optional from inside an indexed repo or subdirectory):
+   - arch-indexer query [<repo>] def <symbol>
+   - arch-indexer query [<repo>] refs <symbol> --limit 100
+   - arch-indexer query [<repo>] file-symbols <rel-path>
+   - arch-indexer query [<repo>] units
+   - arch-indexer query [<repo>] entrypoints --module <mod> --limit 100
+   - arch-indexer query [<repo>] module-summary <mod>
      (pass --section files|symbols|entrypoints|all --limit 100000 only when the full list is needed)
-   - arch-indexer query <repo> flow-trace <entrypoint-id>
+   - arch-indexer query [<repo>] flow-trace <entrypoint-id>
 6. NEVER author or edit Mermaid diagrams. Diagrams are generated deterministically by arch-indexer. Describe architectures and flows in direct explanatory text.
 7. Support every technical assertion with a footnote citation:
    [^n]: `file_path:line` — `symbol`
