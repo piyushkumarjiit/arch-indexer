@@ -232,7 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help=(
-            "With automatic toolchain ensure, also fetch portable JDK/Maven runtimes "
+            "With automatic toolchain ensure, also fetch portable JDK/Maven/Gradle runtimes "
             "when host runtimes are missing or too old"
         ),
     )

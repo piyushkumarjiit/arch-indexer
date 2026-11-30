@@ -42,6 +42,7 @@ When network access is available, install required language indexers into the lo
 arch-indexer toolchain ensure --repo <repo>
 ```
 *Note: network access is limited to toolchain installation/priming and the explicit `--maven-online` / `--gradle-online` flags (spec §1). Ensure runs here and automatically inside `index` unless `--offline` is passed; step 1b runs `--offline`, so no network access occurs there. Optional status inspection: `arch-indexer toolchain status --repo <repo>`, which reports host Python, Node, Go (`>= 1.21` for `scip-go`) and Maven versions against the repository's `RequireMavenVersion` range and the pinned version, plus host Gradle availability. When the host is below the repo requirement or a runtime is missing or unusable, `toolchain ensure --fetch-runtime` fetches the pinned portable Maven and Gradle and indexing uses it.*
+
 *Java (Maven/Gradle) prerequisite: scip-java builds Maven modules in offline mode (`-o`) and Gradle builds in offline mode (`--offline`, using `./gradlew` or `gradle`). Prime the local cache once, online, with `arch-indexer toolchain prime --repo <repo>` (runs Maven `clean install` or Gradle `classes testClasses`) so sibling-module and external dependencies resolve; a cold local cache otherwise forces Java units to Tier 2. `--fetch-runtime`, `--cache-dir`, repeatable `--maven-arg=<arg>`, and repeatable `--gradle-arg=<arg>` are accepted.*
 
 #### 1b. Index Repository & Detect Delta (Offline)
