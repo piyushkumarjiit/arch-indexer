@@ -861,7 +861,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[str]) -> list[str]:
-    """Insert ``.`` as ``<repo>`` when ``query <action> ...`` omits it."""
+    """Insert ``.`` as ``<repo>`` when ``query <action> ...`` omits it.
+
+    A first token that names an existing directory stays the ``<repo>``, so a repository
+    literally named like an action still wins over the implicit ``.``.
+    """
     tokens = list(sys.argv[1:] if argv is None else argv)
     if len(tokens) >= 2 and tokens[0] == "query":
         first = tokens[1]
