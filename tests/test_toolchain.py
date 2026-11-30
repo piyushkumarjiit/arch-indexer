@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import io
 import json
@@ -89,9 +90,12 @@ def _sha256(data: bytes) -> str:
 
 
 def _tar_bytes(files=(), dirs=(), symlinks=()):
-    """Build a small in-memory tar.gz fixture."""
+    """Build a small in-memory tar.gz fixture, byte-identical on every call."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as tar,
+    ):
         for name in dirs:
             info = tarfile.TarInfo(name)
             info.type = tarfile.DIRTYPE
