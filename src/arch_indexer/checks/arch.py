@@ -338,8 +338,14 @@ def _enumerate_scc_cycles(
 def _detect_cycles(
     edges: Sequence[Mapping[str, Any]],
     nodes_by_id: Mapping[str, Mapping[str, Any]],
+    modules: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Detect directed dependency cycles between modules."""
+    """Detect directed dependency cycles between modules.
+
+    Module edges come from symbol-level ``edges`` plus ``depends_on`` pairs, so
+    import-only cycles are detected too. A hop that already has a graph edge keeps
+    that edge's evidence; an import-only hop has the ``depends_on`` kind and no site.
+    """
     hop_records: dict[tuple[str, str], dict[str, Any]] = {}
     adj_sets: dict[str, set[str]] = {}
 
@@ -372,6 +378,25 @@ def _detect_cycles(
         line = int(edge.get("line") or 0)
         if fpath:
             hop["evidence"].add((fpath, line, kind))
+
+    for mod in modules:
+        if not isinstance(mod, Mapping):
+            continue
+        src_mod_s = str(mod.get("id") or "")
+        if not src_mod_s or _is_boundary_id(src_mod_s):
+            continue
+        for dep in mod.get("depends_on") or ():
+            if not isinstance(dep, str):
+                continue
+            tgt_mod_s = dep
+            if not tgt_mod_s or tgt_mod_s == src_mod_s or _is_boundary_id(tgt_mod_s):
+                continue
+            adj_sets.setdefault(src_mod_s, set()).add(tgt_mod_s)
+            adj_sets.setdefault(tgt_mod_s, set())
+            hop_records.setdefault(
+                (src_mod_s, tgt_mod_s),
+                {"kinds": {"depends_on"}, "evidence": set()},
+            )
 
     if not adj_sets:
         return [], []
@@ -871,7 +896,7 @@ def check_arch(
     raw_edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
     all_edges = [*raw_edges, *_synthesize_resource_edges(graph, nodes_by_id)]
 
-    cycles, cycle_notes = _detect_cycles(all_edges, nodes_by_id)
+    cycles, cycle_notes = _detect_cycles(all_edges, nodes_by_id, graph.get("modules", ()))
     dead_modules, dead_notes = _detect_dead_modules(
         graph,
         nodes_by_id,

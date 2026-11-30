@@ -474,6 +474,54 @@ def test_check_arch_import_only_module_stays_live(
     assert [m["module_id"] for m in payload["dead_modules"]] == ["mod:legacy"]
 
 
+def test_check_arch_import_only_cycle_is_detected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Oracle: alpha/x.py and beta/y.py import from each other but never call across
+    # the module boundary, so the module-level dependency is a two-module cycle.
+    repo = tmp_path / "circular"
+    (repo / "alpha").mkdir(parents=True)
+    (repo / "beta").mkdir()
+    for package in ("alpha", "beta"):
+        (repo / package / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "alpha" / "x.py").write_text(
+        "from beta.y import BETA_NAME\n\n"
+        "ALPHA_NAME = 'alpha'\n\n\n"
+        "def alpha_name() -> str:\n"
+        "    return ALPHA_NAME + BETA_NAME\n",
+        encoding="utf-8",
+    )
+    (repo / "beta" / "y.py").write_text(
+        "from alpha.x import ALPHA_NAME\n\n"
+        "BETA_NAME = 'beta'\n\n\n"
+        "def beta_name() -> str:\n"
+        "    return BETA_NAME + ALPHA_NAME\n",
+        encoding="utf-8",
+    )
+    (repo / "main.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "from alpha.x import alpha_name\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.get('/names')\n"
+        "def names():\n"
+        "    return {'alpha': alpha_name()}\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+    capsys.readouterr()
+
+    rc = main(["check-arch", str(repo), "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == EXIT_VALIDATION_FAILED
+    assert [c["cycle"] for c in payload["cycles"]] == [["mod:alpha", "mod:beta", "mod:alpha"]]
+    assert {(hop["source"], hop["target"]) for hop in payload["cycles"][0]["edges"]} == {
+        ("mod:alpha", "mod:beta"),
+        ("mod:beta", "mod:alpha"),
+    }
+
+
 def test_check_arch_orphan_entrypoints_incoming_resource_and_ignore(tmp_path: Path) -> None:
     repo = tmp_path / "eps"
     repo.mkdir()
