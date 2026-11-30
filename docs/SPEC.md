@@ -710,12 +710,16 @@ The executable orchestrator instructions are owned by [`skills/arch-indexer/SKIL
 ## 10. Testing & Progressive Validation Plan
 
 ### 10.1 Unit & Component Tests (`pytest` in `arch-indexer`, `vitest` in `viewer-app`)
-Built against small, committed fixture repositories under `tests/fixtures/` (Python, TypeScript, Java/Maven, Go and infra) and `viewer-app/fixtures/` (viewer app), running fully offline:
+Built against small, committed fixture repositories under `tests/fixtures/` (Python, TypeScript, Java/Maven, Java/Gradle, Go and infra) and `viewer-app/fixtures/` (viewer app), running fully offline:
 - **`test_indexing.py`**:
   - Python fixture: Tier 1 `scip-python` indexing without installing external packages; verifies unresolved external imports are recorded without error.
   - TypeScript fixture: Tier 1 `scip-typescript` indexing and Tier 2 `tree-sitter` fallback when `tsconfig`/deps fail.
   - Java/Maven fixture: multi-module detection, Tier 2 fallback when Maven build fails/offline, verifying per-file `tier` and `fallback_reason` recording.
   - Memory limit flags (`NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`) verified in subprocess invocations.
+- **`test_gradle.py`**:
+  - Gradle detection for Groovy and Kotlin DSL builds, including `settings.gradle*` `include` subprojects, single-project and multi-project units, and mixed Maven/Gradle repositories.
+  - Tier 1 `--build-tool=gradle` arguments and the multi-project root run, per-subproject fallback when that root run omits a unit, Gradle failure classification (`gradle_unresolved_artifact`, OOM), Tier 2 end to end through parts and the dependency catalog, and Gradle manifest hashing for incremental reindexing.
+  - Pinned Gradle runtime install (zip extraction and path-traversal guard), `toolchain status` reporting, `toolchain ensure` warnings, `toolchain prime` and the `--gradle-arg` / `--gradle-online` CLI flags.
 - **`test_go_plugin.py`**:
   - Go detection with `vendor/` skipped, one unit per `go.mod` (a nested module's packages resolve only through their own module path) and a root unit for standalone `*.go` files.
   - Tier 2 `tree-sitter-go` symbols, docstrings and visibility; Tier 1 fallback when host `go`/`scip-go` is unavailable and synthetic SCIP ingest when it is.

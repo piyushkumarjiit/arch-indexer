@@ -1817,10 +1817,11 @@ def ensure_toolchain(
       dataflow engines into <cache>/tools/dataflow/ with SHA-256 verification.
     - With fetch_runtime, downloads a pinned portable JDK into <cache>/runtimes/ for
       Java repos whose host java is missing or unusable, plus Maven when the repo
-      has a pom.xml and host mvn is missing; a runtime that is already downloaded
-      and verified is reused without the flag, and the summary names each portable
-      runtime used. The scip-java subprocess then uses it via JAVA_HOME/PATH for
-      that subprocess only.
+      has a pom.xml and host mvn is missing, and Gradle when the repo has Gradle
+      build files without a root ``./gradlew`` and host gradle is missing; a
+      runtime that is already downloaded and verified is reused without the flag,
+      and the summary names each portable runtime used. The scip-java subprocess
+      then uses it via JAVA_HOME/PATH for that subprocess only.
     - Updates <cache>/tools/manifest.lock.json; a runtime download failure exits
       non-zero only after the independent Node tools are installed and recorded
     """
