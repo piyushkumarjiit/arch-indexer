@@ -991,7 +991,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 overview, chunks = load_bundle_for_join(docs_path)
                 cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=args.cache_dir)
                 if cache_paths.index_db.is_file():
-                    with IndexStore(cache_paths.index_db) as store:
+                    with IndexStore(cache_paths.index_db, read_only=True) as store:
                         overlay = join(
                             spans,
                             overview,

@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DataflowData, OverviewData, PartChunk } from "../src/types/bundle";
-import { DataFlowLayer } from "../src/ui/DataFlowLayer";
+import { DataFlowLayer, DataFlowPathsSection } from "../src/ui/DataFlowLayer";
 import { Inspector } from "../src/ui/Inspector";
 import {
   buildFileGraph,
@@ -183,5 +183,29 @@ describe("Slice 8 Data-Flow Layer", () => {
     expect(stepsSection).not.toBeNull();
     expect(stepsSection?.textContent).toContain("server/src/app.ts:42");
     expect(stepsSection?.textContent).toContain("server/src/store.ts:22");
+  });
+
+  it("enforces editor_url scheme allowlist in DataFlowPathsSection step links", () => {
+    const allowedHtml = renderToStaticMarkup(
+      <DataFlowPathsSection
+        edges={SAMPLE_DATAFLOW.edges}
+        editorUrl="vscode://file/{file}:{line}?ref={file}"
+      />,
+    );
+    expect(allowedHtml).toContain(
+      'href="vscode://file/server/src/app.ts:42?ref=server/src/app.ts"',
+    );
+
+    for (const badUrl of [
+      "javascript:alert(1)//{file}:{line}",
+      "data:text/html,<script>alert(1)</script>#{file}",
+      "vbscript:msgbox('{file}')",
+    ]) {
+      const blockedHtml = renderToStaticMarkup(
+        <DataFlowPathsSection edges={SAMPLE_DATAFLOW.edges} editorUrl={badUrl} />,
+      );
+      expect(blockedHtml).not.toContain("<a ");
+      expect(blockedHtml).toContain('<span class="arch-dataflow-steps__cite">server/src/app.ts:42</span>');
+    }
   });
 });

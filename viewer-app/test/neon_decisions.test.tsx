@@ -84,10 +84,19 @@ describe("Slice 4 Neon design decisions (Q1-Q9)", () => {
       );
     });
 
-    await vi.waitFor(() => {
-      expect(container!.querySelector('[data-testid="swimlane-p0"]')).not.toBeNull();
-      expect(container!.querySelector('[data-testid="swimlane-p1"]')).not.toBeNull();
-    });
+    for (let i = 0; i < 60; i++) {
+      if (
+        container!.querySelector('[data-testid="swimlane-p0"]') &&
+        container!.querySelector('[data-testid="swimlane-p1"]')
+      ) {
+        break;
+      }
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+    }
+    expect(container!.querySelector('[data-testid="swimlane-p0"]')).not.toBeNull();
+    expect(container!.querySelector('[data-testid="swimlane-p1"]')).not.toBeNull();
     expect(container!.querySelector('[data-testid="swimlane-p2"]')).toBeNull();
     expect(container!.querySelector('[data-testid="swimlane-p0"]')?.textContent).toContain("Used by");
     expect(container!.querySelector('[data-testid="swimlane-p1"]')?.textContent).toContain("Inside");
@@ -323,5 +332,22 @@ describe("Slice 4 Neon design decisions (Q1-Q9)", () => {
     const subtitles = grp.nodes.map((n) => n.subtitle);
     expect(subtitles.some((s) => s?.includes("server/a/service"))).toBe(true);
     expect(subtitles.some((s) => s?.includes("server/b/service"))).toBe(true);
+  });
+
+  it("CSS selection overrides come after kind/fold rules and panels clear Controls/Inspector", () => {
+    const css = readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf-8");
+    const kindDsIdx = css.indexOf(".arch-node-card.kind-datastore");
+    const kindSinkIdx = css.indexOf(".arch-node-card.kind-sink");
+    const foldIdx = css.indexOf(".arch-node-card.is-fold");
+    const curStepIdx = css.indexOf(".arch-node-card.is-current-step");
+    const selectedIdx = css.indexOf(".arch-node-card.is-selected");
+    expect(kindDsIdx).toBeGreaterThan(-1);
+    expect(curStepIdx).toBeGreaterThan(Math.max(kindDsIdx, kindSinkIdx, foldIdx));
+    expect(selectedIdx).toBeGreaterThan(Math.max(kindDsIdx, kindSinkIdx, foldIdx));
+
+    const flowBannerBlock = /\.arch-flow-banner\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(flowBannerBlock).toMatch(/left:\s*64px/);
+    const recentPanelBlock = /\.arch-recent-panel\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(recentPanelBlock).toMatch(/right:\s*356px/);
   });
 });

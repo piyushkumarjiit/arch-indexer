@@ -915,6 +915,7 @@ def run_index(
         all_entry_rules = merge_entrypoint_rules(
             load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
         )
+        store.purge_rule_entrypoints()
         file_recs = store.get_file_records()
         existing_eps = store.get_entrypoint_records()
         symbol_recs = store.get_symbol_records()
@@ -963,7 +964,11 @@ def run_index(
 
         # Spec 6.1/6.3/7.1: deterministic graph.json plus the self-contained viewer.
         graph = build_graph(
-            store, target_repo, include_tests=include_tests, module_depth=module_depth
+            store,
+            target_repo,
+            include_tests=include_tests,
+            module_depth=module_depth,
+            evaluate_rules=False,
         )
         flat_resources: list[dict[str, Any]] = []
         for res in graph.get("resources", []):

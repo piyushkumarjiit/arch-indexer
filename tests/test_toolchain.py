@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import io
 import json
@@ -89,24 +90,30 @@ def _sha256(data: bytes) -> str:
 
 
 def _tar_bytes(files=(), dirs=(), symlinks=()):
-    """Build a small in-memory tar.gz fixture."""
+    """Build a small in-memory tar.gz fixture with deterministic zeroed mtime."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as tar,
+    ):
         for name in dirs:
             info = tarfile.TarInfo(name)
             info.type = tarfile.DIRTYPE
             info.mode = 0o755
+            info.mtime = 0
             tar.addfile(info)
         for name, data in files:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             info.mode = 0o755
+            info.mtime = 0
             tar.addfile(info, io.BytesIO(data))
         for name, target in symlinks:
             info = tarfile.TarInfo(name)
             info.type = tarfile.SYMTYPE
             info.linkname = target
             info.mode = 0o777
+            info.mtime = 0
             tar.addfile(info)
     return buf.getvalue()
 
@@ -1610,3 +1617,12 @@ def test_generated_arch_bundle_excluded_but_other_arch_paths_kept(tmp_path, use_
         "pkg/arch/chunks/notes.py",
         "pkg/arch/vendor/vendor.go",
     }
+
+
+def test_tar_bytes_deterministic_zero_mtime() -> None:
+    times = iter([1700000000.0, 1700000005.0, 1700000010.0, 1700000015.0])
+    with patch("gzip.time.time", side_effect=lambda: next(times, 1700000099.0)):
+        a = _jdk_tar_bytes()
+        b = _jdk_tar_bytes()
+    assert a == b
+    assert a[4:8] == b"\x00\x00\x00\x00"

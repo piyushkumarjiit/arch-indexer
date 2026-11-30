@@ -15,13 +15,12 @@ from arch_indexer.cli import EXIT_DELTA_DETECTED, main
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
-@pytest.mark.parametrize("fixture_name", ["python", "python_routes", "ts_express", "java"])
+@pytest.mark.parametrize("fixture_name", ["python", "python_routes", "ts", "java_maven"])
 def test_every_bundle_node_edge_part_and_boundary_has_evidence(
     tmp_path: Path, fixture_name: str
 ) -> None:
     src = FIXTURES_DIR / fixture_name
-    if not src.is_dir():
-        pytest.skip(f"Fixture {fixture_name} absent")
+    assert src.is_dir(), f"Expected fixture {fixture_name} at {src}"
     repo = tmp_path / fixture_name
     shutil.copytree(src, repo)
     cache = tmp_path / "cache"

@@ -436,6 +436,23 @@ class _BundleIndex:
             pid = self.mod_to_part.get(mid, "")
             self.node_to_mod_part[nid] = (mid, pid)
 
+    def owning_mod_part(self, node_id: str) -> tuple[str, str]:
+        """Return ``(module_id, part_id)`` owning ``node_id``, or empty strings."""
+        if node_id in self.part_ids:
+            return ("", node_id)
+        if node_id in self.group_ids:
+            return (node_id, self.mod_to_part.get(node_id, ""))
+        if node_id in self.node_to_mod_part:
+            return self.node_to_mod_part[node_id]
+        if node_id.startswith("sym:"):
+            rec = self.symbols_by_fqname.get(node_id[4:])
+            if rec:
+                mid = self.file_to_mod.get(rec["file_path"], "")
+                pid = self.mod_to_part.get(mid, "") if mid else ""
+                if mid or pid:
+                    return (mid, pid)
+        return ("", "")
+
     def _load_from_store(self, store: Any, file_set: set[str]) -> None:
         conn = store.conn
         try:
@@ -928,17 +945,27 @@ def join(
         if span.get("span_id"):
             matched_by_span_id[str(span["span_id"])] = (node_id, match_tier, span)
 
+        mid, pid = idx.owning_mod_part(node_id)
+        metric_targets = [node_id]
+        if mid and mid != node_id:
+            metric_targets.append(mid)
+        if pid and pid != node_id and pid != mid:
+            metric_targets.append(pid)
+
         dur_ms = max(0, end_ns - start_ns) / 1_000_000.0
-        node_durs.setdefault(node_id, []).append(dur_ms)
-        if span.get("status") == "ERROR":
-            node_errors[node_id] = node_errors.get(node_id, 0) + 1
-        node_tiers.setdefault(node_id, Counter())[match_tier] += 1
+        is_error = span.get("status") == "ERROR"
+        for target_id in metric_targets:
+            node_durs.setdefault(target_id, []).append(dur_ms)
+            if is_error:
+                node_errors[target_id] = node_errors.get(target_id, 0) + 1
+            node_tiers.setdefault(target_id, Counter())[match_tier] += 1
 
         ns_hint = str(span.get("attrs", {}).get("code.namespace") or "")
         for exc in span.get("exceptions") or ():
             etype = str(exc.get("type") or "").strip()
             if etype:
-                node_exc_counts.setdefault(node_id, Counter())[etype] += 1
+                for target_id in metric_targets:
+                    node_exc_counts.setdefault(target_id, Counter())[etype] += 1
             for frame in exc.get("frames") or ():
                 fr_file = str(frame.get("file") or "")
                 fr_line = int(frame.get("line") or 0)
@@ -952,9 +979,10 @@ def join(
                 if repo_file and fr_line >= 1:
                     resolved = idx.resolve_symbol_at(repo_file, fr_line)
                     fqname = resolved[1] if resolved else ""
-                    node_frame_counts.setdefault(node_id, Counter())[
-                        (repo_file, fr_line, fqname)
-                    ] += 1
+                    for target_id in metric_targets:
+                        node_frame_counts.setdefault(target_id, Counter())[
+                            (repo_file, fr_line, fqname)
+                        ] += 1
 
     # Aggregate node_metrics deterministically
     node_metrics: dict[str, dict[str, Any]] = {}
@@ -1112,6 +1140,14 @@ def join(
         else 0.0
     )
 
+    node_to_part: dict[str, str] = {}
+    for nid in sorted(node_durs):
+        if nid in idx.part_ids:
+            continue
+        _mid, pid = idx.owning_mod_part(nid)
+        if pid:
+            node_to_part[nid] = pid
+
     return {
         "schema_version": SCHEMA_VERSION,
         "source": src_dict,
@@ -1120,6 +1156,7 @@ def join(
         "static_commit": str(overview.get("generated_at_commit") or ""),
         "node_metrics": node_metrics,
         "edge_metrics": edge_metrics,
+        "node_to_part": node_to_part,
         "traces": sampled_traces,
         "unmatched": {
             "span_count": unmatched_count,

@@ -287,6 +287,7 @@ export interface RuntimeOverlayData {
   static_commit: string;
   node_metrics: Record<string, RuntimeNodeMetric>;
   edge_metrics: Record<string, RuntimeEdgeMetric>;
+  node_to_part?: Record<string, string>;
   traces: RuntimeTrace[];
   unmatched: {
     span_count: number;

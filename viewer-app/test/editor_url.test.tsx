@@ -181,4 +181,28 @@ describe("Inspector editor_url URL-scheme allowlist", () => {
     const hostileEv: Evidence = { file: "javascript:alert(1)", line: 1, source: "scip" };
     expect(buildEditorHref(hostileEv, "{file}")).toBeNull();
   });
+
+  it("resolves {abs_path} from file:// viewer location by stripping /docs/flow-viewer.html", () => {
+    const originalLocation = window.location;
+    try {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: {
+          protocol: "file:",
+          pathname: "/workspace/my%20repo/docs/flow-viewer.html",
+        },
+      });
+      expect(buildEditorHref(SAMPLE_EV, "vscode://file/{abs_path}:{line}")).toBe(
+        "vscode://file//workspace/my repo/server/src/app.ts:42",
+      );
+      expect(buildEditorHref(SAMPLE_EV, "file://{abs_path}")).toBe(
+        "file:///workspace/my repo/server/src/app.ts",
+      );
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
 });

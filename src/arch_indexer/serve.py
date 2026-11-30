@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import posixpath
 import sys
 import threading
 import urllib.parse
@@ -76,7 +77,7 @@ class LiveOverlayState:
             overview, chunks = load_bundle_for_join(self.docs_dir)
             cache_paths = RepoCachePaths.from_repo(self.repo, cache_dir_override=self.cache_dir)
             if cache_paths.index_db.is_file():
-                with IndexStore(cache_paths.index_db) as store:
+                with IndexStore(cache_paths.index_db, read_only=True) as store:
                     overlay = join(
                         spans,
                         overview,
@@ -137,8 +138,22 @@ def _make_handler(
                 self.wfile.write(body)
 
         def _handle_read(self, *, send_body: bool) -> None:
-            raw_path = urllib.parse.urlsplit(self.path).path
-            rel_path = "flow-viewer.html" if raw_path in ("", "/") else raw_path.lstrip("/")
+            raw_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if "\x00" in raw_path:
+                self.send_error(HTTPStatus.BAD_REQUEST, "Invalid path")
+                return
+            stripped = raw_path.lstrip("/")
+            if not stripped:
+                rel_path = "flow-viewer.html"
+            else:
+                norm = posixpath.normpath(stripped)
+                if norm == ".":
+                    rel_path = "flow-viewer.html"
+                elif norm == ".." or norm.startswith("../"):
+                    self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+                    return
+                else:
+                    rel_path = norm
 
             if live_state is not None and live_state.jaeger_url and rel_path in _LIVE_OVERLAY_PATHS:
                 overlay, error = live_state.get_overlay_snapshot()
@@ -173,7 +188,7 @@ def _make_handler(
 
             try:
                 target = (resolved_root / rel_path).resolve()
-            except OSError:
+            except (OSError, ValueError):
                 self.send_error(HTTPStatus.BAD_REQUEST, "Invalid path")
                 return
             if not target.is_relative_to(resolved_root) or not target.is_file():

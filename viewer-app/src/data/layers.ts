@@ -196,20 +196,50 @@ export function capNodesForView(
     const tgt = keptIds.has(e.target) ? e.target : foldId;
     if (src === tgt) continue;
     const key = `${src}->${tgt}`;
+    const incomingCounts: Record<string, number> = e.kindCounts
+      ? { ...e.kindCounts }
+      : Object.fromEntries(e.kinds.map((k) => [k, e.kinds.length === 1 ? e.count : 1]));
     const existing = mergedEdges.get(key);
     if (!existing) {
+      const sortedKinds = [...e.kinds].sort();
       mergedEdges.set(key, {
         ...e,
         id: key,
         source: src,
         target: tgt,
-        kinds: [...e.kinds],
+        kinds: sortedKinds,
+        kindCounts: incomingCounts,
         evidence: e.evidence ? [...e.evidence] : [],
+        label:
+          e.label ??
+          (e.count > 1 ? `${sortedKinds.join(", ")} (${e.count})` : sortedKinds.join(", ")),
       });
     } else {
       const kindSet = new Set([...existing.kinds, ...e.kinds]);
       existing.kinds = Array.from(kindSet).sort();
+      const mergedCounts: Record<string, number> = { ...(existing.kindCounts ?? {}) };
+      for (const [k, v] of Object.entries(incomingCounts)) {
+        mergedCounts[k] = (mergedCounts[k] ?? 0) + v;
+      }
+      existing.kindCounts = mergedCounts;
       existing.count += e.count;
+      existing.isDataflow = Boolean(existing.isDataflow || e.isDataflow);
+      existing.runtimeOnly = Boolean(existing.runtimeOnly && e.runtimeOnly);
+      if (e.evidence && existing.evidence) {
+        const seen = new Set(existing.evidence.map((ev) => `${ev.file}:${ev.line}`));
+        for (const ev of e.evidence) {
+          if (existing.evidence.length >= 3) break;
+          const cite = `${ev.file}:${ev.line}`;
+          if (!seen.has(cite)) {
+            seen.add(cite);
+            existing.evidence.push(ev);
+          }
+        }
+      }
+      existing.label =
+        existing.count > 1
+          ? `${existing.kinds.join(", ")} (${existing.count})`
+          : e.label || existing.label || existing.kinds.join(", ");
     }
   }
 

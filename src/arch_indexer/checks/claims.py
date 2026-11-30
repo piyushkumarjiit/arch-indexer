@@ -22,7 +22,7 @@ from arch_indexer.checks.citations import (
     parse_citation_definitions,
 )
 from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
-from arch_indexer.describe import mask_secrets_span
+from arch_indexer.describe import mask_secrets_span, write_descriptions_js
 from arch_indexer.graph import git_head
 
 MAX_CLAIM_SPAN_LINES = 80
@@ -604,8 +604,10 @@ def _apply_verified_by(
                 if isinstance(step, Mapping):
                     keys.add(f"DESC#{entry_id}#step{idx}")
         judged = keys & planned
+        if not judged:
+            continue
         verified_by: dict[str, str] | None = None
-        if judged and not judged & failed:
+        if not (judged & failed):
             verified_by = {
                 "judge_model": judge_label,
                 "verdict": "partial" if judged & partial else "supported",
@@ -646,6 +648,7 @@ def _record_claim_verification(
         json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    write_descriptions_js(data, desc_path.parent / "descriptions.js")
 
 
 def run_verify_claims_gate(

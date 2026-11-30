@@ -237,10 +237,15 @@ export function GraphCanvas({
   onSelectEdge: (edgeId: string) => void;
   onDrillNode: (node: ViewNodeData) => void;
 }) {
-  const [layout, setLayout] = useState<LayoutResult | null>(null);
+  const [layoutState, setLayoutState] = useState<{
+    key: string;
+    result: LayoutResult;
+  } | null>(null);
+  const layout = layoutState && layoutState.key === viewKey ? layoutState.result : null;
 
   useEffect(() => {
     let cancelled = false;
+    setLayoutState(null);
     layoutWithElk(
       nodes.map((n) => ({
         id: n.id,
@@ -251,22 +256,25 @@ export function GraphCanvas({
       edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
     )
       .then((res) => {
-        if (!cancelled) setLayout(res);
+        if (!cancelled) setLayoutState({ key: viewKey, result: res });
       })
       .catch(() => {
         if (!cancelled) {
-          setLayout({
-            nodes: nodes.map((n, idx) => ({
-              id: n.id,
-              x: (idx % 4) * (DEFAULT_NODE_WIDTH + 48),
-              y: Math.floor(idx / 4) * (DEFAULT_NODE_HEIGHT + 36),
-              width: DEFAULT_NODE_WIDTH,
-              height: DEFAULT_NODE_HEIGHT,
-            })),
-            edges: [],
-            width: 1000,
-            height: 600,
-            usedWorker: false,
+          setLayoutState({
+            key: viewKey,
+            result: {
+              nodes: nodes.map((n, idx) => ({
+                id: n.id,
+                x: (idx % 4) * (DEFAULT_NODE_WIDTH + 48),
+                y: Math.floor(idx / 4) * (DEFAULT_NODE_HEIGHT + 36),
+                width: DEFAULT_NODE_WIDTH,
+                height: DEFAULT_NODE_HEIGHT,
+              })),
+              edges: [],
+              width: 1000,
+              height: 600,
+              usedWorker: false,
+            },
           });
         }
       });
