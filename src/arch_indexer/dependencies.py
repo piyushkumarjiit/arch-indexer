@@ -112,6 +112,37 @@ def _parse_pom_xml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
     return out
 
 
+def _parse_go_mod(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    in_require_block = False
+    for idx, raw_line in enumerate(lines, start=1):
+        code = raw_line.split("//", 1)[0].strip()
+        if not code:
+            continue
+        if in_require_block:
+            if code.startswith(")"):
+                in_require_block = False
+                continue
+            mod_token = code.split()[0].strip("\"'")
+            croot = canonical_root(mod_token, language="go")
+            if croot:
+                out.append(("go", croot, idx))
+            continue
+        if re.match(r"^require\s*\($", code):
+            in_require_block = True
+            continue
+        m = re.match(r"^require\s+(\S+)\s+\S+", code)
+        if m:
+            croot = canonical_root(m.group(1).strip("\"'"), language="go")
+            if croot:
+                out.append(("go", croot, idx))
+    return out
+
+
 def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str, Path]]:
     """Return ``(rel_path, full_path)`` for supported package manifest files in ``rel_paths``."""
     out: list[tuple[str, Path]] = []
@@ -121,6 +152,7 @@ def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str,
             name == "package.json"
             or name == "pyproject.toml"
             or name == "pom.xml"
+            or name == "go.mod"
             or (name.startswith("requirements") and name.endswith(".txt"))
         ):
             full = repo_path / rel
@@ -140,6 +172,8 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
             rows = _parse_pyproject_toml(full, rel)
         elif name == "pom.xml":
             rows = _parse_pom_xml(full, rel)
+        elif name == "go.mod":
+            rows = _parse_go_mod(full, rel)
         elif name.startswith("requirements") and name.endswith(".txt"):
             rows = _parse_requirements_txt(full, rel)
         else:
@@ -147,6 +181,23 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
         for eco, pkg, line in rows:
             entries.append((eco, pkg, rel, line))
     return entries
+
+
+def _go_mod_module_paths(manifests: list[tuple[str, Path]]) -> tuple[str, ...]:
+    paths: list[str] = []
+    for _rel, full in manifests:
+        if full.name != "go.mod":
+            continue
+        try:
+            text = full.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^\s*module\s+(\S+)", text, re.MULTILINE)
+        if m:
+            mod_path = m.group(1).strip("\"'").lower()
+            if mod_path:
+                paths.append(mod_path)
+    return tuple(paths)
 
 
 def build_dependencies(
@@ -161,6 +212,7 @@ def build_dependencies(
     """Assemble deterministic ``dependencies.json`` payload (spec §6.4)."""
     eco_map = file_ecosystem or {}
     internal = internal_modules or set()
+    go_internal_prefixes = _go_mod_module_paths(manifests)
     grouped: dict[tuple[str, str], dict[tuple[str, int], None]] = {}
 
     def record(ecosystem: str, raw_pkg: str, path: str, line: int) -> None:
@@ -168,7 +220,11 @@ def build_dependencies(
             return
         if raw_pkg in internal:
             return
-        pkg = canonical_root(raw_pkg)
+        if ecosystem == "go" and go_internal_prefixes:
+            raw_low = raw_pkg.lower()
+            if any(raw_low == mod or raw_low.startswith(f"{mod}/") for mod in go_internal_prefixes):
+                return
+        pkg = canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
         if not pkg or pkg in internal:
             return
         sites = grouped.setdefault((ecosystem, pkg), {})
@@ -189,6 +245,8 @@ def build_dependencies(
                     if ext in (".ts", ".tsx", ".js", ".jsx")
                     else "maven"
                     if ext == ".java"
+                    else "go"
+                    if ext == ".go"
                     else "unknown"
                 )
             )

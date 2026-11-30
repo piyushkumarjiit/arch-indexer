@@ -33,7 +33,7 @@ from arch_indexer.mermaid_gen import (
     _parts_flow_groups,
     diagram_ids,
 )
-from arch_indexer.module_identity import load_module_options
+from arch_indexer.module_identity import GO_SOURCE_ROOTS, load_module_options
 from arch_indexer.plugins.base import module_with_parents
 from arch_indexer.plugins.infra_scanner import is_infra_file
 from arch_indexer.source_scope import filter_rows, in_scope
@@ -287,6 +287,13 @@ def _specific_module_paths(module_paths: Mapping[str, str]) -> dict[str, str]:
 
 def _path_module_key(file_path: str, language: str = "python") -> str:
     """Derive a canonical module key from a file path using graph.module_key rules."""
+    if language == "go":
+        parts = list(PurePosixPath(file_path).parent.parts)
+        if not parts:
+            return "main"
+        while len(parts) > 1 and parts[0] in GO_SOURCE_ROOTS:
+            parts = parts[1:]
+        return parts[0]
     parts = list(PurePosixPath(file_path).with_suffix("").parts)
     if parts and parts[-1] in ("__init__", "index") and len(parts) > 1:
         parts = parts[:-1]
@@ -313,7 +320,11 @@ def _file_belongs_to_module(
         return file_path == mod_path or file_path.startswith(f"{mod_path}/")
     if mod == "root":
         return "/" not in file_path
-    lang = "java" if file_path.endswith((".java", ".kt", ".scala")) else "python"
+    lang = (
+        "java"
+        if file_path.endswith((".java", ".kt", ".scala"))
+        else ("go" if file_path.endswith(".go") else "python")
+    )
     return _path_module_key(file_path, lang) == mod
 
 
@@ -384,6 +395,7 @@ def _resolve_raw_module(
         "python",
         "typescript",
         "java",
+        "go",
     ]
     key_matches: set[str] = set()
     for lang in languages:

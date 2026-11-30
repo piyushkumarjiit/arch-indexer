@@ -1319,3 +1319,390 @@ label = "Google Cloud Storage"
 match = { terraform = "google_storage_bucket" }
 confidence = "exact"
 examples = { positive = ["google_storage_bucket"], negative = ["google_storage_bucket_unrelated"] }
+
+# --- Go ecosystem data store and outbound client rules ---
+
+[[rule]]
+id = "builtin:go.database.sql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sql"
+label = "SQL database"
+match = { package = "database/sql", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["database/sql.Open"], negative = ["acme.sql.Helper"] }
+
+[[rule]]
+id = "builtin:go.pgx"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "github.com/jackc/pgx", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/jackc/pgx/v5.Connect"], negative = ["github.com/acme/pgx_helper"] }
+
+[[rule]]
+id = "builtin:go.pq"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "github.com/lib/pq", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/lib/pq"], negative = ["github.com/acme/pq_helper"] }
+
+[[rule]]
+id = "builtin:go.sqlx"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlx"
+label = "SQL database (sqlx)"
+match = { package = "github.com/jmoiron/sqlx", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/jmoiron/sqlx.Open"], negative = ["github.com/acme/sqlx_helper"] }
+
+[[rule]]
+id = "builtin:go.ent"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "ent"
+label = "SQL database (Ent)"
+match = { package = "entgo.io/ent", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["entgo.io/ent.Client"], negative = ["github.com/acme/ent_helper"] }
+
+[[rule]]
+id = "builtin:go.bun"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "bun"
+label = "SQL database (Bun)"
+match = { package = "github.com/uptrace/bun", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/uptrace/bun.DB"], negative = ["github.com/acme/bun_helper"] }
+
+[[rule]]
+id = "builtin:go.sarama"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "kafka"
+label = "Kafka"
+match = { package = "github.com/ibm/sarama", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/IBM/sarama.NewSyncProducer"], negative = ["github.com/acme/sarama_helper"] }
+
+[[rule]]
+id = "builtin:go.shopify.sarama"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "kafka"
+label = "Kafka"
+match = { package = "github.com/shopify/sarama", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/Shopify/sarama.NewSyncProducer"], negative = ["github.com/acme/sarama_helper"] }
+
+[[rule]]
+id = "builtin:go.amqp091"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "rabbitmq"
+label = "RabbitMQ"
+match = { package = "github.com/rabbitmq/amqp091-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/rabbitmq/amqp091-go.Dial"], negative = ["github.com/acme/amqp_helper"] }
+
+[[rule]]
+id = "builtin:go.gomemcache"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "memcached"
+label = "Memcached"
+match = { package = "github.com/bradfitz/gomemcache", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/bradfitz/gomemcache/memcache.New"], negative = ["github.com/acme/memcache_helper"] }
+
+[[rule]]
+id = "builtin:go.gcs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "gcs"
+label = "Google Cloud Storage"
+match = { package = "cloud.google.com/go/storage", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["cloud.google.com/go/storage.NewClient"], negative = ["github.com/acme/storage_helper"] }
+
+[[rule]]
+id = "builtin:go.pgvector"
+kind = "data_store"
+boundary_kind = "vector_store"
+canonical = "pgvector"
+label = "pgvector vector store"
+match = { package = "github.com/pgvector/pgvector-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/pgvector/pgvector-go.NewVector"], negative = ["github.com/acme/pgvector_helper"] }
+
+[[rule]]
+id = "builtin:go.qdrant"
+kind = "data_store"
+boundary_kind = "vector_store"
+canonical = "qdrant"
+label = "Qdrant vector store"
+match = { package = "github.com/qdrant/go-client", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/qdrant/go-client/qdrant.NewClient"], negative = ["github.com/acme/qdrant_helper"] }
+
+[[rule]]
+id = "builtin:go.net.http.get"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.get" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.Get"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.post"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.post" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.Post"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.postform"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.postform" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.PostForm"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.head"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.head" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.Head"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.newrequest"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.newrequest" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.NewRequest"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.newrequestwithcontext"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.newrequestwithcontext" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.NewRequestWithContext"], negative = ["net/http.HandleFunc"] }
+
+[[rule]]
+id = "builtin:go.net.http.client"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.client" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.Client.Do"], negative = ["net/http.ListenAndServe"] }
+
+[[rule]]
+id = "builtin:go.net.http.defaultclient"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "net/http.defaultclient" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/http.DefaultClient.Do"], negative = ["net/http.ListenAndServe"] }
+
+[[rule]]
+id = "builtin:go.resty"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "github.com/go-resty/resty", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/go-resty/resty/v2.New"], negative = ["github.com/acme/resty_helper"] }
+
+[[rule]]
+id = "builtin:go.retryablehttp"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "github.com/hashicorp/go-retryablehttp", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/hashicorp/go-retryablehttp.Get"], negative = ["github.com/acme/http_helper"] }
+
+[[rule]]
+id = "builtin:go.grpc.dial"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "grpc"
+label = "gRPC client"
+match = { sink_token = "google.golang.org/grpc.dial" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["google.golang.org/grpc.Dial"], negative = ["google.golang.org/grpc.NewServer"] }
+
+[[rule]]
+id = "builtin:go.grpc.dialcontext"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "grpc"
+label = "gRPC client"
+match = { sink_token = "google.golang.org/grpc.dialcontext" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["google.golang.org/grpc.DialContext"], negative = ["google.golang.org/grpc.NewServer"] }
+
+[[rule]]
+id = "builtin:go.grpc.newclient"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "grpc"
+label = "gRPC client"
+match = { sink_token = "google.golang.org/grpc.newclient" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["google.golang.org/grpc.NewClient"], negative = ["google.golang.org/grpc.NewServer"] }
+
+[[rule]]
+id = "builtin:go.openai"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "openai"
+label = "OpenAI LLM API"
+match = { package = "github.com/openai/openai-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/openai/openai-go.NewClient"], negative = ["github.com/acme/openai_helper"] }
+
+[[rule]]
+id = "builtin:go.sashabaranov.openai"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "openai"
+label = "OpenAI LLM API"
+match = { package = "github.com/sashabaranov/go-openai", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/sashabaranov/go-openai.NewClient"], negative = ["github.com/acme/openai_helper"] }
+
+[[rule]]
+id = "builtin:go.anthropic"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "anthropic"
+label = "Anthropic LLM API"
+match = { package = "github.com/anthropics/anthropic-sdk-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/anthropics/anthropic-sdk-go.NewClient"], negative = ["github.com/acme/anthropic_helper"] }
+
+[[rule]]
+id = "builtin:go.ollama"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "ollama"
+label = "Ollama"
+match = { package = "github.com/ollama/ollama", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/ollama/ollama/api.Client"], negative = ["github.com/acme/ollama_helper"] }
+
+[[rule]]
+id = "builtin:go.stripe"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "stripe"
+label = "Stripe API"
+match = { package = "github.com/stripe/stripe-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/stripe/stripe-go/v76/client.API"], negative = ["github.com/acme/stripe_helper"] }
+
+[[rule]]
+id = "builtin:go.sendgrid"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "sendgrid"
+label = "SendGrid"
+match = { package = "github.com/sendgrid/sendgrid-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/sendgrid/sendgrid-go.NewSendClient"], negative = ["github.com/acme/sendgrid_helper"] }
+
+[[rule]]
+id = "builtin:go.slack"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "slack"
+label = "Slack API"
+match = { package = "github.com/slack-go/slack", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/slack-go/slack.New"], negative = ["github.com/acme/slack_helper"] }
+
+[[rule]]
+id = "builtin:go.twilio"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "twilio"
+label = "Twilio API"
+match = { package = "github.com/twilio/twilio-go", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/twilio/twilio-go.NewRestClient"], negative = ["github.com/acme/twilio_helper"] }
+
+[[rule]]
+id = "builtin:go.github"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "github"
+label = "GitHub API"
+match = { package = "github.com/google/go-github", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/google/go-github/v60/github.NewClient"], negative = ["github.com/acme/github_helper"] }

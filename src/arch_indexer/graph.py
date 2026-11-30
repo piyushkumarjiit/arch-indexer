@@ -73,7 +73,7 @@ _URL_LITERAL_RE = re.compile(
 )
 _SPRING_VALUE_RE = re.compile(r"""@Value\(\s*["']\$\{([^:}]+)(?::[^}]*)?\}["']\s*\)""")
 _ENV_REF_RE = re.compile(
-    r"""(?:os\.environ(?:\.get)?\s*[\[(]\s*|os\.getenv\s*\(\s*|process\.env\.)['"]?([A-Za-z_][A-Za-z0-9_]*)"""
+    r"""(?:os\.environ(?:\.get)?\s*[\[(]\s*|os\.(?:getenv|Getenv|LookupEnv)\s*\(\s*|process\.env\.)['"]?([A-Za-z_][A-Za-z0-9_]*)"""
 )
 _CFG_PROPS_PREFIX_RE = re.compile(
     r"""@ConfigurationProperties\([^)]*prefix\s*=\s*["']([^"']+)["']"""

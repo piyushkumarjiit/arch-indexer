@@ -39,10 +39,12 @@ _DESC_PATTERN = re.compile(
 
 SCIP_KIND_MAP: dict[int, str] = {
     SymbolInformation.Kind.Class: "class",
+    SymbolInformation.Kind.Struct: "class",
     SymbolInformation.Kind.Interface: "interface",
     SymbolInformation.Kind.Enum: "enum",
     SymbolInformation.Kind.Function: "function",
     SymbolInformation.Kind.Method: "method",
+    SymbolInformation.Kind.MethodSpecification: "method",
     SymbolInformation.Kind.AbstractMethod: "method",
     SymbolInformation.Kind.StaticMethod: "method",
     SymbolInformation.Kind.Constructor: "method",
@@ -151,7 +153,7 @@ def parse_scip_symbol(symbol_str: str) -> tuple[str, str, str, str]:
 
 _STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
-_LINE_COMMENT = {"python": "#", "java": "//", "typescript": "//"}
+_LINE_COMMENT = {"python": "#", "java": "//", "typescript": "//", "go": "//"}
 
 
 def _code_only(stripped: str, language: str) -> str:
@@ -171,7 +173,7 @@ def _starts_import(stripped: str, language: str) -> bool:
         return re.search(r"\bimport\b", stripped) is not None or stripped.rstrip().endswith("\\")
     if language == "typescript":
         return re.match(r"import(?![\w.(])", stripped) is not None
-    if language == "java":
+    if language in ("java", "go"):
         return re.match(r"import\b", stripped) is not None
     return False
 
@@ -239,7 +241,7 @@ def _masked_source_lines(file_lines: list[str], language: str) -> list[str]:
                     quote = char
                     index += 1
                 continue
-            if language == "typescript" and char == "`":
+            if language in ("typescript", "go") and char == "`":
                 quote = "`"
                 index += 1
                 continue
@@ -248,7 +250,7 @@ def _masked_source_lines(file_lines: list[str], language: str) -> list[str]:
         if (
             quote
             and len(quote) == 1
-            and not (language == "typescript" and quote == "`")
+            and not (language in ("typescript", "go") and quote == "`")
             and not raw.rstrip().endswith("\\")
         ):
             # Only triple-quoted strings, TS template literals and explicitly
@@ -782,6 +784,7 @@ def derive_ref_kind(
     line_text: str = "",
     tier2_ref_kind: str | None = None,
     in_python_brace_block: bool = False,
+    language: str = "",
 ) -> str:
     """Derive reference kind (call/import/type/read/write) from an occurrence."""
     roles = occ.symbol_roles
@@ -802,10 +805,23 @@ def derive_ref_kind(
         return "type"
 
     is_local = occ.symbol.startswith("local ")
-    if (last_suffix == "#" or is_local) and line_text:
+    go_term = language == "go" and last_suffix == "."
+    if (last_suffix == "#" or is_local or go_term) and line_text:
         ranges = occ.range
-        start_col = ranges[1] if len(ranges) >= 2 else 0
-        end_col = ranges[2] if len(ranges) == 3 else (ranges[3] if len(ranges) >= 4 else start_col)
+        if len(ranges) >= 2:
+            start_col = ranges[1]
+            end_col = (
+                ranges[2] if len(ranges) == 3 else (ranges[3] if len(ranges) >= 4 else start_col)
+            )
+        elif language == "go" and occ.HasField("single_line_range"):
+            start_col = occ.single_line_range.start_character
+            end_col = occ.single_line_range.end_character
+        elif language == "go" and occ.HasField("multi_line_range"):
+            start_col = occ.multi_line_range.start_character
+            end_col = occ.multi_line_range.end_character
+        else:
+            start_col = 0
+            end_col = 0
         if end_col <= start_col and start_col < len(line_text):
             m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", line_text[start_col:])
             if m:
@@ -818,6 +834,8 @@ def derive_ref_kind(
             or re.search(r"\bnew$", before_text)
         ):
             return "call"
+        if go_term:
+            return "read"
         # A ": Type" annotation is never taken from inside a Python dict or set
         # literal, where the colon belongs to a key / value pair instead.
         annotation_colon = (
@@ -831,6 +849,8 @@ def derive_ref_kind(
             or before_text.endswith("[")
             or re.search(r"\bclass\s+\w+\s*\(", before_text)
         ):
+            return "type"
+        if language == "go" and last_suffix == "#" and not after_text.startswith(("{", "(")):
             return "type"
 
     return "read"
@@ -1215,6 +1235,10 @@ def _module_for_file(
         pkg = _extract_package_from_source(content_bytes)
         if pkg:
             return pkg
+    if unit.language == "go":
+        from arch_indexer.plugins.go_plugin import _module_for_go_file
+
+        return _module_for_go_file(unit.root_dir, rel_path, content_bytes, unit)
     return unit.name
 
 
@@ -1603,6 +1627,7 @@ def _parse_scip_payload(
                     line_text=masked_line,
                     tier2_ref_kind=t2_kind,
                     in_python_brace_block=unit.language == "python" and open_braces > 0,
+                    language=unit.language,
                 )
                 ref_key = (rel_path, start_line, col, ref_fqname, ref_kind)
                 if ref_key not in seen_refs:

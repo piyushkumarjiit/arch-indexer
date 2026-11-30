@@ -33,6 +33,29 @@ sha256 = "8d1e0d684a55c09828b7afda481139472d87a18e0544bb875e2e5e3e300f64b3"
 filename = "coursier.jar"
 purpose = "Coursier bootstrap launcher for scip-java"
 
+[tools.scip-go]
+version = "0.2.10"
+tag = "v0.2.10"
+install_type = "tar-download"
+install_dir = "go"
+filename = "scip-go"
+purpose = "Tier 1 Go indexer"
+
+[tools.scip-go.archives.linux_x64]
+filename = "scip-go-linux-amd64.tar.gz"
+url = "https://github.com/scip-code/scip-go/releases/download/v0.2.10/scip-go-linux-amd64.tar.gz"
+sha256 = "880cc963e16bdf0e38fe624b8ed278eeddce32efd81056375a00dc1b6a0cfc93"
+
+[tools.scip-go.archives.linux_aarch64]
+filename = "scip-go-linux-arm64.tar.gz"
+url = "https://github.com/scip-code/scip-go/releases/download/v0.2.10/scip-go-linux-arm64.tar.gz"
+sha256 = "ad2d37f19062441ba73ed5192e74d3410b0ee870cfcb5650e92e338f2aef1327"
+
+[tools.scip-go.archives.darwin_arm64]
+filename = "scip-go-darwin-arm64.tar.gz"
+url = "https://github.com/scip-code/scip-go/releases/download/v0.2.10/scip-go-darwin-arm64.tar.gz"
+sha256 = "ea57a0a7bcd593aa4a520ddd3eff9503a9dc9c29ae890f503885b4650d976ecd"
+
 [tools.opengrep]
 version = "2.1.0"
 tag = "v2.1.0"
@@ -114,9 +137,14 @@ purpose = "Tier 2 TypeScript/TSX grammar"
 version = "0.23.5"
 purpose = "Tier 2 Java grammar"
 
+[python_packages.tree-sitter-go]
+version = "0.23.4"
+purpose = "Tier 2 Go grammar"
+
 [runtimes]
 node_min_version = "18.0.0"
 java_min_version = "17"
+go_min_version = "1.21"
 
 # Portable Java runtime, downloaded only by `toolchain ensure --fetch-runtime`
 # when the host has no usable java >= java_min_version. Every archive is
