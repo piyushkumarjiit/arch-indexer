@@ -95,7 +95,7 @@ Instruct every section worker to follow these rules:
 2. **Draft file contract**: Begin the draft with YAML front-matter declaring `packet_id`, `target_doc` and `section_ids`, and bound each section of a multi-section draft with `<!-- SECTION:<id>:START -->` / `<!-- SECTION:<id>:END -->` markers. A draft may end with one trailing `## References` heading for its local footnote definitions; any other prose outside the markers is rejected. Never author `SLICE` or `AUTO-DIAGRAM` markers. The full contract is spec §9.2.
 3. **Targeted reads & query CLI**: Never load entire large files into context. Use targeted line-range reads and local index queries (`<repo>` is optional when running inside an indexed repo or subdirectory):
    - `arch-indexer query [<repo>] def <symbol>`
-   - `arch-indexer query [<repo>] refs <symbol> --limit 100`
+   - `arch-indexer query [<repo>] refs <symbol> --limit 100` (each row includes `<- caller`; filter with `--kind call,read,write,type,import|all`, disable class member calls with `--no-members`, include interface/supertype callers with `--via-dispatch`)
    - `arch-indexer query [<repo>] file-symbols <rel-path>`
    - `arch-indexer query [<repo>] units`
    - `arch-indexer query [<repo>] entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
@@ -131,6 +131,7 @@ Rules:
 5. Do not load large source files into context. Use targeted line-range reads and query commands (`<repo>` is optional from inside an indexed repo or subdirectory):
    - arch-indexer query [<repo>] def <symbol>
    - arch-indexer query [<repo>] refs <symbol> --limit 100
+     (rows include `<- caller`; filter with --kind, skip class member calls with --no-members, include supertype callers with --via-dispatch)
    - arch-indexer query [<repo>] file-symbols <rel-path>
    - arch-indexer query [<repo>] units
    - arch-indexer query [<repo>] entrypoints --module <mod> --limit 100
