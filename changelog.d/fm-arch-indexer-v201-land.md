@@ -1,0 +1,3 @@
+type: fixed
+
+Fixed the v2.0.1 hardening defects: boundary-rule classification is memoized again (restoring index and graph-build performance) and stale rule-derived entrypoints are cleared once their rule is removed. The viewer now validates every editor link against the `editor_url` scheme allowlist, expands `{abs_path}`, recovers from a reloaded bundle or bad drop, and steps through replayed traces with the arrow keys. `serve` decodes and normalises request paths and opens `index.db` read-only, and `verify-claims gate` regenerates `descriptions.js` while keeping the verdicts it did not judge.
