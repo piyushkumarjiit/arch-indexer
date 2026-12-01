@@ -397,13 +397,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     # query def
     q_def = query_sub.add_parser("def", help="Find definition of a symbol")
-    q_def.add_argument("symbol", help="Symbol name to query")
+    q_def.add_argument(
+        "symbol",
+        help="Symbol name to query (fqname, Owner#member, Owner::member, name(args), or path:line)",
+    )
     q_def.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_def.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # query refs
     q_refs = query_sub.add_parser("refs", help="Find references to a symbol")
-    q_refs.add_argument("symbol", help="Symbol name to query")
+    q_refs.add_argument(
+        "symbol",
+        help="Symbol name to query (fqname, Owner#member, Owner::member, name(args), or path:line)",
+    )
     q_refs.add_argument(
         "--limit",
         type=_positive_int,

@@ -101,7 +101,7 @@ Instruct every section worker to follow these rules:
    - `arch-indexer query [<repo>] entrypoints --module <mod> --limit 100` (filter with `--kind <kind>` or `--grep <substring>`)
    - `arch-indexer query [<repo>] module-summary <mod>` (bounded summary by default; use `--section` for `files`, `symbols`, or `entrypoints`, or `arch-indexer query [<repo>] module-summary <mod> --section all --limit 100000` when the full listing is needed)
    - `arch-indexer query [<repo>] flow-trace <entrypoint-id>`
-   Module commands accept the packet's `mod:<key>` id, its bare key, or a dotted package slice.
+   Module commands accept the packet's `mod:<key>` id, its bare key, or a dotted package slice. `def` and `refs` accept `fqname`, `Owner#member`, `Owner::member`, trailing `(args)` signatures, and `path/to/File.ext:LINE`.
 4. **Never author or edit Mermaid**: Explain code and pre-rendered diagrams. Never create or edit ```` ```mermaid ```` diagram blocks (Mermaid is generated deterministically by the indexer).
 5. **Cite every claim**: Format every citation as a local footnote:
    `[^n]: `file_path:line` — `symbol``
