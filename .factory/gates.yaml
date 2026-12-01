@@ -1,0 +1,94 @@
+version: 1
+repo_id: arch-indexer
+default_branch: main
+components:
+  - name: app
+    path: .
+    stack: python
+    tool: pip
+    source_globs:
+      - "src/**/*.py"
+    test_globs:
+      - "tests/**"
+      - "**/test_*.py"
+      - "**/*_test.py"
+    lint: "ruff check . && ruff format --check ."
+  - name: viewer-app
+    path: viewer-app
+    stack: node
+    tool: npm
+    source_globs:
+      - "viewer-app/src/**"
+    test_globs:
+      - "viewer-app/test/**"
+      - "viewer-app/**/*.test.ts"
+      - "viewer-app/**/*.test.tsx"
+      - "viewer-app/**/*.test.js"
+      - "viewer-app/**/*.test.jsx"
+    lint: "npx tsc --noEmit"
+
+requirements:
+  dir: requirements
+  id_pattern: "REQ-[A-Z][A-Z0-9]{1,7}-[0-9]{3,4}"
+  gaps_file: requirements/gaps.yaml
+
+changelog:
+  fragments_dir: changelog.d
+  file: CHANGELOG.md
+  required_when_changed:
+    - "src/**/*.py"
+    - "viewer-app/src/**"
+  exempt_globs:
+    - "tests/**"
+    - "**/test_*.py"
+    - "**/*_test.py"
+    - "viewer-app/test/**"
+    - "viewer-app/**/*.test.ts"
+    - "viewer-app/**/*.test.tsx"
+    - "viewer-app/**/*.test.js"
+    - "viewer-app/**/*.test.jsx"
+
+scope:
+  diff_cap_lines: 600
+  diff_cap_exclude:
+    - "**/package-lock.json"
+    - "**/pnpm-lock.yaml"
+    - "**/yarn.lock"
+    - "**/poetry.lock"
+    - "**/uv.lock"
+    - "requirements/**"
+    - "changelog.d/**"
+  approval_paths:
+    - "**/pom.xml"
+    - "**/build.gradle"
+    - "**/build.gradle.kts"
+    - "**/package.json"
+    - "**/pyproject.toml"
+    - "**/requirements*.txt"
+    - "**/db/migration/**"
+    - "**/migrations/**"
+    - ".github/**"
+    - ".no-mistakes.yaml"
+
+security:
+  fail_severities:
+    - HIGH
+    - CRITICAL
+  accepted_risks: .factory/accepted-risks.yaml
+  db_warn_age_days: 3
+  db_max_age_days: 14
+
+# doc_coverage:
+#   enforce: false
+#   doc_globs:
+#     - "README.md"
+#     - "docs/**"
+
+# vrt:
+#   component: app
+#   watch_globs:
+#     - "**"
+#   build: "npm ci && npm run build"
+#   capture: "node vrt/capture.mjs --out {out}"
+#   stability_runs: 1
+#   timeout_s: 1200
