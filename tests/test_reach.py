@@ -7,9 +7,11 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.cli import EXIT_ERROR, EXIT_OK, main
 from arch_indexer.config import RepoCachePaths
-from arch_indexer.query import run_query
+from arch_indexer.query import QueryError, run_query
 from arch_indexer.reach import query_reach
 from arch_indexer.store import IndexStore
 
@@ -605,3 +607,41 @@ def test_reach_respects_test_scope_and_cli_integration(tmp_path: Path, capsys) -
     miss = json.loads(capsys.readouterr().out)
     assert miss["error"] == "symbol_not_found"
     assert miss["suggestions"][0]["fqname"] == "com.acme.Svc.work"
+
+
+def test_reach_empty_kinds_reports_kinds_flag(tmp_path: Path, capsys) -> None:
+    """Empty --kinds on query reach names --kinds (not --kind) in its error."""
+    repo, cache, db_path = _setup_repo(tmp_path)
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=[_file_row("src/Svc.java")],
+            symbols=[
+                _sym("com.acme.Svc", "class", "src/Svc.java", 1, 15),
+                _sym("com.acme.Svc.work", "method", "src/Svc.java", 3, 10),
+            ],
+            references=[],
+            entrypoints=[],
+        )
+
+    with (
+        sqlite3.connect(db_path) as conn,
+        pytest.raises(QueryError, match=r"--kinds requires at least one entrypoint kind"),
+    ):
+        query_reach(conn, "Svc.work", kinds="")
+
+    code = main(
+        [
+            "query",
+            str(repo),
+            "reach",
+            "Svc.work",
+            "--kinds",
+            "",
+            "--cache-dir",
+            str(cache),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_ERROR
+    assert captured.out == ""
+    assert "--kinds requires at least one entrypoint kind" in captured.err

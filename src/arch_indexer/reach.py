@@ -176,7 +176,7 @@ def query_reach(
     if max_chains < 1:
         raise QueryError("--max-chains must be a positive integer")
 
-    kind_filter = _parse_kinds(kinds)
+    kind_filter = _parse_kinds(kinds, flag="--kinds")
 
     prev_factory = conn.row_factory
     if prev_factory is None:
