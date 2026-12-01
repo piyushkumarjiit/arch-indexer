@@ -346,10 +346,8 @@ export function Inspector({
     }
   }
 
-  const entryCounts = new Map<string, number>();
   const shortTargetCounts = new Map<string, number>();
   for (const fl of rawFlowsThrough) {
-    entryCounts.set(fl.entryId, (entryCounts.get(fl.entryId) ?? 0) + 1);
     const shortKey = `${fl.entryId}\0${shortFlowTarget(fl.endsAt)}`;
     shortTargetCounts.set(shortKey, (shortTargetCounts.get(shortKey) ?? 0) + 1);
   }
@@ -357,10 +355,9 @@ export function Inspector({
   const flowsThrough = rawFlowsThrough.map((fl) => {
     const stepLabel = `${fl.stepCount} ${fl.stepCount === 1 ? "step" : "steps"}`;
     const hasTarget = Boolean(fl.endsAt && fl.endsAt !== fl.entryId);
-    const hasFanOut = (entryCounts.get(fl.entryId) ?? 0) > 1;
     const shortTgt = shortFlowTarget(fl.endsAt);
     const shortCollides = (shortTargetCounts.get(`${fl.entryId}\0${shortTgt}`) ?? 0) > 1;
-    const targetSuffix = hasTarget && (hasFanOut || fl.endsAt)
+    const targetSuffix = hasTarget
       ? ` -> ${shortCollides ? fl.endsAt : shortTgt}`
       : "";
     return {

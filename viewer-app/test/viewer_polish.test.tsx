@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -19,8 +20,24 @@ class ResizeObserverMock {
 vi.stubGlobal("ResizeObserver", ResizeObserverMock);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const require = createRequire(import.meta.url);
+
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+
+function mountStylesheets(): () => void {
+  const files = [
+    require.resolve("@xyflow/react/style.css"),
+    path.resolve(__dirname, "../src/styles.css"),
+  ];
+  const elements = files.map((file) => {
+    const el = document.createElement("style");
+    el.textContent = readFileSync(file, "utf-8");
+    document.head.appendChild(el);
+    return el;
+  });
+  return () => elements.forEach((el) => el.remove());
+}
 
 afterEach(async () => {
   if (root) {
@@ -197,14 +214,64 @@ function makeOverviewAndChunk(): { overview: OverviewData; chunk: PartChunk } {
 }
 
 describe("Viewer polish fixes (1-5)", () => {
-  it("layers node cards above edge interaction paths and prevents Inspector badge clipping in CSS", () => {
-    const css = readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf-8");
-    expect(css).toContain(".arch-canvas-wrap .react-flow__edges");
-    expect(css).toContain(".arch-canvas-wrap .react-flow__nodes");
-    expect(css).toContain("z-index: 1;");
-    expect(css).toContain("z-index: 2;");
-    expect(css).toContain(".arch-link-item > .arch-badge");
-    expect(css).toContain("flex-shrink: 0;");
+  it("stacks the node pane above edge interaction paths so card clicks are reachable", async () => {
+    const removeStyles = mountStylesheets();
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root!.render(
+          <GraphCanvas
+            viewKey="overview"
+            nodes={[
+              { id: "part:server", label: "server", kind: "service", drillable: true },
+              { id: "ds:sqlite", label: "SQLite", kind: "datastore" },
+            ]}
+            edges={[
+              {
+                id: "part:server->ds:sqlite",
+                source: "part:server",
+                target: "ds:sqlite",
+                kinds: ["writes"],
+                count: 1,
+                label: "writes (1)",
+              },
+            ]}
+            selectedNodeId={null}
+            onSelectNode={() => {}}
+            onSelectEdge={() => {}}
+            onDrillNode={() => {}}
+          />,
+        );
+      });
+
+      await vi.waitFor(
+        () => {
+          const wrap = container!.querySelector<HTMLElement>('.arch-canvas-wrap[data-layout-ready="true"]');
+          if (!wrap) throw new Error("layout not ready");
+          return wrap;
+        },
+        { timeout: 5000 },
+      );
+
+      const edgesPane = container.querySelector<HTMLElement>(".arch-canvas-wrap .react-flow__edges");
+      const nodesPane = container.querySelector<HTMLElement>(".arch-canvas-wrap .react-flow__nodes");
+      expect(edgesPane).not.toBeNull();
+      expect(nodesPane).not.toBeNull();
+
+      const edgesStyle = getComputedStyle(edgesPane!);
+      const nodesStyle = getComputedStyle(nodesPane!);
+      expect(edgesStyle.position).not.toBe("static");
+      expect(nodesStyle.position).not.toBe("static");
+      const edgeZ = Number.parseInt(edgesStyle.zIndex, 10);
+      const nodeZ = Number.parseInt(nodesStyle.zIndex, 10);
+      expect(Number.isFinite(edgeZ) && Number.isFinite(nodeZ)).toBe(true);
+      expect(nodeZ).toBeGreaterThan(edgeZ);
+    } finally {
+      removeStyles();
+    }
   });
 
   it("re-resolves Inspector selection on drillToPart instead of keeping parent part:* with zero edges", async () => {
@@ -224,6 +291,7 @@ describe("Viewer polish fixes (1-5)", () => {
 
   it("disambiguates fan-out flow chips in Inspector with their ends_at target", async () => {
     const { overview, chunk } = makeOverviewAndChunk();
+    const removeStyles = mountStylesheets();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -251,11 +319,23 @@ describe("Viewer polish fixes (1-5)", () => {
       );
     });
 
-    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>(".arch-link-item"));
-    const labels = buttons.map((b) => b.textContent ?? "");
-    expect(labels.some((l) => l.includes("-> accounts (3 steps)"))).toBe(true);
-    expect(labels.some((l) => l.includes("-> alert_state (3 steps)"))).toBe(true);
-    expect(labels.some((l) => l.includes("-> alerts (3 steps)"))).toBe(true);
+    try {
+      const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>(".arch-link-item"));
+      const labels = buttons.map(
+        (b) => b.querySelector<HTMLElement>("span:first-child")?.textContent ?? "",
+      );
+      expect(new Set(labels).size).toBe(labels.length);
+      expect(labels).toContain("ep:DELETE:/api/accounts/:id -> accounts (3 steps)");
+      expect(labels).toContain("ep:DELETE:/api/accounts/:id -> alert_state (3 steps)");
+      expect(labels).toContain("ep:DELETE:/api/accounts/:id -> alerts (3 steps)");
+
+      const badge = buttons[0].querySelector<HTMLElement>(".arch-badge")!;
+      const label = buttons[0].querySelector<HTMLElement>("span:first-child")!;
+      expect(getComputedStyle(badge).flexShrink).toBe("0");
+      expect(getComputedStyle(label).minWidth).toBe("0px");
+    } finally {
+      removeStyles();
+    }
   });
 
   it("uses singular '1 file' instead of '1 files' in Overview and Part card subtitles", () => {
