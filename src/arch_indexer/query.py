@@ -31,6 +31,9 @@ DEFAULT_FLOW_DEPTH: int = 6
 
 _MODULE_SUMMARY_SECTIONS = ("files", "symbols", "entrypoints", "all")
 
+_ALL_REF_KINDS = ("call", "read", "write", "type", "import")
+_DEFAULT_REF_KINDS = ("call", "read", "write", "type")
+
 _REQUIRED_TABLES = {"entrypoints", "files", "references", "symbols"}
 
 # Entrypoint kinds whose line marks file/module scope rather than a call site, so no
@@ -492,15 +495,28 @@ def resolve_symbol(conn: sqlite3.Connection, text: str) -> Resolution:
     )
 
 
-def _find_override_via(
-    conn: sqlite3.Connection, fqnames: list[str], *, include_tests: bool = False
-) -> list[dict[str, Any]]:
-    """Find supertype/overridden targets and their in-scope reference counts."""
+def _resolve_dispatch_targets(
+    conn: sqlite3.Connection,
+    fqnames: list[str],
+    *,
+    skip_owner_for: frozenset[str] = frozenset(),
+) -> dict[str, tuple[str, list[str]]]:
+    """Map overridden/supertype target fqnames to ``(relation, source_fqnames)``."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "symbol_relations" not in tables:
-        return []
+        return {}
 
-    targets: dict[str, str] = {}
+    targets: dict[str, tuple[str, list[str]]] = {}
+
+    def record(target_fq: str, relation: str, source_fq: str) -> None:
+        if target_fq in targets:
+            existing_rel, sources = targets[target_fq]
+            if source_fq not in sources:
+                sources.append(source_fq)
+            targets[target_fq] = (existing_rel, sources)
+        else:
+            targets[target_fq] = (relation, [source_fq])
+
     for fqname in fqnames:
         direct_rows = conn.execute(
             "SELECT target_fqname FROM symbol_relations "
@@ -508,9 +524,9 @@ def _find_override_via(
             (fqname,),
         ).fetchall()
         for row in direct_rows:
-            targets.setdefault(row["target_fqname"], "overrides")
+            record(row["target_fqname"], "overrides", fqname)
 
-        if "." in fqname:
+        if "." in fqname and fqname not in skip_owner_for:
             owner_fq, member_name = fqname.rsplit(".", 1)
             owner_rows = conn.execute(
                 "SELECT target_fqname, kind FROM symbol_relations "
@@ -521,6 +537,7 @@ def _find_override_via(
             for row in owner_rows:
                 candidate = f"{row['target_fqname']}.{member_name}"
                 if candidate in targets:
+                    record(candidate, row["kind"], fqname)
                     continue
                 exists = (
                     conn.execute(
@@ -531,10 +548,19 @@ def _find_override_via(
                     ).fetchone()
                 )
                 if exists is not None:
-                    targets[candidate] = row["kind"]
+                    record(candidate, row["kind"], fqname)
 
+    return targets
+
+
+def _find_override_via(
+    conn: sqlite3.Connection, fqnames: list[str], *, include_tests: bool = False
+) -> list[dict[str, Any]]:
+    """Find supertype/overridden targets and their in-scope reference counts."""
+    targets = _resolve_dispatch_targets(conn, fqnames)
     via: list[dict[str, Any]] = []
     for target_fqname in sorted(targets):
+        relation, _sources = targets[target_fqname]
         ref_count = sum(
             1
             for r in conn.execute(
@@ -546,7 +572,7 @@ def _find_override_via(
             {
                 "fqname": target_fqname,
                 "count": ref_count,
-                "relation": targets[target_fqname],
+                "relation": relation,
             }
         )
     return via
@@ -622,14 +648,91 @@ def query_def(conn: sqlite3.Connection, symbol: str) -> list[dict[str, Any]]:
     return resolution.definitions
 
 
+def _parse_ref_kinds(kind: str | Sequence[str] | None) -> tuple[list[str], bool]:
+    if kind is None:
+        return sorted(_DEFAULT_REF_KINDS), False
+    raw_parts = kind.split(",") if isinstance(kind, str) else kind
+    parsed = {str(part).strip().lower() for part in raw_parts if str(part).strip()}
+    if not parsed:
+        raise QueryError("--kind requires at least one reference kind")
+    unknown = parsed - set(_ALL_REF_KINDS) - {"all"}
+    if unknown:
+        raise QueryError(
+            f"unknown --kind: {', '.join(sorted(unknown))} "
+            "(expected call, read, write, type, import, or all)"
+        )
+    if "all" in parsed:
+        return sorted(_ALL_REF_KINDS), True
+    return sorted(parsed), False
+
+
+def _attach_callers(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Annotate each reference row with its innermost enclosing caller fqname or ``None``."""
+    if not rows:
+        return
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    has_synth = "synthetic_symbols" in tables
+    candidates_by_file: dict[str, list[sqlite3.Row]] = {}
+    for file_path in sorted({row["file_path"] for row in rows}):
+        if has_synth:
+            candidates_by_file[file_path] = conn.execute(
+                """
+                SELECT fqname, kind, start_line, end_line, 0 AS is_synth
+                FROM symbols
+                WHERE file_path = ?
+                  AND kind IN ('function', 'method', 'class')
+                UNION ALL
+                SELECT fqname, kind, start_line, end_line, 1 AS is_synth
+                FROM synthetic_symbols
+                WHERE file_path = ?
+                  AND kind = 'block'
+                """,
+                (file_path, file_path),
+            ).fetchall()
+        else:
+            candidates_by_file[file_path] = conn.execute(
+                """
+                SELECT fqname, kind, start_line, end_line, 0 AS is_synth
+                FROM symbols
+                WHERE file_path = ?
+                  AND kind IN ('function', 'method', 'class')
+                """,
+                (file_path,),
+            ).fetchall()
+
+    for ref in rows:
+        line_no = ref["line"]
+        best: sqlite3.Row | None = None
+        best_key: tuple[int, int, int, int, str] | None = None
+        for cand in candidates_by_file.get(ref["file_path"], ()):
+            if not (cand["start_line"] <= line_no <= cand["end_line"]):
+                continue
+            kind_rank = 0 if cand["kind"] in ("function", "method") else 1
+            key = (
+                cand["end_line"] - cand["start_line"],
+                kind_rank,
+                cand["is_synth"],
+                cand["start_line"],
+                cand["fqname"],
+            )
+            if best_key is None or key < best_key:
+                best = cand
+                best_key = key
+        ref["caller"] = best["fqname"] if best is not None else None
+
+
 def _query_refs_detail(
     conn: sqlite3.Connection,
     symbol: str,
     limit: int = DEFAULT_QUERY_LIMIT,
     *,
     include_tests: bool = False,
+    kind: str | Sequence[str] | None = None,
+    include_members: bool = True,
+    via_dispatch: bool = False,
 ) -> dict[str, Any]:
-    """Resolve ``symbol`` and return references plus ambiguity/via metadata."""
+    """Resolve ``symbol`` and return references plus caller, member, via and ambiguity metadata."""
+    kinds, is_all_kinds = _parse_ref_kinds(kind)
     resolution = resolve_symbol(conn, symbol)
     if not resolution.fqnames:
         raise SymbolNotFoundError(
@@ -637,50 +740,138 @@ def _query_refs_detail(
         )
 
     ambiguous = len(resolution.fqnames) > 1
-    order_by = (
-        "symbol_fqname, file_path, line, col, ref_kind"
-        if ambiguous
-        else "file_path, line, col, ref_kind, symbol_fqname"
-    )
-
     counts_by_fq: dict[str, int] = {fq: 0 for fq in resolution.fqnames}
-    references: list[dict[str, Any]] = []
-    total = 0
+    seen: dict[tuple[str, str, int, int, str], dict[str, Any]] = {}
 
-    def collect(fqnames: list[str]) -> None:
-        nonlocal total
-        placeholders = ", ".join("?" for _ in fqnames)
-        rows = conn.execute(
-            f"""
-            SELECT symbol_fqname, file_path, line, col, ref_kind
-            FROM "references"
-            WHERE symbol_fqname IN ({placeholders})
-            ORDER BY {order_by}
-            """,
-            fqnames,
+    kind_sql = "" if is_all_kinds else f" AND ref_kind IN ({', '.join('?' for _ in kinds)})"
+    kind_params: list[Any] = [] if is_all_kinds else list(kinds)
+
+    def record_row(
+        row: sqlite3.Row,
+        *,
+        attr_fq: str | None = None,
+        member: str | None = None,
+        via: str | None = None,
+        match: str | None = None,
+    ) -> bool:
+        if not in_scope(row["file_path"], include_tests):
+            return False
+        key = (row["symbol_fqname"], row["file_path"], row["line"], row["col"], row["ref_kind"])
+        if key in seen:
+            return False
+        item = dict(row)
+        if member is not None:
+            item["member"] = member
+        if via is not None:
+            item["via"] = via
+        if match is not None:
+            item["match"] = match
+        seen[key] = item
+        if attr_fq is not None:
+            counts_by_fq[attr_fq] = counts_by_fq.get(attr_fq, 0) + 1
+        return True
+
+    placeholders = ", ".join("?" for _ in resolution.fqnames)
+    for row in conn.execute(
+        f"""
+        SELECT symbol_fqname, file_path, line, col, ref_kind
+        FROM "references"
+        WHERE symbol_fqname IN ({placeholders}){kind_sql}
+        """,
+        [*resolution.fqnames, *kind_params],
+    ):
+        record_row(row, attr_fq=row["symbol_fqname"])
+
+    if include_members and "call" in kinds and resolution.definitions:
+        class_fqs = sorted(
+            {d["fqname"] for d in resolution.definitions if d["kind"] in ("class", "interface")}
         )
-        for row in rows:
-            if not in_scope(row["file_path"], include_tests):
-                continue
-            total += 1
-            fq = row["symbol_fqname"]
-            counts_by_fq[fq] = counts_by_fq.get(fq, 0) + 1
-            if len(references) < limit:
-                references.append(dict(row))
+        for class_fq in class_fqs:
+            prefix = f"{class_fq}."
+            for row in conn.execute(
+                """
+                SELECT symbol_fqname, file_path, line, col, ref_kind
+                FROM "references"
+                WHERE substr(symbol_fqname, 1, ?) = ?
+                  AND ref_kind = 'call'
+                """,
+                (len(prefix), prefix),
+            ):
+                record_row(
+                    row,
+                    attr_fq=class_fq,
+                    member=row["symbol_fqname"][len(prefix) :],
+                )
 
-    collect(resolution.fqnames)
+    if via_dispatch:
+        class_like = frozenset(
+            d["fqname"] for d in resolution.definitions if d["kind"] in ("class", "interface")
+        )
+        dispatch_targets = _resolve_dispatch_targets(
+            conn, resolution.fqnames, skip_owner_for=class_like
+        )
+        if dispatch_targets:
+            target_list = sorted(dispatch_targets)
+            t_placeholders = ", ".join("?" for _ in target_list)
+            for row in conn.execute(
+                f"""
+                SELECT symbol_fqname, file_path, line, col, ref_kind
+                FROM "references"
+                WHERE symbol_fqname IN ({t_placeholders}){kind_sql}
+                """,
+                [*target_list, *kind_params],
+            ):
+                _rel, sources = dispatch_targets[row["symbol_fqname"]]
+                attr_fq = sources[0] if len(sources) == 1 else None
+                added = record_row(row, attr_fq=attr_fq, via=row["symbol_fqname"])
+                if added and len(sources) > 1:
+                    for src_fq in sources:
+                        counts_by_fq[src_fq] = counts_by_fq.get(src_fq, 0) + 1
+
     receiver_fqnames: list[str] = []
     match_kind: str | None = None
-    if total == 0 and resolution.definitions:
+    if not seen and resolution.definitions:
         receiver_fqnames = _receiver_reference_fqnames(
             conn, resolution.definitions, bare_name="." not in resolution.normalised
         )
         if receiver_fqnames:
-            collect(receiver_fqnames)
-            if total > 0:
+            r_placeholders = ", ".join("?" for _ in receiver_fqnames)
+            for row in conn.execute(
+                f"""
+                SELECT symbol_fqname, file_path, line, col, ref_kind
+                FROM "references"
+                WHERE symbol_fqname IN ({r_placeholders}){kind_sql}
+                """,
+                [*receiver_fqnames, *kind_params],
+            ):
+                record_row(row, attr_fq=row["symbol_fqname"], match="name")
+            if seen:
                 match_kind = "name"
-                for ref in references:
-                    ref["match"] = match_kind
+
+    all_rows = list(seen.values())
+    if ambiguous:
+        all_rows.sort(
+            key=lambda r: (
+                r["symbol_fqname"],
+                r["file_path"],
+                r["line"],
+                r["col"],
+                r["ref_kind"],
+            )
+        )
+    else:
+        all_rows.sort(
+            key=lambda r: (
+                r["file_path"],
+                r["line"],
+                r["col"],
+                r["ref_kind"],
+                r["symbol_fqname"],
+            )
+        )
+    total = len(all_rows)
+    references = all_rows[:limit]
+    _attach_callers(conn, references)
 
     # The ambiguity header and JSON ``symbols`` describe the resolved definitions, not
     # the receiver text the index used as a reference key. Count a receiver keyed row
@@ -697,11 +888,12 @@ def _query_refs_detail(
             symbol_counts.append({"fqname": fq, "count": count})
     via = (
         _find_override_via(conn, resolution.fqnames, include_tests=include_tests)
-        if total == 0 and resolution.definitions
+        if total == 0 and resolution.definitions and not via_dispatch
         else []
     )
     return {
         "resolution": resolution,
+        "kinds": kinds,
         "references": references,
         "total": total,
         "ambiguous": ambiguous,
@@ -717,6 +909,9 @@ def query_refs(
     limit: int = DEFAULT_QUERY_LIMIT,
     *,
     include_tests: bool = False,
+    kind: str | Sequence[str] | None = None,
+    include_members: bool = True,
+    via_dispatch: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Return in-scope references to a symbol, capped at ``limit``, plus the total.
 
@@ -724,7 +919,15 @@ def query_refs(
     ``refs`` query must respect the architecture scope: unless ``include_tests`` is
     set, a reference located in a test file is not returned or counted.
     """
-    detail = _query_refs_detail(conn, symbol, limit=limit, include_tests=include_tests)
+    detail = _query_refs_detail(
+        conn,
+        symbol,
+        limit=limit,
+        include_tests=include_tests,
+        kind=kind,
+        include_members=include_members,
+        via_dispatch=via_dispatch,
+    )
     return detail["references"], detail["total"]
 
 
@@ -1275,6 +1478,8 @@ def run_query(
     section: str | None = None,
     as_json: bool = False,
     include_tests: bool = False,
+    include_members: bool = True,
+    via_dispatch: bool = False,
     cache_dir: str | Path | None = None,
 ) -> int:
     """Execute one query action, print its result, and return a process exit code."""
@@ -1312,7 +1517,13 @@ def run_query(
         if action == "refs":
             try:
                 detail = _query_refs_detail(
-                    conn, symbol or "", limit=limit, include_tests=include_tests
+                    conn,
+                    symbol or "",
+                    limit=limit,
+                    include_tests=include_tests,
+                    kind=kind,
+                    include_members=include_members,
+                    via_dispatch=via_dispatch,
                 )
             except SymbolNotFoundError as exc:
                 if as_json:
@@ -1336,6 +1547,7 @@ def run_query(
             if as_json:
                 payload: dict[str, Any] = {
                     "query": symbol,
+                    "kinds": detail["kinds"],
                     "count": total,
                     "returned": len(references),
                     "limit": limit,
@@ -1375,10 +1587,16 @@ def run_query(
                                 f"named {bare_name}; narrow with Owner.{bare_name}"
                             )
                     for ref in references:
-                        print(
+                        caller = ref["caller"] or "?"
+                        line = (
                             f"{ref['file_path']}:{ref['line']} "
-                            f"{ref['ref_kind']} {ref['symbol_fqname']}"
+                            f"{ref['ref_kind']} {ref['symbol_fqname']} <- {caller}"
                         )
+                        if ref.get("member"):
+                            line += f" [member: {ref['member']}]"
+                        if ref.get("via"):
+                            line += f" [via: {ref['via']}]"
+                        print(line)
             return 0
 
         if action == "file-symbols":

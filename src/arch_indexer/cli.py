@@ -422,6 +422,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Include references located in test files",
     )
+    q_refs.add_argument(
+        "--kind",
+        default=None,
+        help=(
+            "Comma-separated reference kinds to include "
+            "(call,read,write,type,import, or all; default: all except import)"
+        ),
+    )
+    q_refs.add_argument(
+        "--no-members",
+        action="store_true",
+        default=False,
+        help="Do not expand class/interface call references to members",
+    )
+    q_refs.add_argument(
+        "--via-dispatch",
+        action="store_true",
+        default=False,
+        help="Include references to overridden methods and supertype declarations",
+    )
     q_refs.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_refs.add_argument("--cache-dir", default=None, help="Cache directory override")
 
@@ -1042,6 +1062,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 section=getattr(args, "section", None),
                 as_json=args.json,
                 include_tests=getattr(args, "include_tests", False),
+                include_members=not getattr(args, "no_members", False),
+                via_dispatch=getattr(args, "via_dispatch", False),
                 cache_dir=args.cache_dir,
             )
         except QueryError as e:

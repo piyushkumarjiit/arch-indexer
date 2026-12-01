@@ -126,12 +126,14 @@ def test_refs_limit_and_json(tmp_path: Path, capsys):
     cache = tmp_path / "cache"
     _index(repo, cache, capsys)
 
-    code, out, err = _query(capsys, str(repo), "refs", "create_order", "--cache-dir", str(cache))
+    code, out, err = _query(
+        capsys, str(repo), "refs", "create_order", "--kind", "all", "--cache-dir", str(cache)
+    )
     assert code == EXIT_OK
     rows = out.strip().splitlines()
     assert rows == [
-        "app/main.py:3 import app.service.create_order",
-        "app/main.py:10 call app.service.create_order",
+        "app/main.py:3 import app.service.create_order <- ?",
+        "app/main.py:10 call app.service.create_order <- app.main.handle_order",
     ]
     assert err == ""
 
@@ -140,6 +142,8 @@ def test_refs_limit_and_json(tmp_path: Path, capsys):
         str(repo),
         "refs",
         "create_order",
+        "--kind",
+        "all",
         "--limit",
         "1",
         "--json",
@@ -148,6 +152,7 @@ def test_refs_limit_and_json(tmp_path: Path, capsys):
     )
     assert code == EXIT_OK
     payload = _json(out)
+    assert payload["kinds"] == ["call", "import", "read", "type", "write"]
     assert payload["count"] == 2
     assert payload["returned"] == 1
     assert payload["truncated"] is True
@@ -931,6 +936,7 @@ def test_refs_on_defined_unreferenced_symbol_reports_zero(tmp_path: Path, capsys
     payload = _json(out)
     assert payload == {
         "query": "handle_order",
+        "kinds": ["call", "read", "type", "write"],
         "count": 0,
         "returned": 0,
         "limit": 100,
@@ -970,11 +976,13 @@ def call_user():
     cache = tmp_path / "cache"
     _index(repo, cache, capsys)
 
-    code, out, _ = _query(capsys, str(repo), "refs", "User", "--cache-dir", str(cache))
+    code, out, _ = _query(
+        capsys, str(repo), "refs", "User", "--kind", "all", "--cache-dir", str(cache)
+    )
     assert code == EXIT_OK
     assert out.strip().splitlines() == [
-        "app/routes.py:3 import app.models.User",
-        "app/routes.py:10 call app.models.User",
+        "app/routes.py:3 import app.models.User <- ?",
+        "app/routes.py:10 call app.models.User <- app.routes.user",
     ]
 
     code, out, err = _query(capsys, str(repo), "def", "routes.User", "--cache-dir", str(cache))
@@ -1748,7 +1756,7 @@ def test_symbol_resolution_normalises_aliases_and_signature(tmp_path: Path, caps
         assert err == ""
         def_outputs.append(out)
 
-    assert ref_outputs == ["src/caller.py:2 call pkg.Svc.submit\n"] * len(spellings)
+    assert ref_outputs == ["src/caller.py:2 call pkg.Svc.submit <- ?\n"] * len(spellings)
     assert def_outputs == ["src/svc.py:2 method pkg.Svc.submit\n"] * len(spellings)
 
     conn, _resolved_root = _open_index(repo, cache)
@@ -1768,7 +1776,7 @@ def test_symbol_resolution_file_line_picks_innermost_enclosing_symbol(tmp_path: 
     _seed_symbol_resolution_repo(repo, cache)
 
     for action, expected in [
-        ("refs", "src/caller.py:2 call pkg.Svc.submit\n"),
+        ("refs", "src/caller.py:2 call pkg.Svc.submit <- ?\n"),
         ("def", "src/svc.py:2 method pkg.Svc.submit\n"),
     ]:
         code, out, err = _query(
@@ -1839,8 +1847,8 @@ def test_ambiguous_bare_name_prints_header_grouped_rows_and_json_symbols(tmp_pat
     assert err == ""
     assert out.splitlines() == [
         "# 2 refs across 2 symbols named submit; narrow with Owner.submit",
-        "src/caller.py:3 call a.Other.submit",
-        "src/caller.py:2 call pkg.Svc.submit",
+        "src/caller.py:3 call a.Other.submit <- ?",
+        "src/caller.py:2 call pkg.Svc.submit <- ?",
     ]
 
     code, out, err = _query(
@@ -1917,13 +1925,15 @@ def test_zero_refs_without_override_still_reports_the_count(tmp_path: Path, caps
     cache = tmp_path / "cache"
     _seed_symbol_resolution_repo(repo, cache)
 
-    code, out, err = _query(capsys, str(repo), "refs", "pkg.Svc", "--cache-dir", str(cache))
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.Svc", "--no-members", "--cache-dir", str(cache)
+    )
     assert code == EXIT_OK, err
     assert err == ""
     assert out == "# 0 references to pkg.Svc\n"
 
     code, out, err = _query(
-        capsys, str(repo), "refs", "pkg.Svc", "--json", "--cache-dir", str(cache)
+        capsys, str(repo), "refs", "pkg.Svc", "--no-members", "--json", "--cache-dir", str(cache)
     )
     assert code == EXIT_OK, err
     payload = _json(out)
@@ -1958,7 +1968,7 @@ def test_zero_refs_without_override_still_reports_the_count(tmp_path: Path, caps
         str(cache),
     )
     assert code == EXIT_OK, err
-    assert out == "tests/test_port.py:2 call ext.Helper.ping\n"
+    assert out == "tests/test_port.py:2 call ext.Helper.ping <- ?\n"
 
 
 def test_overloads_sharing_fqname_are_not_ambiguous_and_external_refs_resolve(
@@ -2043,7 +2053,7 @@ def test_overloads_sharing_fqname_are_not_ambiguous_and_external_refs_resolve(
 
     code, out, err = _query(capsys, str(repo), "refs", "ping", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
-    assert out == "src/use.py:2 call external.pkg.ping\n"
+    assert out == "src/use.py:2 call external.pkg.ping <- ?\n"
 
     code, out, err = _query(capsys, str(repo), "def", "ping", "--cache-dir", str(cache))
     assert code == EXIT_ERROR
@@ -2144,8 +2154,8 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
 
     expected_rows = [
         "# matched by name (receiver unresolved in Tier-2 index)",
-        "app/main.py:2 call Svc().submit",
-        "app/svc.py:11 call svc.submit",
+        "app/main.py:2 call Svc().submit <- ?",
+        "app/svc.py:11 call svc.submit <- ?",
     ]
     for spelling in ("submit", "Svc.submit", "app.svc.Svc.submit"):
         code, out, err = _query(capsys, str(repo), "refs", spelling, "--cache-dir", str(cache))
@@ -2168,6 +2178,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
             "col": 4,
             "ref_kind": "call",
             "match": "name",
+            "caller": None,
         },
         {
             "symbol_fqname": "svc.submit",
@@ -2176,6 +2187,7 @@ def test_refs_falls_back_to_receiver_keyed_tier2_calls(tmp_path: Path, capsys):
             "col": 4,
             "ref_kind": "call",
             "match": "name",
+            "caller": None,
         },
     ]
 
@@ -2303,7 +2315,7 @@ def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(tmp_pa
     assert out.splitlines() == [
         "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named execute; narrow with Owner.execute",
-        "app/named.py:39 call self.execute",
+        "app/named.py:39 call self.execute <- ?",
     ]
 
     code, out, err = _query(capsys, str(repo), "refs", "paint", "--cache-dir", str(cache))
@@ -2311,7 +2323,7 @@ def test_refs_bare_same_named_methods_keep_self_and_abbreviated_receivers(tmp_pa
     assert out.splitlines() == [
         "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named paint; narrow with Owner.paint",
-        "app/named.py:31 call d.paint",
+        "app/named.py:31 call d.paint <- app.named.Gamma.paint",
     ]
 
     # A qualified spelling names one owner; a self receiver does not prove it is that owner.
@@ -2393,7 +2405,7 @@ def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
     assert out.splitlines() == [
         "# matched by name (receiver unresolved in Tier-2 index)",
         "# 1 refs across 2 symbols named render; narrow with Owner.render",
-        "app/named.py:16 call beta.render",
+        "app/named.py:16 call beta.render <- app.named.Beta",
     ]
 
     code, out, err = _query(
@@ -2413,3 +2425,425 @@ def test_ambiguous_bare_name_with_receiver_fallback_counts_only_defined_symbols(
     code, out, err = _query(capsys, str(repo), "refs", "Alpha.render", "--cache-dir", str(cache))
     assert code == EXIT_OK, err
     assert out == "# 0 references to app.named.Alpha.render\n"
+
+
+def _seed_wp07_repo(repo: Path, cache: Path) -> None:
+    """Seed a synthetic index exercising caller, --kind, class members, and --via-dispatch."""
+    (repo / "src").mkdir(parents=True)
+    for name in ("a.py", "b.py", "p.py", "c.py"):
+        (repo / "src" / name).write_text("# placeholder\n", encoding="utf-8")
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "src/a.py",
+                    "language": "python",
+                    "sha256": "w1",
+                    "line_count": 30,
+                    "module": "pkg.a",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/b.py",
+                    "language": "python",
+                    "sha256": "w2",
+                    "line_count": 20,
+                    "module": "pkg.b",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/p.py",
+                    "language": "python",
+                    "sha256": "w3",
+                    "line_count": 20,
+                    "module": "pkg.p",
+                    "tier": "scip",
+                },
+                {
+                    "path": "src/c.py",
+                    "language": "python",
+                    "sha256": "w4",
+                    "line_count": 20,
+                    "module": "pkg.c",
+                    "tier": "scip",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "pkg.A",
+                    "name": "A",
+                    "kind": "class",
+                    "file_path": "src/a.py",
+                    "start_line": 4,
+                    "end_line": 20,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "pkg.A.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/a.py",
+                    "start_line": 8,
+                    "end_line": 14,
+                    "body_sha256": "s2",
+                },
+                {
+                    "fqname": "pkg.B",
+                    "name": "B",
+                    "kind": "class",
+                    "file_path": "src/b.py",
+                    "start_line": 1,
+                    "end_line": 15,
+                    "body_sha256": "s3",
+                },
+                {
+                    "fqname": "pkg.B.go",
+                    "name": "go",
+                    "kind": "method",
+                    "file_path": "src/b.py",
+                    "start_line": 2,
+                    "end_line": 5,
+                    "body_sha256": "s4",
+                },
+                {
+                    "fqname": "pkg.B.stop",
+                    "name": "stop",
+                    "kind": "method",
+                    "file_path": "src/b.py",
+                    "start_line": 7,
+                    "end_line": 10,
+                    "body_sha256": "s5",
+                },
+                {
+                    "fqname": "pkg.P",
+                    "name": "P",
+                    "kind": "interface",
+                    "file_path": "src/p.py",
+                    "start_line": 1,
+                    "end_line": 4,
+                    "body_sha256": "s6",
+                },
+                {
+                    "fqname": "pkg.P.m",
+                    "name": "m",
+                    "kind": "method",
+                    "file_path": "src/p.py",
+                    "start_line": 2,
+                    "end_line": 4,
+                    "body_sha256": "s7",
+                },
+                {
+                    "fqname": "pkg.I",
+                    "name": "I",
+                    "kind": "class",
+                    "file_path": "src/p.py",
+                    "start_line": 6,
+                    "end_line": 12,
+                    "body_sha256": "s8",
+                },
+                {
+                    "fqname": "pkg.I.m",
+                    "name": "m",
+                    "kind": "method",
+                    "file_path": "src/p.py",
+                    "start_line": 7,
+                    "end_line": 10,
+                    "body_sha256": "s9",
+                },
+                {
+                    "fqname": "pkg.C",
+                    "name": "C",
+                    "kind": "class",
+                    "file_path": "src/c.py",
+                    "start_line": 1,
+                    "end_line": 15,
+                    "body_sha256": "s10",
+                },
+                {
+                    "fqname": "pkg.C.call_port",
+                    "name": "call_port",
+                    "kind": "method",
+                    "file_path": "src/c.py",
+                    "start_line": 3,
+                    "end_line": 8,
+                    "body_sha256": "s11",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "pkg.B",
+                    "file_path": "src/a.py",
+                    "line": 1,
+                    "col": 1,
+                    "ref_kind": "import",
+                },
+                {
+                    "symbol_fqname": "pkg.B",
+                    "file_path": "src/a.py",
+                    "line": 5,
+                    "col": 10,
+                    "ref_kind": "read",
+                },
+                {
+                    "symbol_fqname": "pkg.B.go",
+                    "file_path": "src/a.py",
+                    "line": 10,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "pkg.B.stop",
+                    "file_path": "src/a.py",
+                    "line": 12,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "pkg.B.go",
+                    "file_path": "src/a.py",
+                    "line": 26,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "pkg.P.m",
+                    "file_path": "src/c.py",
+                    "line": 5,
+                    "col": 4,
+                    "ref_kind": "call",
+                },
+            ],
+            symbol_relations=[
+                {
+                    "source_fqname": "pkg.I",
+                    "target_fqname": "pkg.P",
+                    "kind": "implements",
+                    "file_path": "src/p.py",
+                    "line": 6,
+                    "tier": "scip",
+                },
+                {
+                    "source_fqname": "pkg.I.m",
+                    "target_fqname": "pkg.P.m",
+                    "kind": "overrides",
+                    "file_path": "src/p.py",
+                    "line": 7,
+                    "tier": "scip",
+                },
+            ],
+        )
+        store.replace_synthetic_symbols(
+            [
+                {
+                    "fqname": "pkg.a.<module>",
+                    "name": "<module>",
+                    "kind": "module",
+                    "file_path": "src/a.py",
+                    "start_line": 1,
+                    "start_col": 0,
+                    "end_line": 30,
+                    "end_col": None,
+                },
+                {
+                    "fqname": "pkg.a.__main__",
+                    "name": "__main__",
+                    "kind": "block",
+                    "file_path": "src/a.py",
+                    "start_line": 24,
+                    "start_col": 0,
+                    "end_line": 28,
+                    "end_col": None,
+                },
+            ]
+        )
+
+
+def test_refs_caller_column_and_synthetic_block_one_query_per_file(tmp_path: Path, capsys):
+    """WP-07 test 1: refs rows carry innermost enclosing caller (or synthetic block / null)."""
+    from arch_indexer.query import _open_index, query_refs
+
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_wp07_repo(repo, cache)
+
+    code, out, err = _query(capsys, str(repo), "refs", "B.go", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/a.py:10 call pkg.B.go <- pkg.A.run",
+        "src/a.py:26 call pkg.B.go <- pkg.a.__main__",
+    ]
+
+    code, out, err = _query(capsys, str(repo), "refs", "B.go", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert [r["caller"] for r in payload["references"]] == ["pkg.A.run", "pkg.a.__main__"]
+
+    # Class-level field read resolves to enclosing class, and top-level import resolves to None.
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "refs",
+        "pkg.B",
+        "--kind",
+        "all",
+        "--no-members",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/a.py:1 import pkg.B <- ?",
+        "src/a.py:5 read pkg.B <- pkg.A",
+    ]
+
+    # Verify caller lookup executes at most one query per unique file, not one per row.
+    conn, _root = _open_index(repo, cache)
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+    try:
+        rows, total = query_refs(conn, "pkg.B", kind="all")
+        assert total == 5
+        assert len(rows) == 5
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
+    caller_queries = [q for q in queries if "synthetic_symbols" in q and "file_path =" in q]
+    assert len(caller_queries) == 1
+
+
+def test_refs_kind_filter_default_excludes_import_and_all_includes_it(tmp_path: Path, capsys):
+    """WP-07 test 2: default omits import; --kind all includes it; JSON echoes kinds."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_wp07_repo(repo, cache)
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.B", "--no-members", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["kinds"] == ["call", "read", "type", "write"]
+    assert payload["count"] == 1
+    assert [r["ref_kind"] for r in payload["references"]] == ["read"]
+
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "refs",
+        "pkg.B",
+        "--kind",
+        "all",
+        "--no-members",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["kinds"] == ["call", "import", "read", "type", "write"]
+    assert payload["count"] == 2
+    assert [r["ref_kind"] for r in payload["references"]] == ["import", "read"]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.B", "--kind", "bogus", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_ERROR
+    assert out == ""
+    assert "unknown --kind: bogus" in err
+
+
+def test_refs_class_member_expansion_and_no_members(tmp_path: Path, capsys):
+    """WP-07 test 3: class/interface --kind call expands member calls; --no-members disables it."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_wp07_repo(repo, cache)
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.B", "--kind", "call", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/a.py:10 call pkg.B.go <- pkg.A.run [member: go]",
+        "src/a.py:12 call pkg.B.stop <- pkg.A.run [member: stop]",
+        "src/a.py:26 call pkg.B.go <- pkg.a.__main__ [member: go]",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.B", "--kind", "call", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["count"] == 3
+    assert [r["member"] for r in payload["references"]] == ["go", "stop", "go"]
+    assert all(r["ref_kind"] == "call" for r in payload["references"])
+
+    # --no-members disables member expansion.
+    code, out, err = _query(
+        capsys,
+        str(repo),
+        "refs",
+        "pkg.B",
+        "--kind",
+        "call",
+        "--no-members",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK, err
+    assert out == "# 0 references to pkg.B\n"
+
+    # Interface symbols also expand member calls.
+    code, out, err = _query(
+        capsys, str(repo), "refs", "pkg.P", "--kind", "call", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/c.py:5 call pkg.P.m <- pkg.C.call_port [member: m]",
+    ]
+
+
+def test_refs_via_dispatch_includes_overridden_and_supertype_callers(tmp_path: Path, capsys):
+    """WP-07 test 4: --via-dispatch returns overridden and supertype callers marked via."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _seed_wp07_repo(repo, cache)
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "I.m", "--via-dispatch", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/c.py:5 call pkg.P.m <- pkg.C.call_port [via: pkg.P.m]",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "I.m", "--via-dispatch", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["count"] == 1
+    assert payload["references"] == [
+        {
+            "symbol_fqname": "pkg.P.m",
+            "file_path": "src/c.py",
+            "line": 5,
+            "col": 4,
+            "ref_kind": "call",
+            "via": "pkg.P.m",
+            "caller": "pkg.C.call_port",
+        }
+    ]
+
+    # Owner implements/extends relation still works when overrides rows are absent.
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.conn.execute("DELETE FROM symbol_relations WHERE kind = 'overrides'")
+        store.conn.commit()
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "I.m", "--via-dispatch", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    assert out.splitlines() == [
+        "src/c.py:5 call pkg.P.m <- pkg.C.call_port [via: pkg.P.m]",
+    ]
