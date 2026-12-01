@@ -903,6 +903,7 @@ def _eval_route_literal_rule(
     call_edges: dict[str, set[str]] = {}
     server_fqs: set[str] = set()
     server_listener_files: set[str] = set()
+    server_listener_spans: dict[str, list[tuple[int, int]]] = {}
     server_files_with_toplevel_listener: set[str] = set()
     short_to_fqs: dict[str, list[str]] = {}
     for fq, sym in symbols_by_fq.items():
@@ -930,6 +931,10 @@ def _eval_route_literal_rule(
         )
         if is_listener:
             server_listener_files.add(fpath)
+            listener_start = int(fact["line"])
+            server_listener_spans.setdefault(fpath, []).append(
+                (listener_start, int(fact.get("end_line") or listener_start))
+            )
             if enclosing is not None:
                 server_fqs.add(enclosing["fqname"])
             else:
@@ -974,6 +979,25 @@ def _eval_route_literal_rule(
                         targets.append(cb["fqname"])
             if targets:
                 call_edges.setdefault(enc_fq, set()).update(targets)
+
+    # Functions invoked directly at a listener call site are request handlers even when
+    # they live in another file, e.g. ``createServer((req, res) => handle(req, res))``.
+    server_dispatch_fqs: set[str] = set()
+    for fact in facts:
+        if fact.get("kind") not in ("call", "register"):
+            continue
+        spans = server_listener_spans.get(fact["file_path"])
+        if not spans:
+            continue
+        fact_line = int(fact["line"])
+        if not any(start <= fact_line <= end for start, end in spans):
+            continue
+        callee_fq = str(fact.get("name_fqname") or "")
+        if callee_fq in symbols_by_fq:
+            server_dispatch_fqs.add(callee_fq)
+        else:
+            callee_name = str(fact.get("name_text") or "").strip()
+            server_dispatch_fqs.update(short_to_fqs.get(_short_name(callee_name), ()))
 
     # Also treat top-level module-scope calls inside files owning a top-level listener as seeds.
     if server_files_with_toplevel_listener:
@@ -1062,8 +1086,10 @@ def _eval_route_literal_rule(
             enclosing = _enclosing_real_symbol(real_by_file, fpath, comp["line"], comp.get("col"))
             if enclosing is not None:
                 enc_fq = enclosing["fqname"]
-                is_server_handler = enc_fq in server_fqs or (
-                    enc_fq in reachable_fqs and fpath in server_listener_files
+                is_server_handler = (
+                    enc_fq in server_fqs
+                    or enc_fq in server_dispatch_fqs
+                    or (enc_fq in reachable_fqs and fpath in server_listener_files)
                 )
                 if enc_fq in wrapper_fqs or not is_server_handler:
                     continue
