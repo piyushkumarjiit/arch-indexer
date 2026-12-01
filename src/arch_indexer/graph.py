@@ -18,7 +18,6 @@ from arch_indexer.graph_rules import (
     BoundaryRuleIndex,
     classify_image,
     classify_terraform,
-    classify_token_rule,
     edge_kind_for_token,
 )
 from arch_indexer.module_identity import (
@@ -48,7 +47,6 @@ from arch_indexer.viewer import has_viewer_v2_dist, render_viewer, render_viewer
 SCHEMA_VERSION = "1.3"
 DEFAULT_DISPATCH_FANOUT_CAP = 5
 DISPATCH_FANOUT_CAP = DEFAULT_DISPATCH_FANOUT_CAP
-_ORIG_CLASSIFY_TOKEN_RULE = classify_token_rule
 
 
 def _graph_token_classifier(
@@ -56,20 +54,9 @@ def _graph_token_classifier(
     classifier: BoundaryRuleIndex | None,
 ):
     active_classifier = classifier if classifier is not None else BoundaryRuleIndex(rules)
-    memo = active_classifier._memo
 
     def classify(token: str, ecosystem: str | None = None) -> tuple[str, str, str, str, str] | None:
-        key = (token, ecosystem)
-        if key in memo:
-            return memo[key]
-        if classify_token_rule is _ORIG_CLASSIFY_TOKEN_RULE:
-            res = active_classifier._classify_uncached(token, ecosystem)
-        else:
-            res = classify_token_rule(
-                token, rules=rules, ecosystem=ecosystem, classifier=active_classifier
-            )
-        memo[key] = res
-        return res
+        return active_classifier.classify_token_rule(token, ecosystem=ecosystem)
 
     return classify
 
