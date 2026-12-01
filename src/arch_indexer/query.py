@@ -951,6 +951,7 @@ def query_file_symbols(
 
 
 def _parse_kinds(kind: str | Sequence[str] | None, *, flag: str = "--kind") -> set[str] | None:
+    """Parse ``kind``, naming ``flag`` (the caller's CLI option) when the value is empty."""
     if kind is None:
         return None
     raw_parts = kind.split(",") if isinstance(kind, str) else kind
