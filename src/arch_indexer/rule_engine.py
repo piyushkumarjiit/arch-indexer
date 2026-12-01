@@ -902,6 +902,7 @@ def _eval_route_literal_rule(
     # Step 1: seed call graph & listener calls.
     call_edges: dict[str, set[str]] = {}
     server_fqs: set[str] = set()
+    server_listener_files: set[str] = set()
     server_files_with_toplevel_listener: set[str] = set()
     short_to_fqs: dict[str, list[str]] = {}
     for fq, sym in symbols_by_fq.items():
@@ -928,6 +929,7 @@ def _eval_route_literal_rule(
             or any(full_callee.endswith("." + lc) for lc in SERVER_LISTENER_CALLEES)
         )
         if is_listener:
+            server_listener_files.add(fpath)
             if enclosing is not None:
                 server_fqs.add(enclosing["fqname"])
             else:
@@ -1060,7 +1062,10 @@ def _eval_route_literal_rule(
             enclosing = _enclosing_real_symbol(real_by_file, fpath, comp["line"], comp.get("col"))
             if enclosing is not None:
                 enc_fq = enclosing["fqname"]
-                if enc_fq in wrapper_fqs or enc_fq not in reachable_fqs:
+                is_server_handler = enc_fq in server_fqs or (
+                    enc_fq in reachable_fqs and fpath in server_listener_files
+                )
+                if enc_fq in wrapper_fqs or not is_server_handler:
                     continue
             elif fpath not in server_files_with_toplevel_listener:
                 continue

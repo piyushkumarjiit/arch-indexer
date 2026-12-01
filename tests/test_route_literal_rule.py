@@ -110,3 +110,55 @@ def test_java_and_python_route_literal_inside_server_handler(tmp_path: Path) -> 
     eps = {n["id"] for n in graph["nodes"] if n["kind"] == "entrypoint"}
     assert "ep:ANY:/java/ping" in eps
     assert "ep:ANY:/py/ping" in eps
+
+
+def test_url_parsing_helper_called_by_server_yields_no_route_literal_entry(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "server" / "src").mkdir(parents=True)
+    (repo / "src" / "services").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "fqd-like"}\n', encoding="utf-8")
+    (repo / "src" / "services" / "curlParser.ts").write_text(
+        "export function parseCurlForProvider(url: string) {\n"
+        "  const orgMatch = url.match(/\\/organizations\\/([^/]+)/);\n"
+        "  if (orgMatch) {\n"
+        "    return orgMatch[1];\n"
+        "  }\n"
+        "  const acctMatch = url.match(/\\/account_id=([^&/]+)/);\n"
+        "  if (acctMatch) {\n"
+        "    return acctMatch[1];\n"
+        "  }\n"
+        "  return null;\n"
+        "}\n"
+        "export function parseManualInput(raw: string) {\n"
+        "  return parseCurlForProvider(raw);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "server" / "src" / "app.ts").write_text(
+        'import { createServer } from "node:http";\n'
+        'import { parseManualInput } from "../../src/services/curlParser";\n'
+        "function handle(req: any, res: any, path: string, method: string) {\n"
+        "  if (path === '/api/import' && method === 'POST') {\n"
+        "    return res.end(String(parseManualInput(req.body || '')));\n"
+        "  }\n"
+        "}\n"
+        "export function start() {\n"
+        "  return createServer((req, res) => handle(req, res, req.url, req.method));\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    graph = load_graph(repo / "docs" / "graph.json")
+    eps = {n["id"] for n in graph["nodes"] if n["kind"] == "entrypoint"}
+    assert "ep:POST:/api/import" in eps
+    assert "ep:ANY:/organizations/:id" not in eps
+    assert "ep:ANY:/account_id=:id" not in eps
+    assert not any(
+        n.get("file", "").endswith("curlParser.ts")
+        for n in graph["nodes"]
+        if n["kind"] == "entrypoint"
+    )

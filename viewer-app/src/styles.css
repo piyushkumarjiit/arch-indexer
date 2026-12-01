@@ -343,6 +343,19 @@ body,
   height: 100%;
 }
 
+/* Keep node cards above edge interaction paths so clicks/double-clicks on cards are never intercepted. */
+.arch-canvas-wrap .react-flow__edges {
+  z-index: 1;
+}
+
+.arch-canvas-wrap .react-flow__nodes {
+  z-index: 2;
+}
+
+.arch-canvas-wrap .react-flow__edgelabel-renderer {
+  z-index: 3;
+}
+
 .arch-empty-canvas {
   flex: 1;
   display: flex;
@@ -738,6 +751,8 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -746,6 +761,17 @@ body,
   font-size: 11px;
   text-align: left;
   cursor: pointer;
+}
+
+.arch-link-item > span:first-child {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.arch-link-item > .arch-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .arch-evidence-cite {

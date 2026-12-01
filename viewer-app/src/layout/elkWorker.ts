@@ -42,7 +42,7 @@ export interface LayoutResult {
   usedWorker: boolean;
 }
 
-export const DEFAULT_NODE_WIDTH = 228;
+export const DEFAULT_NODE_WIDTH = 264;
 export const DEFAULT_NODE_HEIGHT = 76;
 
 export const SPEC_ELK_LAYOUT_OPTIONS: Record<string, string> = {
@@ -51,10 +51,10 @@ export const SPEC_ELK_LAYOUT_OPTIONS: Record<string, string> = {
   "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
   "elk.randomSeed": "1",
   "elk.direction": "RIGHT",
-  "elk.spacing.nodeNode": "32",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "64",
-  "elk.spacing.edgeNode": "20",
-  "elk.layered.spacing.edgeNodeBetweenLayers": "24",
+  "elk.spacing.nodeNode": "40",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "120",
+  "elk.spacing.edgeNode": "24",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "32",
 };
 
 interface WorkerLike {

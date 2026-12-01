@@ -297,7 +297,19 @@ export function Inspector({
   const incoming = visibleEdges.filter((e) => e.target === resolvedNode.id);
   const outgoing = visibleEdges.filter((e) => e.source === resolvedNode.id);
 
-  const flowsThrough: Array<{ id: string; partId?: string; label: string; endReason: string }> = [];
+  const shortFlowTarget = (endsAt: string): string => {
+    const parts = endsAt.split(":");
+    return parts[parts.length - 1] || endsAt;
+  };
+
+  const rawFlowsThrough: Array<{
+    id: string;
+    partId?: string;
+    entryId: string;
+    endsAt: string;
+    stepCount: number;
+    endReason: string;
+  }> = [];
   if (overview) {
     const addedFlowIds = new Set<string>();
     for (const chunk of Object.values(chunks)) {
@@ -308,10 +320,12 @@ export function Inspector({
           fl.steps.some((s) => s.node_id === resolvedNode.id)
         ) {
           addedFlowIds.add(fl.id);
-          flowsThrough.push({
+          rawFlowsThrough.push({
             id: fl.id,
             partId: chunk.part_id,
-            label: `${fl.entry_id} (${fl.steps.length} steps)`,
+            entryId: fl.entry_id,
+            endsAt: fl.ends_at,
+            stepCount: fl.steps.length,
             endReason: fl.end_reason,
           });
         }
@@ -320,15 +334,43 @@ export function Inspector({
     for (const fi of overview.flow_index as FlowIndexEntry[]) {
       if (addedFlowIds.has(fi.id)) continue;
       if (fi.entry_id === resolvedNode.id || fi.ends_at === resolvedNode.id || fi.part_id === resolvedNode.id) {
-        flowsThrough.push({
+        rawFlowsThrough.push({
           id: fi.id,
           partId: fi.part_id,
-          label: `${fi.entry_id} (${fi.step_count} steps)`,
+          entryId: fi.entry_id,
+          endsAt: fi.ends_at,
+          stepCount: fi.step_count,
           endReason: fi.end_reason,
         });
       }
     }
   }
+
+  const entryCounts = new Map<string, number>();
+  const shortTargetCounts = new Map<string, number>();
+  for (const fl of rawFlowsThrough) {
+    entryCounts.set(fl.entryId, (entryCounts.get(fl.entryId) ?? 0) + 1);
+    const shortKey = `${fl.entryId}\0${shortFlowTarget(fl.endsAt)}`;
+    shortTargetCounts.set(shortKey, (shortTargetCounts.get(shortKey) ?? 0) + 1);
+  }
+
+  const flowsThrough = rawFlowsThrough.map((fl) => {
+    const stepLabel = `${fl.stepCount} ${fl.stepCount === 1 ? "step" : "steps"}`;
+    const hasTarget = Boolean(fl.endsAt && fl.endsAt !== fl.entryId);
+    const hasFanOut = (entryCounts.get(fl.entryId) ?? 0) > 1;
+    const shortTgt = shortFlowTarget(fl.endsAt);
+    const shortCollides = (shortTargetCounts.get(`${fl.entryId}\0${shortTgt}`) ?? 0) > 1;
+    const targetSuffix = hasTarget && (hasFanOut || fl.endsAt)
+      ? ` -> ${shortCollides ? fl.endsAt : shortTgt}`
+      : "";
+    return {
+      id: fl.id,
+      partId: fl.partId,
+      label: `${fl.entryId}${targetSuffix} (${stepLabel})`,
+      title: hasTarget ? `${fl.entryId} -> ${fl.endsAt} (${stepLabel})` : `${fl.entryId} (${stepLabel})`,
+      endReason: fl.endReason,
+    };
+  });
 
   const relatedDataflow = matchDataflowForNode(dataflow, resolvedNode, overview, chunks);
 
@@ -624,6 +666,7 @@ export function Inspector({
                   key={fl.id}
                   type="button"
                   className="arch-link-item"
+                  title={fl.title}
                   onClick={() => onStartFlow(fl.id, fl.partId)}
                 >
                   <span>{fl.label}</span>

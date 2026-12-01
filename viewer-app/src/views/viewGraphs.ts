@@ -251,6 +251,10 @@ function attachProjectedMetrics(
   }
 }
 
+function pluralCount(count: number, singular: string): string {
+  return `${count} ${count === 1 ? singular : `${singular}s`}`;
+}
+
 export function buildOverviewGraph(opts: ViewBuildOptions): ViewGraphInput {
   const {
     overview,
@@ -272,7 +276,7 @@ export function buildOverviewGraph(opts: ViewBuildOptions): ViewGraphInput {
     nodes.push({
       id: part.id,
       label: part.name,
-      subtitle: `${part.kind} · ${part.counts.files} files`,
+      subtitle: `${part.kind} · ${pluralCount(part.counts.files, "file")}`,
       kind: part.kind,
       badge: part.kind,
       changeStatus: getPartChangeStatus(part.id, overview),
@@ -424,7 +428,7 @@ export function buildPartGraph(
     nodes.push({
       id: grp.id,
       label: grp.name,
-      subtitle: `${grp.language} · ${grp.counts.files ?? 0} files`,
+      subtitle: `${grp.language} · ${pluralCount(grp.counts.files ?? 0, "file")}`,
       kind: "group",
       badge: grp.tier,
       tier: grp.tier,
@@ -633,9 +637,9 @@ export function buildGroupGraph(
       nodes.push({
         id,
         label: dir.split("/").pop() || dir,
-        subtitle: `${dir} · ${dirFiles.length} files · ${symCount} symbols`,
+        subtitle: `${dir} · ${pluralCount(dirFiles.length, "file")} · ${pluralCount(symCount, "symbol")}`,
         kind: "dir_chip",
-        badge: `${dirFiles.length} files`,
+        badge: pluralCount(dirFiles.length, "file"),
         drillable: true,
         partId,
         groupId,

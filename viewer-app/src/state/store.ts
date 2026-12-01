@@ -393,6 +393,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
     if (!part) return;
     await get().ensurePartLoaded(partId);
     const repoName = overview.repo_name || "Overview";
+    const primaryGroup = overview.groups.find((g) => g.part_id === partId) ?? null;
     set({
       level: "part",
       partId,
@@ -404,9 +405,9 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
         { level: "overview", id: "overview", label: repoName },
         { level: "part", id: part.id, label: part.name, partId: part.id },
       ],
-      selectedNodeId: partId,
+      selectedNodeId: primaryGroup?.id ?? null,
       selectedEdgeId: null,
-      inspectorOpen: true,
+      inspectorOpen: Boolean(primaryGroup),
     });
   },
 
