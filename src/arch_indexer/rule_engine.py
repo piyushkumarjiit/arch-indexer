@@ -873,6 +873,7 @@ def _eval_route_literal_rule(
     facts: list[dict[str, Any]],
     *,
     http_wrapper_fqnames: set[str] | None = None,
+    references: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Server-scoped route-literal entrypoint discovery from ``compare`` facts."""
     # Identify excluded files (tests, frontend extensions, or files importing react/vue/svelte).
@@ -898,12 +899,9 @@ def _eval_route_literal_rule(
         if s.get("kind") in ("function", "method"):
             real_by_file.setdefault(s["file_path"], []).append(s)
 
-    # Compute functions reachable from (or directly calling/registering) a server listener.
-    # Step 1: seed call graph & listener calls.
-    call_edges: dict[str, set[str]] = {}
+    # Seed server listener files and the handler symbols passed to them.
     server_fqs: set[str] = set()
     server_listener_files: set[str] = set()
-    server_listener_spans: dict[str, list[tuple[int, int]]] = {}
     server_files_with_toplevel_listener: set[str] = set()
     short_to_fqs: dict[str, list[str]] = {}
     for fq, sym in symbols_by_fq.items():
@@ -917,7 +915,6 @@ def _eval_route_literal_rule(
         kind = fact.get("kind")
         if kind not in ("call", "register"):
             continue
-        payload = _parse_compare_payload(fact)
         callee = str(fact.get("name_text") or "").strip()
         receiver = str(fact.get("receiver_text") or "").strip()
         full_callee = f"{receiver}.{callee}".lower() if receiver else callee.lower()
@@ -929,75 +926,60 @@ def _eval_route_literal_rule(
             or full_callee in SERVER_LISTENER_CALLEES
             or any(full_callee.endswith("." + lc) for lc in SERVER_LISTENER_CALLEES)
         )
-        if is_listener:
-            server_listener_files.add(fpath)
-            listener_start = int(fact["line"])
-            server_listener_spans.setdefault(fpath, []).append(
-                (listener_start, int(fact.get("end_line") or listener_start))
-            )
-            if enclosing is not None:
-                server_fqs.add(enclosing["fqname"])
-            else:
-                server_files_with_toplevel_listener.add(fpath)
-            # Direct ref or inline callback passed to listener.
-            for arg in _parse_args_list(fact):
-                if arg.get("kind") == "inline_callable" and arg.get("line"):
-                    target_sym = _enclosing_real_symbol(
-                        real_by_file, fpath, int(arg["line"]), arg.get("col")
-                    )
-                    if target_sym is not None:
-                        server_fqs.add(target_sym["fqname"])
-                elif arg.get("kind") == "ref":
-                    ref_fq = arg.get("ref_fqname") or ""
-                    if ref_fq in symbols_by_fq:
-                        server_fqs.add(ref_fq)
-                    else:
-                        txt = str(arg.get("text") or "").strip()
-                        for cand in short_to_fqs.get(_short_name(txt), ()):
-                            server_fqs.add(cand)
-
-        # Record in-repo call/register edges from enclosing function to callee function.
+        if not is_listener:
+            continue
+        server_listener_files.add(fpath)
         if enclosing is not None:
-            enc_fq = enclosing["fqname"]
-            targets: list[str] = []
-            if callee in symbols_by_fq:
-                targets.append(callee)
-            elif _short_name(callee) in short_to_fqs:
-                targets.extend(short_to_fqs[_short_name(callee)])
-            for arg in _parse_args_list(fact):
-                if arg.get("kind") == "ref":
-                    r_fq = arg.get("ref_fqname") or ""
-                    if r_fq in symbols_by_fq:
-                        targets.append(r_fq)
-                    elif arg.get("text") in short_to_fqs:
-                        targets.extend(short_to_fqs[arg["text"]])
-                elif arg.get("kind") == "inline_callable" and arg.get("line"):
-                    cb = _enclosing_real_symbol(
-                        real_by_file, fpath, int(arg["line"]), arg.get("col")
-                    )
-                    if cb is not None:
-                        targets.append(cb["fqname"])
-            if targets:
-                call_edges.setdefault(enc_fq, set()).update(targets)
-
-    # Functions invoked directly at a listener call site are request handlers even when
-    # they live in another file, e.g. ``createServer((req, res) => handle(req, res))``.
-    server_dispatch_fqs: set[str] = set()
-    for fact in facts:
-        if fact.get("kind") not in ("call", "register"):
-            continue
-        spans = server_listener_spans.get(fact["file_path"])
-        if not spans:
-            continue
-        fact_line = int(fact["line"])
-        if not any(start <= fact_line <= end for start, end in spans):
-            continue
-        callee_fq = str(fact.get("name_fqname") or "")
-        if callee_fq in symbols_by_fq:
-            server_dispatch_fqs.add(callee_fq)
+            server_fqs.add(enclosing["fqname"])
         else:
-            callee_name = str(fact.get("name_text") or "").strip()
-            server_dispatch_fqs.update(short_to_fqs.get(_short_name(callee_name), ()))
+            server_files_with_toplevel_listener.add(fpath)
+        # Direct ref or inline callback passed to listener.
+        for arg in _parse_args_list(fact):
+            if arg.get("kind") == "inline_callable" and arg.get("line"):
+                target_sym = _enclosing_real_symbol(
+                    real_by_file, fpath, int(arg["line"]), arg.get("col")
+                )
+                if target_sym is not None:
+                    server_fqs.add(target_sym["fqname"])
+            elif arg.get("kind") == "ref":
+                ref_fq = arg.get("ref_fqname") or ""
+                if ref_fq in symbols_by_fq:
+                    server_fqs.add(ref_fq)
+                else:
+                    txt = str(arg.get("text") or "").strip()
+                    for cand in short_to_fqs.get(_short_name(txt), ()):
+                        server_fqs.add(cand)
+
+    # Server files reachable through the import graph from a listener-bearing file,
+    # staying inside the listener's own top-level package.
+    module_root_by_file = {
+        f["file_path"]: str(f.get("module") or "").split(".", 1)[0].lower() for f in files
+    }
+    import_targets: dict[str, set[str]] = {}
+    for ref in references or ():
+        if ref.get("ref_kind") != "import":
+            continue
+        target_sym = symbols_by_fq.get(str(ref.get("symbol_fqname") or ""))
+        if target_sym is None:
+            continue
+        src = str(ref.get("file_path") or "")
+        dst = str(target_sym.get("file_path") or "")
+        if src and dst and src != dst:
+            import_targets.setdefault(src, set()).add(dst)
+
+    server_import_files: set[str] = set()
+    for listener_file in sorted(server_listener_files):
+        root = module_root_by_file.get(listener_file, "")
+        reached = {listener_file}
+        queue = [listener_file]
+        while queue:
+            cur = queue.pop(0)
+            for nxt in sorted(import_targets.get(cur, ())):
+                if nxt in reached or module_root_by_file.get(nxt, "") != root:
+                    continue
+                reached.add(nxt)
+                queue.append(nxt)
+        server_import_files.update(reached)
 
     # Also treat top-level module-scope calls inside files owning a top-level listener as seeds.
     if server_files_with_toplevel_listener:
@@ -1023,16 +1005,6 @@ def _eval_route_literal_rule(
                         server_fqs.add(r_fq)
                     elif arg.get("text") in short_to_fqs:
                         server_fqs.add(short_to_fqs[arg["text"]][0])
-
-    # BFS from server_fqs over in-repo call_edges.
-    reachable_fqs = set(server_fqs)
-    queue = sorted(reachable_fqs)
-    while queue:
-        cur = queue.pop(0)
-        for nxt in sorted(call_edges.get(cur, ())):
-            if nxt not in reachable_fqs:
-                reachable_fqs.add(nxt)
-                queue.append(nxt)
 
     # Index compare facts by file -> cond_id and guard spans.
     file_unit = {f["file_path"]: f.get("unit_id") for f in files}
@@ -1086,14 +1058,18 @@ def _eval_route_literal_rule(
             enclosing = _enclosing_real_symbol(real_by_file, fpath, comp["line"], comp.get("col"))
             if enclosing is not None:
                 enc_fq = enclosing["fqname"]
-                is_server_handler = (
-                    enc_fq in server_fqs
-                    or enc_fq in server_dispatch_fqs
-                    or (enc_fq in reachable_fqs and fpath in server_listener_files)
-                )
-                if enc_fq in wrapper_fqs or not is_server_handler:
+                if enc_fq in wrapper_fqs:
                     continue
-            elif fpath not in server_files_with_toplevel_listener:
+                if (
+                    enc_fq not in server_fqs
+                    and fpath not in server_listener_files
+                    and fpath not in server_import_files
+                ):
+                    continue
+            elif (
+                fpath not in server_files_with_toplevel_listener
+                and fpath not in server_import_files
+            ):
                 continue
 
             cid = str(pl.get("cond_id") or "")
@@ -1291,6 +1267,7 @@ def evaluate_entrypoint_rules(
     facts: list[dict[str, Any]],
     existing_entrypoints: list[dict[str, Any]] | None = None,
     http_wrapper_fqnames: set[str] | None = None,
+    references: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run TOML entrypoint rules and return newly discovered entrypoint rows."""
     existing_ids = {ep.get("id") for ep in (existing_entrypoints or ()) if ep.get("id")}
@@ -1316,6 +1293,7 @@ def evaluate_entrypoint_rules(
                 symbols,
                 facts,
                 http_wrapper_fqnames=http_wrapper_fqnames,
+                references=references,
             )
         else:
             rows = _eval_custom_fact_entrypoint_rule(rule, files, symbols, facts)

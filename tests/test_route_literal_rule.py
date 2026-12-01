@@ -193,3 +193,79 @@ def test_imported_route_handler_called_from_listener_yields_entry(tmp_path: Path
     eps = {n["id"]: n for n in graph["nodes"] if n["kind"] == "entrypoint"}
     assert "ep:ANY:/api/x" in eps
     assert eps["ep:ANY:/api/x"]["file"] == "server/routes/dispatch.ts"
+
+
+def test_route_handler_passed_to_listener_by_reference_yields_entry(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "server" / "routes").mkdir(parents=True)
+    (repo / "server" / "package.json").write_text('{"name": "srv"}\n', encoding="utf-8")
+    (repo / "server" / "index.ts").write_text(
+        'import { createServer } from "node:http";\n'
+        'import { handle } from "./routes/dispatch";\n'
+        "export function start() {\n"
+        "  return createServer(handle);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "server" / "routes" / "dispatch.ts").write_text(
+        "export function handle(req: any, res: any, path: string) {\n"
+        "  if (path === '/api/x') {\n"
+        "    return res.end('ok');\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    graph = load_graph(repo / "docs" / "graph.json")
+    eps = {n["id"]: n for n in graph["nodes"] if n["kind"] == "entrypoint"}
+    assert "ep:ANY:/api/x" in eps
+    assert eps["ep:ANY:/api/x"]["file"] == "server/routes/dispatch.ts"
+
+
+def test_layered_imported_route_handler_yields_entry(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "server" / "routes").mkdir(parents=True)
+    (repo / "server" / "package.json").write_text('{"name": "srv"}\n', encoding="utf-8")
+    (repo / "server" / "index.ts").write_text(
+        'import { createServer } from "node:http";\n'
+        'import { app } from "./app";\n'
+        "export function start() {\n"
+        "  return createServer(app);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "server" / "app.ts").write_text(
+        'import { createRouter } from "./router";\n'
+        "export function app(req: any, res: any, path: string) {\n"
+        "  return createRouter(req, res, path);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "server" / "router.ts").write_text(
+        'import { handle } from "./routes/dispatch";\n'
+        "export function createRouter(req: any, res: any, path: string) {\n"
+        "  return handle(req, res, path);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "server" / "routes" / "dispatch.ts").write_text(
+        "export function handle(req: any, res: any, path: string) {\n"
+        "  if (path === '/api/x') {\n"
+        "    return res.end('ok');\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    graph = load_graph(repo / "docs" / "graph.json")
+    eps = {n["id"]: n for n in graph["nodes"] if n["kind"] == "entrypoint"}
+    assert "ep:ANY:/api/x" in eps
+    assert eps["ep:ANY:/api/x"]["file"] == "server/routes/dispatch.ts"

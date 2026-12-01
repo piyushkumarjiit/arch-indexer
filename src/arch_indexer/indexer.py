@@ -934,6 +934,13 @@ def run_index(
                 "FROM facts ORDER BY file_path, line, col, kind"
             ).fetchall()
         ]
+        ref_recs = [
+            dict(r)
+            for r in store.conn.execute(
+                "SELECT symbol_fqname, file_path, line, col, ref_kind "
+                'FROM "references" ORDER BY file_path, line, col'
+            ).fetchall()
+        ]
         # Exclude api_call frontend_callers from rule-based HTTP entry discovery;
         # real wrappers are already identified in graph.py.
         new_entries = evaluate_entrypoint_rules(
@@ -943,6 +950,7 @@ def run_index(
             symbol_relations=rel_recs,
             facts=fact_recs,
             existing_entrypoints=existing_eps,
+            references=ref_recs,
         )
         if new_entries:
             store.insert_unit_data(
