@@ -73,6 +73,7 @@ arch-indexer/
 │   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
 │   ├── query.py                     # Fast local query commands over index.db
 │   ├── reach.py                     # Reverse reachability from a target symbol back to entrypoints (query reach)
+│   ├── agent_guide.py               # Parser-checked coding-agent cheat sheet renderer (agent-guide)
 │   ├── known_symbols.py             # Known data-store & external-sink client symbol patterns
 │   ├── source_scope.py              # Test-vs-product path classification for architecture outputs
 │   ├── runtime/
@@ -93,8 +94,10 @@ arch-indexer/
 │   │   ├── DESIGN.md                # Design-doc skeleton: SECTION markers & AUTO-DIAGRAM slots
 │   │   └── USER_GUIDE.md            # User-guide skeleton: SECTION markers
 ├── skills/
-│   └── arch-indexer/
-│       └── SKILL.md                 # Thin Firstmate orchestrator skill (copied/installed into Firstmate)
+│   ├── arch-indexer/
+│   │   └── SKILL.md                 # Thin Firstmate orchestrator skill (copied/installed into Firstmate)
+│   └── arch-indexer-coding/
+│       └── SKILL.md                 # Coding-agent skill: the `agent-guide` body with YAML front matter
 ├── viewer-app/                      # v2 viewer frontend (Vite + React) that builds src/arch_indexer/viewer/dist/ via `make viewer`
 │   ├── fixtures/                    # Committed graph fixtures and their generator
 │   ├── src/                         # App shell: drill-down views, ELKjs layout worker, state store, UI panels
@@ -594,7 +597,7 @@ arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 
 `serve` serves the docs directory over HTTP with GET/HEAD only (POST, PUT, DELETE and PATCH return `405`), binds `127.0.0.1:8765` by default (`--port 0` picks a free port), and prints the bound `/flow-viewer.html` URL. Runtime overlay responses carry `Cache-Control: no-store`. With `--jaeger` and `--service` it refreshes the overlay in memory every `--poll-interval` seconds (default `15`) without writing files, serves it at `arch/runtime-overlay.v1.{json,js}` with `X-Arch-Overlay-Status: fresh|stale`, and answers `503` until a first refresh succeeds.
 
-`agent-guide` prints a deterministic <= 40-line coding-agent cheat sheet to stdout and exits `0`. Its header reports the tool version and, when `--repo` is passed, the indexed `meta.created_at_commit` and `files` count (or states that no index exists and how to build it). Its recipes are generated from an internal table checked against the active CLI parser so unimplemented commands or flags are omitted, and the same body is shipped as `skills/arch-indexer-coding/SKILL.md`.
+`agent-guide` prints a deterministic <= 40-line coding-agent cheat sheet to stdout and exits `0`. Its header reports the tool version and, when `--repo` is passed, the indexed `meta.created_at_commit` and `files` count (or states that no index exists and how to build it). Its recipes are generated from an internal table checked against the active CLI parser so unimplemented commands or flags are omitted, and the same body is shipped as `skills/arch-indexer-coding/SKILL.md` (both are kept identical, without the header, by `tests/test_agent_guide.py`).
 
 ### 7.2 Exit Codes
 All callers (CI pipelines, shell scripts, Firstmate orchestrators) must handle exit code `2` as a **non-error signal**:
