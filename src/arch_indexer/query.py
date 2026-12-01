@@ -950,13 +950,14 @@ def query_file_symbols(
     return file_dict, [_symbol_dict(row) for row in rows]
 
 
-def _parse_kinds(kind: str | Sequence[str] | None) -> set[str] | None:
+def _parse_kinds(kind: str | Sequence[str] | None, *, flag: str = "--kind") -> set[str] | None:
+    """Parse ``kind``, naming ``flag`` (the caller's CLI option) when the value is empty."""
     if kind is None:
         return None
     raw_parts = kind.split(",") if isinstance(kind, str) else kind
     parsed = {str(part).strip().lower() for part in raw_parts if str(part).strip()}
     if not parsed:
-        raise QueryError("--kind requires at least one entrypoint kind")
+        raise QueryError(f"{flag} requires at least one entrypoint kind")
     return parsed
 
 
