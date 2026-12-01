@@ -582,6 +582,9 @@ arch-indexer trace ingest <repo> \
 arch-indexer serve <repo> [--docs-dir docs] [--host 127.0.0.1] [--port 8765] \
   [--jaeger <url> --service <name>] [--lookback 1h] [--limit 200] \
   [--poll-interval 15] [--path-prefix-map SRC=DST]... [--cache-dir <dir>]
+
+# 12. Coding-agent cheat sheet (deterministic, <= 40 lines, exit 0)
+arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 ```
 
 > [!NOTE] Amendment: `assemble --diagrams`, `assemble --remove-slice` and path resolution
@@ -590,6 +593,8 @@ arch-indexer serve <repo> [--docs-dir docs] [--host 127.0.0.1] [--port 8765] \
 `trace ingest` auto-detects OTLP JSON vs protobuf for `--otlp-file` (by extension, otherwise by a leading `{`/`[`) and reads `--collector-file` as the OTel Collector file-exporter's JSON/JSONL output; `--jaeger` requires `--service` and reads `/api/v3/traces` read-only. `--lookback` accepts `<n>d`, `<n>h`, `<n>m` or `<n>s` (bare seconds also accepted; default `1h`) and `--limit` caps the Jaeger trace count (default `200`). Relative `--docs-dir` resolves against `<repo>`. When fewer than 10% of spans match (including an empty input), the command writes nothing and exits `3` after printing the top unmatched span names; otherwise it writes `docs/arch/runtime-overlay.v1.json` and `.js` and prints the match count.
 
 `serve` serves the docs directory over HTTP with GET/HEAD only (POST, PUT, DELETE and PATCH return `405`), binds `127.0.0.1:8765` by default (`--port 0` picks a free port), and prints the bound `/flow-viewer.html` URL. Runtime overlay responses carry `Cache-Control: no-store`. With `--jaeger` and `--service` it refreshes the overlay in memory every `--poll-interval` seconds (default `15`) without writing files, serves it at `arch/runtime-overlay.v1.{json,js}` with `X-Arch-Overlay-Status: fresh|stale`, and answers `503` until a first refresh succeeds.
+
+`agent-guide` prints a deterministic <= 40-line coding-agent cheat sheet to stdout and exits `0`. Its header reports the tool version and, when `--repo` is passed, the indexed `meta.created_at_commit` and `files` count (or states that no index exists and how to build it). Its recipes are generated from an internal table checked against the active CLI parser so unimplemented commands or flags are omitted, and the same body is shipped as `skills/arch-indexer-coding/SKILL.md`.
 
 ### 7.2 Exit Codes
 All callers (CI pipelines, shell scripts, Firstmate orchestrators) must handle exit code `2` as a **non-error signal**:

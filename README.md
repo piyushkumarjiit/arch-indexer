@@ -42,6 +42,7 @@ arch-indexer query [<repo>] entrypoints [--module <mod>] [--limit 100] [--kind <
 arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
 arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests] [--json]
+arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 
 # Opt-in deep dataflow over indexed entrypoints (offline; install an engine with toolchain ensure --with)
 arch-indexer dataflow /path/to/repo [--engine opengrep|joern] [--entry <id>]... [--max-entries 50] \
@@ -190,7 +191,7 @@ The v2 viewer loads the overlay through **Load Runtime** (a file picker) or from
 - `flow-trace <entrypoint-id> [--depth 6] [--include-tests]` walks the call graph breadth-first from the entrypoint's symbol, printing the root as `0 file:line symbol` and each call as `depth file:line caller -> callee`. It follows the same cross-component edges as `graph.json`: a call to an in-repo interface expands through its `implements`/`overrides` relations (bounded by the repository's `[graph] dispatch_fanout_cap`), `registers` callbacks and `boots` triggers are followed, and a frontend API caller links to the backend route it calls. A `main` or CLI entrypoint roots at its synthetic module/`__main__` block; an entrypoint with no indexed enclosing symbol (for example a module-level TypeScript `fetch`/`axios` call) fails instead of guessing a root. It stops at a bounded depth and marks callees that have no definition in the index and match the known data-store or external-sink client symbols (kept in `src/arch_indexer/known_symbols.py`) as `[datastore]` or `[external-sink]`. Callees defined in the repository are always expanded, never marked. A call edge located in a test file is not followed unless `--include-tests` is passed, and a test-file entrypoint cannot start a trace.
 - `reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests]` walks the call graph backwards from a symbol to the entrypoints that reach it, printing one line per chain from entrypoint to target with `file:line` hops and the count of dropped dispatch expansions. A class, interface or enum target expands to its in-scope methods, `--kinds` filters entrypoint kinds, and `--json` reports the untruncated `count` plus `returned`, `limit` and `truncated`. [Section 7.1 of the spec](docs/SPEC.md) owns the resolution, budget and JSON contract.
 
-Test files are outside the default architecture scope (see [Indexing](#indexing)); `entrypoints`, `module-summary`, `refs`, `flow-trace` and `reach` include them when `--include-tests` is passed.
+Test files are outside the default architecture scope (see [Indexing](#indexing)); `entrypoints`, `module-summary`, `refs`, `flow-trace` and `reach` include them when `--include-tests` is passed. Run `arch-indexer agent-guide [--repo <path>]` (or load [`skills/arch-indexer-coding/SKILL.md`](skills/arch-indexer-coding/SKILL.md)) for a <= 40-line coding-agent cheat sheet covering recipes, symbol forms, trust cues, and don'ts.
 
 ## Firstmate Integration
 
