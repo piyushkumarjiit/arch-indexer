@@ -1751,11 +1751,14 @@ def test_symbol_resolution_normalises_aliases_and_signature(tmp_path: Path, caps
     assert ref_outputs == ["src/caller.py:2 call pkg.Svc.submit\n"] * len(spellings)
     assert def_outputs == ["src/svc.py:2 method pkg.Svc.submit\n"] * len(spellings)
 
-    with _open_index(repo, cache) as conn:
+    conn, _resolved_root = _open_index(repo, cache)
+    try:
         res = resolve_symbol(conn, "Svc.submit(Req)")
         assert res.normalised == "Svc.submit"
         assert res.signature_hint == "(Req)"
         assert res.fqnames == ["pkg.Svc.submit"]
+    finally:
+        conn.close()
 
 
 def test_symbol_resolution_file_line_picks_innermost_enclosing_symbol(tmp_path: Path, capsys):
