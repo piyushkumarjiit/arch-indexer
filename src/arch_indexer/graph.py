@@ -1721,6 +1721,15 @@ def build_graph(
         include_tests,
     )
 
+    reference_rows = filter_rows(
+        _row_dicts(
+            store,
+            "SELECT symbol_fqname, file_path, line, col, ref_kind "
+            'FROM "references" ORDER BY file_path, line, col',
+        ),
+        include_tests,
+    )
+
     symbols_by_fqname = {row["fqname"]: row for row in symbol_rows}
     synthetic_by_fqname = {row["fqname"]: row for row in synthetic_rows}
     symbols_by_file = _symbol_index(symbol_rows)
@@ -1745,6 +1754,7 @@ def build_graph(
             symbol_relations=symbol_relations,
             facts=all_fact_rows,
             existing_entrypoints=entrypoint_rows,
+            references=reference_rows,
         )
         if evaluate_rules
         else []

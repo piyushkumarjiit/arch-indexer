@@ -8,6 +8,7 @@ import {
   Position,
   ReactFlow,
   ViewportPortal,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -214,6 +215,30 @@ const nodeTypes = {
   archCard: ArchNodeCard,
 };
 
+function FitViewOnLayout({
+  viewKey,
+  layout,
+}: {
+  viewKey: string;
+  layout: LayoutResult | null;
+}) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (!layout) return;
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (!cancelled) {
+        void fitView({ padding: 0.12, duration: 0 });
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [fitView, viewKey, layout]);
+  return null;
+}
+
 export function GraphCanvas({
   viewKey,
   nodes,
@@ -321,6 +346,20 @@ export function GraphCanvas({
         source: e.source,
         target: e.target,
         label: e.label,
+        labelShowBg: Boolean(e.label),
+        labelBgPadding: [4, 2] as [number, number],
+        labelBgBorderRadius: 4,
+        labelBgStyle: {
+          fill: "#0f172a",
+          fillOpacity: 0.92,
+          stroke: "#334155",
+          strokeWidth: 0.5,
+        },
+        labelStyle: {
+          fill: "#cbd5e1",
+          fontSize: 10,
+          fontWeight: 500,
+        },
         type: "smoothstep",
         animated: Boolean(e.highlighted || e.runtimeOnly),
         markerEnd: {
@@ -370,6 +409,7 @@ export function GraphCanvas({
           }}
           onEdgeClick={(_ev, edge) => onSelectEdge(edge.id)}
         >
+          <FitViewOnLayout viewKey={viewKey} layout={layout} />
           {swimlanes.length > 0 && (
             <ViewportPortal>
               <div className="arch-swimlane-layer" aria-hidden="true">

@@ -69,6 +69,7 @@ SERVER_LISTENER_CALLEES = frozenset(
 _PATH_LHS_RE = re.compile(r"(?i)(^|\.)(path|pathname|url|uri|route)$")
 _METHOD_LHS_RE = re.compile(r"(?i)(^|\.)method$")
 _FRONTEND_EXTS = (".tsx", ".jsx")
+_JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx")
 _FRONTEND_IMPORTS = frozenset({"react", "vue", "svelte"})
 _TEST_PATH_PARTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 
@@ -702,6 +703,14 @@ def _short_name(name: str) -> str:
     return name.rsplit(".", 1)[-1].split("#")[0]
 
 
+def _regex_start_anchored(regex_text: str) -> bool:
+    """True when a JS regex literal (``/^.../flags``) or pattern string starts with ``^``."""
+    s = regex_text.strip()
+    if s.startswith("/") and s.rfind("/") > 0:
+        s = s[1 : s.rfind("/")]
+    return s.startswith("^")
+
+
 def _normalize_regex_route(regex_text: str) -> str:
     """Normalise a JS/Python route regex like ``^/api/accounts/([\\w-]+)(/refresh)?$``."""
     s = regex_text.strip()
@@ -873,6 +882,7 @@ def _eval_route_literal_rule(
     facts: list[dict[str, Any]],
     *,
     http_wrapper_fqnames: set[str] | None = None,
+    references: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Server-scoped route-literal entrypoint discovery from ``compare`` facts."""
     # Identify excluded files (tests, frontend extensions, or files importing react/vue/svelte).
@@ -898,10 +908,9 @@ def _eval_route_literal_rule(
         if s.get("kind") in ("function", "method"):
             real_by_file.setdefault(s["file_path"], []).append(s)
 
-    # Compute functions reachable from (or directly calling/registering) a server listener.
-    # Step 1: seed call graph & listener calls.
-    call_edges: dict[str, set[str]] = {}
+    # Seed server listener files and the handler symbols passed to them.
     server_fqs: set[str] = set()
+    server_listener_files: set[str] = set()
     server_files_with_toplevel_listener: set[str] = set()
     short_to_fqs: dict[str, list[str]] = {}
     for fq, sym in symbols_by_fq.items():
@@ -915,7 +924,6 @@ def _eval_route_literal_rule(
         kind = fact.get("kind")
         if kind not in ("call", "register"):
             continue
-        payload = _parse_compare_payload(fact)
         callee = str(fact.get("name_text") or "").strip()
         receiver = str(fact.get("receiver_text") or "").strip()
         full_callee = f"{receiver}.{callee}".lower() if receiver else callee.lower()
@@ -927,51 +935,55 @@ def _eval_route_literal_rule(
             or full_callee in SERVER_LISTENER_CALLEES
             or any(full_callee.endswith("." + lc) for lc in SERVER_LISTENER_CALLEES)
         )
-        if is_listener:
-            if enclosing is not None:
-                server_fqs.add(enclosing["fqname"])
-            else:
-                server_files_with_toplevel_listener.add(fpath)
-            # Direct ref or inline callback passed to listener.
-            for arg in _parse_args_list(fact):
-                if arg.get("kind") == "inline_callable" and arg.get("line"):
-                    target_sym = _enclosing_real_symbol(
-                        real_by_file, fpath, int(arg["line"]), arg.get("col")
-                    )
-                    if target_sym is not None:
-                        server_fqs.add(target_sym["fqname"])
-                elif arg.get("kind") == "ref":
-                    ref_fq = arg.get("ref_fqname") or ""
-                    if ref_fq in symbols_by_fq:
-                        server_fqs.add(ref_fq)
-                    else:
-                        txt = str(arg.get("text") or "").strip()
-                        for cand in short_to_fqs.get(_short_name(txt), ()):
-                            server_fqs.add(cand)
-
-        # Record in-repo call/register edges from enclosing function to callee function.
+        if not is_listener:
+            continue
+        server_listener_files.add(fpath)
         if enclosing is not None:
-            enc_fq = enclosing["fqname"]
-            targets: list[str] = []
-            if callee in symbols_by_fq:
-                targets.append(callee)
-            elif _short_name(callee) in short_to_fqs:
-                targets.extend(short_to_fqs[_short_name(callee)])
-            for arg in _parse_args_list(fact):
-                if arg.get("kind") == "ref":
-                    r_fq = arg.get("ref_fqname") or ""
-                    if r_fq in symbols_by_fq:
-                        targets.append(r_fq)
-                    elif arg.get("text") in short_to_fqs:
-                        targets.extend(short_to_fqs[arg["text"]])
-                elif arg.get("kind") == "inline_callable" and arg.get("line"):
-                    cb = _enclosing_real_symbol(
-                        real_by_file, fpath, int(arg["line"]), arg.get("col")
-                    )
-                    if cb is not None:
-                        targets.append(cb["fqname"])
-            if targets:
-                call_edges.setdefault(enc_fq, set()).update(targets)
+            server_fqs.add(enclosing["fqname"])
+        else:
+            server_files_with_toplevel_listener.add(fpath)
+        # Direct ref or inline callback passed to listener.
+        for arg in _parse_args_list(fact):
+            if arg.get("kind") == "inline_callable" and arg.get("line"):
+                target_sym = _enclosing_real_symbol(
+                    real_by_file, fpath, int(arg["line"]), arg.get("col")
+                )
+                if target_sym is not None:
+                    server_fqs.add(target_sym["fqname"])
+            elif arg.get("kind") == "ref":
+                ref_fq = arg.get("ref_fqname") or ""
+                if ref_fq in symbols_by_fq:
+                    server_fqs.add(ref_fq)
+                else:
+                    txt = str(arg.get("text") or "").strip()
+                    for cand in short_to_fqs.get(_short_name(txt), ()):
+                        server_fqs.add(cand)
+
+    # Server files reachable (directly or transitively) through the import graph from a
+    # listener-bearing file. No package/module-root restriction: root-level entry files,
+    # layered app -> router -> dispatch chains and monorepo ``../shared`` imports all count.
+    import_targets: dict[str, set[str]] = {}
+    for ref in references or ():
+        if ref.get("ref_kind") != "import":
+            continue
+        target_sym = symbols_by_fq.get(str(ref.get("symbol_fqname") or ""))
+        if target_sym is None:
+            continue
+        src = str(ref.get("file_path") or "")
+        dst = str(target_sym.get("file_path") or "")
+        if src and dst and src != dst:
+            import_targets.setdefault(src, set()).add(dst)
+
+    server_import_files: set[str] = set()
+    queue = sorted(server_listener_files)
+    server_import_files.update(queue)
+    while queue:
+        cur = queue.pop(0)
+        for nxt in sorted(import_targets.get(cur, ())):
+            if nxt in server_import_files or nxt in excluded_files:
+                continue
+            server_import_files.add(nxt)
+            queue.append(nxt)
 
     # Also treat top-level module-scope calls inside files owning a top-level listener as seeds.
     if server_files_with_toplevel_listener:
@@ -998,16 +1010,6 @@ def _eval_route_literal_rule(
                     elif arg.get("text") in short_to_fqs:
                         server_fqs.add(short_to_fqs[arg["text"]][0])
 
-    # BFS from server_fqs over in-repo call_edges.
-    reachable_fqs = set(server_fqs)
-    queue = sorted(reachable_fqs)
-    while queue:
-        cur = queue.pop(0)
-        for nxt in sorted(call_edges.get(cur, ())):
-            if nxt not in reachable_fqs:
-                reachable_fqs.add(nxt)
-                queue.append(nxt)
-
     # Index compare facts by file -> cond_id and guard spans.
     file_unit = {f["file_path"]: f.get("unit_id") for f in files}
     compares_by_file: dict[str, list[dict[str, Any]]] = {}
@@ -1026,6 +1028,7 @@ def _eval_route_literal_rule(
         by_cond_id: dict[str, list[dict[str, Any]]] = {}
         method_compares: list[dict[str, Any]] = []
         path_compares: list[dict[str, Any]] = []
+        is_js = fpath.lower().endswith(_JS_EXTS)
 
         for comp in file_comps:
             pl = comp["_payload"]
@@ -1041,6 +1044,11 @@ def _eval_route_literal_rule(
                 method_compares.append(comp)
                 continue
             if not _PATH_LHS_RE.search(lhs):
+                continue
+            # JS exec/test/match/search have substring-search semantics, so an
+            # unanchored regex extracts a fragment from a URL (e.g. a curl/URL parser's
+            # /organizations\/([^/]+)/) rather than matching a whole request path.
+            if op_kind == "regex" and is_js and not _regex_start_anchored(literal):
                 continue
             norm_lit = _normalize_regex_route(literal) if op_kind == "regex" else literal.strip()
             if not norm_lit.startswith("/"):
@@ -1060,9 +1068,18 @@ def _eval_route_literal_rule(
             enclosing = _enclosing_real_symbol(real_by_file, fpath, comp["line"], comp.get("col"))
             if enclosing is not None:
                 enc_fq = enclosing["fqname"]
-                if enc_fq in wrapper_fqs or enc_fq not in reachable_fqs:
+                if enc_fq in wrapper_fqs:
                     continue
-            elif fpath not in server_files_with_toplevel_listener:
+                if (
+                    enc_fq not in server_fqs
+                    and fpath not in server_listener_files
+                    and fpath not in server_import_files
+                ):
+                    continue
+            elif (
+                fpath not in server_files_with_toplevel_listener
+                and fpath not in server_import_files
+            ):
                 continue
 
             cid = str(pl.get("cond_id") or "")
@@ -1260,6 +1277,7 @@ def evaluate_entrypoint_rules(
     facts: list[dict[str, Any]],
     existing_entrypoints: list[dict[str, Any]] | None = None,
     http_wrapper_fqnames: set[str] | None = None,
+    references: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run TOML entrypoint rules and return newly discovered entrypoint rows."""
     existing_ids = {ep.get("id") for ep in (existing_entrypoints or ()) if ep.get("id")}
@@ -1285,6 +1303,7 @@ def evaluate_entrypoint_rules(
                 symbols,
                 facts,
                 http_wrapper_fqnames=http_wrapper_fqnames,
+                references=references,
             )
         else:
             rows = _eval_custom_fact_entrypoint_rule(rule, files, symbols, facts)
