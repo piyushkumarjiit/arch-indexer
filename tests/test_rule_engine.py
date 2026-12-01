@@ -102,3 +102,72 @@ def test_builtin_entrypoint_rule_fixtures_pass(tmp_path: Path) -> None:
     eps2 = {n["id"]: n for n in g2["nodes"] if n["kind"] == "entrypoint"}
     assert "ep:job:com.acme.PositiveJob.execute" in eps2
     assert "ep:job:com.acme.NegativeHelper.execute" not in eps2
+
+
+def test_incremental_index_purges_stale_rule_entrypoints_and_skips_duplicate_eval(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import arch_indexer.graph as graph_mod
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "BaseJob.java").write_text(
+        "package com.acme;\npublic interface BaseJob { void run(); }\n",
+        encoding="utf-8",
+    )
+    (repo / "WorkerJob.java").write_text(
+        "package com.acme;\n"
+        "public class WorkerJob implements BaseJob {\n"
+        "    public void run() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / ".arch-indexer.toml").write_text(
+        "[[rule]]\n"
+        'id = "repo:custom-worker"\n'
+        'kind = "entrypoint"\n'
+        'entry_kind = "job"\n'
+        "[rule.match]\n"
+        'inherits = "BaseJob"\n'
+        'method = "run"\n',
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+
+    eval_calls = 0
+    orig_eval = graph_mod.evaluate_entrypoint_rules
+
+    def counted_graph_eval(*args, **kwargs):
+        nonlocal eval_calls
+        eval_calls += 1
+        return orig_eval(*args, **kwargs)
+
+    monkeypatch.setattr(graph_mod, "evaluate_entrypoint_rules", counted_graph_eval)
+
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    assert eval_calls == 0  # indexer.py already evaluated rules; build_graph must not duplicate it.
+
+    g1 = load_graph(repo / "docs" / "graph.json")
+    eps1 = {n["id"] for n in g1["nodes"] if n["kind"] == "entrypoint"}
+    assert "ep:job:com.acme.WorkerJob.run" in eps1
+
+    # Remove the custom rule from .arch-indexer.toml and run incremental index (no --force-full).
+    (repo / ".arch-indexer.toml").write_text("", encoding="utf-8")
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+    assert eval_calls == 0
+
+    g2 = load_graph(repo / "docs" / "graph.json")
+    eps2 = {n["id"] for n in g2["nodes"] if n["kind"] == "entrypoint"}
+    assert "ep:job:com.acme.WorkerJob.run" not in eps2
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        stale_eps = [
+            r for r in store.get_entrypoint_records() if r.get("rule_id") == "repo:custom-worker"
+        ]
+        assert stale_eps == []

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { buildEditorHref } from "./editorUrl";
 import type {
   DataflowData,
   DataflowEdge,
@@ -130,14 +131,6 @@ export function matchDataflowForEdge(
   });
 }
 
-function buildStepHref(file: string, line: number, template?: string): string | null {
-  if (!template) return null;
-  return template
-    .replace("{abs_path}", file)
-    .replace("{file}", file)
-    .replace("{line}", String(line));
-}
-
 export function DataFlowPathsSection({
   edges,
   editorUrl,
@@ -168,7 +161,7 @@ export function DataFlowPathsSection({
             <ol className="arch-dataflow-steps__list">
               {df.path.map((step, sIdx) => {
                 const cite = `${step.file}:${step.line}`;
-                const href = buildStepHref(step.file, step.line, editorUrl);
+                const href = buildEditorHref({ file: step.file, line: step.line }, editorUrl);
                 return (
                   <li key={`${cite}-${sIdx}`} className="arch-dataflow-steps__item">
                     <div className="arch-dataflow-steps__row">

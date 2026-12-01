@@ -575,4 +575,37 @@ describe("Slice 7 Runtime layer and TraceReplay", () => {
     expect(store().traceSpanIndex).toBe(0);
     window.__ARCH_RUNTIME__ = previous;
   });
+
+  it("shows rolled-up part metrics and drift edges on Overview before chunks load", () => {
+    const { overview } = loadFqd();
+    const rolledRuntime: RuntimeOverlayData = {
+      ...SAMPLE_RUNTIME,
+      node_metrics: {
+        ...SAMPLE_RUNTIME.node_metrics,
+        "mod:server": SAMPLE_RUNTIME.node_metrics["ep:GET:/api/accounts"],
+        "part:server": SAMPLE_RUNTIME.node_metrics["ep:GET:/api/accounts"],
+      },
+      node_to_part: {
+        "ep:GET:/api/accounts": "part:server",
+        "mod:server": "part:server",
+      },
+    };
+    const ovGraph = buildOverviewGraph({
+      overview,
+      chunks: {},
+      layers: { control: true, data: true, integration: true, runtime: true },
+      exactOnly: false,
+      runtime: rolledRuntime,
+      dataflow: null,
+      activeFlow: null,
+      flowStepIndex: 0,
+    });
+    const partNode = ovGraph.nodes.find((n) => n.id === "part:server");
+    expect(partNode?.metrics?.error_count).toBe(2);
+    expect(partNode?.metrics?.p95_ms).toBe(310);
+    const driftEdge = ovGraph.edges.find(
+      (e) => e.source === "part:server" && e.target === "ds:sqlite" && e.kinds.includes("runtime"),
+    );
+    expect(driftEdge).toBeDefined();
+  });
 });

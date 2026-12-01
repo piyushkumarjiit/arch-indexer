@@ -516,16 +516,39 @@ def _parse_schema_major(version: str | None) -> int | None:
 class IndexStore:
     """SQLite backing store for repository architecture index (index.db)."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
         self.db_path = Path(db_path)
+        self.read_only = read_only
+        self._closed = False
+        self._extra_tables: dict[str, TableSpec] = {}
+        self.needs_full_rebuild = False
+        if read_only:
+            if str(self.db_path) == ":memory:":
+                self.conn = sqlite3.connect(":memory:")
+            else:
+                uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+                self.conn = sqlite3.connect(uri, uri=True)
+            self.conn.row_factory = sqlite3.Row
+            self._check_schema_read_only()
+            return
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
-        self._closed = False
-        self._extra_tables: dict[str, TableSpec] = {}
-        self.needs_full_rebuild = False
         self.init_schema()
+
+    def _check_schema_read_only(self) -> None:
+        """Check schema version without executing DDL or write transactions."""
+        existing = self._existing_tables()
+        if not existing:
+            return
+        if "meta" not in existing:
+            self.needs_full_rebuild = True
+            return
+        row = self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        major = _parse_schema_major(row[0] if row is not None else None)
+        if major != SCHEMA_MAJOR:
+            self.needs_full_rebuild = True
 
     @classmethod
     def from_repo(
@@ -1060,6 +1083,12 @@ class IndexStore:
                     (unit_id,),
                 )
         return purged
+
+    def purge_rule_entrypoints(self) -> int:
+        """Delete previously evaluated rule-derived entrypoints (``rule_id IS NOT NULL``)."""
+        with self.conn:
+            cursor = self.conn.execute("DELETE FROM entrypoints WHERE rule_id IS NOT NULL")
+        return int(cursor.rowcount or 0)
 
     def get_summary(self, *, include_tests: bool | None = None) -> dict[str, Any]:
         """Collect index summary metrics.

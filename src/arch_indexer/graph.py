@@ -15,9 +15,9 @@ from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
 from arch_indexer.dependencies import build_dependencies, discover_manifests
 from arch_indexer.graph_rules import (
+    BoundaryRuleIndex,
     classify_image,
     classify_terraform,
-    classify_token_rule,
     edge_kind_for_token,
 )
 from arch_indexer.module_identity import (
@@ -47,6 +47,19 @@ from arch_indexer.viewer import has_viewer_v2_dist, render_viewer, render_viewer
 SCHEMA_VERSION = "1.3"
 DEFAULT_DISPATCH_FANOUT_CAP = 5
 DISPATCH_FANOUT_CAP = DEFAULT_DISPATCH_FANOUT_CAP
+
+
+def _graph_token_classifier(
+    rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None,
+    classifier: BoundaryRuleIndex | None,
+):
+    active_classifier = classifier if classifier is not None else BoundaryRuleIndex(rules)
+
+    def classify(token: str, ecosystem: str | None = None) -> tuple[str, str, str, str, str] | None:
+        return active_classifier.classify_token_rule(token, ecosystem=ecosystem)
+
+    return classify
+
 
 # Symbol kinds that may become service nodes; fields, parameters and locals may not.
 CALLABLE_KINDS = frozenset({"function", "method", "class", "interface"})
@@ -435,6 +448,7 @@ def _collect_boundaries(
     symbols_by_fqname: dict[str, dict[str, Any]],
     *,
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    classifier: BoundaryRuleIndex | None = None,
     eco_by_file: dict[str, str | None] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Detect data stores/sinks and symbol-to-boundary candidates.
@@ -443,23 +457,17 @@ def _collect_boundaries(
     Legacy ``unresolved_refs`` with ``ref_kind IS NULL`` at a ``(file_path, line)`` where
     ``references`` has a ``type``/``import`` row are likewise suppressed from edge emission.
     Classification depends only on ``(token, ecosystem)`` for the given rules, so results
-    are memoized in a dict local to this call (one ``build_graph`` run).
+    are memoized in a ``BoundaryRuleIndex`` shared across the ``build_graph`` run.
     """
     boundaries: dict[str, dict[str, Any]] = {}
     candidates: list[dict[str, Any]] = []
     ecos = eco_by_file or {}
-    memo: dict[tuple[str, str | None], tuple[str, str, str, str, str] | None] = {}
+    classify = _graph_token_classifier(rules, classifier)
     type_import_sites = {
         (row["file_path"], int(row["line"]))
         for row in ref_rows
         if row.get("ref_kind") in ("type", "import")
     }
-
-    def classify(token: str, ecosystem: str | None) -> tuple[str, str, str, str, str] | None:
-        key = (token, ecosystem)
-        if key not in memo:
-            memo[key] = classify_token_rule(token, rules=rules, ecosystem=ecosystem)
-        return memo[key]
 
     def consider(
         token: str,
@@ -544,10 +552,12 @@ def _repository_stores(
     *,
     repo: Path,
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None,
+    classifier: BoundaryRuleIndex | None = None,
     eco_by_file: dict[str, str | None],
     boundaries: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
+    classify = _graph_token_classifier(rules, classifier)
     # Map pgvector extension tables from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
     ext_by_sql_file: dict[str, list[str]] = {}
@@ -608,9 +618,7 @@ def _repository_stores(
         if to_fq in symbols_by_fqname:
             continue
         from_sym = symbols_by_fqname[from_fq]
-        classified = classify_token_rule(
-            to_fq, rules=rules, ecosystem=eco_by_file.get(from_sym["file_path"])
-        )
+        classified = classify(to_fq, eco_by_file.get(from_sym["file_path"]))
         if classified is None or classified[0] != "datastore":
             continue
         repo_stores.setdefault(from_fq, []).append(classified)
@@ -828,8 +836,11 @@ def _http_wrappers(
     symbols_by_fqname: dict[str, dict[str, Any]],
     entrypoint_rows: list[dict[str, Any]],
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None,
+    *,
+    classifier: BoundaryRuleIndex | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Detect in-repo HTTP client wrappers and emit synthetic ``fe:`` caller entries/edges."""
+    classify = _graph_token_classifier(rules, classifier)
     # Map literal constants and prefix helper functions (e.g. `lsqmApi = (p='') => '/api/...${p}'`).
     literal_consts: dict[tuple[str, str], str] = {}
     prefix_fns: dict[tuple[str, str], str] = {}
@@ -860,7 +871,7 @@ def _http_wrappers(
             return True
         for candidate in (fact.get("name_fqname"), name):
             if candidate:
-                cls = classify_token_rule(str(candidate), rules=rules)
+                cls = classify(str(candidate))
                 if cls is not None and cls[1] == "http_api":
                     return True
         return False
@@ -1633,6 +1644,7 @@ def build_graph(
     *,
     include_tests: bool = False,
     module_depth: int | None = None,
+    evaluate_rules: bool = True,
 ) -> dict[str, Any]:
     """Build the deterministic SPEC 6.1 v1.3 graph payload from an open index."""
     repo = Path(repo_path)
@@ -1640,8 +1652,11 @@ def build_graph(
     active_boundary_rules = merge_boundary_rules(
         load_builtin_boundary_rules(), repo_config.boundary_rules
     )
-    active_entry_rules = merge_entrypoint_rules(
-        load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
+    boundary_classifier = BoundaryRuleIndex(active_boundary_rules)
+    active_entry_rules = (
+        merge_entrypoint_rules(load_builtin_entrypoint_rules(), repo_config.entrypoint_rules)
+        if evaluate_rules
+        else ()
     )
     dispatch_fanout_cap = repo_config.graph_options.dispatch_fanout_cap
 
@@ -1722,13 +1737,17 @@ def build_graph(
     )
 
     # Evaluate TOML entrypoint rules cleanly even when callers populate store directly in tests.
-    rule_entries = evaluate_entrypoint_rules(
-        active_entry_rules,
-        files=[{**f, "file_path": f["path"]} for f in file_rows],
-        symbols=symbol_rows,
-        symbol_relations=symbol_relations,
-        facts=all_fact_rows,
-        existing_entrypoints=entrypoint_rows,
+    rule_entries = (
+        evaluate_entrypoint_rules(
+            active_entry_rules,
+            files=[{**f, "file_path": f["path"]} for f in file_rows],
+            symbols=symbol_rows,
+            symbol_relations=symbol_relations,
+            facts=all_fact_rows,
+            existing_entrypoints=entrypoint_rows,
+        )
+        if evaluate_rules
+        else []
     )
     if rule_entries:
         for ep in rule_entries:
@@ -1808,6 +1827,7 @@ def build_graph(
         symbols_by_file,
         symbols_by_fqname,
         rules=active_boundary_rules,
+        classifier=boundary_classifier,
         eco_by_file=eco_by_file,
     )
 
@@ -1820,6 +1840,7 @@ def build_graph(
         infra_rows,
         repo=repo,
         rules=active_boundary_rules,
+        classifier=boundary_classifier,
         eco_by_file=eco_by_file,
         boundaries=boundaries,
     )
@@ -1930,6 +1951,7 @@ def build_graph(
         symbols_by_fqname,
         entrypoint_rows,
         active_boundary_rules,
+        classifier=boundary_classifier,
     )
     for wc in wrapper_calls:
         entrypoint_nodes.append(

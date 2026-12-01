@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef } from "react";
-import { seedCachedChunk } from "./data/chunks";
 import { useViewerStore } from "./state/store";
 import type { OverviewData, PartChunk } from "./types/bundle";
 import {
@@ -86,6 +85,8 @@ export function App() {
   const chunkError = useViewerStore((s) => s.chunkError);
 
   const initFromOverview = useViewerStore((s) => s.initFromOverview);
+  const upsertChunk = useViewerStore((s) => s.upsertChunk);
+  const setChunkError = useViewerStore((s) => s.setChunkError);
   const refreshOverlays = useViewerStore((s) => s.refreshOverlays);
   const setRuntimeOverlay = useViewerStore((s) => s.setRuntimeOverlay);
   const openSearch = useViewerStore((s) => s.openSearch);
@@ -239,6 +240,8 @@ export function App() {
           closeSearch();
         } else if (activeFlow) {
           exitFlow();
+        } else if (activeTrace) {
+          exitTrace();
         } else if (inspectorOpen) {
           closeInspector();
         }
@@ -251,6 +254,12 @@ export function App() {
       } else if (ev.key === "ArrowRight" && activeFlow) {
         ev.preventDefault();
         nextFlowStep();
+      } else if (ev.key === "ArrowLeft" && activeTrace) {
+        ev.preventDefault();
+        prevTraceSpan();
+      } else if (ev.key === "ArrowRight" && activeTrace) {
+        ev.preventDefault();
+        nextTraceSpan();
       } else if (ev.key === "Enter" && selectedNode && selectedNode.drillable) {
         ev.preventDefault();
         if (level === "overview" && selectedNode.partId) {
@@ -276,6 +285,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeFlow,
+    activeTrace,
     closeInspector,
     closeSearch,
     drillToFile,
@@ -283,14 +293,17 @@ export function App() {
     drillToPart,
     drillToSymbol,
     exitFlow,
+    exitTrace,
     goUp,
     groupId,
     inspectorOpen,
     level,
     nextFlowStep,
+    nextTraceSpan,
     openSearch,
     partId,
     prevFlowStep,
+    prevTraceSpan,
     searchOpen,
     selectedNode,
   ]);
@@ -302,19 +315,25 @@ export function App() {
       if (parsed.schema_version === "2.0" && Array.isArray(parsed.parts)) {
         initFromOverview(parsed as unknown as OverviewData);
       } else if (parsed.schema_version === "2.0" && typeof parsed.part_id === "string") {
-        seedCachedChunk(parsed as unknown as PartChunk);
+        upsertChunk(parsed as unknown as PartChunk);
       } else if (parsed.entries && typeof parsed.entries === "object") {
         window.__ARCH_DESCRIPTIONS__ = parsed as unknown as typeof window.__ARCH_DESCRIPTIONS__;
         refreshOverlays();
+        setChunkError(null);
       } else if (isRuntimeOverlayPayload(parsed)) {
         window.__ARCH_RUNTIME__ = parsed;
         refreshOverlays();
+        setChunkError(null);
       } else if (Array.isArray(parsed.edges) && typeof parsed.tool === "string") {
         window.__ARCH_DATAFLOW__ = parsed as unknown as typeof window.__ARCH_DATAFLOW__;
         refreshOverlays();
+        setChunkError(null);
+      } else {
+        setChunkError(`Unrecognized JSON bundle or overlay format in "${file.name}"`);
       }
-    } catch {
-      // Ignore malformed dropped files
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setChunkError(`Failed to load "${file.name}": ${msg}`);
     }
   };
 
@@ -381,6 +400,7 @@ export function App() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) void handleLoadJsonFile(f);
+              e.target.value = "";
             }}
           />
         </div>

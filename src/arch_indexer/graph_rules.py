@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from operator import attrgetter
 
 from arch_indexer.packages import canonical_root, is_host_root, root_head
 from arch_indexer.rule_engine import (
@@ -59,6 +60,25 @@ _VECTOR_WRITE_VERBS = (
 )
 
 _DELIMITERS = (".", "/", ":", "#")
+_SPLIT_DOT_RE = re.compile(r"[./@-]")
+_SPLIT_WORD_RE = re.compile(r"[._/@:-]")
+
+
+def _matches_segments(
+    fragment: str,
+    lowered: str,
+    segments: list[str],
+    *,
+    allow_prefix: bool,
+) -> bool:
+    if "." in fragment:
+        return fragment in lowered
+    for segment in segments:
+        if segment == fragment:
+            return True
+        if allow_prefix and len(fragment) >= 4 and segment.startswith(fragment):
+            return True
+    return False
 
 
 def _matches(
@@ -71,22 +91,25 @@ def _matches(
     """Match a rule fragment against dotted identifiers without short-fragment noise."""
     if "." in fragment:
         return fragment in lowered
-    separators = r"[._/@:-]" if split_words else r"[./@-]"
-    for segment in re.split(separators, lowered):
-        if segment == fragment:
-            return True
-        if allow_prefix and len(fragment) >= 4 and segment.startswith(fragment):
-            return True
-    return False
+    splitter = _SPLIT_WORD_RE if split_words else _SPLIT_DOT_RE
+    return _matches_segments(fragment, lowered, splitter.split(lowered), allow_prefix=allow_prefix)
 
 
-def _package_key_matches(key: str, root: str, lowered: str) -> bool:
+def _package_key_matches(
+    key: str,
+    root: str,
+    lowered: str,
+    delim_prefixes: tuple[str, ...] | None = None,
+) -> bool:
     """Anchored, boundary-delimited match of a package key; never a bare ``startswith``."""
     if is_host_root(root) and "/" not in key:
         return False
     if root == key or root.startswith((f"{key}.", f"{key}/")):
         return True
-    return lowered == key or lowered.startswith(tuple(f"{key}{d}" for d in _DELIMITERS))
+    prefixes = (
+        delim_prefixes if delim_prefixes is not None else tuple(f"{key}{d}" for d in _DELIMITERS)
+    )
+    return lowered == key or lowered.startswith(prefixes)
 
 
 def _rule_matches_ecosystem(rule: BoundaryRule, ecosystem: str | None) -> bool:
@@ -95,37 +118,224 @@ def _rule_matches_ecosystem(rule: BoundaryRule, ecosystem: str | None) -> bool:
     return ecosystem.lower() in rule.ecosystems
 
 
-def _classify_package_rules(
+def _to_rule_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:
+    boundary = "datastore" if r.kind == "data_store" else "sink"
+    return (boundary, r.boundary_kind, r.canonical, r.label, r.id)
+
+
+def _pkg_rule_entry(r: BoundaryRule) -> tuple[BoundaryRule, str, tuple[str, ...]]:
+    return (r, r.pattern.lower(), tuple(f"{r.pattern}{d}" for d in _DELIMITERS))
+
+
+def _sort_pkg_rules(
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...],
-    *,
-    kind: str,
-    token: str,
-    root: str,
-    lowered: str,
-    ecosystem: str | None,
-) -> BoundaryRule | None:
-    best: BoundaryRule | None = None
-    for rule in rules:
-        if rule.kind != kind or rule.match_type != "package":
-            continue
-        if not _rule_matches_ecosystem(rule, ecosystem):
-            continue
-        matched = (
-            (
-                _package_key_matches(rule.pattern, root, lowered)
-                or (not is_host_root(root) and package_key_matches(token, rule.pattern))
-            )
-            if rule.anchor == "root"
-            else _matches(rule.pattern.lower(), lowered, allow_prefix=True, split_words=False)
+) -> tuple[tuple[BoundaryRule, str, tuple[str, ...]], ...]:
+    ordered = sorted(
+        rules,
+        key=lambda r: (-len(r.pattern), -(1 if r.source == "repo" else 0)),
+    )
+    return tuple(_pkg_rule_entry(r) for r in ordered)
+
+
+class BoundaryRuleIndex:
+    """Pre-indexed, memoized boundary classifier shared across one graph/dependency pass."""
+
+    def __init__(
+        self,
+        rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+        *,
+        max_memo_size: int | None = None,
+    ) -> None:
+        active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
+        self._has_custom_rules = rules is not None
+        self._max_memo_size = max_memo_size
+        self._memo: dict[tuple[str, str | None], tuple[str, str, str, str, str] | None] = {}
+
+        repo_rules = [r for r in active_rules if r.source == "repo"] if rules is not None else []
+        self._repo_ds_pkg = _sort_pkg_rules(
+            [r for r in repo_rules if r.kind == "data_store" and r.match_type == "package"]
         )
-        if not matched:
-            continue
-        if best is None or (len(rule.pattern), 1 if rule.source == "repo" else 0) > (
-            len(best.pattern),
-            1 if best.source == "repo" else 0,
-        ):
-            best = rule
-    return best
+        self._repo_ext_pkg = _sort_pkg_rules(
+            [r for r in repo_rules if r.kind == "external" and r.match_type == "package"]
+        )
+
+        self._ds_pkg = _sort_pkg_rules(
+            [r for r in active_rules if r.kind == "data_store" and r.match_type == "package"]
+        )
+        self._ds_token = tuple(
+            (r, r.pattern.lower())
+            for r in sorted(
+                (r for r in active_rules if r.kind == "data_store" and r.match_type == "token"),
+                key=attrgetter("pattern"),
+            )
+        )
+        self._ext_pkg = _sort_pkg_rules(
+            [r for r in active_rules if r.kind == "external" and r.match_type == "package"]
+        )
+
+        sink_rules = sorted(
+            (r for r in active_rules if r.kind == "external" and r.match_type == "sink_token"),
+            key=attrgetter("pattern"),
+        )
+        self._ext_sink_nodot = tuple(
+            (r, r.pattern.lower()) for r in sink_rules if "." not in r.pattern
+        )
+        self._ext_sink_dot = tuple(
+            (
+                r,
+                r.pattern.lower(),
+                tuple(f"{r.pattern.lower()}{d}" for d in _DELIMITERS),
+            )
+            for r in sink_rules
+            if "." in r.pattern
+        )
+        self._repo_other_token = (
+            tuple(
+                (r, r.pattern.lower())
+                for r in active_rules
+                if r.source == "repo" and r.match_type == "token"
+            )
+            if rules is not None
+            else ()
+        )
+
+    @staticmethod
+    def _match_pkg_rules(
+        entries: tuple[tuple[BoundaryRule, str, tuple[str, ...]], ...],
+        *,
+        token: str,
+        root: str,
+        lowered: str,
+        dot_segments: list[str] | None,
+        ecosystem: str | None,
+    ) -> tuple[BoundaryRule | None, list[str] | None]:
+        root_is_host = is_host_root(root)
+        for rule, pat_lower, delim_prefixes in entries:
+            if not _rule_matches_ecosystem(rule, ecosystem):
+                continue
+            if rule.anchor == "root":
+                matched = _package_key_matches(rule.pattern, root, lowered, delim_prefixes) or (
+                    not root_is_host and package_key_matches(token, rule.pattern)
+                )
+            else:
+                if "." in pat_lower:
+                    matched = pat_lower in lowered
+                else:
+                    if dot_segments is None:
+                        dot_segments = _SPLIT_DOT_RE.split(lowered)
+                    matched = _matches_segments(pat_lower, lowered, dot_segments, allow_prefix=True)
+            if matched:
+                return rule, dot_segments
+        return None, dot_segments
+
+    def _classify_uncached(
+        self, token: str, ecosystem: str | None
+    ) -> tuple[str, str, str, str, str] | None:
+        lowered = token.lower()
+        lang = "go" if (ecosystem or "").lower() == "go" else None
+        root = canonical_root(token, language=lang)
+        dot_segments: list[str] | None = None
+        word_segments: list[str] | None = None
+
+        if self._has_custom_rules:
+            if self._repo_ds_pkg:
+                hit, dot_segments = self._match_pkg_rules(
+                    self._repo_ds_pkg,
+                    token=token,
+                    root=root,
+                    lowered=lowered,
+                    dot_segments=dot_segments,
+                    ecosystem=ecosystem,
+                )
+                if hit is not None:
+                    return _to_rule_tuple(hit)
+            if self._repo_ext_pkg:
+                hit, dot_segments = self._match_pkg_rules(
+                    self._repo_ext_pkg,
+                    token=token,
+                    root=root,
+                    lowered=lowered,
+                    dot_segments=dot_segments,
+                    ecosystem=ecosystem,
+                )
+                if hit is not None:
+                    return _to_rule_tuple(hit)
+
+        hit, dot_segments = self._match_pkg_rules(
+            self._ds_pkg,
+            token=token,
+            root=root,
+            lowered=lowered,
+            dot_segments=dot_segments,
+            ecosystem=ecosystem,
+        )
+        if hit is not None:
+            return _to_rule_tuple(hit)
+
+        for r, pat_lower in self._ds_token:
+            if not _rule_matches_ecosystem(r, ecosystem):
+                continue
+            if "." in pat_lower:
+                if pat_lower in lowered:
+                    return _to_rule_tuple(r)
+            else:
+                if word_segments is None:
+                    word_segments = _SPLIT_WORD_RE.split(lowered)
+                if _matches_segments(pat_lower, lowered, word_segments, allow_prefix=True):
+                    return _to_rule_tuple(r)
+
+        hit, dot_segments = self._match_pkg_rules(
+            self._ext_pkg,
+            token=token,
+            root=root,
+            lowered=lowered,
+            dot_segments=dot_segments,
+            ecosystem=ecosystem,
+        )
+        if hit is not None:
+            return _to_rule_tuple(hit)
+
+        head = root_head(root)
+        for r, pat_lower in self._ext_sink_nodot:
+            if not _rule_matches_ecosystem(r, ecosystem):
+                continue
+            if head == pat_lower:
+                return _to_rule_tuple(r)
+        for r, pat_lower, delim_prefixes in self._ext_sink_dot:
+            if not _rule_matches_ecosystem(r, ecosystem):
+                continue
+            if lowered == pat_lower or lowered.startswith(delim_prefixes):
+                return _to_rule_tuple(r)
+
+        if self._repo_other_token:
+            for r, pat_lower in self._repo_other_token:
+                if not _rule_matches_ecosystem(r, ecosystem):
+                    continue
+                if "." in pat_lower:
+                    if pat_lower in lowered:
+                        return _to_rule_tuple(r)
+                else:
+                    if word_segments is None:
+                        word_segments = _SPLIT_WORD_RE.split(lowered)
+                    if _matches_segments(pat_lower, lowered, word_segments, allow_prefix=True):
+                        return _to_rule_tuple(r)
+        return None
+
+    def classify_token_rule(
+        self, token: str, *, ecosystem: str | None = None
+    ) -> tuple[str, str, str, str, str] | None:
+        """Classify a symbol token with per-index memoization."""
+        key = (token, ecosystem)
+        if key in self._memo:
+            return self._memo[key]
+        result = self._classify_uncached(token, ecosystem)
+        if self._max_memo_size is not None and len(self._memo) >= self._max_memo_size:
+            self._memo.clear()
+        self._memo[key] = result
+        return result
+
+
+_BUILTIN_INDEX = BoundaryRuleIndex(max_memo_size=65536)
 
 
 def classify_token_rule(
@@ -133,103 +343,14 @@ def classify_token_rule(
     *,
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
     ecosystem: str | None = None,
+    classifier: BoundaryRuleIndex | None = None,
 ) -> tuple[str, str, str, str, str] | None:
     """Classify a symbol token and return ``(boundary, kind, canonical, label, rule_id)``."""
-    lowered = token.lower()
-    lang = "go" if (ecosystem or "").lower() == "go" else None
-    root = canonical_root(token, language=lang)
-    active_rules = BUILTIN_BOUNDARY_RULES if rules is None else rules
-
-    def _to_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:
-        boundary = "datastore" if r.kind == "data_store" else "sink"
-        return (boundary, r.boundary_kind, r.canonical, r.label, r.id)
-
-    # Repo-specific rules win over built-ins if a custom repo package rule matches directly.
-    if rules is not None:
-        repo_rules = [r for r in active_rules if r.source == "repo"]
-        if repo_rules:
-            hit = _classify_package_rules(
-                repo_rules,
-                kind="data_store",
-                token=token,
-                root=root,
-                lowered=lowered,
-                ecosystem=ecosystem,
-            )
-            if hit is not None:
-                return _to_tuple(hit)
-            hit = _classify_package_rules(
-                repo_rules,
-                kind="external",
-                token=token,
-                root=root,
-                lowered=lowered,
-                ecosystem=ecosystem,
-            )
-            if hit is not None:
-                return _to_tuple(hit)
-
-    hit = _classify_package_rules(
-        active_rules,
-        kind="data_store",
-        token=token,
-        root=root,
-        lowered=lowered,
-        ecosystem=ecosystem,
-    )
-    if hit is not None:
-        return _to_tuple(hit)
-
-    token_rules = sorted(
-        (r for r in active_rules if r.kind == "data_store" and r.match_type == "token"),
-        key=lambda r: r.pattern,
-    )
-    for r in token_rules:
-        if not _rule_matches_ecosystem(r, ecosystem):
-            continue
-        if _matches(r.pattern.lower(), lowered, allow_prefix=True, split_words=True):
-            return _to_tuple(r)
-
-    hit = _classify_package_rules(
-        active_rules,
-        kind="external",
-        token=token,
-        root=root,
-        lowered=lowered,
-        ecosystem=ecosystem,
-    )
-    if hit is not None:
-        return _to_tuple(hit)
-
-    head = root_head(root)
-    sink_rules = sorted(
-        (r for r in active_rules if r.kind == "external" and r.match_type == "sink_token"),
-        key=lambda r: r.pattern,
-    )
-    for r in sink_rules:
-        if not _rule_matches_ecosystem(r, ecosystem):
-            continue
-        if "." not in r.pattern and head == r.pattern.lower():
-            return _to_tuple(r)
-    for r in sink_rules:
-        if not _rule_matches_ecosystem(r, ecosystem):
-            continue
-        if "." in r.pattern and (
-            lowered == r.pattern.lower()
-            or lowered.startswith(tuple(f"{r.pattern.lower()}{d}" for d in _DELIMITERS))
-        ):
-            return _to_tuple(r)
-
-    # Support custom repo rules using `token` (external) or `image`.
-    if rules is not None:
-        for r in active_rules:
-            if r.source != "repo" or not _rule_matches_ecosystem(r, ecosystem):
-                continue
-            if r.match_type == "token" and _matches(
-                r.pattern.lower(), lowered, allow_prefix=True, split_words=True
-            ):
-                return _to_tuple(r)
-    return None
+    if classifier is not None:
+        return classifier.classify_token_rule(token, ecosystem=ecosystem)
+    if rules is None:
+        return _BUILTIN_INDEX.classify_token_rule(token, ecosystem=ecosystem)
+    return BoundaryRuleIndex(rules).classify_token_rule(token, ecosystem=ecosystem)
 
 
 def classify_token(

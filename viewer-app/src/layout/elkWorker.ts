@@ -149,6 +149,7 @@ async function createNodeInThreadElk(): Promise<{ elk: ElkInstance; usedWorker: 
 async function tryCreateBlobWorkerElk(): Promise<{ elk: ElkInstance; usedWorker: boolean }> {
   if (
     typeof window === "undefined" ||
+    window.location?.protocol === "file:" ||
     typeof Worker === "undefined" ||
     typeof Blob === "undefined" ||
     typeof URL === "undefined" ||
@@ -258,6 +259,19 @@ export async function getElkInstance(): Promise<{ elk: ElkInstance; usedWorker: 
       Boolean(process.versions?.node) &&
       typeof Worker === "undefined";
     if (isNode) {
+      return createNodeInThreadElk();
+    }
+    if (typeof window !== "undefined" && window.location?.protocol === "file:") {
+      if (typeof document !== "undefined") {
+        try {
+          return await createBrowserInThreadFallbackElk();
+        } catch {
+          if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
+            return createNodeInThreadElk();
+          }
+          throw new Error("ELK initialization failed in file:// in-thread fallback");
+        }
+      }
       return createNodeInThreadElk();
     }
     try {

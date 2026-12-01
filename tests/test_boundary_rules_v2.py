@@ -278,3 +278,125 @@ def test_tier1_typescript_in_repo_bare_import_is_not_external(tmp_path: Path) ->
         graph = build_graph(store, repo)
 
     assert graph["external_sinks"] == []
+
+
+def test_boundary_rule_index_memoizes_http_wrappers_repo_stores_and_dependencies(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Memoize classify_token_rule across graph builders and build_dependencies."""
+    from arch_indexer.dependencies import build_dependencies
+    from arch_indexer.graph_rules import BoundaryRuleIndex
+    from arch_indexer.rule_engine import (
+        BoundaryRule,
+        load_builtin_boundary_rules,
+        merge_boundary_rules,
+    )
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    app_py = repo / "src" / "app.py"
+    app_py.write_text("def fn(url):\n    return client.get(url)\n", encoding="utf-8")
+
+    with IndexStore(tmp_path / "index.db") as store:
+        facts = [
+            {
+                "kind": "call",
+                "file_path": "src/app.py",
+                "line": 2,
+                "col": 11,
+                "name_text": "client.get",
+                "name_fqname": "some_lib.HttpClient.get",
+                "args_json": '[{"text": "url"}]',
+                "extra_json": '{"enclosing_params": ["url"]}',
+            }
+            for _ in range(400)
+        ]
+        rels = [
+            {
+                "source_fqname": "src.app.fn",
+                "target_fqname": "external.BaseRepo",
+                "kind": "extends",
+                "file_path": "src/app.py",
+                "line": 1,
+                "tier": "tree-sitter",
+            }
+            for _ in range(100)
+        ]
+        store.insert_unit_data(
+            unit_id="python:.",
+            files=[
+                {
+                    "path": "src/app.py",
+                    "language": "python",
+                    "sha256": "abc",
+                    "line_count": 2,
+                    "module": "src.app",
+                    "tier": "tree-sitter",
+                }
+            ],
+            symbols=[
+                {
+                    "fqname": "src.app.fn",
+                    "name": "fn",
+                    "kind": "function",
+                    "file_path": "src/app.py",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "body_sha256": "def",
+                }
+            ],
+            symbol_relations=rels,
+            facts=facts,
+            unresolved_refs=[
+                {
+                    "file_path": "src/app.py",
+                    "line": 2,
+                    "raw_symbol": "requests.get",
+                    "language": "python",
+                    "ref_kind": "call",
+                }
+                for _ in range(100)
+            ],
+        )
+
+        uncached_calls = 0
+        orig_uncached = BoundaryRuleIndex._classify_uncached
+
+        def counted_uncached(self, token, ecosystem):
+            nonlocal uncached_calls
+            uncached_calls += 1
+            return orig_uncached(self, token, ecosystem)
+
+        monkeypatch.setattr(BoundaryRuleIndex, "_classify_uncached", counted_uncached)
+        build_graph(store, repo)
+        # Only unique (token, ecosystem) pairs should miss the memo across all 600 calls.
+        assert uncached_calls <= 4
+
+        uncached_calls = 0
+        import_facts = [
+            {
+                "kind": "import",
+                "file_path": "src/app.py",
+                "line": 1,
+                "name_text": "requests",
+                "name_fqname": "requests",
+            }
+            for _ in range(300)
+        ]
+        rules = merge_boundary_rules(
+            load_builtin_boundary_rules(),
+            [
+                BoundaryRule(
+                    id="repo:custom",
+                    kind="external",
+                    boundary_kind="http_api",
+                    canonical="custom",
+                    label="Custom",
+                    match_type="package",
+                    pattern="custom_pkg",
+                    source="repo",
+                )
+            ],
+        )
+        build_dependencies(import_facts, [], [], boundary_rules=rules)
+        assert uncached_calls == 1

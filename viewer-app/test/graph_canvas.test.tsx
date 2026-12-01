@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { GraphCanvas } from "../src/views/GraphCanvas";
+import * as elkWorker from "../src/layout/elkWorker";
 import type { ViewNodeData } from "../src/types/bundle";
 
 class ResizeObserverMock {
@@ -64,5 +65,76 @@ describe("GraphCanvas interactions", () => {
 
     expect(onDrillNode).toHaveBeenCalledTimes(1);
     expect(onDrillNode).toHaveBeenCalledWith(partNode);
+  });
+
+  it("resets data-layout-ready to false immediately when viewKey changes", async () => {
+    const resolvers: Array<(res: elkWorker.LayoutResult) => void> = [];
+    const spy = vi.spyOn(elkWorker, "layoutWithElk").mockImplementation(
+      (nodes) =>
+        new Promise((resolve) => {
+          resolvers.push((res) => resolve(res));
+          void nodes;
+        }),
+    );
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      const renderView = (viewKey: string) =>
+        root!.render(
+          <GraphCanvas
+            viewKey={viewKey}
+            nodes={[partNode]}
+            edges={[]}
+            selectedNodeId={null}
+            onSelectNode={() => {}}
+            onSelectEdge={() => {}}
+            onDrillNode={() => {}}
+          />,
+        );
+
+      await act(async () => {
+        renderView("overview");
+      });
+      expect(
+        container.querySelector('[data-testid="view-overview"]')?.getAttribute("data-layout-ready"),
+      ).toBe("false");
+
+      await act(async () => {
+        resolvers[0]({
+          nodes: [{ id: partNode.id, x: 0, y: 0, width: 228, height: 76 }],
+          edges: [],
+          width: 300,
+          height: 150,
+          usedWorker: false,
+        });
+      });
+      expect(
+        container.querySelector('[data-testid="view-overview"]')?.getAttribute("data-layout-ready"),
+      ).toBe("true");
+
+      await act(async () => {
+        renderView("part:web");
+      });
+      expect(
+        container.querySelector('[data-testid="view-part:web"]')?.getAttribute("data-layout-ready"),
+      ).toBe("false");
+
+      await act(async () => {
+        resolvers[1]({
+          nodes: [{ id: partNode.id, x: 10, y: 10, width: 228, height: 76 }],
+          edges: [],
+          width: 300,
+          height: 150,
+          usedWorker: false,
+        });
+      });
+      expect(
+        container.querySelector('[data-testid="view-part:web"]')?.getAttribute("data-layout-ready"),
+      ).toBe("true");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

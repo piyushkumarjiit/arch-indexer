@@ -548,3 +548,87 @@ def test_gate_rejects_duplicate_votes_from_one_judge(tmp_path: Path) -> None:
             judges=1,
             planned_keys=["DESIGN#1"],
         )
+
+
+def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    desc_path = repo / "docs" / "arch" / "descriptions.json"
+    js_path = repo / "docs" / "arch" / "descriptions.js"
+    desc_path.parent.mkdir(parents=True)
+    prior_verified = {
+        "judge_model": "earlier-judge",
+        "verdict": "supported",
+        "at_commit": "deadbeef",
+    }
+    desc_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "writer_model": "writer-a",
+                "entries": {
+                    "part:app": {
+                        "summary": "Runs the app.",
+                        "details": "Starts the server.",
+                        "citations": [],
+                        "span_hash": "",
+                        "verified_by": None,
+                        "status": "fresh",
+                    },
+                    "part:other": {
+                        "summary": "Other part.",
+                        "details": "Already verified earlier.",
+                        "citations": [],
+                        "span_hash": "",
+                        "verified_by": prior_verified,
+                        "status": "fresh",
+                    },
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    js_path.write_text("window.__ARCH_DESCRIPTIONS__ = null;\n", encoding="utf-8")
+
+    plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESC#part:app"])
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESC#part:app", "judge_model": "judge-z", "verdict": "supported"}],
+    )
+
+    assert (
+        main(
+            [
+                "verify-claims",
+                "gate",
+                str(repo),
+                "--verdicts",
+                str(verdicts),
+                "--writer-model",
+                "writer-a",
+                "--plan",
+                str(plan_path),
+                "--cache-dir",
+                str(tmp_path / "cache"),
+            ]
+        )
+        == EXIT_OK
+    )
+
+    updated = json.loads(desc_path.read_text(encoding="utf-8"))
+    assert updated["entries"]["part:app"]["verified_by"] == {
+        "judge_model": "judge-z",
+        "verdict": "supported",
+        "at_commit": "",
+    }
+    # Unjudged entry keeps its previous verified_by metadata intact.
+    assert updated["entries"]["part:other"]["verified_by"] == prior_verified
+
+    js_text = js_path.read_text(encoding="utf-8")
+    assert js_text.startswith("window.__ARCH_DESCRIPTIONS__ = ")
+    js_payload = json.loads(
+        js_text.removeprefix("window.__ARCH_DESCRIPTIONS__ = ").removesuffix(";\n")
+    )
+    assert js_payload == updated

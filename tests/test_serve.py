@@ -283,3 +283,99 @@ def test_serve_live_jaeger_stale_overlay_is_marked_after_refresh_failure(
         jaeger_srv.shutdown()
         jaeger_srv.server_close()
         j_thread.join(timeout=2)
+
+
+def test_serve_url_decoding_overlay_normalization_nul_byte_and_readonly_store(
+    tmp_path: Path,
+) -> None:
+    import http.client
+
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo, cache = _make_indexed_repo(tmp_path)
+    (repo / "docs" / "arch" / "my note.json").write_text('{"ok": true}\n', encoding="utf-8")
+    # Write a stale static overlay file that live normalization must NOT serve.
+    (repo / "docs" / "arch" / "runtime-overlay.v1.json").write_text(
+        '{"stale_disk": true}\n', encoding="utf-8"
+    )
+    (repo / "docs" / "arch" / "runtime-overlay.v1.js").write_text(
+        'window.__ARCH_RUNTIME__ = {"stale_disk": true};\n', encoding="utf-8"
+    )
+
+    payload = (FIXTURES_DIR / "rag_ask_route.json").read_bytes()
+
+    class StubJaeger(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    jaeger_srv = ThreadingHTTPServer(("127.0.0.1", 0), StubJaeger)
+    jaeger_port = jaeger_srv.server_address[1]
+    j_thread = threading.Thread(target=jaeger_srv.serve_forever, daemon=True)
+    j_thread.start()
+
+    # Make SQLite index.db read-only to confirm live refresh opens it with mode=ro.
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    db_path.chmod(0o444)
+    with IndexStore(db_path, read_only=True) as ro_store:
+        assert ro_store.get_summary()["total_files"] >= 1
+
+    server = None
+    s_thread = None
+    try:
+        server, _state = create_server(
+            repo,
+            port=0,
+            jaeger_url=f"http://127.0.0.1:{jaeger_port}",
+            service="rag-api",
+            cache_dir=str(cache),
+        )
+        serve_port = server.server_address[1]
+        s_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        s_thread.start()
+
+        # Percent-encoded filename resolves cleanly.
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{serve_port}/arch/my%20note.json", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8")) == {"ok": True}
+
+        # Non-canonical paths to live overlays still hit live memory overlay, not stale disk.
+        for path in (
+            "/./arch/runtime-overlay.v1.json",
+            "/arch//runtime-overlay.v1.json",
+            "/arch/sub/../runtime%2Doverlay.v1.json",
+        ):
+            with urllib.request.urlopen(f"http://127.0.0.1:{serve_port}{path}", timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Cache-Control") == "no-store"
+                ov = json.loads(resp.read().decode("utf-8"))
+                assert ov["source"]["kind"] == "jaeger"
+                assert "stale_disk" not in ov
+
+        # NUL byte returns 400 Bad Request, never 500.
+        conn = http.client.HTTPConnection("127.0.0.1", serve_port, timeout=5)
+        try:
+            conn.request("GET", "/arch/%00bad.json")
+            res = conn.getresponse()
+            assert res.status == 400
+        finally:
+            conn.close()
+    finally:
+        db_path.chmod(0o644)
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if s_thread is not None:
+            s_thread.join(timeout=2)
+        jaeger_srv.shutdown()
+        jaeger_srv.server_close()
+        j_thread.join(timeout=2)

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { readOptionalOverlays } from "../src/data/chunks";
 import { capNodesForView, MAX_DRAWN_NODES } from "../src/data/layers";
-import type { ChunkFlow, OverviewData, PartChunk } from "../src/types/bundle";
+import type { ChunkFlow, OverviewData, PartChunk, ViewEdgeData } from "../src/types/bundle";
 import {
   ChangeBadge,
   collectChangeItems,
@@ -224,6 +224,49 @@ describe("300-node cap, view rules, and optional overlays", () => {
     expect(capped.nodes.length).toBe(300);
     expect(capped.foldedCount).toBe(6);
     expect(capped.edges.some((e) => e.target === "fold:test")).toBe(true);
+
+    // Merging multiple incident edges into the fold node updates label, kindCounts, and evidence
+    const multiNodes = Array.from({ length: 302 }, (_, i) => ({
+      id: `m:${String(i).padStart(3, "0")}`,
+      label: `M${i}`,
+      kind: "service",
+    }));
+    const multiEdges: ViewEdgeData[] = [
+      ...Array.from({ length: 299 }, (_, i) => ({
+        id: `m:000->m:${String(i).padStart(3, "0")}`,
+        source: "m:000",
+        target: `m:${String(i).padStart(3, "0")}`,
+        kinds: ["calls"],
+        kindCounts: { calls: 1 },
+        count: 1,
+      })),
+      {
+        id: "m:000->m:300",
+        source: "m:000",
+        target: "m:300",
+        kinds: ["calls"],
+        kindCounts: { calls: 1 },
+        count: 1,
+        evidence: [{ file: "a.ts", line: 10, source: "scip" }],
+      },
+      {
+        id: "m:000->m:301",
+        source: "m:000",
+        target: "m:301",
+        kinds: ["reads"],
+        kindCounts: { reads: 2 },
+        count: 2,
+        evidence: [{ file: "b.ts", line: 20, source: "scip" }],
+      },
+    ];
+    const multiCapped = capNodesForView(multiNodes, multiEdges, "multi");
+    const foldEdge = multiCapped.edges.find((e) => e.source === "m:000" && e.target === "fold:multi");
+    expect(foldEdge).toBeDefined();
+    expect(foldEdge?.count).toBe(3);
+    expect(foldEdge?.kinds).toEqual(["calls", "reads"]);
+    expect(foldEdge?.kindCounts).toEqual({ calls: 1, reads: 2 });
+    expect(foldEdge?.label).toBe("calls, reads (3)");
+    expect(foldEdge?.evidence?.map((ev) => `${ev.file}:${ev.line}`)).toEqual(["a.ts:10", "b.ts:20"]);
   });
 
   it("applies group directory chips (>24 files), file symbol cap (<=22), and depth-3 symbol tree", () => {

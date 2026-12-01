@@ -115,8 +115,11 @@ def test_graph_schema_version_is_1_3(tmp_path: Path) -> None:
 
 
 def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch) -> None:
-    from arch_indexer import graph as graph_module
-    from arch_indexer.graph_rules import classify_token_rule, edge_kind_for_token
+    from arch_indexer.graph_rules import (
+        BoundaryRuleIndex,
+        classify_token_rule,
+        edge_kind_for_token,
+    )
 
     tokens = ["sqlite3.connect", "requests.get", "app.a.helper"]
     rows = [(token, 2 + i) for i in range(5) for token in tokens[:2]] + [(tokens[2], 20)]
@@ -153,13 +156,13 @@ def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch
         store.insert_unresolved_refs([_unresolved(token, "app/a.py", line) for token, line in rows])
 
         calls: list[str] = []
-        real = graph_module.classify_token_rule
+        real = BoundaryRuleIndex._classify_uncached
 
-        def counting(token: str, **kwargs):
+        def counting(self, token, ecosystem):
             calls.append(token)
-            return real(token, **kwargs)
+            return real(self, token, ecosystem)
 
-        monkeypatch.setattr(graph_module, "classify_token_rule", counting)
+        monkeypatch.setattr(BoundaryRuleIndex, "_classify_uncached", counting)
         graph = build_graph(store, tmp_path)
         assert sorted(calls) == sorted(tokens)  # once per distinct token
 

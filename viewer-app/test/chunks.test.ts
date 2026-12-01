@@ -1,11 +1,21 @@
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { afterEach, describe, expect, it } from "vitest";
-import { clearChunkCache, loadPartChunk, loadSearchIndex } from "../src/data/chunks";
-import { parseHashNodeId } from "../src/App";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearChunkCache, getCachedChunk, loadPartChunk, loadSearchIndex } from "../src/data/chunks";
+import { App, parseHashNodeId } from "../src/App";
 import { useViewerStore } from "../src/state/store";
-import type { OverviewData, PartChunk, SearchTuple } from "../src/types/bundle";
+import type { OverviewData, PartChunk, RuntimeOverlayData, SearchTuple } from "../src/types/bundle";
+
+class ResizeObserverMock {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const FQD_DIR = path.resolve(__dirname, "../fixtures/fqd");
 
@@ -117,5 +127,120 @@ describe("JSONP chunk and search loader", () => {
     expect(state.partId).toBe("part:server");
     expect(state.symbolId).toBe("ep:GET:/api/accounts");
     expect(state.selectedNodeId).toBe("ep:GET:/api/accounts");
+  });
+
+  it("resets chunk/search cache on initFromOverview, syncs upsertChunk, resets file input, and handles TraceReplay keys", async () => {
+    const overview = readFqdOverview();
+    const loader = makeFixtureScriptLoader(FQD_DIR);
+    await loadPartChunk("part:server", overview, { scriptLoader: loader });
+    await loadSearchIndex({ scriptLoader: loader });
+    expect(getCachedChunk("part:server")).toBeDefined();
+
+    useViewerStore.setState({ searchIndex: [["id", "lbl", "kind", "part:server"]] });
+    useViewerStore.getState().initFromOverview({ ...overview, repo_name: "second-repo" });
+    expect(getCachedChunk("part:server")).toBeUndefined();
+    expect(useViewerStore.getState().chunks).toEqual({});
+    expect(useViewerStore.getState().searchIndex).toBeNull();
+
+    const chunkPayload: PartChunk = {
+      schema_version: "2.0",
+      part_id: "part:server",
+      files: [],
+      nodes: [],
+      edges: [],
+      flows: [],
+    };
+    useViewerStore.getState().upsertChunk(chunkPayload);
+    expect(getCachedChunk("part:server")).toEqual(chunkPayload);
+    expect(useViewerStore.getState().chunks["part:server"]).toEqual(chunkPayload);
+
+    const runtimeOverlay: RuntimeOverlayData = {
+      schema_version: "1.0",
+      source: { kind: "otlp-json", uri_redacted: "t.json", service_names: ["fqd-server"] },
+      captured_at: "2026-11-26T12:00:00Z",
+      static_commit: overview.generated_at_commit ?? "",
+      node_metrics: {},
+      edge_metrics: {},
+      traces: [
+        {
+          trace_id: "trace-1",
+          root_node_id: "ep:GET:/api/accounts",
+          spans: [
+            {
+              span_id: "s1",
+              parent_id: null,
+              node_id: "ep:GET:/api/accounts",
+              name: "GET /api/accounts",
+              start_ns: 100,
+              dur_ns: 500,
+              status: "OK",
+              match_tier: "route",
+            },
+            {
+              span_id: "s2",
+              parent_id: "s1",
+              node_id: "ds:sqlite",
+              name: "SELECT",
+              start_ns: 200,
+              dur_ns: 300,
+              status: "OK",
+              match_tier: "peer",
+            },
+          ],
+        },
+      ],
+      unmatched: { span_count: 0, top_names: [] },
+    };
+
+    window.__ARCH_OVERVIEW__ = overview;
+    window.__ARCH_RUNTIME__ = runtimeOverlay;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(createElement(App));
+      });
+
+      // Start trace replay and test ArrowRight / ArrowLeft / Escape shortcuts.
+      await act(async () => {
+        useViewerStore.getState().startTrace("trace-1");
+      });
+      expect(useViewerStore.getState().traceSpanIndex).toBe(0);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      });
+      expect(useViewerStore.getState().traceSpanIndex).toBe(1);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      });
+      expect(useViewerStore.getState().traceSpanIndex).toBe(0);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      expect(useViewerStore.getState().activeTraceId).toBeNull();
+
+      // Malformed file upload surfaces chunkError and resets input value.
+      const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const badFile = new File(["{not-valid-json"], "bad.json", { type: "application/json" });
+      await act(async () => {
+        Object.defineProperty(input, "files", { configurable: true, value: [badFile] });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(container.querySelector(".arch-error-banner")?.textContent).toContain("bad.json");
+      expect(input.value).toBe("");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      delete window.__ARCH_OVERVIEW__;
+      delete window.__ARCH_RUNTIME__;
+    }
   });
 });
