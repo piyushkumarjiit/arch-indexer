@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.agent_guide import render_agent_guide
 from arch_indexer.assembler import assemble
 from arch_indexer.checks.arch import run_check_arch
 from arch_indexer.checks.citations import run_check_citations
@@ -919,6 +920,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="JVM max heap in MB for Joern",
     )
 
+    # 11. agent-guide
+    guide_parser = subparsers.add_parser(
+        "agent-guide",
+        help="Print a concise coding-agent cheat sheet for querying the index",
+    )
+    guide_parser.add_argument(
+        "--repo",
+        default=None,
+        help="Optional target repository path to report indexed commit and file count",
+    )
+    guide_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
+
     return parser
 
 
@@ -1343,6 +1356,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             except Exception as e:
                 sys.stderr.write(f"Error gating claims: {e}\n")
                 return EXIT_ERROR
+
+    elif args.command == "agent-guide":
+        try:
+            sys.stdout.write(
+                render_agent_guide(
+                    repo=args.repo,
+                    cache_dir=args.cache_dir,
+                    parser=parser,
+                )
+            )
+            return EXIT_OK
+        except Exception as e:
+            sys.stderr.write(f"Error generating agent guide: {e}\n")
+            return EXIT_ERROR
 
     # All other commands are out of scope for this task and exit 1
     sys.stderr.write(f"Command '{args.command}' is not implemented yet\n")
