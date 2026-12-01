@@ -39,6 +39,8 @@ from arch_indexer.planner import run_plan
 from arch_indexer.query import (
     DEFAULT_FLOW_DEPTH,
     DEFAULT_QUERY_LIMIT,
+    DEFAULT_REACH_MAX_CHAINS,
+    DEFAULT_REACH_MAX_DEPTH,
     QueryError,
     run_query,
 )
@@ -507,6 +509,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_trace.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_trace.add_argument("--cache-dir", default=None, help="Cache directory override")
+
+    # query reach
+    q_reach = query_sub.add_parser(
+        "reach", help="Find entrypoints reaching a target symbol (reverse call graph)"
+    )
+    q_reach.add_argument(
+        "symbol",
+        help="Symbol name to query (fqname, Owner#member, Owner::member, name(args), or path:line)",
+    )
+    q_reach.add_argument(
+        "--max-depth",
+        type=_non_negative_int,
+        default=DEFAULT_REACH_MAX_DEPTH,
+        help="Maximum reverse call depth to follow",
+    )
+    q_reach.add_argument(
+        "--max-chains",
+        type=_positive_int,
+        default=DEFAULT_REACH_MAX_CHAINS,
+        help="Maximum entrypoint chains to return",
+    )
+    q_reach.add_argument(
+        "--kinds",
+        default=None,
+        help="Comma-separated entrypoint kinds to include (e.g. http,job,event)",
+    )
+    q_reach.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include test files and test entrypoints in reachability",
+    )
+    q_reach.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
+    q_reach.add_argument("--cache-dir", default=None, help="Cache directory override")
     parser.query_actions = frozenset(query_sub.choices)
 
     # 4. plan
@@ -1037,7 +1073,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 entrypoint_id=getattr(args, "entrypoint_id", None),
                 limit=getattr(args, "limit", DEFAULT_QUERY_LIMIT),
                 depth=getattr(args, "depth", DEFAULT_FLOW_DEPTH),
+                max_depth=getattr(args, "max_depth", DEFAULT_REACH_MAX_DEPTH),
+                max_chains=getattr(args, "max_chains", DEFAULT_REACH_MAX_CHAINS),
                 kind=getattr(args, "kind", None),
+                kinds=getattr(args, "kinds", None),
                 grep=getattr(args, "grep", None),
                 section=getattr(args, "section", None),
                 as_json=args.json,

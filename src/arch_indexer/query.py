@@ -28,6 +28,8 @@ from arch_indexer.source_scope import filter_rows, in_scope
 DEFAULT_QUERY_LIMIT: int = 100
 DEFAULT_MODULE_SUMMARY_CAP: int = 20
 DEFAULT_FLOW_DEPTH: int = 6
+DEFAULT_REACH_MAX_DEPTH: int = 12
+DEFAULT_REACH_MAX_CHAINS: int = 20
 
 _MODULE_SUMMARY_SECTIONS = ("files", "symbols", "entrypoints", "all")
 
@@ -1270,7 +1272,10 @@ def run_query(
     entrypoint_id: str | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
     depth: int = DEFAULT_FLOW_DEPTH,
+    max_depth: int = DEFAULT_REACH_MAX_DEPTH,
+    max_chains: int = DEFAULT_REACH_MAX_CHAINS,
     kind: str | Sequence[str] | None = None,
+    kinds: str | Sequence[str] | None = None,
     grep: str | None = None,
     section: str | None = None,
     as_json: bool = False,
@@ -1282,6 +1287,10 @@ def run_query(
         raise QueryError("--limit must be a positive integer")
     if depth < 0:
         raise QueryError("--depth must be zero or a positive integer")
+    if max_depth < 0:
+        raise QueryError("--max-depth must be zero or a positive integer")
+    if max_chains < 1:
+        raise QueryError("--max-chains must be a positive integer")
 
     conn, resolved_root = _open_index(repo, cache_dir)
     try:
@@ -1475,6 +1484,45 @@ def run_query(
                             f"{step['depth']} {step['file']}:{step['line']} "
                             f"{sink}{step['caller']} -> {step['callee']}"
                         )
+            return 0
+
+        if action == "reach":
+            from arch_indexer.reach import format_reach_lines, query_reach
+
+            try:
+                result = query_reach(
+                    conn,
+                    symbol or "",
+                    max_depth=max_depth,
+                    max_chains=max_chains,
+                    kinds=kinds,
+                    include_tests=include_tests,
+                    repo=resolved_root,
+                )
+            except SymbolNotFoundError as exc:
+                if as_json:
+                    _print_json(
+                        {
+                            "error": "symbol_not_found",
+                            "query": exc.query,
+                            "normalised": exc.normalised,
+                            "suggestions": exc.suggestions,
+                        }
+                    )
+                    return 1
+                raise
+            truncated = _emit_truncation_warning(
+                result["returned"],
+                result["count"],
+                "chains",
+                "raise --max-chains to see more",
+            )
+            result["truncated"] = truncated
+            if as_json:
+                _print_json(result)
+            else:
+                for line in format_reach_lines(result):
+                    print(line)
             return 0
     finally:
         conn.close()
