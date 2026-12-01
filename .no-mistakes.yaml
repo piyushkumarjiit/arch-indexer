@@ -9,7 +9,7 @@ document:
   instructions: |
     Changelog: never edit CHANGELOG.md directly. For every user-visible change (new feature,
     behavior change, fix, deprecation, removal, security fix) add exactly one fragment file
-    changelog.d/<branch-name>.md in this exact format: line 1 "type: added|changed|deprecated|removed|fixed|security";
+    changelog.d/<branch-name>.md in this exact format: line 1 "type: added|changed|deprecated|removed|fixed|security|internal";
     optional line 2 "requirements: <comma-separated requirement IDs this change implements or affects>";
     one blank line; then 1-3 plain sentences written for end users, not developers.
     A source change with no user-visible effect (refactor, tooling) gets a fragment with
