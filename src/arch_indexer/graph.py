@@ -1725,7 +1725,7 @@ def build_graph(
         _row_dicts(
             store,
             "SELECT symbol_fqname, file_path, line, col, ref_kind "
-            'FROM "references" ORDER BY file_path, line, col'
+            'FROM "references" ORDER BY file_path, line, col',
         ),
         include_tests,
     )

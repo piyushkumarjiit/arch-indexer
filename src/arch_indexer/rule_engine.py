@@ -69,6 +69,7 @@ SERVER_LISTENER_CALLEES = frozenset(
 _PATH_LHS_RE = re.compile(r"(?i)(^|\.)(path|pathname|url|uri|route)$")
 _METHOD_LHS_RE = re.compile(r"(?i)(^|\.)method$")
 _FRONTEND_EXTS = (".tsx", ".jsx")
+_JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx")
 _FRONTEND_IMPORTS = frozenset({"react", "vue", "svelte"})
 _TEST_PATH_PARTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 
@@ -702,6 +703,14 @@ def _short_name(name: str) -> str:
     return name.rsplit(".", 1)[-1].split("#")[0]
 
 
+def _regex_start_anchored(regex_text: str) -> bool:
+    """True when a JS regex literal (``/^.../flags``) or pattern string starts with ``^``."""
+    s = regex_text.strip()
+    if s.startswith("/") and s.rfind("/") > 0:
+        s = s[1 : s.rfind("/")]
+    return s.startswith("^")
+
+
 def _normalize_regex_route(regex_text: str) -> str:
     """Normalise a JS/Python route regex like ``^/api/accounts/([\\w-]+)(/refresh)?$``."""
     s = regex_text.strip()
@@ -950,11 +959,9 @@ def _eval_route_literal_rule(
                     for cand in short_to_fqs.get(_short_name(txt), ()):
                         server_fqs.add(cand)
 
-    # Server files reachable through the import graph from a listener-bearing file,
-    # staying inside the listener's own top-level package.
-    module_root_by_file = {
-        f["file_path"]: str(f.get("module") or "").split(".", 1)[0].lower() for f in files
-    }
+    # Server files reachable (directly or transitively) through the import graph from a
+    # listener-bearing file. No package/module-root restriction: root-level entry files,
+    # layered app -> router -> dispatch chains and monorepo ``../shared`` imports all count.
     import_targets: dict[str, set[str]] = {}
     for ref in references or ():
         if ref.get("ref_kind") != "import":
@@ -968,18 +975,15 @@ def _eval_route_literal_rule(
             import_targets.setdefault(src, set()).add(dst)
 
     server_import_files: set[str] = set()
-    for listener_file in sorted(server_listener_files):
-        root = module_root_by_file.get(listener_file, "")
-        reached = {listener_file}
-        queue = [listener_file]
-        while queue:
-            cur = queue.pop(0)
-            for nxt in sorted(import_targets.get(cur, ())):
-                if nxt in reached or module_root_by_file.get(nxt, "") != root:
-                    continue
-                reached.add(nxt)
-                queue.append(nxt)
-        server_import_files.update(reached)
+    queue = sorted(server_listener_files)
+    server_import_files.update(queue)
+    while queue:
+        cur = queue.pop(0)
+        for nxt in sorted(import_targets.get(cur, ())):
+            if nxt in server_import_files or nxt in excluded_files:
+                continue
+            server_import_files.add(nxt)
+            queue.append(nxt)
 
     # Also treat top-level module-scope calls inside files owning a top-level listener as seeds.
     if server_files_with_toplevel_listener:
@@ -1024,6 +1028,7 @@ def _eval_route_literal_rule(
         by_cond_id: dict[str, list[dict[str, Any]]] = {}
         method_compares: list[dict[str, Any]] = []
         path_compares: list[dict[str, Any]] = []
+        is_js = fpath.lower().endswith(_JS_EXTS)
 
         for comp in file_comps:
             pl = comp["_payload"]
@@ -1039,6 +1044,11 @@ def _eval_route_literal_rule(
                 method_compares.append(comp)
                 continue
             if not _PATH_LHS_RE.search(lhs):
+                continue
+            # JS exec/test/match/search have substring-search semantics, so an
+            # unanchored regex extracts a fragment from a URL (e.g. a curl/URL parser's
+            # /organizations\/([^/]+)/) rather than matching a whole request path.
+            if op_kind == "regex" and is_js and not _regex_start_anchored(literal):
                 continue
             norm_lit = _normalize_regex_route(literal) if op_kind == "regex" else literal.strip()
             if not norm_lit.startswith("/"):
