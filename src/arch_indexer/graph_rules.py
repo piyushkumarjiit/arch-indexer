@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from operator import attrgetter
 
 from arch_indexer.packages import canonical_root, is_host_root, root_head
 from arch_indexer.rule_engine import (
@@ -165,7 +166,7 @@ class BoundaryRuleIndex:
             (r, r.pattern.lower())
             for r in sorted(
                 (r for r in active_rules if r.kind == "data_store" and r.match_type == "token"),
-                key=lambda r: r.pattern,
+                key=attrgetter("pattern"),
             )
         )
         self._ext_pkg = _sort_pkg_rules(
@@ -174,7 +175,7 @@ class BoundaryRuleIndex:
 
         sink_rules = sorted(
             (r for r in active_rules if r.kind == "external" and r.match_type == "sink_token"),
-            key=lambda r: r.pattern,
+            key=attrgetter("pattern"),
         )
         self._ext_sink_nodot = tuple(
             (r, r.pattern.lower()) for r in sink_rules if "." not in r.pattern
