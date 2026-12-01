@@ -42,7 +42,7 @@ export interface LayoutResult {
   usedWorker: boolean;
 }
 
-export const DEFAULT_NODE_WIDTH = 264;
+export const DEFAULT_NODE_WIDTH = 320;
 export const DEFAULT_NODE_HEIGHT = 76;
 
 export const SPEC_ELK_LAYOUT_OPTIONS: Record<string, string> = {
