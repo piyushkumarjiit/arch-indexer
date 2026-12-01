@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   countEdgeCrossings,
   findOverlappingNodePairs,
+  getElkInstance,
   layoutWithElk,
+  resetElkInstanceForTests,
 } from "../src/layout/elkWorker";
 import type { OverviewData, PartChunk } from "../src/types/bundle";
 import {
@@ -178,5 +180,51 @@ describe("ELK layout invariants", () => {
         },
       ]),
     ).toBe(1);
+  });
+
+  it("skips Blob-Worker importScripts probe on file:// origins", async () => {
+    resetElkInstanceForTests();
+    const originalLocation = window.location;
+    const originalWorker = globalThis.Worker;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const workerSpy = vi.fn();
+    const blobUrlSpy = vi.fn(() => "blob:should-not-be-created");
+
+    try {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { protocol: "file:", href: "file:///repo/docs/flow-viewer.html" },
+      });
+      vi.stubGlobal("Worker", workerSpy);
+      URL.createObjectURL = blobUrlSpy;
+
+      // In jsdom with Node runtime, after skipping Blob Worker it falls back without calling Worker/createObjectURL.
+      const originalCreateElement = document.createElement.bind(document);
+      const createElSpy = vi.spyOn(document, "createElement").mockImplementation((tagName: string) => {
+        const el = originalCreateElement(tagName);
+        if (tagName.toLowerCase() === "script") {
+          queueMicrotask(() => {
+            el.onerror?.(new Event("error"));
+          });
+        }
+        return el;
+      });
+      try {
+        const inst = await getElkInstance();
+        expect(inst.usedWorker).toBe(false);
+        expect(workerSpy).not.toHaveBeenCalled();
+        expect(blobUrlSpy).not.toHaveBeenCalled();
+      } finally {
+        createElSpy.mockRestore();
+      }
+    } finally {
+      resetElkInstanceForTests();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+      vi.stubGlobal("Worker", originalWorker);
+      URL.createObjectURL = originalCreateObjectURL;
+    }
   });
 });

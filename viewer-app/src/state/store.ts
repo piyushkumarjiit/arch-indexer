@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import {
+  clearChunkCache,
   getCachedChunk,
   loadPartChunk,
   loadSearchIndex,
   readOptionalOverlays,
+  seedCachedChunk,
 } from "../data/chunks";
 import { sortTraceSpans } from "../ui/TraceReplay";
 import { buildSymbolGraph, parseFileSymbolId } from "../views/viewGraphs";
@@ -58,6 +60,8 @@ export interface ViewerStoreState {
   recentBoardOpen: boolean;
 
   initFromOverview: (overview: OverviewData) => void;
+  upsertChunk: (chunk: PartChunk) => void;
+  setChunkError: (error: string | null) => void;
   refreshOverlays: () => void;
   setRuntimeOverlay: (overlay: RuntimeOverlayData | null) => void;
   ensurePartLoaded: (partId: string) => Promise<PartChunk | null>;
@@ -255,9 +259,14 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
   recentBoardOpen: false,
 
   initFromOverview: (overview) => {
+    clearChunkCache();
     const overlays = readOptionalOverlays();
     set({
       overview,
+      chunks: {},
+      loadingPartId: null,
+      chunkError: null,
+      searchIndex: null,
       descriptions: overlays.descriptions,
       runtime: overlays.runtime,
       dataflow: overlays.dataflow,
@@ -278,6 +287,8 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       activeFlow: null,
       activeTraceId: null,
       traceSpanIndex: 0,
+      searchOpen: false,
+      recentBoardOpen: false,
       layers: {
         control: true,
         data: true,
@@ -286,6 +297,16 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       },
     });
   },
+
+  upsertChunk: (chunk) => {
+    seedCachedChunk(chunk);
+    set((s) => ({
+      chunks: { ...s.chunks, [chunk.part_id]: chunk },
+      chunkError: null,
+    }));
+  },
+
+  setChunkError: (error) => set({ chunkError: error }),
 
   refreshOverlays: () => {
     const overlays = readOptionalOverlays();

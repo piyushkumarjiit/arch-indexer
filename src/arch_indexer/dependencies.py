@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.graph_rules import classify_token_rule
+from arch_indexer.graph_rules import BoundaryRuleIndex
 from arch_indexer.packages import canonical_root
 from arch_indexer.rule_engine import BoundaryRule
 
@@ -281,10 +281,12 @@ def build_dependencies(
     manifests: list[tuple[str, Path]],
     *,
     boundary_rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    classifier: BoundaryRuleIndex | None = None,
     file_ecosystem: dict[str, str] | None = None,
     internal_modules: set[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble deterministic ``dependencies.json`` payload (spec §6.4)."""
+    active_classifier = classifier if classifier is not None else BoundaryRuleIndex(boundary_rules)
     eco_map = file_ecosystem or {}
     internal = internal_modules or set()
     go_internal_prefixes = _go_mod_module_paths(manifests)
@@ -345,7 +347,7 @@ def build_dependencies(
         all_sites = sorted(grouped[(ecosystem, pkg)])
         site_objs = [{"path": p, "line": ln} for p, ln in all_sites[:_MAX_SITES]]
 
-        hit = classify_token_rule(pkg, rules=boundary_rules, ecosystem=ecosystem)
+        hit = active_classifier.classify_token_rule(pkg, ecosystem=ecosystem)
         if hit is not None:
             boundary, b_kind, _canon, label, rule_id = hit
             classification: dict[str, Any] | None = {

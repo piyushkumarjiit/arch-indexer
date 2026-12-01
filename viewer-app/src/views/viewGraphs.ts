@@ -366,6 +366,8 @@ export function buildOverviewGraph(opts: ViewBuildOptions): ViewGraphInput {
     if (fromGroup && nodeIds.has(fromGroup)) return fromGroup;
     const fromChunk = chunkNodeToPart.get(rawId);
     if (fromChunk && nodeIds.has(fromChunk)) return fromChunk;
+    const fromRuntime = runtime?.node_to_part?.[rawId];
+    if (fromRuntime && nodeIds.has(fromRuntime)) return fromRuntime;
     return undefined;
   };
 

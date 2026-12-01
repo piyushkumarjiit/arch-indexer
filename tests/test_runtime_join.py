@@ -751,3 +751,24 @@ def test_cli_trace_ingest_otlp_collector_jaeger_and_low_match_exit3(
     assert not overlay_json.exists()
     err_out = capsys.readouterr().err
     assert "GET /nonexistent-route" in err_out
+
+
+def test_join_rolls_up_part_and_mod_metrics_and_node_to_part(tmp_path: Path) -> None:
+    overview, chunks, store = _acp_bundle_and_store(tmp_path)
+    try:
+        dep_spans = load_otlp_json(FIXTURES_DIR / "acp_controller_deprecated.json")
+        ov = join(dep_spans, overview, chunks, store)
+        ep_id = "ep:POST:/api/v1/search"
+        mod_id = "mod:com.example.acp"
+        part_id = "part:acp-backend"
+
+        assert ep_id in ov["node_metrics"]
+        assert ov["node_metrics"][mod_id] == ov["node_metrics"][ep_id]
+        assert ov["node_metrics"][part_id] == ov["node_metrics"][ep_id]
+        assert ov["node_metrics"][part_id]["error_count"] == 1
+        assert ov["node_metrics"][part_id]["match_tier"] == "code"
+        assert ov["node_to_part"][ep_id] == part_id
+        assert ov["node_to_part"][mod_id] == part_id
+        assert part_id not in ov["node_to_part"]
+    finally:
+        store.close()
