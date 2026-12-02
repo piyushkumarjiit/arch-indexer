@@ -41,7 +41,13 @@ _QUEUE_READ = ("subscribe", "consume", "listen", "poll", "receive", "on_message"
 _QUEUE_WRITE = ("publish", "send", "produce", "emit", "enqueue", "convertandsend", "push")
 
 _SQL_WRITE_TABLE_RE = re.compile(
-    r"(?i)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO|MERGE\s+INTO)\s+([A-Za-z_][A-Za-z0-9_.]*)"
+    r"(?is)\b(?:"
+    r"(?:INSERT|REPLACE)\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s*"
+    r"(?:\(|VALUES\b|SELECT\b|DEFAULT\s+VALUES\b)"
+    r"|UPDATE\s+([A-Za-z_][A-Za-z0-9_.]*)\s+SET\b"
+    r"|DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s+WHERE\b|\s+RETURNING\b|\s*;?\s*$)"
+    r"|MERGE\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s+(?:USING|ON)\b"
+    r")"
 )
 _SQL_READ_TABLE_RE = re.compile(r"(?i)\bFROM\s+([A-Za-z_][A-Za-z0-9_.]*)")
 _SQL_CONTEXT_RE = re.compile(
@@ -291,7 +297,9 @@ def _classify_call_resource(
         write_matches = list(_SQL_WRITE_TABLE_RE.finditer(val))
         write_spans = [m.span() for m in write_matches]
         for m in write_matches:
-            tname = m.group(1).lower()
+            tname = next((g for g in m.groups() if g), "").lower()
+            if not tname:
+                continue
             if is_boundary_sql or tname not in _SQL_STOPWORDS:
                 out.append(("table", tname, "write"))
         if _SQL_CONTEXT_RE.search(val) and (is_sql_call or _SQL_SYNTAX_HINT_RE.search(val)):

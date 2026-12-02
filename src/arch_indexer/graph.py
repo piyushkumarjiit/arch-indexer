@@ -1197,14 +1197,15 @@ def _collect_infra_boundaries(
     def _is_repo_local_build(build_val: Any, compose_file: str) -> bool:
         if build_val is None:
             return False
-        ctx: str | None = None
         if isinstance(build_val, str):
             ctx = build_val.strip()
         elif isinstance(build_val, dict):
             raw_ctx = build_val.get("context")
-            if isinstance(raw_ctx, str):
-                ctx = raw_ctx.strip()
-        if not ctx or "://" in ctx or ctx.startswith("git@"):
+            ctx = raw_ctx.strip() if isinstance(raw_ctx, str) else "."
+        else:
+            ctx = "."
+        ctx = ctx or "."
+        if "://" in ctx or ctx.startswith("git@"):
             return False
         base_dir = (repo / compose_file).parent
         try:

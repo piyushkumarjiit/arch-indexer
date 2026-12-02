@@ -230,6 +230,40 @@ def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> No
     assert "res:path:utf8" not in resources
 
 
+def test_non_sql_prose_writes_do_not_become_table_resources() -> None:
+    prose_log = {
+        "kind": "call",
+        "file_path": "ui/service.ts",
+        "line": 4,
+        "col": 0,
+        "name_text": "logger.error",
+        "name_fqname": "logger.error",
+        "args_json": json.dumps(
+            [
+                {"kind": "literal", "text": '"cpaRouting update failed"'},
+                {"kind": "literal", "text": '"Failed to update trivy db"'},
+                {"kind": "literal", "text": '"Delete from orders failed"'},
+                {"kind": "literal", "text": '"Insert into tasks failed"'},
+            ]
+        ),
+        "enclosing_fqname": "ui.run",
+    }
+    resources = _collect(
+        [
+            prose_log,
+            _sql_call("failed_reader", "SELECT * FROM failed"),
+            _sql_call("trivy_reader", "SELECT * FROM trivy"),
+            _sql_call("orders_reader", "SELECT * FROM orders"),
+            _sql_call("tasks_reader", "SELECT * FROM tasks"),
+        ],
+        ["ui", "failed_reader", "trivy_reader", "orders_reader", "tasks_reader"],
+    )
+    # Oracle: WP-MB-04 requires SQL context/keywords; log prose is not SQL, so the
+    # matching genuine reads remain one-sided and must not promote a table resource.
+    for table in ("failed", "trivy", "orders", "tasks"):
+        assert f"res:table:{table}" not in resources
+
+
 def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
     def select_call(module: str, name: str, fqname: str, statement: str) -> dict[str, Any]:
         return {

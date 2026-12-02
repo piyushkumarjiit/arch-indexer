@@ -98,10 +98,17 @@ def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> N
         "    environment:\n"
         "      WEB_URL: http://fqd-web:3000\n"
         "      EMBED_URL: http://embed:8080\n"
+        "      API_URL: http://api:8000\n"
+        "      WORKER_URL: http://worker:9000\n"
         "  fqd-web:\n"
         "    <<: *app-base\n"
         "  backend:\n"
         "    image: ghcr.io/acme/fqd:latest\n"
+        "  api:\n"
+        "    build:\n"
+        "      dockerfile: Dockerfile.api\n"
+        "  worker:\n"
+        '    build: ""\n'
         "  embed:\n"
         "    image: ghcr.io/acme/embed:latest\n",
         encoding="utf-8",
@@ -116,6 +123,8 @@ def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> N
     assert "svc:fqd" not in sidecar_ids
     assert "svc:fqd-web" not in sidecar_ids
     assert "svc:backend" not in sidecar_ids
+    assert "svc:api" not in sidecar_ids
+    assert "svc:worker" not in sidecar_ids
     assert "svc:embed" in sidecar_ids
 
 
