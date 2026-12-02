@@ -690,6 +690,7 @@ def test_gate_rejects_same_model_family_and_allows_family_overrides(tmp_path: Pa
         "openrouter/anthropic/claude-sonnet-x",
         "us.anthropic.claude-sonnet-4",
         "bedrock/anthropic.claude-v2",
+        "openai/claude-sonnet-5-5",
     ],
 )
 def test_gate_rejects_provider_qualified_same_family_judge(
@@ -724,6 +725,42 @@ def test_gate_rejects_provider_qualified_same_family_judge(
         ).passed
         is True
     )
+
+
+def test_family_overrides_use_canonical_family_names(tmp_path: Path) -> None:
+    # SPEC §8.5 names families by model prefix (`claude-*` -> `anthropic`), so an
+    # override value such as `claude` must resolve to the same `anthropic` family.
+    claude_rows = _write_jsonl(
+        tmp_path / "claude.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            writer_family="claude",
+            judges=1,
+        )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            judge_family="claude",
+            judges=1,
+        )
+
+    gpt_rows = _write_jsonl(
+        tmp_path / "gpt.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            gpt_rows,
+            writer_model="claude-opus-5-5",
+            judge_model="claude-sonnet-5-5",
+            judge_family="claude",
+            judges=1,
+        )
 
 
 def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(

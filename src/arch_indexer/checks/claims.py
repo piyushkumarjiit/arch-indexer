@@ -64,18 +64,19 @@ _MODEL_FAMILY_PREFIXES: tuple[tuple[str, str], ...] = (
     ("command", "cohere"),
 )
 
-_MODEL_FAMILY_EXACT: dict[str, str] = {
-    "anthropic": "anthropic",
-    "openai": "openai",
-    "google": "google",
-    "deepseek": "deepseek",
-    "meta": "meta",
-    "mistral": "mistral",
-    "xai": "xai",
-    "cohere": "cohere",
+_MODEL_FAMILY_MODEL_TOKENS: dict[str, str] = {
     "o1": "openai",
     "o3": "openai",
     "o4": "openai",
+}
+
+_MODEL_FAMILY_VENDORS: dict[str, str] = {
+    "anthropic": "anthropic",
+    "openai": "openai",
+    "google": "google",
+    "meta": "meta",
+    "xai": "xai",
+    "cohere": "cohere",
 }
 
 
@@ -86,12 +87,16 @@ def _model_family(name: str) -> str:
         return ""
     tokens = [tok for tok in re.split(r"[^a-z0-9]+", norm) if tok]
     for token in tokens:
-        exact = _MODEL_FAMILY_EXACT.get(token)
-        if exact:
-            return exact
+        model = _MODEL_FAMILY_MODEL_TOKENS.get(token)
+        if model:
+            return model
         for prefix, family in _MODEL_FAMILY_PREFIXES:
             if token.startswith(prefix):
                 return family
+    for token in tokens:
+        vendor = _MODEL_FAMILY_VENDORS.get(token)
+        if vendor:
+            return vendor
     return norm
 
 
@@ -817,20 +822,19 @@ def gate_claims(
     if not writer_norm:
         raise ValueError("writer_model must be a non-empty string")
     w_family = (
-        writer_family.strip().lower()
+        _model_family(writer_family)
         if writer_family and writer_family.strip()
         else _model_family(writer_model)
+    )
+    judge_override_family = (
+        _model_family(judge_family) if judge_family and judge_family.strip() else ""
     )
     if judges < 1:
         raise ValueError("judges must be >= 1")
     if max_partial < 0.0 or max_partial > 1.0:
         raise ValueError("max_partial must be between 0.0 and 1.0")
     if judge_model:
-        j_family = (
-            judge_family.strip().lower()
-            if judge_family and judge_family.strip()
-            else _model_family(judge_model)
-        )
+        j_family = judge_override_family or _model_family(judge_model)
         if j_family == w_family:
             raise JudgeWriterConflictError(
                 f"Refusing gate: judge_model ({judge_model!r}, family {j_family!r}) "
@@ -846,11 +850,7 @@ def gate_claims(
 
     for row in rows:
         j_str = str(row.get("judge_model") or "")
-        row_family = (
-            judge_family.strip().lower()
-            if judge_family and judge_family.strip()
-            else _model_family(j_str)
-        )
+        row_family = judge_override_family or _model_family(j_str)
         if row_family == w_family:
             raise JudgeWriterConflictError(
                 f"Refusing gate: row {row['key']!r} judge_model ({j_str!r}, family {row_family!r}) "
