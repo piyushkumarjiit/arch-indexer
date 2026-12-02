@@ -709,3 +709,45 @@ def test_file_moving_to_a_new_unit_purges_stale_rows(tmp_path: Path):
         assert rows(db_path, table, column, "web/index.ts") == rows(
             full_db_path, table, column, "web/index.ts"
         )
+
+
+def test_include_tests_scope_change_forces_full_entrypoint_rebuild(tmp_path: Path):
+    repo = tmp_path / "repo"
+    express = (
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "function handler(req, res) { res.json([]); }\n"
+        "app.get('{route}', handler);\n"
+        "app.listen(3000);\n"
+    )
+    sources = {
+        "server/app.js": "/api/product",
+        "spec/helpers/server.js": "/api/spec-helper",
+        "test_api.js": "/api/test-api",
+        "src/routes_test.ts": "/api/routes-test",
+    }
+    for rel_path, route in sources.items():
+        target = repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(express.replace("{route}", route), encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    test_paths = {"spec/helpers/server.js", "test_api.js", "src/routes_test.ts"}
+
+    assert run_index(repo, offline=True, include_tests=True, cache_dir=cache) == EXIT_DELTA_DETECTED
+    with IndexStore(db_path, read_only=True) as store:
+        included = {row["file_path"] for row in store.get_entrypoint_records()}
+    assert test_paths <= included
+    assert "server/app.js" in included
+
+    assert run_index(repo, offline=True, cache_dir=cache) in (0, 2)
+    with IndexStore(db_path, read_only=True) as store:
+        default = {row["file_path"] for row in store.get_entrypoint_records()}
+    assert not test_paths & default
+    assert "server/app.js" in default
+
+    assert run_index(repo, offline=True, include_tests=True, cache_dir=cache) in (0, 2)
+    with IndexStore(db_path, read_only=True) as store:
+        restored = {row["file_path"] for row in store.get_entrypoint_records()}
+    assert test_paths <= restored

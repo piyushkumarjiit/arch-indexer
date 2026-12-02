@@ -31,6 +31,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path
 from arch_indexer.toolchain import (
     EXCLUDED_DIR_NAMES,
     check_host_runtimes,
@@ -199,11 +200,17 @@ class GoPlugin(LanguagePlugin):
     def name(self) -> str:
         return "go"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Go module units per ``go.mod`` (and any standalone root ``*.go`` files)."""
         del chunk_files
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         all_go_files = [
             repo_path / f for f in files if f.endswith(".go") and "vendor" not in Path(f).parts
         ]
@@ -271,7 +278,7 @@ class GoPlugin(LanguagePlugin):
                     language="go",
                     root_dir=repo_path,
                     files=sorted(remaining),
-                    metadata={"module_roots": module_roots},
+                    metadata={"module_roots": module_roots, "no_manifest": True},
                 )
             )
 
@@ -474,6 +481,12 @@ class GoPlugin(LanguagePlugin):
         """Attempt precise Tier 1 indexing via ``scip-go`` (offline via GOPROXY=off)."""
         from arch_indexer.scip import ingest_scip, scip_output_path
 
+        if unit.metadata.get("no_manifest"):
+            return FallbackSignal(
+                reason="no_manifest",
+                message=f"No go.mod manifest for unit {unit.unit_id}; using Tier 2",
+            )
+
         cache_dir = get_cache_dir(limits.get("cache_dir"))
         go_runtime = check_host_runtimes(unit.root_dir).get("go")
         if go_runtime is None or not go_runtime.available:
@@ -546,7 +559,10 @@ class GoPlugin(LanguagePlugin):
             )
 
         tier2_result = self.index_unit_tier2(
-            unit, symbol_context=symbol_context, definitions=definitions
+            unit,
+            symbol_context=symbol_context,
+            definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             return ingest_scip(
@@ -615,6 +631,8 @@ class GoPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Fallback Tier 2 tree-sitter indexing for Go."""
         repo_root = unit.root_dir.resolve()
@@ -675,6 +693,7 @@ class GoPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -790,8 +809,11 @@ class GoPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]],
+        *,
+        include_tests: bool = False,
     ) -> None:
         pkg_name = _extract_go_package(root, source_bytes)
+        is_test = not include_tests and is_test_path(rel_path)
         file_imports: dict[str, str] = {}
         raw_imports_by_local: dict[str, str] = {}
         imported_paths: set[str] = set()
@@ -835,7 +857,8 @@ class GoPlugin(LanguagePlugin):
             if child.type == "function_declaration":
                 fname_node = child.child_by_field_name("name")
                 if (
-                    pkg_name == "main"
+                    not is_test
+                    and pkg_name == "main"
                     and fname_node is not None
                     and _get_node_text(fname_node, source_bytes).strip() == "main"
                 ):
@@ -895,6 +918,8 @@ class GoPlugin(LanguagePlugin):
                 )
 
         def add_ep(ep: dict[str, Any]) -> None:
+            if is_test:
+                return
             key = (
                 ep["kind"],
                 int(ep["line"]),

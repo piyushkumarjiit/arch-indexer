@@ -32,6 +32,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path, is_test_path_for_entrypoints
 from arch_indexer.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
@@ -244,10 +245,16 @@ class TypeScriptPlugin(LanguagePlugin):
             return self.tsx_parser
         return self.ts_parser
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover TypeScript/JavaScript projects per tsconfig.json workspace/package."""
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         all_ts_files = [repo_path / f for f in files if f.endswith(TS_EXTENSIONS)]
 
         if not all_ts_files:
@@ -304,6 +311,7 @@ class TypeScriptPlugin(LanguagePlugin):
                     language="typescript",
                     root_dir=repo_path,
                     files=sorted(remaining),
+                    metadata={"no_manifest": True},
                 )
             )
 
@@ -318,6 +326,12 @@ class TypeScriptPlugin(LanguagePlugin):
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 (SCIP) indexing within memory/timeout limits."""
         from arch_indexer.scip import scip_output_path
+
+        if unit.metadata.get("no_manifest"):
+            return FallbackSignal(
+                reason="no_manifest",
+                message=f"No tsconfig*.json manifest for unit {unit.unit_id}; using Tier 2",
+            )
 
         cache_dir = get_cache_dir(limits.get("cache_dir"))
         tool_status = check_tool_status("scip-typescript", cache_dir=cache_dir)
@@ -398,6 +412,7 @@ class TypeScriptPlugin(LanguagePlugin):
             unit,
             symbol_context=symbol_context,
             definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             from arch_indexer.scip import ingest_scip
@@ -632,6 +647,8 @@ class TypeScriptPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract definitions, imports, calls, unresolved refs, and entrypoints."""
         repo_root = unit.root_dir
@@ -688,6 +705,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -721,6 +739,8 @@ class TypeScriptPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         file_imports: dict[str, str] = {}
@@ -729,6 +749,8 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         this_fields: dict[str, str] = {}
         curr_dir = os.path.dirname(rel_path)
+        is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
+        is_legacy_test_only = is_test and not is_test_path(rel_path)
 
         stack: list[Node] = [root]
         while stack:
@@ -924,7 +946,8 @@ class TypeScriptPlugin(LanguagePlugin):
                     # app.get('/path', ...), router.post('/path', ...), app.use(...)
                     express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
                     if (
-                        express_match
+                        not is_test
+                        and express_match
                         and args_node
                         and _is_express_receiver(express_match.group(1), express_receivers)
                     ):
@@ -1008,7 +1031,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 method = axios_method
                             api_call = (fn_text, method.upper(), url_value or "axios")
 
-                    if api_call is not None:
+                    if api_call is not None and not is_legacy_test_only:
                         entrypoints.append(
                             {
                                 "kind": "api_call",

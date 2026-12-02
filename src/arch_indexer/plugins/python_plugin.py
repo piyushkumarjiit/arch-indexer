@@ -36,6 +36,7 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path
 from arch_indexer.toolchain import check_tool_status, get_repo_files
 
 
@@ -93,21 +94,6 @@ FASTAPI_SECURITY_SCHEMES = frozenset(
 )
 DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 MAX_RESOLVE_DEPTH = 8
-
-TEST_DIR_NAMES = frozenset({"test", "tests"})
-
-
-def _is_test_path(rel_path: str) -> bool:
-    """Whether a repository-relative Python file is test code."""
-    parts = Path(rel_path).parts
-    name = parts[-1] if parts else ""
-    if any(part in TEST_DIR_NAMES for part in parts[:-1]):
-        return True
-    return (
-        name == "conftest.py"
-        or (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith("_test.py")
-    )
 
 
 def _source_root_parts(
@@ -1019,12 +1005,18 @@ class PythonPlugin(LanguagePlugin):
     def name(self) -> str:
         return "python"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Python packages / units in repo per spec section 4.1."""
         if chunk_files <= 0:
             raise ValueError("chunk_files must be a positive integer")
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         py_files = [repo_path / f for f in files if f.endswith(".py")]
 
         if not py_files:
@@ -1147,6 +1139,7 @@ class PythonPlugin(LanguagePlugin):
             unit,
             symbol_context=symbol_context,
             definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             from arch_indexer.scip import ingest_scip
@@ -1369,6 +1362,8 @@ class PythonPlugin(LanguagePlugin):
         all_file_records: list[dict[str, Any]],
         parsed_by_path: dict[str, tuple[str, bytes, Node]],
         resolver: _Resolver,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Record mounts from every non-test Python file, once per repository content state.
 
@@ -1380,6 +1375,7 @@ class PythonPlugin(LanguagePlugin):
         records = {r["path"]: r for r in [*all_file_records, *file_records]}
         key = (
             str(repo_root),
+            include_tests,
             tuple((p, records[p].get("sha256", "")) for p in sorted(records)),
         )
         with self._mount_lock:
@@ -1389,7 +1385,7 @@ class PythonPlugin(LanguagePlugin):
                 return
 
             for rel_path in sorted(records):
-                if _is_test_path(rel_path):
+                if not include_tests and is_test_path(rel_path):
                     continue
                 if rel_path in parsed_by_path:
                     m_name, src_bytes, root_node = parsed_by_path[rel_path]
@@ -1449,6 +1445,8 @@ class PythonPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract definitions, imports, calls, unresolved refs, and entrypoints."""
         repo_root = unit.root_dir
@@ -1522,7 +1520,12 @@ class PythonPlugin(LanguagePlugin):
             for _, rel_path, module_name, _, _, _, source_bytes, root_node in parsed_files
         }
         self._collect_router_mounts(
-            repo_root, file_records, all_file_records, parsed_by_path, resolver
+            repo_root,
+            file_records,
+            all_file_records,
+            parsed_by_path,
+            resolver,
+            include_tests=include_tests,
         )
 
         for (
@@ -1551,6 +1554,7 @@ class PythonPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -1786,6 +1790,8 @@ class PythonPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, entrypoints and facts for a Python file."""
         columns = LineColumns(source_bytes)
@@ -1796,7 +1802,7 @@ class PythonPlugin(LanguagePlugin):
         parser_constructed = False
         parses_argv = False
         argparse_parse_calls: list[Node] = []
-        is_test = _is_test_path(rel_path)
+        is_test = not include_tests and is_test_path(rel_path)
 
         def is_argument_parser(fn_text: str) -> bool:
             if "." not in fn_text:

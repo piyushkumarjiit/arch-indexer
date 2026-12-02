@@ -37,6 +37,7 @@ from arch_indexer.maven import (
     detect_maven_requirement,
     parse_maven_version,
 )
+from arch_indexer.source_scope import is_fixture_path
 
 DB_MIGRATION_DIR_NAMES = frozenset({"flyway", "liquibase"})
 MIGRATION_DIR_NAMES = frozenset(
@@ -131,8 +132,15 @@ def _generated_bundle_dirs(paths: Iterable[str]) -> set[tuple[str, ...]]:
     return dirs
 
 
-def is_path_excluded(path_str: str, bundle_dirs: Iterable[tuple[str, ...]] = ()) -> bool:
+def is_path_excluded(
+    path_str: str,
+    bundle_dirs: Iterable[tuple[str, ...]] = (),
+    *,
+    include_tests: bool = False,
+) -> bool:
     """Check if relative path touches an excluded directory or a generated ``arch/`` bundle."""
+    if not include_tests and is_fixture_path(path_str):
+        return True
     parts = Path(path_str).parts
     if any(p in EXCLUDED_DIR_NAMES for p in parts):
         return True
@@ -144,7 +152,7 @@ def is_path_excluded(path_str: str, bundle_dirs: Iterable[tuple[str, ...]] = ())
     return False
 
 
-def get_repo_files(repo_path: Path | str) -> list[str]:
+def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> list[str]:
     """Collect candidate repository files respecting .gitignore when in a git repo."""
     repo = Path(repo_path).resolve()
     if not repo.is_dir():
@@ -180,7 +188,10 @@ def get_repo_files(repo_path: Path | str) -> list[str]:
                 bundle_dirs = _generated_bundle_dirs(rel_paths)
                 files = []
                 for rel_path in rel_paths:
-                    if not is_path_excluded(rel_path, bundle_dirs) and (repo / rel_path).is_file():
+                    if (
+                        not is_path_excluded(rel_path, bundle_dirs, include_tests=include_tests)
+                        and (repo / rel_path).is_file()
+                    ):
                         files.append(rel_path)
                 return sorted(files)
 
@@ -197,7 +208,9 @@ def get_repo_files(repo_path: Path | str) -> list[str]:
                 continue
             files.append(rel)
     bundle_dirs = _generated_bundle_dirs(files)
-    return sorted(rel for rel in files if not is_path_excluded(rel, bundle_dirs))
+    return sorted(
+        rel for rel in files if not is_path_excluded(rel, bundle_dirs, include_tests=include_tests)
+    )
 
 
 _CONFIG_PATTERNS = (

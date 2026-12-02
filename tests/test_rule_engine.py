@@ -171,3 +171,199 @@ def test_incremental_index_purges_stale_rule_entrypoints_and_skips_duplicate_eva
             r for r in store.get_entrypoint_records() if r.get("rule_id") == "repo:custom-worker"
         ]
         assert stale_eps == []
+
+
+def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    express_source = (
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "function listItems(req, res) { res.json([]); }\n"
+        "app.get('{route}', listItems);\n"
+        "app.listen(3000);\n"
+    )
+    node_server_source = (
+        "const {{ createServer }} = require('node:http');\n\n"
+        "function handle(req, res, path, method) {{\n"
+        "  if (path === '{route}' && method === 'GET') {{\n"
+        "    res.end('ok');\n"
+        "  }}\n"
+        "}}\n\n"
+        "function startServer() {{\n"
+        "  return createServer((req, res) => handle(req, res, req.url, req.method));\n"
+        "}}\n"
+    )
+    fastapi_source = (
+        "from fastapi import FastAPI\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.get('{route}')\n"
+        "def handler():\n"
+        "    return {{}}\n"
+    )
+    gin_source = (
+        "package server\n\n"
+        'import "github.com/gin-gonic/gin"\n\n'
+        "func {func_name}(r *gin.Engine) {\n"
+        '    r.GET("{route}", func(c *gin.Context) {})\n'
+        "}\n"
+    )
+    java_source = (
+        "package com.acme;\n\n"
+        "import org.springframework.web.bind.annotation.GetMapping;\n"
+        "import org.springframework.web.bind.annotation.RestController;\n\n"
+        "@RestController\n"
+        "public class {class_name} {\n"
+        '    @GetMapping("{route}")\n'
+        "    public String list() {\n"
+        '        return "ok";\n'
+        "    }\n"
+        "}\n"
+    )
+    java_main_source = (
+        "package com.acme;\n\n"
+        "import org.springframework.boot.SpringApplication;\n"
+        "import org.springframework.boot.autoconfigure.SpringBootApplication;\n\n"
+        "@SpringBootApplication\n"
+        "public class {class_name} {\n"
+        "    public static void main(String[] args) {\n"
+        "        SpringApplication.run({class_name}.class, args);\n"
+        "    }\n"
+        "}\n"
+    )
+    fetch_source = "export function load() {\n  return fetch('{route}');\n}\n"
+    sources = {
+        "server/app.js": express_source.replace("{route}", "/api/items"),
+        "spec/helpers/server.js": express_source.replace("{route}", "/api/spec-helper"),
+        "test_api.js": express_source.replace("{route}", "/api/test-api"),
+        "src/routes_test.ts": express_source.replace("{route}", "/api/routes-test"),
+        "server/router.js": node_server_source.format(route="/api/product-router"),
+        "spec/router.js": node_server_source.format(route="/api/spec-router"),
+        "server/api.py": fastapi_source.format(route="/api/python-product"),
+        "spec/api.py": fastapi_source.format(route="/api/spec-python"),
+        "server/client.ts": fetch_source.replace("{route}", "/api/product-client"),
+        "spec/api.test.ts": fetch_source.replace("{route}", "/api/test-client"),
+        "server/router.go": gin_source.replace("{func_name}", "registerProduct").replace(
+            "{route}", "/api/product-go"
+        ),
+        "server/router_test.go": gin_source.replace("{func_name}", "registerTest").replace(
+            "{route}", "/api/test-go"
+        ),
+        "internal/spec/server.go": gin_source.replace("{func_name}", "registerSpecProduct").replace(
+            "{route}", "/api/spec-go"
+        ),
+        "cmd/main.go": "package main\n\nfunc main() {}\n",
+        "cmd/main_test.go": "package main\n\nfunc main() {}\n",
+        "src/main/java/com/acme/ProductController.java": java_source.replace(
+            "{class_name}", "ProductController"
+        ).replace("{route}", "/api/product-java"),
+        "src/main/java/com/acme/api/spec/OrderController.java": java_source.replace(
+            "{class_name}", "OrderController"
+        ).replace("{route}", "/api/spec-java"),
+        "src/main/java/com/acme/Latest.java": java_source.replace("{class_name}", "Latest").replace(
+            "{route}", "/api/latest"
+        ),
+        "src/main/java/com/acme/Contest.java": java_main_source.replace("{class_name}", "Contest"),
+        "src/test/java/com/acme/TestController.java": java_source.replace(
+            "{class_name}", "TestController"
+        ).replace("{route}", "/api/test-java"),
+        "src/test/java/com/acme/FooTest.java": java_source.replace(
+            "{class_name}", "FooTest"
+        ).replace("{route}", "/api/foo-test"),
+        "app/spec/api.py": fastapi_source.format(route="/api/app-spec-python"),
+    }
+    for rel_path, content in sources.items():
+        target = repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        file_paths = {row.get("file_path") for row in store.get_entrypoint_records()}
+
+    assert {
+        "server/app.js",
+        "server/router.js",
+        "server/api.py",
+        "server/client.ts",
+        "server/router.go",
+        "cmd/main.go",
+        "src/main/java/com/acme/ProductController.java",
+        "src/main/java/com/acme/api/spec/OrderController.java",
+        "src/main/java/com/acme/Latest.java",
+        "src/main/java/com/acme/Contest.java",
+        "internal/spec/server.go",
+        "spec/api.py",
+        "app/spec/api.py",
+    } <= file_paths
+    assert not file_paths & {
+        "spec/helpers/server.js",
+        "spec/router.js",
+        "test_api.js",
+        "src/routes_test.ts",
+        "server/router_test.go",
+        "cmd/main_test.go",
+        "src/test/java/com/acme/TestController.java",
+        "src/test/java/com/acme/FooTest.java",
+    }
+
+    included_cache = tmp_path / "cache_included"
+    assert main(
+        [
+            "index",
+            str(repo),
+            "--offline",
+            "--include-tests",
+            "--cache-dir",
+            str(included_cache),
+        ]
+    ) in (0, 2)
+    included_cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=included_cache)
+    with IndexStore(included_cache_paths.index_db, read_only=True) as store:
+        included_file_paths = {row.get("file_path") for row in store.get_entrypoint_records()}
+    assert {
+        "spec/helpers/server.js",
+        "spec/router.js",
+        "spec/api.test.ts",
+        "server/router_test.go",
+        "src/test/java/com/acme/TestController.java",
+        "src/test/java/com/acme/FooTest.java",
+    } <= included_file_paths
+
+
+def test_route_literal_rule_excludes_mjs_test_files(tmp_path: Path) -> None:
+    """T2.4: .test.mjs files must never leak into SQLite entrypoints."""
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    (repo / "server").mkdir(parents=True)
+    (repo / "web").mkdir(parents=True)
+    (repo / "server" / "app.js").write_text(
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "function listItems(req, res) { res.json([]); }\n"
+        "app.get('/api/items', listItems);\n"
+        "app.listen(3000);\n",
+        encoding="utf-8",
+    )
+    (repo / "web" / "app.test.mjs").write_text(
+        "const app = { get: () => {}, listen: () => {} };\n"
+        "app.get('/api/leaked-mjs-test', () => {});\n"
+        "app.listen(3001);\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        rows = store.get_entrypoint_records()
+    assert not any("app.test.mjs" in str(row.get("file_path", "")) for row in rows), rows
+    assert any(row.get("file_path") == "server/app.js" for row in rows), rows

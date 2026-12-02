@@ -196,10 +196,16 @@ class InfraScanner(LanguagePlugin):
     def has_tier1_indexer(self) -> bool:
         return False
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover infrastructure files in target repository."""
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         infra_files: list[Path] = []
 
         for rel in files:
@@ -238,8 +244,11 @@ class InfraScanner(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract infra artifacts from detected files."""
+        del symbol_context, definitions, include_tests
         repo_root = unit.root_dir
         file_records: list[dict[str, Any]] = []
         infra_artifacts: list[dict[str, Any]] = []

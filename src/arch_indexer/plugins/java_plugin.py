@@ -36,6 +36,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path
 from arch_indexer.toolchain import (
     EXCLUDED_DIR_NAMES,
     _effective_runtimes,
@@ -510,10 +511,16 @@ class JavaPlugin(LanguagePlugin):
     def name(self) -> str:
         return "java"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Java units per Maven module (pom.xml) or Gradle subproject."""
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         all_java_files = [repo_path / f for f in files if f.endswith(".java")]
 
         if not all_java_files:
@@ -645,6 +652,7 @@ class JavaPlugin(LanguagePlugin):
                     language="java",
                     root_dir=repo_path,
                     files=sorted(remaining),
+                    metadata={"no_manifest": True},
                 )
             )
 
@@ -664,6 +672,15 @@ class JavaPlugin(LanguagePlugin):
         otherwise the unit builds on its own.
         """
         from arch_indexer.scip import ingest_scip, scip_output_path
+
+        if unit.metadata.get("no_manifest"):
+            return FallbackSignal(
+                reason="no_manifest",
+                message=(
+                    f"No build manifest (pom.xml/build.gradle) for unit {unit.unit_id}; "
+                    "using Tier 2"
+                ),
+            )
 
         with self._reactor_lock:
             reactor: _ReactorRun | None = None
@@ -716,6 +733,7 @@ class JavaPlugin(LanguagePlugin):
             unit,
             symbol_context=symbol_context,
             definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             return ingest_scip(
@@ -1125,7 +1143,10 @@ class JavaPlugin(LanguagePlugin):
                 self._discard_reactor_run(reactor)
         try:
             tier2_result = self.index_unit_tier2(
-                unit, symbol_context=symbol_context, definitions=definitions
+                unit,
+                symbol_context=symbol_context,
+                definitions=definitions,
+                include_tests=bool(limits.get("include_tests")),
             )
             return ingest_scip(
                 unit_copy,
@@ -1284,6 +1305,8 @@ class JavaPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract definitions, imports, calls, unresolved refs, and Spring entrypoints."""
         repo_root = unit.root_dir
@@ -1336,6 +1359,7 @@ class JavaPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -1441,11 +1465,14 @@ class JavaPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
         field_types: dict[str, str] = {}
         columns = LineColumns(source_bytes)
+        is_test = not include_tests and is_test_path(rel_path)
 
         walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
             (root, "", "", [], {})
@@ -1597,7 +1624,7 @@ class JavaPlugin(LanguagePlugin):
                         ann,
                         flags=re.DOTALL,
                     )
-                    if spring_match:
+                    if spring_match and not is_test:
                         ann_type = spring_match.group(1)
                         ann_args = spring_match.group(2) or ""
 
@@ -1640,16 +1667,17 @@ class JavaPlugin(LanguagePlugin):
                             }
                         )
 
-                self._collect_non_spring_entrypoints(
-                    node,
-                    source_bytes,
-                    annotations,
-                    class_ctx,
-                    auth_symbols,
-                    (m_name, m_fqname, m_line, rel_path),
-                    entrypoints,
-                    m_col,
-                )
+                if not is_test:
+                    self._collect_non_spring_entrypoints(
+                        node,
+                        source_bytes,
+                        annotations,
+                        class_ctx,
+                        auth_symbols,
+                        (m_name, m_fqname, m_line, rel_path),
+                        entrypoints,
+                        m_col,
+                    )
 
             walk_stack.extend(
                 (child, child_class, child_base_path, child_auth, child_ctx)

@@ -184,7 +184,13 @@ class LanguagePlugin(abc.ABC):
         return True
 
     @abc.abstractmethod
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover logical units in the target repository."""
         raise NotImplementedError
 
@@ -215,6 +221,8 @@ class LanguagePlugin(abc.ABC):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Fallback Tier 2 (tree-sitter) AST indexing."""
         raise NotImplementedError

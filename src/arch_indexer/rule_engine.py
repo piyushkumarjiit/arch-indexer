@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib.resources
-import posixpath
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.packages import canonical_root, root_head
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (spec §6.1).
@@ -71,7 +71,6 @@ _METHOD_LHS_RE = re.compile(r"(?i)(^|\.)method$")
 _FRONTEND_EXTS = (".tsx", ".jsx")
 _JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx")
 _FRONTEND_IMPORTS = frozenset({"react", "vue", "svelte"})
-_TEST_PATH_PARTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 
 
 @dataclass(frozen=True)
@@ -684,21 +683,6 @@ def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
     return "reads"
 
 
-def _is_test_path(file_path: str) -> bool:
-    norm = posixpath.normpath(file_path.replace("\\", "/")).lower()
-    parts = norm.split("/")
-    if any(p in _TEST_PATH_PARTS for p in parts[:-1]):
-        return True
-    base = parts[-1]
-    return (
-        base.startswith("test_")
-        or base.endswith(("_test.py", "_test.ts", "_test.js", ".test.ts", ".test.tsx"))
-        or base.endswith(
-            (".test.js", ".test.jsx", ".spec.ts", ".spec.tsx", ".spec.js", "test.java")
-        )
-    )
-
-
 def _short_name(name: str) -> str:
     return name.rsplit(".", 1)[-1].split("#")[0]
 
@@ -883,13 +867,15 @@ def _eval_route_literal_rule(
     *,
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     """Server-scoped route-literal entrypoint discovery from ``compare`` facts."""
     # Identify excluded files (tests, frontend extensions, or files importing react/vue/svelte).
     excluded_files: set[str] = {
         f["file_path"]
         for f in files
-        if _is_test_path(f["file_path"]) or f["file_path"].lower().endswith(_FRONTEND_EXTS)
+        if (not include_tests and is_test_path_for_entrypoints(f["file_path"]))
+        or f["file_path"].lower().endswith(_FRONTEND_EXTS)
     }
     for fact in facts:
         if fact.get("kind") != "import":
@@ -1278,6 +1264,7 @@ def evaluate_entrypoint_rules(
     existing_entrypoints: list[dict[str, Any]] | None = None,
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     """Run TOML entrypoint rules and return newly discovered entrypoint rows."""
     existing_ids = {ep.get("id") for ep in (existing_entrypoints or ()) if ep.get("id")}
@@ -1304,6 +1291,7 @@ def evaluate_entrypoint_rules(
                 facts,
                 http_wrapper_fqnames=http_wrapper_fqnames,
                 references=references,
+                include_tests=include_tests,
             )
         else:
             rows = _eval_custom_fact_entrypoint_rule(rule, files, symbols, facts)
