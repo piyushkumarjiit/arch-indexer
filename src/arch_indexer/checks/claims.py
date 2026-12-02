@@ -62,6 +62,11 @@ _MODEL_FAMILY_PREFIXES: tuple[tuple[str, str], ...] = (
     ("qwen", "alibaba"),
     ("grok", "xai"),
     ("command", "cohere"),
+    ("glm", "zhipu"),
+    ("chatglm", "zhipu"),
+    ("kimi", "moonshot"),
+    ("moonshot", "moonshot"),
+    ("phi", "microsoft"),
 )
 
 _MODEL_FAMILY_MODEL_TOKENS: dict[str, str] = {
@@ -77,7 +82,19 @@ _MODEL_FAMILY_VENDORS: dict[str, str] = {
     "meta": "meta",
     "xai": "xai",
     "cohere": "cohere",
+    "zhipu": "zhipu",
+    "moonshot": "moonshot",
+    "microsoft": "microsoft",
+    "alibaba": "alibaba",
 }
+
+
+def _model_token_matches(token: str, prefix: str) -> bool:
+    if not token.startswith(prefix):
+        return False
+    if len(token) == len(prefix):
+        return True
+    return token[len(prefix)] == "-" or token[len(prefix)].isdigit()
 
 
 def _recognized_model_family(name: str) -> str | None:
@@ -91,7 +108,7 @@ def _recognized_model_family(name: str) -> str | None:
         if model:
             return model
         for prefix, family in _MODEL_FAMILY_PREFIXES:
-            if token.startswith(prefix):
+            if _model_token_matches(token, prefix):
                 return family
     for token in reversed(tokens):
         vendor = _MODEL_FAMILY_VENDORS.get(token)
@@ -111,17 +128,14 @@ def _model_family(name: str) -> str:
 def _resolve_family(name: str, override: str | None, *, role: str) -> str:
     """Resolve a model family, applying ``override`` only to unrecognized names."""
     recognized = _recognized_model_family(name)
+    if recognized is not None:
+        return recognized
     override_family = _model_family(override) if override and override.strip() else ""
     if override_family:
-        if recognized is None:
-            return override_family
-        if recognized != override_family:
-            raise JudgeWriterConflictError(
-                f"Refusing gate: --{role}-family {override!r} (family {override_family!r}) "
-                f"contradicts recognized {role}_model {name!r} (family {recognized!r})"
-            )
-        return recognized
-    return recognized or name.strip().lower()
+        return override_family
+    raise ValueError(
+        f"Unrecognized {role}_model {name!r}: pass --{role}-family to declare its model family"
+    )
 
 
 def _is_doc_path(file_rel: str | None) -> bool:
