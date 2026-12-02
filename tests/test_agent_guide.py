@@ -338,3 +338,40 @@ def test_agent_guide_rejects_unknown_flag(bad_flag: str, capsys) -> None:
     code = main(["agent-guide", bad_flag])
     capsys.readouterr()
     assert code == 1
+
+
+def test_agent_guide_file_count_respects_index_scope(tmp_path: Path) -> None:
+    """B9: agent-guide header reports file count in the scope recorded by the index."""
+    repo, cache = _build_fixture_repo(tmp_path)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(paths.index_db) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "tests/AppTest.java",
+                    "language": "java",
+                    "sha256": "ccc",
+                    "line_count": 3,
+                    "module": "com.acme",
+                    "tier": "scip",
+                    "unit_id": "u1",
+                    "ecosystem": "maven",
+                }
+            ],
+            symbols=[],
+            references=[],
+            entrypoints=[],
+        )
+
+    output = render_agent_guide(repo=repo, cache_dir=cache)
+    header = output.splitlines()[0]
+    assert "2 files" in header
+    assert "3 files" not in header
+
+    with IndexStore(paths.index_db) as store:
+        store.set_meta("include_tests", "true")
+
+    output = render_agent_guide(repo=repo, cache_dir=cache)
+    header = output.splitlines()[0]
+    assert "3 files" in header
+    assert "2 files" not in header

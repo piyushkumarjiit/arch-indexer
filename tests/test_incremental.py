@@ -751,3 +751,37 @@ def test_include_tests_scope_change_forces_full_entrypoint_rebuild(tmp_path: Pat
     with IndexStore(db_path, read_only=True) as store:
         restored = {row["file_path"] for row in store.get_entrypoint_records()}
     assert test_paths <= restored
+
+
+def test_pyproject_script_entrypoints_stay_unique_across_multi_unit_reindex(tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / "src" / "demo_pkg").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        """\
+[project]
+name = "demo-cli"
+
+[project.scripts]
+demo = "demo_pkg.cli:main"
+""",
+        encoding="utf-8",
+    )
+    (repo / "setup.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "src" / "demo_pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "src" / "demo_pkg" / "cli.py").write_text(
+        "def main():\n    return 0\n", encoding="utf-8"
+    )
+
+    cache = tmp_path / "cache"
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+
+    assert run_index(repo, offline=True, cache_dir=cache) == EXIT_DELTA_DETECTED
+    with IndexStore(db_path, read_only=True) as store:
+        first = [row for row in store.get_entrypoint_records() if row["name"] == "demo"]
+    assert [(row["file_path"], row["line"]) for row in first] == [("src/demo_pkg/cli.py", 1)]
+
+    (repo / "setup.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert run_index(repo, offline=True, cache_dir=cache) in (0, EXIT_DELTA_DETECTED)
+    with IndexStore(db_path, read_only=True) as store:
+        second = [row for row in store.get_entrypoint_records() if row["name"] == "demo"]
+    assert [(row["file_path"], row["line"]) for row in second] == [("src/demo_pkg/cli.py", 1)]

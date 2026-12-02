@@ -18,6 +18,7 @@ from arch_indexer.query import (
     _parse_kinds,
     _suggest_symbols,
     resolve_symbol,
+    staleness_warning,
 )
 from arch_indexer.source_scope import in_scope
 
@@ -302,7 +303,8 @@ def query_reach(
         tables=tables,
     )
 
-    return {
+    stale = staleness_warning(conn, Path(repo) if repo is not None else None)
+    payload: dict[str, Any] = {
         "query": symbol,
         "target": resolution.normalised,
         "targets": sorted(direct_seeds),
@@ -315,6 +317,9 @@ def query_reach(
         "dispatch_dropped": dispatch_dropped,
         "dead_ends": [],
     }
+    if stale:
+        payload["warnings"] = [stale]
+    return payload
 
 
 def format_reach_lines(result: dict[str, Any]) -> list[str]:

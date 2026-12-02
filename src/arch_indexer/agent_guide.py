@@ -10,6 +10,7 @@ from pathlib import Path
 
 from arch_indexer import __version__
 from arch_indexer.query import QueryError, _resolve_repo_index
+from arch_indexer.source_scope import in_scope
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,14 @@ def _format_header(repo: str | Path | None, cache_dir: str | Path | None) -> str
             "SELECT value FROM meta WHERE key = 'created_at_commit'"
         ).fetchone()
         commit = (commit_row[0] or "").strip() if commit_row is not None else ""
-        file_count = int(conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+        include_tests_row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'include_tests'"
+        ).fetchone()
+        include_tests = (
+            include_tests_row is not None and (include_tests_row[0] or "").strip() == "true"
+        )
+        file_rows = conn.execute("SELECT path FROM files").fetchall()
+        file_count = sum(1 for (path,) in file_rows if in_scope(path, include_tests=include_tests))
     except sqlite3.DatabaseError:
         return unreadable_msg
     finally:
