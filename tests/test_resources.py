@@ -266,6 +266,76 @@ def test_non_sql_prose_writes_do_not_become_table_resources() -> None:
         assert f"res:table:{table}" not in resources
 
 
+def test_prose_update_and_delete_messages_yield_no_table_resource() -> None:
+    prose_log = {
+        "kind": "call",
+        "file_path": "ui/service.ts",
+        "line": 4,
+        "col": 0,
+        "name_text": "logger.warn",
+        "name_fqname": "logger.warn",
+        "args_json": json.dumps(
+            [
+                {"kind": "literal", "text": '"cpaRouting update failed"'},
+                {"kind": "literal", "text": '"Failed to update trivy db"'},
+                {"kind": "literal", "text": '"Failed to delete from cache"'},
+                {"kind": "literal", "text": '"could not delete from s3"'},
+            ]
+        ),
+        "enclosing_fqname": "ui.run",
+    }
+    resources = _collect(
+        [
+            prose_log,
+            _sql_call("failed_reader", "SELECT * FROM failed"),
+            _sql_call("trivy_reader", "SELECT * FROM trivy"),
+            _sql_call("cache_reader", "SELECT * FROM cache"),
+            _sql_call("s3_reader", "SELECT * FROM s3"),
+        ],
+        ["ui", "failed_reader", "trivy_reader", "cache_reader", "s3_reader"],
+    )
+    # Oracle: none of these log messages has write-statement syntax (no SET, no
+    # WHERE/RETURNING/USING/AS after DELETE FROM) and logger.warn is not a SQL exec
+    # call, so the paired genuine reads stay one-sided and no resource appears.
+    assert not any(rid.startswith("res:table:") for rid in resources)
+
+
+def test_sql_exec_multi_statement_and_aliased_deletes_record_writes() -> None:
+    script_call = _sql_call("cleanup_module", "DELETE FROM sessions; DELETE FROM tokens;")
+    script_call["name_text"] = "executescript"
+    script_call["name_fqname"] = "connection.executescript"
+    resources = _collect(
+        [
+            script_call,
+            _sql_call("alias_module", "DELETE FROM orders AS o WHERE o.id=?"),
+            _sql_call("using_module", "DELETE FROM audit USING staging WHERE audit.id=staging.id"),
+            _sql_call("sessions_reader", "SELECT * FROM sessions"),
+            _sql_call("tokens_reader", "SELECT * FROM tokens"),
+            _sql_call("orders_reader", "SELECT * FROM orders"),
+            _sql_call("audit_reader", "SELECT * FROM audit"),
+        ],
+        [
+            "cleanup_module",
+            "alias_module",
+            "using_module",
+            "sessions_reader",
+            "tokens_reader",
+            "orders_reader",
+            "audit_reader",
+        ],
+    )
+    # Oracle: every statement is a real DELETE handed to a SQL exec call, so each
+    # target table is written; the reader modules supply the other side.
+    for table, writer in (
+        ("sessions", "cleanup_module"),
+        ("tokens", "cleanup_module"),
+        ("orders", "alias_module"),
+        ("audit", "using_module"),
+    ):
+        res = resources[f"res:table:{table}"]
+        assert [w["path"] for w in res["writers"]] == [f"{writer}/service.py"]
+
+
 def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
     def select_call(module: str, name: str, fqname: str, statement: str) -> dict[str, Any]:
         return {

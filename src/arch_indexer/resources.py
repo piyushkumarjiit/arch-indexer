@@ -40,16 +40,25 @@ _VECTOR_OR_FILE_WRITE = (
 _QUEUE_READ = ("subscribe", "consume", "listen", "poll", "receive", "on_message")
 _QUEUE_WRITE = ("publish", "send", "produce", "emit", "enqueue", "convertandsend", "push")
 
-_SQL_WRITE_TABLE_RE = re.compile(
-    r"(?is)\b(?:"
-    r"(?:INSERT|REPLACE)\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s*"
-    r"(?:\(|VALUES\b|SELECT\b|DEFAULT\s+VALUES\b)"
-    r"|UPDATE\s+([A-Za-z_][A-Za-z0-9_.]*)\s+SET\b"
-    r"|DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s+WHERE\b|\s+RETURNING\b)"
-    r"|DELETE\s+FROM\s+(?P<delete_tail>[A-Za-z_][A-Za-z0-9_.]*)\s*;?\s*$"
-    r"|MERGE\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s+(?:USING|ON)\b"
-    r")"
-)
+_SQL_IDENT = r"([A-Za-z_][A-Za-z0-9_.]*)"
+
+
+def _sql_write_re(delete_tail: str) -> re.Pattern[str]:
+    return re.compile(
+        r"(?is)\b(?:"
+        rf"(?:INSERT|REPLACE)\s+INTO\s+{_SQL_IDENT}\s*(?:\(|VALUES\b|SELECT\b|DEFAULT\s+VALUES\b)"
+        rf"|UPDATE\s+{_SQL_IDENT}\s+SET\b"
+        rf"|DELETE\s+FROM\s+{_SQL_IDENT}{delete_tail}"
+        rf"|MERGE\s+INTO\s+{_SQL_IDENT}\s+(?:USING|ON)\b"
+        r")"
+    )
+
+
+# Real write-statement syntax: trusted in any call's string literal.
+_SQL_WRITE_TABLE_RE = _sql_write_re(r"(?=\s+(?:WHERE|RETURNING|USING|AS)\b)")
+# Under a real SQL exec call, plain ``DELETE FROM x`` is trusted anywhere in the
+# literal (e.g. multi-statement executescript); other shapes stay strict.
+_SQL_EXEC_WRITE_TABLE_RE = _sql_write_re("")
 _SQL_READ_TABLE_RE = re.compile(r"(?i)\bFROM\s+([A-Za-z_][A-Za-z0-9_.]*)")
 _SQL_CONTEXT_RE = re.compile(
     r"(?is)\b(?:SELECT\s+(?:\*|[A-Za-z_\"`(\[][^;]*?)\s+FROM\b"
@@ -295,13 +304,12 @@ def _classify_call_resource(
         is_boundary_sql or tail in _SQL_EXEC_TAILS or (tail == "text" and "sqlalchemy" in lowered)
     )
     for val in resolved_vals:
-        write_matches = list(_SQL_WRITE_TABLE_RE.finditer(val))
+        write_re = _SQL_EXEC_WRITE_TABLE_RE if is_sql_call else _SQL_WRITE_TABLE_RE
+        write_matches = list(write_re.finditer(val))
         write_spans = [m.span() for m in write_matches]
         for m in write_matches:
             tname = next((g for g in m.groups() if g), "").lower()
             if not tname:
-                continue
-            if m.group("delete_tail") and not is_sql_call:
                 continue
             if is_boundary_sql or tname not in _SQL_STOPWORDS:
                 out.append(("table", tname, "write"))
