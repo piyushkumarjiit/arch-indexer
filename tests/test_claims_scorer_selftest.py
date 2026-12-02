@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for the M3(a) repo-reading judge skill and FQD c373aec accuracy bench."""
+"""Tests for the claims scorer self-test fixtures and the verify-claims gate."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from score_fqd_claims_bench import score_verdicts  # noqa: E402
 
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures" / "fqd_claims_bench"
 GROUND_TRUTH_PATH = FIXTURES_DIR / "ground_truth.json"
-PASSING_VERDICTS_PATH = FIXTURES_DIR / "passing_verdicts.jsonl"
-STARVED_VERDICTS_PATH = FIXTURES_DIR / "starved_verdicts.jsonl"
+SELFTEST_VERDICTS_PATH = FIXTURES_DIR / "scorer_selftest_verdicts.jsonl"
+SELFTEST_STARVED_VERDICTS_PATH = FIXTURES_DIR / "scorer_selftest_starved_verdicts.jsonl"
 
 
 def test_ground_truth_counts_match_fqd_baseline() -> None:
@@ -40,8 +40,8 @@ def test_ground_truth_counts_match_fqd_baseline() -> None:
     }
 
 
-def test_bench_passing_fixture_meets_mb4_thresholds() -> None:
-    score = score_verdicts(PASSING_VERDICTS_PATH, GROUND_TRUTH_PATH)
+def test_scorer_selftest_verdicts_pass_thresholds() -> None:
+    score = score_verdicts(SELFTEST_VERDICTS_PATH, GROUND_TRUTH_PATH)
     assert score.passed is True
     assert score.consensus_total == 33
     assert score.consensus_recalled >= 28
@@ -53,8 +53,8 @@ def test_bench_passing_fixture_meets_mb4_thresholds() -> None:
     assert score.must_catch_missing == []
 
 
-def test_bench_rejects_span_starved_and_label_only_verdicts() -> None:
-    score = score_verdicts(STARVED_VERDICTS_PATH, GROUND_TRUTH_PATH)
+def test_scorer_selftest_rejects_span_starved_and_label_only_verdicts() -> None:
+    score = score_verdicts(SELFTEST_STARVED_VERDICTS_PATH, GROUND_TRUTH_PATH)
     assert score.passed is False
     assert score.consensus_recalled == 0
     assert len(score.label_only_misses) == 32
@@ -64,32 +64,74 @@ def test_bench_rejects_span_starved_and_label_only_verdicts() -> None:
     assert score.false_alarm_rate > 0.05
 
 
-def test_bench_requires_verdicts_for_every_ground_truth_key(tmp_path: Path) -> None:
-    gt = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
+def test_scorer_selftest_topic_only_note_earns_no_rationale_credit(tmp_path: Path) -> None:
+    verdicts = tmp_path / "topic-only.jsonl"
     rows = [
-        {
-            "key": item["key"],
-            "verdict": item["expected_verdicts"][0],
-            "note": item["rationale_any"][0],
-        }
-        for group in ("consensus_defects", "uncited_defects")
-        for item in gt[group]
+        {"key": "DESIGN#148", "verdict": "contradicted", "note": "applyDualBarrier body."},
+        {"key": "DESIGN#215", "verdict": "contradicted", "note": "PUT /api/alerts."},
+        {"key": "GUIDE#4", "verdict": "contradicted", "note": "API_TOKEN."},
     ]
-    defect_only = tmp_path / "defects-only.jsonl"
-    defect_only.write_text(
+    verdicts.write_text(
         "\n".join(json.dumps(row) for row in rows) + "\n",
         encoding="utf-8",
     )
 
+    score = score_verdicts(verdicts, GROUND_TRUTH_PATH)
+    assert score.consensus_recalled == 0
+    assert {"DESIGN#148", "DESIGN#215", "GUIDE#4"} <= set(score.label_only_misses)
+
+
+def test_scorer_selftest_span_excuse_with_defect_still_recalls(tmp_path: Path) -> None:
+    verdicts = tmp_path / "span-excuse-with-defect.jsonl"
+    rows = [
+        {
+            "key": "DESIGN#148",
+            "verdict": "contradicted",
+            "note": "The applyDualBarrier body is not shown in the span; it performs no reads.",
+        },
+        {
+            "key": "DESIGN#215",
+            "verdict": "contradicted",
+            "note": "The route handler is outside the span; app.ts:817 registers DELETE, not PUT.",
+        },
+    ]
+    verdicts.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    score = score_verdicts(verdicts, GROUND_TRUTH_PATH)
+    assert score.consensus_recalled == 2
+    assert "DESIGN#148" not in score.label_only_misses
+    assert "DESIGN#215" not in score.label_only_misses
+
+
+def test_scorer_selftest_requires_verdicts_for_every_ground_truth_key(tmp_path: Path) -> None:
+    gt = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
+    defect_keys = {
+        item["key"] for group in ("consensus_defects", "uncited_defects") for item in gt[group]
+    }
+    rows = [
+        json.loads(line)
+        for line in SELFTEST_VERDICTS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    defect_only = tmp_path / "defects-only.jsonl"
+    defect_only.write_text(
+        "\n".join(json.dumps(row) for row in rows if row["key"] in defect_keys) + "\n",
+        encoding="utf-8",
+    )
+
     score = score_verdicts(defect_only, GROUND_TRUTH_PATH)
-    assert score.consensus_recalled == 33
-    assert score.false_alarms == 0
+    assert score.defect_recall >= 0.85
+    assert score.false_alarm_rate <= 0.05
+    assert score.must_catch_missing == []
     assert score.passed is False
     assert score.missing_keys
     assert any(reason.startswith("missing verdict rows") for reason in score.reasons)
 
 
-def test_bench_rejects_duplicate_keys_and_unknown_verdicts(tmp_path: Path) -> None:
+def test_scorer_selftest_rejects_duplicate_keys_and_unknown_verdicts(tmp_path: Path) -> None:
     duplicate = tmp_path / "duplicate.jsonl"
     row = {"key": "DESIGN#10", "verdict": "partial", "note": "quotacache"}
     duplicate.write_text(
@@ -108,20 +150,20 @@ def test_bench_rejects_duplicate_keys_and_unknown_verdicts(tmp_path: Path) -> No
         score_verdicts(invalid, GROUND_TRUTH_PATH)
 
 
-def test_bench_cli_exit_codes(capsys) -> None:
-    assert bench_main(["--verdicts", str(PASSING_VERDICTS_PATH), "--json"]) == 0
+def test_scorer_selftest_cli_exit_codes(capsys) -> None:
+    assert bench_main(["--verdicts", str(SELFTEST_VERDICTS_PATH), "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["passed"] is True
     assert out["consensus_recalled"] == 30
 
-    assert bench_main(["--verdicts", str(STARVED_VERDICTS_PATH)]) == 3
+    assert bench_main(["--verdicts", str(SELFTEST_STARVED_VERDICTS_PATH)]) == 3
     capsys.readouterr()
 
     assert bench_main(["--verdicts", str(FIXTURES_DIR / "missing.jsonl")]) == 1
     capsys.readouterr()
 
 
-def test_repaired_clean_doc_passes_two_judge_gate(tmp_path: Path) -> None:
+def test_verify_claims_gate_accepts_clean_doc(tmp_path: Path) -> None:
     repo = tmp_path / "repaired-fqd"
     (repo / "server" / "src").mkdir(parents=True)
     (repo / "docs" / "arch").mkdir(parents=True)

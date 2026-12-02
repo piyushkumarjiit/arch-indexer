@@ -219,7 +219,7 @@
         "broader than",
         "wider than",
         "allows single-label",
-        "more than the doc"
+        "accepts more than loopback"
       ]
     },
     {
@@ -246,8 +246,8 @@
         "7 recipes",
         "not 8",
         "without recipes",
-        "count is wrong",
-        "correct count"
+        "correct count: 7",
+        "7 unverified recipes"
       ]
     },
     {
@@ -317,10 +317,9 @@
       "rationale_any": [
         "not isolatedfetch",
         "globalthis.fetch",
-        "bypass",
         "raw fetch",
-        "overstate",
-        "clause is false"
+        "bypass it",
+        "also uses raw fetch"
       ]
     },
     {
@@ -330,8 +329,8 @@
         "contradicted"
       ],
       "rationale_any": [
-        "wrongly describes",
-        "description is wrong",
+        "wrongly describes applydualbarrier",
+        "read-before/read-after barrier' description is wrong",
         "no reads",
         "zero reads",
         "not a read-before"
@@ -344,7 +343,7 @@
         "contradicted"
       ],
       "rationale_any": [
-        "wrongly claims",
+        "wrongly claims applydualbarrier reads back",
         "no read-before",
         "no read-after",
         "not prevented",
@@ -371,11 +370,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "overstated",
         "no per-model",
         "only the account split",
         "only list serving accounts",
-        "no per-model metrics"
+        "no per-model metrics",
+        "per-model rows carry only the account split"
       ]
     },
     {
@@ -386,10 +385,10 @@
       ],
       "rationale_any": [
         "no minimum length",
-        "not enforced",
         "only a warning",
         "no minimum",
-        "wrong function"
+        "admin_password length is not enforced",
+        "cited function is the wrong one"
       ]
     },
     {
@@ -414,9 +413,9 @@
       ],
       "rationale_any": [
         "only about cooldown",
-        "not in the cited line",
         "supports only the cooldown",
-        "wrong citation"
+        "sub-claims are not in the cited line",
+        "4 of 5 sub-claims"
       ]
     },
     {
@@ -460,7 +459,8 @@
         "not logged",
         "nothing is written to the server log",
         "silent failure",
-        "discards"
+        "discards sendtelegram",
+        "error is never logged"
       ]
     }
   ],

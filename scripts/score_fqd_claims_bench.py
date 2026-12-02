@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Deterministic rationale-level scorer for the FQD c373aec claims accuracy benchmark."""
+"""Deterministic rationale-level scorer for the FQD c373aec claims accuracy benchmark.
+
+The checked-in verdict fixtures are scorer self-tests, not a judge run. M-B4 part 2 is
+closed only by scoring a real cross-family, repo-reading judge ``verdicts.jsonl`` over
+FQD c373aec with this tool.
+"""
 
 from __future__ import annotations
 
@@ -21,11 +26,6 @@ if str(_SRC_DIR) not in sys.path:
 from arch_indexer.checks.claims import VALID_VERDICTS  # noqa: E402
 
 DEFAULT_GROUND_TRUTH = _REPO_ROOT / "tests" / "fixtures" / "fqd_claims_bench" / "ground_truth.json"
-
-_STARVATION_EXCUSES_RE = re.compile(
-    r"(?:not shown in (?:the )?span|outside (?:the )?span|insufficient context in (?:the )?span)",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ def _rationale_pattern(token: str) -> re.Pattern[str]:
 def _matches_rationale(row: dict[str, Any], rationale_any: Sequence[str]) -> bool:
     """Return True when ``row`` states a specific factual rationale matching ``rationale_any``."""
     note = str(row.get("note") or "").strip()
-    if not note or _STARVATION_EXCUSES_RE.search(note):
+    if not note:
         return False
     return any(_rationale_pattern(kw).search(note) for kw in rationale_any)
 

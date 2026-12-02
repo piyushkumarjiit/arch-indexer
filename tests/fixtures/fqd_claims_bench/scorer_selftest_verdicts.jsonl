@@ -3,7 +3,7 @@
 {"key": "DESIGN#12", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no automatic refresh mismatch at source:1."}
 {"key": "DESIGN#120", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: does not merge mismatch at source:1."}
 {"key": "DESIGN#126", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: 7 providers mismatch at source:1."}
-{"key": "DESIGN#148", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no reads mismatch at source:1."}
+{"key": "DESIGN#148", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "applyDualBarrier writes weight=0 and disabled=true; it performs no reads before or after the write. Operator-edit detection is in cpaWatermarkService.ts:464."}
 {"key": "DESIGN#15", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no mobile mismatch at source:1."}
 {"key": "DESIGN#153", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: only 429 mismatch at source:1."}
 {"key": "DESIGN#157", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no mobile mismatch at source:1."}
@@ -11,7 +11,7 @@
 {"key": "DESIGN#185", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: does not display weight mismatch at source:1."}
 {"key": "DESIGN#198", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: not append-only mismatch at source:1."}
 {"key": "DESIGN#213", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: ignores store.getcparoutingconfig mismatch at source:1."}
-{"key": "DESIGN#215", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: not put mismatch at source:1."}
+{"key": "DESIGN#215", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "The route handler is outside the span; app.ts:817 registers DELETE for /api/alerts, not PUT."}
 {"key": "DESIGN#229", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: list omits mismatch at source:1."}
 {"key": "DESIGN#231", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: also allows mismatch at source:1."}
 {"key": "DESIGN#249", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: never called mismatch at source:1."}
@@ -21,17 +21,17 @@
 {"key": "DESIGN#32", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: not via cpatransport mismatch at source:1."}
 {"key": "DESIGN#35", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: does not prevent mismatch at source:1."}
 {"key": "DESIGN#57", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: not isolatedfetch mismatch at source:1."}
-{"key": "DESIGN#7", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: wrongly describes mismatch at source:1."}
-{"key": "DESIGN#8", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: wrongly claims mismatch at source:1."}
+{"key": "DESIGN#7", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: wrongly describes applydualbarrier mismatch at source:1."}
+{"key": "DESIGN#8", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: wrongly claims applydualbarrier reads back mismatch at source:1."}
 {"key": "DESIGN#85", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: every push to main mismatch at source:1."}
-{"key": "DESIGN#88", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: overstated mismatch at source:1."}
+{"key": "DESIGN#88", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no per-model mismatch at source:1."}
 {"key": "GUIDE#13", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: no minimum length mismatch at source:1."}
-{"key": "GUIDE#4", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: all /api mismatch at source:1."}
+{"key": "GUIDE#4", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "API_TOKEN passes isAuthed() for all /api/* mutating routes and bypasses CSRF; it is not limited to GET /api/quota."}
 {"key": "GUIDE#45", "verdict": "partial", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/app.ts:1", "note": "Verified against repo: only about cooldown mismatch at source:1."}
 {"key": "GUIDE#50", "verdict": "supported", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:1", "note": ""}
 {"key": "GUIDE#7", "verdict": "supported", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:1", "note": ""}
 {"key": "GUIDE#9", "verdict": "supported", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:1", "note": ""}
-{"key": "DESIGN#L659", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/config.ts:140", "note": "Verified against repo: env.example omits mismatch at source:1."}
+{"key": "DESIGN#L659", "verdict": "contradicted", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/config.ts:140", "note": "Config is also stored in SQLite settings and YAML policy, and .env.example omits HOST, POLL_INTERVAL_MIN, ALLOW_WEAK_SECRETS and CPA_SYNC_INTERVAL_SEC."}
 {"key": "DESIGN#225", "verdict": "bad-citation", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:64", "note": "Text accurate, cited line points to wrong symbol."}
 {"key": "DESIGN#244", "verdict": "bad-citation", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:64", "note": "Text accurate, cited line points to wrong symbol."}
 {"key": "GUIDE#1", "verdict": "bad-citation", "judge_model": "gemini-4-hydrogen", "evidence": "server/src/index.ts:64", "note": "Text accurate, cited line points to wrong symbol."}
