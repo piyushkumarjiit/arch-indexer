@@ -17,11 +17,6 @@ def _caller_rank(kind: str) -> int:
     return 2
 
 
-def is_local_symbol(symbol: Mapping[str, Any]) -> bool:
-    """Whether ``symbol`` is a SCIP ``local ...`` binding rather than a named definition."""
-    return str(symbol.get("fqname") or "").startswith("local ")
-
-
 def build_caller_index(
     symbol_rows: Iterable[Mapping[str, Any]],
     synthetic_rows: Iterable[Mapping[str, Any]] | None = None,
@@ -31,7 +26,7 @@ def build_caller_index(
     """Index callable/class symbols and synthetic block/module symbols by file.
 
     ``include_variables`` admits named ``variable`` bindings (function-valued fields and
-    package-level func vars); SCIP ``local ...`` bindings are never caller candidates.
+    package-level func vars).
     Ranking rule: ``rank=0`` for ``function``/``method``/``block``, ``rank=1`` for
     ``class``/``variable``, ``rank=2`` for ``module``; narrowest
     ``end_line - start_line`` wins; non-synthetic breaks exact-span ties.
@@ -39,7 +34,7 @@ def build_caller_index(
     index: dict[str, list[dict[str, Any]]] = {}
     for symbol in symbol_rows:
         kind = symbol["kind"]
-        if kind not in CALLER_SYMBOL_KINDS or is_local_symbol(symbol):
+        if kind not in CALLER_SYMBOL_KINDS:
             continue
         if kind == "variable" and not include_variables:
             continue
@@ -47,8 +42,6 @@ def build_caller_index(
             {**symbol, "synthetic": False, "rank": _caller_rank(kind)}
         )
     for symbol in synthetic_rows or ():
-        if is_local_symbol(symbol):
-            continue
         index.setdefault(symbol["file_path"], []).append(
             {**symbol, "synthetic": True, "rank": _caller_rank(symbol["kind"])}
         )
