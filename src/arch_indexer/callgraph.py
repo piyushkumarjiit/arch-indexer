@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.enclosing import (
+    CALLER_SYMBOL_KINDS,
+    build_caller_index,
+    resolve_enclosing_caller,
+    resolve_enclosing_symbol,
+)
 from arch_indexer.graph import (
     _BOOTED_KINDS,
     _CALLBACK_LANGUAGES,
@@ -22,22 +28,24 @@ from arch_indexer.route_link import link_calls
 from arch_indexer.rule_engine import load_rule_overrides
 from arch_indexer.source_scope import in_scope
 
+__all__ = [
+    "CALLER_SYMBOL_KINDS",
+    "CallGraph",
+    "Edge",
+    "build_call_graph",
+    "build_caller_index",
+    "load_dispatch_fanout_cap",
+    "resolve_enclosing_caller",
+    "resolve_enclosing_symbol",
+]
+
 _SYMBOL_QUERY = (
-    "SELECT fqname, name, kind, file_path, start_line, end_line, visibility "
+    "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, visibility "
     "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
 )
 
 _CALL_EDGE_SQL = """
-SELECT r.symbol_fqname AS callee, r.file_path AS ref_file, r.line AS ref_line,
-       (
-           SELECT s.fqname
-           FROM symbols s
-           WHERE s.file_path = r.file_path
-             AND s.start_line <= r.line
-             AND r.line <= s.end_line
-           ORDER BY (s.end_line - s.start_line) ASC, s.start_line DESC, s.fqname ASC
-           LIMIT 1
-       ) AS caller
+SELECT r.symbol_fqname AS callee, r.file_path AS ref_file, r.line AS ref_line, r.col AS ref_col
 FROM "references" r
 WHERE r.ref_kind = 'call'
 ORDER BY r.file_path, r.line, r.col, r.symbol_fqname
@@ -100,29 +108,12 @@ def build_call_graph(
     if "synthetic_symbols" in tables:
         synth_rows = _rows_as_dicts(
             conn.execute(
-                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line "
-                "FROM synthetic_symbols ORDER BY file_path, start_line, fqname"
+                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
+                "start_col, end_col FROM synthetic_symbols "
+                "ORDER BY file_path, start_line, fqname"
             )
         )
-    callers_by_file: dict[str, list[dict[str, Any]]] = {}
-    for s in sym_rows:
-        if s["kind"] in ("function", "method", "class"):
-            callers_by_file.setdefault(s["file_path"], []).append({**s, "synthetic": False})
-    for s in synth_rows:
-        callers_by_file.setdefault(s["file_path"], []).append({**s, "synthetic": True})
-
-    def enclosing_fq(file_path: str, line: int) -> str | None:
-        best: dict[str, Any] | None = None
-        best_key: tuple[int, int, int] | None = None
-        for sym in callers_by_file.get(file_path, ()):
-            if not (sym["start_line"] <= line <= sym["end_line"]):
-                continue
-            rank = 2 if sym["kind"] == "module" else 0
-            key = (rank, sym["end_line"] - sym["start_line"], 1 if sym.get("synthetic") else 0)
-            if best is None or key < best_key:  # type: ignore[operator]
-                best = sym
-                best_key = key
-        return best["fqname"] if best else None
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
 
     forward: dict[str, list[Edge]] = {}
 
@@ -141,7 +132,9 @@ def build_call_graph(
         )
 
     for row in _rows_as_dicts(conn.execute(_CALL_EDGE_SQL)):
-        caller = row["caller"] or enclosing_fq(row["ref_file"], row["ref_line"])
+        caller = resolve_enclosing_caller(
+            callers_by_file, row["ref_file"], row["ref_line"], row.get("ref_col")
+        )
         add_edge(caller, row["callee"], row["ref_file"], row["ref_line"], "call")
 
     dispatch_dropped: dict[str, int] = {}
@@ -213,7 +206,7 @@ def build_call_graph(
             )
         )
         for r in reg_rows:
-            caller = enclosing_fq(r["file_path"], r["line"])
+            caller = resolve_enclosing_caller(callers_by_file, r["file_path"], r["line"])
             if not caller:
                 continue
             try:
@@ -262,7 +255,7 @@ def build_call_graph(
         for br in boot_rows:
             if not _matches_boot_callee(br):
                 continue
-            caller = enclosing_fq(br["file_path"], br["line"])
+            caller = resolve_enclosing_caller(callers_by_file, br["file_path"], br["line"])
             if not caller:
                 continue
             b_info = file_info.get(br["file_path"], {})
@@ -280,7 +273,8 @@ def build_call_graph(
         api_calls = [
             {
                 "id": f"fe:{ep['file_path']}:{ep['line']}",
-                "source_id": ep.get("symbol_fqname") or enclosing_fq(ep["file_path"], ep["line"]),
+                "source_id": ep.get("symbol_fqname")
+                or resolve_enclosing_caller(callers_by_file, ep["file_path"], ep["line"]),
                 "file": ep["file_path"],
                 "line": ep["line"],
                 "method": ep.get("method"),

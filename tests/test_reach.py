@@ -645,3 +645,167 @@ def test_reach_empty_kinds_reports_kinds_flag(tmp_path: Path, capsys) -> None:
     assert code == EXIT_ERROR
     assert captured.out == ""
     assert "--kinds requires at least one entrypoint kind" in captured.err
+
+
+def test_reach_route_block_with_local_variable_returns_http_entrypoint(
+    tmp_path: Path, capsys
+) -> None:
+    """Route-literal block reaches target even when a local variable sits on the call line."""
+    repo, cache, db_path = _setup_repo(tmp_path)
+    block_fq = "<block>:server/src/app.ts:10:15:DELETE:/api/accounts/:id"
+    files = [
+        _file_row("server/src/app.ts", language="typescript"),
+        _file_row("server/src/store.ts", language="typescript"),
+    ]
+    symbols = [
+        _sym("server.src.app.handleApi", "function", "server/src/app.ts", 1, 30),
+        _sym("server.src.app.account", "variable", "server/src/app.ts", 11, 11),
+        _sym("server.src.store.Store", "class", "server/src/store.ts", 1, 10),
+        _sym("server.src.store.Store.deleteAccount", "method", "server/src/store.ts", 3, 7),
+    ]
+    synthetic_symbols = [
+        {
+            "fqname": block_fq,
+            "kind": "block",
+            "file_path": "server/src/app.ts",
+            "start_line": 10,
+            "end_line": 15,
+        }
+    ]
+    references = [_ref("server.src.store.Store.deleteAccount", "server/src/app.ts", 11)]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "DELETE /api/accounts/:id",
+            "method": "DELETE",
+            "route_or_trigger": "/api/accounts/:id",
+            "file_path": "server/src/app.ts",
+            "line": 10,
+            "symbol_fqname": block_fq,
+        }
+    ]
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            synthetic_symbols=synthetic_symbols,
+            references=references,
+            entrypoints=entrypoints,
+        )
+
+    code = run_query(repo, "reach", symbol="Store.deleteAccount", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    ep = payload["chains"][0]["entrypoint"]
+    assert ep["method"] == "DELETE"
+    assert ep["route_or_trigger"] == "/api/accounts/:id"
+    assert payload["chains"][0]["edges"][0]["caller"] == block_fq
+
+
+def _function_valued_variable_fixture(
+    db_path: Path,
+    *,
+    binding_file: str,
+    binding_fq: str,
+    store_file: str,
+    store_fq: str,
+    language: str,
+) -> None:
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=[
+                _file_row(binding_file, language=language),
+                _file_row(store_file, language=language),
+            ],
+            symbols=[
+                _sym("web.src.handler.Api", "class", binding_file, 1, 12),
+                _sym(binding_fq, "variable", binding_file, 3, 6),
+                _sym(store_fq, "class", store_file, 1, 10),
+                _sym(f"{store_fq}.deleteAccount", "method", store_file, 2, 5),
+            ],
+            references=[_ref(f"{store_fq}.deleteAccount", binding_file, 4)],
+            entrypoints=[
+                {
+                    "kind": "http",
+                    "name": "DELETE /api/accounts/:id",
+                    "method": "DELETE",
+                    "route_or_trigger": "/api/accounts/:id",
+                    "file_path": binding_file,
+                    "line": 3,
+                    "symbol_fqname": binding_fq,
+                }
+            ],
+        )
+
+
+def test_reach_keeps_ts_class_field_arrow_handler_as_caller(tmp_path: Path, capsys) -> None:
+    """A function-valued class field stays the caller of its body's calls."""
+    repo, cache, db_path = _setup_repo(tmp_path)
+    binding_fq = "web.src.handler.Api.handleDelete"
+    _function_valued_variable_fixture(
+        db_path,
+        binding_file="web/src/handler.ts",
+        binding_fq=binding_fq,
+        store_file="web/src/store.ts",
+        store_fq="web.src.store.Store",
+        language="typescript",
+    )
+
+    code = run_query(repo, "reach", symbol="Store.deleteAccount", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    assert payload["chains"][0]["edges"][0]["caller"] == binding_fq
+
+    code = run_query(repo, "flow-trace", entrypoint_id="1", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["root_symbol"]["fqname"] == binding_fq
+    assert [step["callee"] for step in payload["steps"]] == [
+        binding_fq,
+        "web.src.store.Store.deleteAccount",
+    ]
+
+
+def test_reach_keeps_go_package_func_var_as_caller(tmp_path: Path, capsys) -> None:
+    """A package-level Go func var stays the caller of the call inside its body."""
+    repo, cache, db_path = _setup_repo(tmp_path)
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=[
+                _file_row("svc/main.go", language="go"),
+                _file_row("svc/store.go", language="go"),
+            ],
+            symbols=[
+                _sym("svc.handler", "variable", "svc/main.go", 2, 6),
+                _sym("svc.Store", "class", "svc/store.go", 1, 10),
+                _sym("svc.Store.deleteAccount", "method", "svc/store.go", 2, 5),
+            ],
+            references=[_ref("svc.Store.deleteAccount", "svc/main.go", 3)],
+            entrypoints=[
+                {
+                    "kind": "http",
+                    "name": "GET /api/accounts/:id",
+                    "method": "GET",
+                    "route_or_trigger": "/api/accounts/:id",
+                    "file_path": "svc/main.go",
+                    "line": 2,
+                    "symbol_fqname": "svc.handler",
+                }
+            ],
+        )
+
+    code = run_query(repo, "reach", symbol="Store.deleteAccount", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    assert payload["chains"][0]["edges"][0]["caller"] == "svc.handler"
+
+    code = run_query(repo, "flow-trace", entrypoint_id="1", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert [step["callee"] for step in payload["steps"]] == [
+        "svc.handler",
+        "svc.Store.deleteAccount",
+    ]

@@ -20,7 +20,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.callgraph import build_call_graph
+from arch_indexer.callgraph import (
+    CALLER_SYMBOL_KINDS,
+    build_call_graph,
+    build_caller_index,
+    resolve_enclosing_caller,
+    resolve_enclosing_symbol,
+)
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
 from arch_indexer.graph import _build_modules
 from arch_indexer.source_scope import filter_rows, in_scope
@@ -674,53 +680,33 @@ def _attach_callers(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
         return
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     has_synth = "synthetic_symbols" in tables
-    candidates_by_file: dict[str, list[sqlite3.Row]] = {}
+    kind_placeholders = ", ".join("?" for _ in CALLER_SYMBOL_KINDS)
+    sym_rows: list[dict[str, Any]] = []
+    synth_rows: list[dict[str, Any]] = []
     for file_path in sorted({row["file_path"] for row in rows}):
+        sym_rows.extend(
+            dict(r)
+            for r in conn.execute(
+                f"SELECT fqname, kind, file_path, start_line, end_line, start_col, end_col "
+                f"FROM symbols WHERE file_path = ? AND kind IN ({kind_placeholders})",
+                (file_path, *CALLER_SYMBOL_KINDS),
+            ).fetchall()
+        )
         if has_synth:
-            candidates_by_file[file_path] = conn.execute(
-                """
-                SELECT fqname, kind, start_line, end_line, 0 AS is_synth
-                FROM symbols
-                WHERE file_path = ?
-                  AND kind IN ('function', 'method', 'class')
-                UNION ALL
-                SELECT fqname, kind, start_line, end_line, 1 AS is_synth
-                FROM synthetic_symbols
-                WHERE file_path = ?
-                  AND kind = 'block'
-                """,
-                (file_path, file_path),
-            ).fetchall()
-        else:
-            candidates_by_file[file_path] = conn.execute(
-                """
-                SELECT fqname, kind, start_line, end_line, 0 AS is_synth
-                FROM symbols
-                WHERE file_path = ?
-                  AND kind IN ('function', 'method', 'class')
-                """,
-                (file_path,),
-            ).fetchall()
-
-    for ref in rows:
-        line_no = ref["line"]
-        best: sqlite3.Row | None = None
-        best_key: tuple[int, int, int, int, str] | None = None
-        for cand in candidates_by_file.get(ref["file_path"], ()):
-            if not (cand["start_line"] <= line_no <= cand["end_line"]):
-                continue
-            kind_rank = 0 if cand["kind"] in ("function", "method") else 1
-            key = (
-                cand["end_line"] - cand["start_line"],
-                kind_rank,
-                cand["is_synth"],
-                cand["start_line"],
-                cand["fqname"],
+            synth_rows.extend(
+                dict(r)
+                for r in conn.execute(
+                    "SELECT fqname, kind, file_path, start_line, end_line, start_col, end_col "
+                    "FROM synthetic_symbols WHERE file_path = ? AND kind = 'block'",
+                    (file_path,),
+                ).fetchall()
             )
-            if best_key is None or key < best_key:
-                best = cand
-                best_key = key
-        ref["caller"] = best["fqname"] if best is not None else None
+
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
+    for ref in rows:
+        ref["caller"] = resolve_enclosing_caller(
+            callers_by_file, ref["file_path"], ref["line"], ref.get("col")
+        )
 
 
 def _query_refs_detail(
@@ -1200,6 +1186,50 @@ def _resolve_root_symbol(
         ).fetchone()
         return {**dict(srow), "visibility": "public"} if srow is not None else None
 
+    if has_synth and fqname:
+        srow = conn.execute(
+            "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line "
+            "FROM synthetic_symbols WHERE fqname = ? AND kind = 'block' "
+            "ORDER BY start_line LIMIT 1",
+            (fqname,),
+        ).fetchone()
+        if srow is not None:
+            return {**dict(srow), "visibility": "public"}
+
+    kind_placeholders = ", ".join("?" for _ in CALLER_SYMBOL_KINDS)
+    sym_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, "
+            f"visibility FROM symbols WHERE file_path = ? "
+            f"AND kind IN ({kind_placeholders}){_SYMBOL_ORDER}",
+            (entrypoint["file_path"], *CALLER_SYMBOL_KINDS),
+        ).fetchall()
+    ]
+    synth_rows: list[dict[str, Any]] = []
+    if has_synth:
+        synth_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
+                "start_col, end_col FROM synthetic_symbols "
+                "WHERE file_path = ? AND kind = 'block' ORDER BY start_line, fqname",
+                (entrypoint["file_path"],),
+            ).fetchall()
+        ]
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
+    best = resolve_enclosing_symbol(callers_by_file, entrypoint["file_path"], entrypoint["line"])
+    if best is not None:
+        return {
+            "fqname": best["fqname"],
+            "name": best["name"],
+            "kind": best["kind"],
+            "file_path": best["file_path"],
+            "start_line": best["start_line"],
+            "end_line": best["end_line"],
+            "visibility": "public" if best.get("synthetic") else best["visibility"],
+        }
+
     row = conn.execute(
         f"""
         {_SYMBOL_SELECT}
@@ -1211,15 +1241,6 @@ def _resolve_root_symbol(
     ).fetchone()
     if row is not None:
         return _symbol_dict(row)
-    if has_synth and fqname:
-        srow = conn.execute(
-            "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line "
-            "FROM synthetic_symbols WHERE fqname = ? AND kind = 'block' "
-            "ORDER BY start_line LIMIT 1",
-            (fqname,),
-        ).fetchone()
-        if srow is not None:
-            return {**dict(srow), "visibility": "public"}
     return None
 
 

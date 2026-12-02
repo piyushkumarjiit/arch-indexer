@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
 from arch_indexer.dependencies import build_dependencies, discover_manifests
+from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
     BoundaryRuleIndex,
     classify_image,
@@ -264,79 +265,8 @@ def _module_dependencies(
     return dependencies
 
 
-_REAL_KINDS = ("function", "method", "class")
-
-
-def _symbol_index(
-    symbol_rows: list[dict[str, Any]], synthetic_rows: list[dict[str, Any]] | None = None
-) -> dict[str, list[dict[str, Any]]]:
-    """Index definitions by file for innermost-enclosing-symbol lookup.
-
-    Both real symbols and ``block`` synthetic symbols compete by narrowest line span
-    (so an ``if`` route guard block beats the outer dispatcher function), with real
-    symbols breaking exact-span ties; ``<module>`` symbols stay lowest priority.
-    """
-    index: dict[str, list[dict[str, Any]]] = {}
-    for symbol in symbol_rows:
-        if symbol["kind"] in _REAL_KINDS:
-            index.setdefault(symbol["file_path"], []).append(
-                {**symbol, "synthetic": False, "rank": 0}
-            )
-    for symbol in synthetic_rows or ():
-        rank = 2 if symbol["kind"] == "module" else 0
-        index.setdefault(symbol["file_path"], []).append(
-            {**symbol, "synthetic": True, "rank": rank}
-        )
-    for symbols in index.values():
-        symbols.sort(
-            key=lambda symbol: (
-                symbol.get("rank", 0),
-                symbol["start_line"],
-                -symbol["end_line"],
-                1 if symbol.get("synthetic") else 0,
-            )
-        )
-    return index
-
-
-def _contains(symbol: dict[str, Any], line: int, col: int | None) -> bool:
-    """Whether ``(line, col)`` lies in the symbol's span; columns refine line-only spans."""
-    if not symbol["start_line"] <= line <= symbol["end_line"]:
-        return False
-    if col is None:
-        return True
-    start_col, end_col = symbol.get("start_col"), symbol.get("end_col")
-    if line == symbol["start_line"] and start_col is not None and col < start_col:
-        return False
-    return not (line == symbol["end_line"] and end_col is not None and col >= end_col)
-
-
-def _enclosing_symbol(
-    symbols_by_file: dict[str, list[dict[str, Any]]],
-    file_path: str,
-    line: int,
-    col: int | None = None,
-) -> dict[str, Any] | None:
-    """Innermost definition whose span contains ``(line, col)``."""
-    enclosing: dict[str, Any] | None = None
-    best_key: tuple[int, int, int, int, int] | None = None
-    for symbol in symbols_by_file.get(file_path, []):
-        if not _contains(symbol, line, col):
-            continue
-        rank = symbol.get("rank", 0)
-        span_lines = max(symbol["end_line"] - symbol["start_line"], 0)
-        is_synth = 1 if symbol.get("synthetic") else 0
-        key = (
-            rank,
-            span_lines,
-            is_synth,
-            -symbol["start_line"],
-            -(symbol.get("start_col") or 0),
-        )
-        if enclosing is None or key < best_key:  # type: ignore[operator]
-            enclosing = symbol
-            best_key = key
-    return enclosing
+_symbol_index = build_caller_index
+_enclosing_symbol = resolve_enclosing_symbol
 
 
 def _entrypoint_nodes(
