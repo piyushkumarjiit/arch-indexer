@@ -184,7 +184,13 @@ class LanguagePlugin(abc.ABC):
         return True
 
     @abc.abstractmethod
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover logical units in the target repository."""
         raise NotImplementedError
 

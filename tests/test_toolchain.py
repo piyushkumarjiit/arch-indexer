@@ -1626,3 +1626,51 @@ def test_tar_bytes_deterministic_zero_mtime() -> None:
         b = _jdk_tar_bytes()
     assert a == b
     assert a[4:8] == b"\x00\x00\x00\x00"
+
+
+def test_fixture_dirs_excluded_by_default_and_restored_with_include_tests(tmp_path: Path) -> None:
+    from arch_indexer.toolchain import get_repo_files
+
+    repo = tmp_path / "repo"
+    _write_file(repo / "src" / "main.py", "print('ok')\n")
+    _write_file(repo / "tests" / "test_main.py", "def test_ok(): pass\n")
+    _write_file(repo / "tests" / "fixtures" / "java_maven" / "pom.xml", "<project/>\n")
+    _write_file(repo / "test" / "fixtures" / "sample.go", "package main\n")
+    _write_file(repo / "pkg" / "__fixtures__" / "data.ts", "export const x = 1;\n")
+
+    default_files = set(get_repo_files(repo))
+    assert default_files == {"src/main.py", "tests/test_main.py"}
+
+    with_tests = set(get_repo_files(repo, include_tests=True))
+    assert "tests/fixtures/java_maven/pom.xml" in with_tests
+    assert "test/fixtures/sample.go" in with_tests
+    assert "pkg/__fixtures__/data.ts" in with_tests
+
+
+def test_manifestless_root_units_skip_tier1_scip(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import FallbackSignal
+    from arch_indexer.plugins.go_plugin import GoPlugin
+    from arch_indexer.plugins.java_plugin import JavaPlugin
+    from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
+
+    repo = tmp_path / "repo"
+    _write_file(repo / "Scratch.java", "class Scratch {}\n")
+    _write_file(repo / "script.ts", "export const n: number = 1;\n")
+    _write_file(repo / "main.go", "package main\nfunc main() {}\n")
+
+    for plugin, expected_id in (
+        (JavaPlugin(), "java:root"),
+        (TypeScriptPlugin(), "typescript:root"),
+        (GoPlugin(), "go:root"),
+    ):
+        units = plugin.detect(repo)
+        assert len(units) == 1
+        unit = units[0]
+        assert unit.unit_id == expected_id
+        assert unit.metadata.get("no_manifest") is True
+
+        with patch("subprocess.run") as mock_run:
+            res = plugin.index_unit_tier1(unit, {"cache_dir": tmp_path / "cache"})
+            mock_run.assert_not_called()
+        assert isinstance(res, FallbackSignal)
+        assert res.reason == "no_manifest"

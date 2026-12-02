@@ -36,6 +36,7 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path
 from arch_indexer.toolchain import check_tool_status, get_repo_files
 
 
@@ -93,21 +94,6 @@ FASTAPI_SECURITY_SCHEMES = frozenset(
 )
 DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 MAX_RESOLVE_DEPTH = 8
-
-TEST_DIR_NAMES = frozenset({"test", "tests"})
-
-
-def _is_test_path(rel_path: str) -> bool:
-    """Whether a repository-relative Python file is test code."""
-    parts = Path(rel_path).parts
-    name = parts[-1] if parts else ""
-    if any(part in TEST_DIR_NAMES for part in parts[:-1]):
-        return True
-    return (
-        name == "conftest.py"
-        or (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith("_test.py")
-    )
 
 
 def _source_root_parts(
@@ -1019,12 +1005,18 @@ class PythonPlugin(LanguagePlugin):
     def name(self) -> str:
         return "python"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Python packages / units in repo per spec section 4.1."""
         if chunk_files <= 0:
             raise ValueError("chunk_files must be a positive integer")
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         py_files = [repo_path / f for f in files if f.endswith(".py")]
 
         if not py_files:
@@ -1389,7 +1381,7 @@ class PythonPlugin(LanguagePlugin):
                 return
 
             for rel_path in sorted(records):
-                if _is_test_path(rel_path):
+                if is_test_path(rel_path):
                     continue
                 if rel_path in parsed_by_path:
                     m_name, src_bytes, root_node = parsed_by_path[rel_path]
@@ -1796,7 +1788,7 @@ class PythonPlugin(LanguagePlugin):
         parser_constructed = False
         parses_argv = False
         argparse_parse_calls: list[Node] = []
-        is_test = _is_test_path(rel_path)
+        is_test = is_test_path(rel_path)
 
         def is_argument_parser(fn_text: str) -> bool:
             if "." not in fn_text:

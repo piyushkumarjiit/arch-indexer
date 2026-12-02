@@ -5,7 +5,7 @@ from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_ERROR, EXIT_OK, main
 from arch_indexer.graph import load_graph
 from arch_indexer.mermaid_gen import diagram_ids
 from arch_indexer.planner import extract_delta_slice
-from arch_indexer.source_scope import is_test_path
+from arch_indexer.source_scope import is_fixture_path, is_test_path
 
 TEST_REPO_FILES = {
     "server/app.ts": (
@@ -67,6 +67,9 @@ def test_test_path_rules():
     assert is_test_path("tests/helpers.py")
     assert is_test_path("src/package/__tests__/button.tsx")
     assert is_test_path("src/app.test.ts")
+    assert is_test_path("web/app.test.mjs")
+    assert is_test_path("web/app.spec.mjs")
+    assert is_test_path("web/app.test.cjs")
     assert is_test_path("src/app.spec.tsx")
     assert is_test_path("server/orders_test.go")
     assert is_test_path("src/test/java/com/acme/OrdersIT.java")
@@ -408,3 +411,29 @@ def test_refs_and_flow_trace_hide_test_files_unless_included(tmp_path: Path, cap
     )
     included_trace = capsys.readouterr().out
     assert "tests/orders.test.ts" in included_trace
+
+
+def test_is_fixture_path_and_default_exclusion(tmp_path: Path, capsys):
+    assert is_fixture_path("tests/fixtures/java_maven/src/App.java")
+    assert is_fixture_path("test/fixtures/sample.py")
+    assert is_fixture_path("pkg/__fixtures__/handler.ts")
+    assert not is_fixture_path("src/fixtures/seed.py")
+    assert not is_fixture_path("tests/test_app.py")
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (repo / "tests" / "fixtures" / "sample").mkdir(parents=True)
+    (repo / "tests" / "fixtures" / "sample" / "Main.java").write_text(
+        "class Main {}\n", encoding="utf-8"
+    )
+    (repo / "test" / "fixtures").mkdir(parents=True)
+    (repo / "test" / "fixtures" / "extra.go").write_text("package main\n", encoding="utf-8")
+
+    assert _index(repo, tmp_path) == EXIT_DELTA_DETECTED
+    assert _query(repo, tmp_path, "units", "--json", capsys=capsys) == EXIT_OK
+    units = json.loads(capsys.readouterr().out)["units"]
+    unit_ids = {u["unit_id"] for u in units}
+    assert "python:src" in unit_ids
+    assert "java:root" not in unit_ids
+    assert "go:root" not in unit_ids

@@ -681,7 +681,7 @@ def run_index(
     # Discover units across plugins
     all_units: list[tuple[Any, IndexUnit]] = []
     for plugin in plugins:
-        units = plugin.detect(target_repo, chunk_files=chunk_files)
+        units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
         for u in units:
             all_units.append((plugin, u))
 

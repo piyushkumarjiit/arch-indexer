@@ -510,10 +510,16 @@ class JavaPlugin(LanguagePlugin):
     def name(self) -> str:
         return "java"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Java units per Maven module (pom.xml) or Gradle subproject."""
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         all_java_files = [repo_path / f for f in files if f.endswith(".java")]
 
         if not all_java_files:
@@ -645,6 +651,7 @@ class JavaPlugin(LanguagePlugin):
                     language="java",
                     root_dir=repo_path,
                     files=sorted(remaining),
+                    metadata={"no_manifest": True},
                 )
             )
 
@@ -664,6 +671,15 @@ class JavaPlugin(LanguagePlugin):
         otherwise the unit builds on its own.
         """
         from arch_indexer.scip import ingest_scip, scip_output_path
+
+        if unit.metadata.get("no_manifest"):
+            return FallbackSignal(
+                reason="no_manifest",
+                message=(
+                    f"No build manifest (pom.xml/build.gradle) for unit {unit.unit_id}; "
+                    "using Tier 2"
+                ),
+            )
 
         with self._reactor_lock:
             reactor: _ReactorRun | None = None

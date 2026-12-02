@@ -17,6 +17,9 @@ from typing import Any
 # Directory names whose whole subtree is test code.
 TEST_DIR_NAMES = frozenset({"test", "tests", "__tests__"})
 
+# Directory names whose whole subtree is test fixture data.
+FIXTURE_DIR_NAMES = frozenset({"__fixtures__"})
+
 # File names that mark test code living outside a test directory.
 TEST_FILE_PATTERNS = (
     re.compile(r"^(?:test_.*|.*_test|conftest|tests)\.py$"),
@@ -35,6 +38,21 @@ def is_test_path(path: str) -> bool:
     if any(part.lower() in TEST_DIR_NAMES for part in parts[:-1]):
         return True
     return any(pattern.match(parts[-1]) for pattern in TEST_FILE_PATTERNS)
+
+
+@lru_cache(maxsize=16384)
+def is_fixture_path(path: str) -> bool:
+    """Whether a repository-relative path lies under a test fixture directory."""
+    parts = PurePosixPath(str(path).replace("\\", "/")).parts
+    if not parts:
+        return False
+    lowered = [part.lower() for part in parts[:-1]]
+    if any(part in FIXTURE_DIR_NAMES for part in lowered):
+        return True
+    return any(
+        lowered[idx] in {"test", "tests"} and lowered[idx + 1] == "fixtures"
+        for idx in range(len(lowered) - 1)
+    )
 
 
 def in_scope(path: str, include_tests: bool) -> bool:

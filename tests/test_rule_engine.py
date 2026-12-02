@@ -171,3 +171,36 @@ def test_incremental_index_purges_stale_rule_entrypoints_and_skips_duplicate_eva
             r for r in store.get_entrypoint_records() if r.get("rule_id") == "repo:custom-worker"
         ]
         assert stale_eps == []
+
+
+def test_route_literal_rule_excludes_mjs_test_files(tmp_path: Path) -> None:
+    """T2.4: .test.mjs files must never leak into SQLite entrypoints."""
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    (repo / "server").mkdir(parents=True)
+    (repo / "web").mkdir(parents=True)
+    (repo / "server" / "app.js").write_text(
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "function listItems(req, res) { res.json([]); }\n"
+        "app.get('/api/items', listItems);\n"
+        "app.listen(3000);\n",
+        encoding="utf-8",
+    )
+    (repo / "web" / "app.test.mjs").write_text(
+        "const app = { get: () => {}, listen: () => {} };\n"
+        "app.get('/api/leaked-mjs-test', () => {});\n"
+        "app.listen(3001);\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        rows = store.get_entrypoint_records()
+    assert not any("app.test.mjs" in str(row.get("file_path", "")) for row in rows), rows
+    assert any(row.get("file_path") == "server/app.js" for row in rows), rows

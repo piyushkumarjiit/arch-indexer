@@ -199,11 +199,17 @@ class GoPlugin(LanguagePlugin):
     def name(self) -> str:
         return "go"
 
-    def detect(self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES) -> list[IndexUnit]:
+    def detect(
+        self,
+        repo: Path,
+        chunk_files: int = DEFAULT_CHUNK_FILES,
+        *,
+        include_tests: bool = False,
+    ) -> list[IndexUnit]:
         """Discover Go module units per ``go.mod`` (and any standalone root ``*.go`` files)."""
         del chunk_files
         repo_path = repo.resolve()
-        files = get_repo_files(repo_path)
+        files = get_repo_files(repo_path, include_tests=include_tests)
         all_go_files = [
             repo_path / f for f in files if f.endswith(".go") and "vendor" not in Path(f).parts
         ]
@@ -271,7 +277,7 @@ class GoPlugin(LanguagePlugin):
                     language="go",
                     root_dir=repo_path,
                     files=sorted(remaining),
-                    metadata={"module_roots": module_roots},
+                    metadata={"module_roots": module_roots, "no_manifest": True},
                 )
             )
 
@@ -473,6 +479,12 @@ class GoPlugin(LanguagePlugin):
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 indexing via ``scip-go`` (offline via GOPROXY=off)."""
         from arch_indexer.scip import ingest_scip, scip_output_path
+
+        if unit.metadata.get("no_manifest"):
+            return FallbackSignal(
+                reason="no_manifest",
+                message=f"No go.mod manifest for unit {unit.unit_id}; using Tier 2",
+            )
 
         cache_dir = get_cache_dir(limits.get("cache_dir"))
         go_runtime = check_host_runtimes(unit.root_dir).get("go")
