@@ -173,6 +173,68 @@ def test_incremental_index_purges_stale_rule_entrypoints_and_skips_duplicate_eva
         assert stale_eps == []
 
 
+def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    express_source = (
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "function listItems(req, res) { res.json([]); }\n"
+        "app.get('{route}', listItems);\n"
+        "app.listen(3000);\n"
+    )
+    node_server_source = (
+        "const {{ createServer }} = require('node:http');\n\n"
+        "function handle(req, res, path, method) {{\n"
+        "  if (path === '{route}' && method === 'GET') {{\n"
+        "    res.end('ok');\n"
+        "  }}\n"
+        "}}\n\n"
+        "function startServer() {{\n"
+        "  return createServer((req, res) => handle(req, res, req.url, req.method));\n"
+        "}}\n"
+    )
+    fastapi_source = (
+        "from fastapi import FastAPI\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.get('{route}')\n"
+        "def handler():\n"
+        "    return {{}}\n"
+    )
+    sources = {
+        "server/app.js": express_source.replace("{route}", "/api/items"),
+        "spec/helpers/server.js": express_source.replace("{route}", "/api/spec-helper"),
+        "test_api.js": express_source.replace("{route}", "/api/test-api"),
+        "src/routes_test.ts": express_source.replace("{route}", "/api/routes-test"),
+        "server/router.js": node_server_source.format(route="/api/product-router"),
+        "spec/router.js": node_server_source.format(route="/api/spec-router"),
+        "server/api.py": fastapi_source.format(route="/api/python-product"),
+        "spec/api.py": fastapi_source.format(route="/api/spec-python"),
+    }
+    for rel_path, content in sources.items():
+        target = repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        file_paths = {row.get("file_path") for row in store.get_entrypoint_records()}
+
+    assert {"server/app.js", "server/router.js", "server/api.py"} <= file_paths
+    assert not file_paths & {
+        "spec/helpers/server.js",
+        "spec/router.js",
+        "test_api.js",
+        "src/routes_test.ts",
+        "spec/api.py",
+    }
+
+
 def test_route_literal_rule_excludes_mjs_test_files(tmp_path: Path) -> None:
     """T2.4: .test.mjs files must never leak into SQLite entrypoints."""
     from arch_indexer.config import RepoCachePaths

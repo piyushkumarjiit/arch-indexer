@@ -36,7 +36,7 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 from arch_indexer.toolchain import check_tool_status, get_repo_files
 
 
@@ -1381,7 +1381,7 @@ class PythonPlugin(LanguagePlugin):
                 return
 
             for rel_path in sorted(records):
-                if is_test_path(rel_path):
+                if is_test_path_for_entrypoints(rel_path):
                     continue
                 if rel_path in parsed_by_path:
                     m_name, src_bytes, root_node = parsed_by_path[rel_path]
@@ -1788,7 +1788,7 @@ class PythonPlugin(LanguagePlugin):
         parser_constructed = False
         parses_argv = False
         argparse_parse_calls: list[Node] = []
-        is_test = is_test_path(rel_path)
+        is_test = is_test_path_for_entrypoints(rel_path)
 
         def is_argument_parser(fn_text: str) -> bool:
             if "." not in fn_text:

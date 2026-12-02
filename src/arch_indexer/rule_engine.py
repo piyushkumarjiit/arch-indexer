@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.packages import canonical_root, root_head
-from arch_indexer.source_scope import is_test_path
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (spec §6.1).
@@ -873,7 +873,8 @@ def _eval_route_literal_rule(
     excluded_files: set[str] = {
         f["file_path"]
         for f in files
-        if is_test_path(f["file_path"]) or f["file_path"].lower().endswith(_FRONTEND_EXTS)
+        if is_test_path_for_entrypoints(f["file_path"])
+        or f["file_path"].lower().endswith(_FRONTEND_EXTS)
     }
     for fact in facts:
         if fact.get("kind") != "import":

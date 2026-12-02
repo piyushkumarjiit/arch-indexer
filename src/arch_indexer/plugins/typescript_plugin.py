@@ -32,7 +32,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 from arch_indexer.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
@@ -938,7 +938,7 @@ class TypeScriptPlugin(LanguagePlugin):
                     # app.get('/path', ...), router.post('/path', ...), app.use(...)
                     express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
                     if (
-                        not is_test_path(rel_path)
+                        not is_test_path_for_entrypoints(rel_path)
                         and express_match
                         and args_node
                         and _is_express_receiver(express_match.group(1), express_receivers)

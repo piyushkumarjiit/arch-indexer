@@ -5,7 +5,12 @@ from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_ERROR, EXIT_OK, main
 from arch_indexer.graph import load_graph
 from arch_indexer.mermaid_gen import diagram_ids
 from arch_indexer.planner import extract_delta_slice
-from arch_indexer.source_scope import is_fixture_path, is_test_path
+from arch_indexer.source_scope import (
+    in_scope,
+    is_fixture_path,
+    is_test_path,
+    is_test_path_for_entrypoints,
+)
 
 TEST_REPO_FILES = {
     "server/app.ts": (
@@ -81,6 +86,28 @@ def test_test_path_rules():
     assert not is_test_path("src/contest.py")
     assert not is_test_path("server/app.ts")
     assert not is_test_path("src/testing_support.ts")
+
+
+def test_entrypoint_test_path_restores_legacy_route_rule_coverage():
+    for path in (
+        "spec/helpers/server.js",
+        "specs/helpers/server.js",
+        "test_api.js",
+        "src/routes_test.ts",
+        "src/routes_test.jsx",
+        "src/routes_test.mjs",
+        "src/routes_test.cjs",
+        "Spec/Helpers/SERVER.JS",
+        "app/Test_API.js",
+    ):
+        assert is_test_path_for_entrypoints(path), path
+
+    for path in ("server/app.js", "src/latest.ts", "src/contest.py", "spec"):
+        assert not is_test_path_for_entrypoints(path), path
+
+    assert not is_test_path("spec/helpers/server.js")
+    assert not is_test_path("spec/openapi.yaml")
+    assert in_scope("spec/openapi.yaml", include_tests=False)
 
 
 def test_tests_are_not_architecture_by_default(tmp_path: Path, capsys):
