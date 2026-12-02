@@ -970,10 +970,7 @@ def gate_claims(
         else 0.0
     )
     flagged_keys = sorted(
-        set(contradicted_keys)
-        | set(partial_keys)
-        | set(bad_citation_keys)
-        | set(disputed_keys)
+        set(contradicted_keys) | set(partial_keys) | set(bad_citation_keys) | set(disputed_keys)
     )
 
     reasons: list[str] = []

@@ -484,8 +484,7 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
         }
 
     contradicted = [
-        {"key": key, "judge_model": "claude-sonnet-5-5", "verdict": "supported"}
-        for key in keys
+        {"key": key, "judge_model": "claude-sonnet-5-5", "verdict": "supported"} for key in keys
     ]
     contradicted[1]["verdict"] = "contradicted"
     _write_jsonl(tmp_path / "verdicts.jsonl", contradicted)
@@ -520,9 +519,7 @@ def test_gate_records_disputed_when_mixed_flags_reach_quorum(tmp_path: Path) -> 
     for key in keys:
         if key == "DESC#part:app":
             rows.append({"key": key, "judge_model": "gpt-5", "verdict": "partial"})
-            rows.append(
-                {"key": key, "judge_model": "gemini-3-flash", "verdict": "bad-citation"}
-            )
+            rows.append({"key": key, "judge_model": "gemini-3-flash", "verdict": "bad-citation"})
         else:
             for judge in ("gpt-5", "gemini-3-flash"):
                 rows.append({"key": key, "judge_model": judge, "verdict": "supported"})
