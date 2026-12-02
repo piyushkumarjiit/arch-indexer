@@ -749,12 +749,18 @@ def build_parser() -> argparse.ArgumentParser:
     claims_gate.add_argument(
         "--writer-family",
         default=None,
-        help="Optional model family override for --writer-model",
+        help=(
+            "Model family for names the mapping cannot recognize "
+            "(required for an unrecognized --writer-model)"
+        ),
     )
     claims_gate.add_argument(
         "--judge-family",
         default=None,
-        help="Optional model family override for judge model(s)",
+        help=(
+            "Model family for names the mapping cannot recognize "
+            "(required for unrecognized judge models)"
+        ),
     )
     claims_gate.add_argument(
         "--plan",
