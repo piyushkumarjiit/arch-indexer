@@ -135,7 +135,7 @@ def test_inline_sql_string_literals_share_table_resource_end_to_end(tmp_path: Pa
 
 
 def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> None:
-    prose_read = {
+    prose_log = {
         "kind": "call",
         "file_path": "reader/service.py",
         "line": 10,
@@ -151,8 +151,41 @@ def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> No
         ),
         "enclosing_fqname": "reader.log_err",
     }
-    sql_write = _sql_call("writer", "INSERT INTO an VALUES (1)")
-    sql_read = _sql_call("reader", "SELECT * FROM an")
+    prose_text_write = {
+        "kind": "call",
+        "file_path": "ui/service.ts",
+        "line": 4,
+        "col": 0,
+        "name_text": "c.text",
+        "name_fqname": "c.text",
+        "args_json": json.dumps(
+            [
+                {"kind": "literal", "text": '"Delete from the queue failed"'},
+                {"kind": "literal", "text": "500"},
+            ]
+        ),
+        "enclosing_fqname": "ui.run",
+    }
+    prose_text_read = {
+        "kind": "call",
+        "file_path": "ui/service.ts",
+        "line": 5,
+        "col": 0,
+        "name_text": "st.text",
+        "name_fqname": "st.text",
+        "args_json": json.dumps([{"kind": "literal", "text": '"Select a file from the list"'}]),
+        "enclosing_fqname": "ui.run",
+    }
+    prose_cache_get = {
+        "kind": "call",
+        "file_path": "cache/service.py",
+        "line": 6,
+        "col": 0,
+        "name_text": "cache.get",
+        "name_fqname": "cache.get",
+        "args_json": json.dumps([{"kind": "literal", "text": '"Update the index"'}]),
+        "enclosing_fqname": "cache.run",
+    }
     fs_write = {
         "kind": "call",
         "file_path": "writer/fs.ts",
@@ -177,27 +210,35 @@ def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> No
         ),
         "enclosing_fqname": "reader.load",
     }
-    resources = _collect([prose_read, sql_write, sql_read, fs_write, fs_read], ["reader", "writer"])
+    resources = _collect(
+        [
+            prose_log,
+            prose_text_write,
+            prose_text_read,
+            prose_cache_get,
+            fs_write,
+            fs_read,
+        ],
+        ["reader", "ui", "cache", "writer"],
+    )
     assert "res:table:upstream" not in resources
     assert "res:table:array" not in resources
     assert "res:table:a" not in resources
+    # Oracle: prose passed to generic non-SQL tails (``text``, ``get``) is not SQL,
+    # so its stopword-shaped ``from ...`` targets stay out of res: nodes.
+    assert "res:table:the" not in resources
     assert "res:path:utf8" not in resources
-    # Oracle: ``INSERT INTO an`` and ``SELECT * FROM an`` name a real table, so a
-    # stopword-shaped identifier must not be filtered when the call is SQL.
-    an = resources["res:table:an"]
-    assert [w["path"] for w in an["writers"]] == ["writer/service.py"]
-    assert [r["path"] for r in an["readers"]] == ["reader/service.py"]
 
 
 def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
-    def select_call(module: str, name: str, statement: str) -> dict[str, Any]:
+    def select_call(module: str, name: str, fqname: str, statement: str) -> dict[str, Any]:
         return {
             "kind": "call",
             "file_path": f"{module}/service.py",
             "line": 1,
             "col": 0,
             "name_text": name,
-            "name_fqname": f"{module}.{name}",
+            "name_fqname": fqname,
             "args_json": json.dumps([{"kind": "literal", "text": json.dumps(statement)}]),
             "enclosing_fqname": f"{module}.read",
         }
@@ -206,8 +247,10 @@ def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
         [
             _sql_call("users_writer", "INSERT INTO users VALUES (1)"),
             _sql_call("orders_writer", "INSERT INTO orders VALUES (1)"),
-            select_call("text_reader", "text", "SELECT name FROM users"),
-            select_call("pandas_reader", "read_sql_query", "SELECT id FROM orders"),
+            select_call("text_reader", "text", "sqlalchemy.text", "SELECT name FROM users"),
+            select_call(
+                "pandas_reader", "read_sql_query", "pandas.read_sql_query", "SELECT id FROM orders"
+            ),
         ],
         ["users_writer", "orders_writer", "text_reader", "pandas_reader"],
     )

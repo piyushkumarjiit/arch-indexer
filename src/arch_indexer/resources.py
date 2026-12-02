@@ -60,7 +60,6 @@ _SQL_EXEC_TAILS = frozenset(
         "query",
         "raw",
         "sql",
-        "text",
         "read_sql",
         "read_sql_query",
         "read_sql_table",
@@ -284,20 +283,23 @@ def _classify_call_resource(
 
     # 1. SQL literals in call args -> table read/write
     bkind = (b_cand.get("kind") or b_cand.get("boundary_kind") or "") if b_cand else ""
-    is_sql_call = (b_cand is not None and bkind == "sql") or tail in _SQL_EXEC_TAILS
+    is_boundary_sql = b_cand is not None and bkind == "sql"
+    is_sql_call = (
+        is_boundary_sql or tail in _SQL_EXEC_TAILS or (tail == "text" and "sqlalchemy" in lowered)
+    )
     for val in resolved_vals:
         write_matches = list(_SQL_WRITE_TABLE_RE.finditer(val))
         write_spans = [m.span() for m in write_matches]
         for m in write_matches:
             tname = m.group(1).lower()
-            if is_sql_call or tname not in _SQL_STOPWORDS:
+            if is_boundary_sql or tname not in _SQL_STOPWORDS:
                 out.append(("table", tname, "write"))
         if _SQL_CONTEXT_RE.search(val) and (is_sql_call or _SQL_SYNTAX_HINT_RE.search(val)):
             for m in _SQL_READ_TABLE_RE.finditer(val):
                 if any(start <= m.start() < end for start, end in write_spans):
                     continue
                 tname = m.group(1).lower()
-                if is_sql_call or tname not in _SQL_STOPWORDS:
+                if is_boundary_sql or tname not in _SQL_STOPWORDS:
                     out.append(("table", tname, "read"))
 
     # 2. Vector store / filesystem paths
