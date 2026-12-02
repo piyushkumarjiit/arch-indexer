@@ -6,34 +6,49 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-CALLER_SYMBOL_KINDS: tuple[str, ...] = ("function", "method", "class")
+CALLER_SYMBOL_KINDS: tuple[str, ...] = ("function", "method", "class", "variable")
 
 
 def _caller_rank(kind: str) -> int:
     if kind in ("function", "method", "block"):
         return 0
-    if kind == "class":
+    if kind in ("class", "variable"):
         return 1
     return 2
+
+
+def is_local_symbol(symbol: Mapping[str, Any]) -> bool:
+    """Whether ``symbol`` is a SCIP ``local ...`` binding rather than a named definition."""
+    return str(symbol.get("fqname") or "").startswith("local ")
 
 
 def build_caller_index(
     symbol_rows: Iterable[Mapping[str, Any]],
     synthetic_rows: Iterable[Mapping[str, Any]] | None = None,
+    *,
+    include_variables: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Index callable/class symbols and synthetic block/module symbols by file.
 
+    ``include_variables`` admits named ``variable`` bindings (function-valued fields and
+    package-level func vars); SCIP ``local ...`` bindings are never caller candidates.
     Ranking rule: ``rank=0`` for ``function``/``method``/``block``, ``rank=1`` for
-    ``class``, ``rank=2`` for ``module``; narrowest ``end_line - start_line`` wins;
-    non-synthetic breaks exact-span ties.
+    ``class``/``variable``, ``rank=2`` for ``module``; narrowest
+    ``end_line - start_line`` wins; non-synthetic breaks exact-span ties.
     """
     index: dict[str, list[dict[str, Any]]] = {}
     for symbol in symbol_rows:
-        if symbol["kind"] in CALLER_SYMBOL_KINDS:
-            index.setdefault(symbol["file_path"], []).append(
-                {**symbol, "synthetic": False, "rank": _caller_rank(symbol["kind"])}
-            )
+        kind = symbol["kind"]
+        if kind not in CALLER_SYMBOL_KINDS or is_local_symbol(symbol):
+            continue
+        if kind == "variable" and not include_variables:
+            continue
+        index.setdefault(symbol["file_path"], []).append(
+            {**symbol, "synthetic": False, "rank": _caller_rank(kind)}
+        )
     for symbol in synthetic_rows or ():
+        if is_local_symbol(symbol):
+            continue
         index.setdefault(symbol["file_path"], []).append(
             {**symbol, "synthetic": True, "rank": _caller_rank(symbol["kind"])}
         )

@@ -687,7 +687,7 @@ def _attach_callers(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
         sym_rows.extend(
             dict(r)
             for r in conn.execute(
-                f"SELECT fqname, kind, file_path, start_line, end_line "
+                f"SELECT fqname, kind, file_path, start_line, end_line, start_col, end_col "
                 f"FROM symbols WHERE file_path = ? AND kind IN ({kind_placeholders})",
                 (file_path, *CALLER_SYMBOL_KINDS),
             ).fetchall()
@@ -696,13 +696,13 @@ def _attach_callers(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
             synth_rows.extend(
                 dict(r)
                 for r in conn.execute(
-                    "SELECT fqname, kind, file_path, start_line, end_line "
+                    "SELECT fqname, kind, file_path, start_line, end_line, start_col, end_col "
                     "FROM synthetic_symbols WHERE file_path = ? AND kind = 'block'",
                     (file_path,),
                 ).fetchall()
             )
 
-    callers_by_file = build_caller_index(sym_rows, synth_rows)
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
     for ref in rows:
         ref["caller"] = resolve_enclosing_caller(
             callers_by_file, ref["file_path"], ref["line"], ref.get("col")
@@ -1200,7 +1200,8 @@ def _resolve_root_symbol(
     sym_rows = [
         dict(r)
         for r in conn.execute(
-            f"{_SYMBOL_SELECT} WHERE file_path = ? "
+            "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, "
+            f"visibility FROM symbols WHERE file_path = ? "
             f"AND kind IN ({kind_placeholders}){_SYMBOL_ORDER}",
             (entrypoint["file_path"], *CALLER_SYMBOL_KINDS),
         ).fetchall()
@@ -1210,13 +1211,13 @@ def _resolve_root_symbol(
         synth_rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line "
-                "FROM synthetic_symbols WHERE file_path = ? AND kind = 'block' "
-                "ORDER BY start_line, fqname",
+                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
+                "start_col, end_col FROM synthetic_symbols "
+                "WHERE file_path = ? AND kind = 'block' ORDER BY start_line, fqname",
                 (entrypoint["file_path"],),
             ).fetchall()
         ]
-    callers_by_file = build_caller_index(sym_rows, synth_rows)
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
     best = resolve_enclosing_symbol(callers_by_file, entrypoint["file_path"], entrypoint["line"])
     if best is not None:
         return {

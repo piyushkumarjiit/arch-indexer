@@ -40,7 +40,7 @@ __all__ = [
 ]
 
 _SYMBOL_QUERY = (
-    "SELECT fqname, name, kind, file_path, start_line, end_line, visibility "
+    "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, visibility "
     "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
 )
 
@@ -108,11 +108,12 @@ def build_call_graph(
     if "synthetic_symbols" in tables:
         synth_rows = _rows_as_dicts(
             conn.execute(
-                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line "
-                "FROM synthetic_symbols ORDER BY file_path, start_line, fqname"
+                "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
+                "start_col, end_col FROM synthetic_symbols "
+                "ORDER BY file_path, start_line, fqname"
             )
         )
-    callers_by_file = build_caller_index(sym_rows, synth_rows)
+    callers_by_file = build_caller_index(sym_rows, synth_rows, include_variables=True)
 
     forward: dict[str, list[Edge]] = {}
 

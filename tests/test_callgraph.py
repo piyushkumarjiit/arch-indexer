@@ -479,3 +479,100 @@ def test_callgraph_route_block_beats_local_variable_and_outer_function(tmp_path:
         ],
     )
     assert resolve_enclosing_caller(tied_index, "a.py", 12) == "pkg.fn"
+
+
+def test_same_line_definitions_resolve_by_column_in_callgraph_and_refs(
+    tmp_path: Path, capsys
+) -> None:
+    """A call column selects the definition it sits in when both share a line."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    paths.ensure_dirs()
+    with IndexStore(paths.index_db) as store:
+        store.insert_unit_data(
+            files=[
+                _file_row("src/same.ts", language="typescript"),
+                _file_row("src/target.ts", language="typescript"),
+            ],
+            symbols=[
+                {
+                    "fqname": "pkg.first",
+                    "name": "first",
+                    "kind": "function",
+                    "file_path": "src/same.ts",
+                    "start_line": 5,
+                    "end_line": 5,
+                    "start_col": 0,
+                    "end_col": 15,
+                    "body_sha256": "1",
+                },
+                {
+                    "fqname": "pkg.second",
+                    "name": "second",
+                    "kind": "function",
+                    "file_path": "src/same.ts",
+                    "start_line": 5,
+                    "end_line": 5,
+                    "start_col": 17,
+                    "end_col": 40,
+                    "body_sha256": "2",
+                },
+                {
+                    "fqname": "pkg.target",
+                    "name": "target",
+                    "kind": "function",
+                    "file_path": "src/target.ts",
+                    "start_line": 1,
+                    "end_line": 3,
+                    "body_sha256": "3",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "pkg.target",
+                    "file_path": "src/same.ts",
+                    "line": 5,
+                    "col": 30,
+                    "ref_kind": "call",
+                }
+            ],
+        )
+
+    with sqlite3.connect(paths.index_db) as conn:
+        conn.row_factory = sqlite3.Row
+        cg = build_call_graph(conn)
+
+    assert [edge.caller for edge in cg.reverse["pkg.target"]] == ["pkg.second"]
+
+    code = run_query(repo, "refs", symbol="pkg.target", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["references"][0]["caller"] == "pkg.second"
+
+
+def test_local_scip_binding_is_not_an_enclosing_caller() -> None:
+    """A SCIP ``local ...`` binding never becomes a caller or trace root."""
+    index = build_caller_index(
+        [
+            {
+                "fqname": "local 42",
+                "kind": "variable",
+                "file_path": "a.py",
+                "start_line": 3,
+                "end_line": 6,
+            }
+        ],
+        [
+            {
+                "fqname": "a.<module>",
+                "kind": "module",
+                "file_path": "a.py",
+                "start_line": 1,
+                "end_line": 20,
+            }
+        ],
+        include_variables=True,
+    )
+    assert resolve_enclosing_caller(index, "a.py", 4) == "a.<module>"
