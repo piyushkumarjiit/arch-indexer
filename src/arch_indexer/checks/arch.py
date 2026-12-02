@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import posixpath
+import re
 import sys
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -29,9 +31,19 @@ CODE_FORBIDDEN_DEPENDENCY: str = "FORBIDDEN_DEPENDENCY"
 
 _BOUNDARY_PREFIXES = ("ds:", "ext:", "svc:", "res:")
 _ROOT_NODE_KINDS = frozenset({"entrypoint", "frontend_caller"})
-_SPA_ENTRY_NAMES = frozenset(
-    {"index.html", "main.tsx", "main.ts", "main.jsx", "main.js", "index.tsx", "index.jsx"}
+_SPA_INDEX_NAMES = frozenset({"index.html"})
+_SPA_ENTRY_SCRIPT_CANDIDATES = (
+    "main.tsx",
+    "main.ts",
+    "main.jsx",
+    "main.js",
+    "src/main.tsx",
+    "src/main.ts",
+    "src/main.jsx",
+    "src/main.js",
 )
+_HTML_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
+_HTML_ATTR_RE = re.compile(r"""\b(src|type)\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
 _TOOL_CONFIG_PREFIXES = (
     "vite.config.",
     "vitest.config.",
@@ -437,10 +449,53 @@ def _is_tool_config_file(fpath: str) -> bool:
     return name.endswith((".d.ts", ".d.mts", ".d.cts")) or name.startswith(_TOOL_CONFIG_PREFIXES)
 
 
-def _is_spa_entry_module(mfiles: Sequence[Mapping[str, Any]]) -> bool:
-    return any(
-        PurePosixPath(str(f.get("path") or "")).name.lower() in _SPA_ENTRY_NAMES for f in mfiles
-    )
+def _spa_entry_script_paths(index_path: PurePosixPath, repo_path: Path | None) -> set[str]:
+    paths = {
+        posixpath.normpath(str(index_path.parent / candidate))
+        for candidate in _SPA_ENTRY_SCRIPT_CANDIDATES
+    }
+    if repo_path is not None:
+        try:
+            html = (repo_path / str(index_path)).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            html = ""
+        for tag in _HTML_SCRIPT_TAG_RE.finditer(html):
+            attrs = {key.lower(): value for key, value in _HTML_ATTR_RE.findall(tag.group(1))}
+            if attrs.get("type", "").lower() != "module":
+                continue
+            src = attrs.get("src", "").strip()
+            if not src or "://" in src:
+                continue
+            paths.add(posixpath.normpath(str(index_path.parent / src.lstrip("/"))))
+    return paths
+
+
+def _spa_entry_modules(
+    files_by_mod: Mapping[str, Sequence[Mapping[str, Any]]],
+    repo_path: Path | None,
+) -> set[str]:
+    file_to_mod = {
+        str(f.get("path")): mid
+        for mid, mfiles in files_by_mod.items()
+        for f in mfiles
+        if f.get("path")
+    }
+    roots: set[str] = set()
+    for mid, mfiles in files_by_mod.items():
+        for f in mfiles:
+            index_path = PurePosixPath(str(f.get("path") or ""))
+            if index_path.name.lower() not in _SPA_INDEX_NAMES:
+                continue
+            scripts = {
+                path
+                for path in _spa_entry_script_paths(index_path, repo_path)
+                if path in file_to_mod
+            }
+            if not scripts:
+                continue
+            roots.add(mid)
+            roots.update(file_to_mod[path] for path in scripts)
+    return roots
 
 
 def _is_non_exec_or_config_module(
@@ -475,6 +530,7 @@ def _detect_dead_modules(
     all_edges: Sequence[Mapping[str, Any]],
     mod_to_part: Mapping[str, str],
     ignore_patterns: Sequence[str],
+    repo_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Detect non-infra modules unreachable from any entrypoint or frontend caller."""
     modules = [m for m in graph.get("modules", ()) if isinstance(m, Mapping) and m.get("id")]
@@ -486,9 +542,7 @@ def _detect_dead_modules(
         if isinstance(f, Mapping) and f.get("module_id"):
             files_by_mod.setdefault(str(f["module_id"]), []).append(f)
 
-    spa_entry_modules = {
-        str(m["id"]) for m in modules if _is_spa_entry_module(files_by_mod.get(str(m["id"]), ()))
-    }
+    spa_entry_modules = _spa_entry_modules(files_by_mod, repo_path)
 
     roots = sorted(nid for nid, node in nodes_by_id.items() if node.get("kind") in _ROOT_NODE_KINDS)
     if not roots and not spa_entry_modules:
@@ -914,6 +968,7 @@ def check_arch(
         all_edges,
         mod_to_part,
         repo_cfg.arch_options.ignore_dead_modules,
+        repo_path,
     )
     orphan_entrypoints = _detect_orphan_entrypoints(
         nodes_by_id,

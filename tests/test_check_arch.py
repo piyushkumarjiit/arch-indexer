@@ -984,6 +984,127 @@ def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_ca
     assert report.orphan_entrypoints == []
 
 
+def test_unreachable_react_barrel_is_reported_dead(tmp_path: Path) -> None:
+    # Oracle: only a real Vite root is a reachability root; a barrel folder that
+    # merely contains index.tsx is still dead when nothing imports it.
+    repo = tmp_path / "barrel_repo"
+    repo.mkdir()
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {
+                    "id": "mod:web.entry",
+                    "name": "web.entry",
+                    "language": "typescript",
+                    "path": "web",
+                    "file_count": 2,
+                },
+                {
+                    "id": "mod:widget",
+                    "name": "widget",
+                    "language": "typescript",
+                    "path": "web/src/components/OldWidget",
+                    "file_count": 1,
+                },
+            ],
+            files=[
+                {
+                    "path": "web/index.html",
+                    "module_id": "mod:web.entry",
+                    "language": "infra",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/src/main.tsx",
+                    "module_id": "mod:web.entry",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/src/components/OldWidget/index.tsx",
+                    "module_id": "mod:widget",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+            ],
+            nodes=[
+                {
+                    "id": "ep:GET:/",
+                    "kind": "entrypoint",
+                    "label": "GET /",
+                    "module_id": "mod:web.entry",
+                    "file": "web/src/main.tsx",
+                    "line": 1,
+                }
+            ],
+        ),
+    )
+
+    report = check_arch(repo)
+    assert [dead["module_id"] for dead in report.dead_modules] == ["mod:widget"]
+
+
+def test_dead_module_check_skips_without_real_vite_root(tmp_path: Path) -> None:
+    # Oracle: a stray main.js or an index.html with no entry script is not a Vite
+    # root, so with no entrypoints the check must skip instead of flagging every
+    # module as unreachable.
+    repo = tmp_path / "static_repo"
+    repo.mkdir()
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {
+                    "id": "mod:static",
+                    "name": "static",
+                    "language": "typescript",
+                    "path": "static",
+                    "file_count": 1,
+                },
+                {
+                    "id": "mod:templates",
+                    "name": "templates",
+                    "language": "infra",
+                    "path": "templates",
+                    "file_count": 1,
+                },
+                {
+                    "id": "mod:legacy",
+                    "name": "legacy",
+                    "language": "typescript",
+                    "path": "legacy",
+                    "file_count": 1,
+                },
+            ],
+            files=[
+                {
+                    "path": "static/main.js",
+                    "module_id": "mod:static",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "templates/index.html",
+                    "module_id": "mod:templates",
+                    "language": "infra",
+                    "is_infra": False,
+                },
+                {
+                    "path": "legacy/util.ts",
+                    "module_id": "mod:legacy",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+            ],
+        ),
+    )
+
+    report = check_arch(repo)
+    assert report.dead_modules == []
+    assert any("skipping entrypoint-reachability" in note for note in report.notes)
+
+
 def test_ts_symbol_node_ids_strip_extensions_and_preserve_server_prefix(tmp_path: Path) -> None:
     from arch_indexer.graph import build_graph
     from arch_indexer.store import IndexStore

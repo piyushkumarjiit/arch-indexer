@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tomllib
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from arch_indexer.module_identity import (
     assign_module_names,
     load_module_options,
 )
+from arch_indexer.parts import derive_parts
 from arch_indexer.plugins.base import ecosystem_for_language
 from arch_indexer.resources import collect_resources
 from arch_indexer.route_link import link_calls
@@ -990,11 +992,56 @@ def _camel_to_kebab(name: str) -> str:
     return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name).lower()
 
 
+def _image_basename(image: Any) -> str:
+    if not isinstance(image, str) or not image:
+        return ""
+    return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+
+    def add(raw: Any) -> None:
+        text = str(raw or "").strip().lower()
+        if text:
+            names.add(text)
+
+    for row in infra_rows:
+        summary = _json_obj(row.get("summary_json"))
+        if isinstance(summary, dict):
+            add(summary.get("project"))
+    try:
+        package = _json_obj((repo / "package.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        package = None
+    if isinstance(package, dict):
+        add(package.get("name"))
+    try:
+        pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        pyproject = None
+    project = pyproject.get("project") if isinstance(pyproject, dict) else None
+    if isinstance(project, dict):
+        add(project.get("name"))
+    try:
+        url = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        url = ""
+    if url:
+        remote = url.rstrip("/").rsplit("/", 1)[-1]
+        add(remote.removesuffix(".git"))
+    return names
+
+
 def _sidecar_label(name: str, image: str | None) -> str:
-    if image:
-        base = image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
-        if base and base != name:
-            return f"{name} ({base})"
+    base = _image_basename(image)
+    if base and base != name:
+        return f"{name} ({base})"
     return name
 
 
@@ -1007,6 +1054,7 @@ def _collect_infra_boundaries(
     symbols_by_fqname: dict[str, dict[str, Any]],
     *,
     repo: Path,
+    part_names: set[str],
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
@@ -1163,29 +1211,30 @@ def _collect_infra_boundaries(
         except OSError:
             return False
 
-    repo_slug = repo.resolve().name.lower()
-    owned_service_names: set[str] = {repo_slug}
-    for frow in file_rows:
-        fpath = str(frow.get("path") or "")
-        if "/" in fpath:
-            top = fpath.split("/", 1)[0].lower()
-            if top and top not in (".", ".."):
-                owned_service_names.add(top)
-                owned_service_names.add(f"{repo_slug}-{top}")
-                owned_service_names.add(f"{repo_slug}_{top}")
-        mod = str(frow.get("module") or "").lower()
-        if mod:
-            owned_service_names.add(mod)
-            owned_service_names.add(f"{repo_slug}-{mod}")
+    project_names = _stable_project_names(repo, infra_rows)
+    owned_names = {name.strip().lower() for name in part_names} | project_names
+
+    def _is_owned_name(name: str) -> bool:
+        if not name:
+            return False
+        if name in owned_names:
+            return True
+        return any(name.startswith(f"{project}-") for project in project_names)
 
     sidecar_map: dict[str, dict[str, Any]] = {}
     for svc in raw_services:
         sname = svc["name"]
-        cname = str(svc.get("container_name") or "").strip().lower()
         build_val = svc.get("build")
         if _is_repo_local_build(build_val, svc["file"]):
             continue
-        if sname.lower() in owned_service_names or (cname and cname in owned_service_names):
+        if any(
+            _is_owned_name(candidate)
+            for candidate in (
+                sname.strip().lower(),
+                str(svc.get("container_name") or "").strip().lower(),
+                _image_basename(svc.get("image")).lower(),
+            )
+        ):
             continue
         if build_val is not None and sname.lower() not in referenced_hosts:
             continue
@@ -1817,6 +1866,18 @@ def build_graph(
     )
     boundary_candidates.extend(repo_candidates)
 
+    sidecar_part_names = {
+        str(part.get("name") or "").strip().lower()
+        for part in derive_parts(
+            file_rows=file_rows,
+            modules=modules,
+            entrypoints=entrypoint_rows,
+            infra_rows=infra_rows,
+            repo=repo,
+            overrides=repo_config,
+            module_by_file=module_by_file,
+        )
+    } - {""}
     infra_boundaries, sidecars, sidecar_edges, boundary_candidates = _collect_infra_boundaries(
         infra_rows,
         file_rows,
@@ -1825,6 +1886,7 @@ def build_graph(
         symbols_by_file,
         symbols_by_fqname,
         repo=repo,
+        part_names=sidecar_part_names,
         rules=active_boundary_rules,
     )
     for boundary_id, record in infra_boundaries.items():
