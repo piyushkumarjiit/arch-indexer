@@ -31,6 +31,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 from arch_indexer.toolchain import (
     EXCLUDED_DIR_NAMES,
     check_host_runtimes,
@@ -804,6 +805,7 @@ class GoPlugin(LanguagePlugin):
         facts: list[dict[str, Any]],
     ) -> None:
         pkg_name = _extract_go_package(root, source_bytes)
+        is_test = is_test_path_for_entrypoints(rel_path)
         file_imports: dict[str, str] = {}
         raw_imports_by_local: dict[str, str] = {}
         imported_paths: set[str] = set()
@@ -847,7 +849,8 @@ class GoPlugin(LanguagePlugin):
             if child.type == "function_declaration":
                 fname_node = child.child_by_field_name("name")
                 if (
-                    pkg_name == "main"
+                    not is_test
+                    and pkg_name == "main"
                     and fname_node is not None
                     and _get_node_text(fname_node, source_bytes).strip() == "main"
                 ):
@@ -907,6 +910,8 @@ class GoPlugin(LanguagePlugin):
                 )
 
         def add_ep(ep: dict[str, Any]) -> None:
+            if is_test:
+                return
             key = (
                 ep["kind"],
                 int(ep["line"]),

@@ -743,6 +743,7 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         this_fields: dict[str, str] = {}
         curr_dir = os.path.dirname(rel_path)
+        is_test = is_test_path_for_entrypoints(rel_path)
 
         stack: list[Node] = [root]
         while stack:
@@ -938,7 +939,7 @@ class TypeScriptPlugin(LanguagePlugin):
                     # app.get('/path', ...), router.post('/path', ...), app.use(...)
                     express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
                     if (
-                        not is_test_path_for_entrypoints(rel_path)
+                        not is_test
                         and express_match
                         and args_node
                         and _is_express_receiver(express_match.group(1), express_receivers)
@@ -1023,7 +1024,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 method = axios_method
                             api_call = (fn_text, method.upper(), url_value or "axios")
 
-                    if api_call is not None:
+                    if api_call is not None and not is_test:
                         entrypoints.append(
                             {
                                 "kind": "api_call",

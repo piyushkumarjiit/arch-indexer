@@ -36,6 +36,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.source_scope import is_test_path_for_entrypoints
 from arch_indexer.toolchain import (
     EXCLUDED_DIR_NAMES,
     _effective_runtimes,
@@ -1462,6 +1463,7 @@ class JavaPlugin(LanguagePlugin):
         file_imports: dict[str, str] = {}
         field_types: dict[str, str] = {}
         columns = LineColumns(source_bytes)
+        is_test = is_test_path_for_entrypoints(rel_path)
 
         walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
             (root, "", "", [], {})
@@ -1613,7 +1615,7 @@ class JavaPlugin(LanguagePlugin):
                         ann,
                         flags=re.DOTALL,
                     )
-                    if spring_match:
+                    if spring_match and not is_test:
                         ann_type = spring_match.group(1)
                         ann_args = spring_match.group(2) or ""
 
@@ -1656,16 +1658,17 @@ class JavaPlugin(LanguagePlugin):
                             }
                         )
 
-                self._collect_non_spring_entrypoints(
-                    node,
-                    source_bytes,
-                    annotations,
-                    class_ctx,
-                    auth_symbols,
-                    (m_name, m_fqname, m_line, rel_path),
-                    entrypoints,
-                    m_col,
-                )
+                if not is_test:
+                    self._collect_non_spring_entrypoints(
+                        node,
+                        source_bytes,
+                        annotations,
+                        class_ctx,
+                        auth_symbols,
+                        (m_name, m_fqname, m_line, rel_path),
+                        entrypoints,
+                        m_col,
+                    )
 
             walk_stack.extend(
                 (child, child_class, child_base_path, child_auth, child_ctx)

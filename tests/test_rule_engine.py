@@ -203,6 +203,26 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "def handler():\n"
         "    return {{}}\n"
     )
+    gin_source = (
+        "package server\n\n"
+        'import "github.com/gin-gonic/gin"\n\n'
+        "func {func_name}(r *gin.Engine) {\n"
+        '    r.GET("{route}", func(c *gin.Context) {})\n'
+        "}\n"
+    )
+    java_source = (
+        "package com.acme;\n\n"
+        "import org.springframework.web.bind.annotation.GetMapping;\n"
+        "import org.springframework.web.bind.annotation.RestController;\n\n"
+        "@RestController\n"
+        "public class {class_name} {\n"
+        '    @GetMapping("{route}")\n'
+        "    public String list() {\n"
+        '        return "ok";\n'
+        "    }\n"
+        "}\n"
+    )
+    fetch_source = "export function load() {\n  return fetch('{route}');\n}\n"
     sources = {
         "server/app.js": express_source.replace("{route}", "/api/items"),
         "spec/helpers/server.js": express_source.replace("{route}", "/api/spec-helper"),
@@ -212,6 +232,22 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "spec/router.js": node_server_source.format(route="/api/spec-router"),
         "server/api.py": fastapi_source.format(route="/api/python-product"),
         "spec/api.py": fastapi_source.format(route="/api/spec-python"),
+        "server/client.ts": fetch_source.replace("{route}", "/api/product-client"),
+        "spec/api.test.ts": fetch_source.replace("{route}", "/api/test-client"),
+        "server/router.go": gin_source.replace("{func_name}", "registerProduct").replace(
+            "{route}", "/api/product-go"
+        ),
+        "server/router_test.go": gin_source.replace("{func_name}", "registerTest").replace(
+            "{route}", "/api/test-go"
+        ),
+        "cmd/main.go": "package main\n\nfunc main() {}\n",
+        "cmd/main_test.go": "package main\n\nfunc main() {}\n",
+        "src/main/java/com/acme/ProductController.java": java_source.replace(
+            "{class_name}", "ProductController"
+        ).replace("{route}", "/api/product-java"),
+        "src/test/java/com/acme/TestController.java": java_source.replace(
+            "{class_name}", "TestController"
+        ).replace("{route}", "/api/test-java"),
     }
     for rel_path, content in sources.items():
         target = repo / rel_path
@@ -225,13 +261,25 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
     with IndexStore(cache_paths.index_db, read_only=True) as store:
         file_paths = {row.get("file_path") for row in store.get_entrypoint_records()}
 
-    assert {"server/app.js", "server/router.js", "server/api.py"} <= file_paths
+    assert {
+        "server/app.js",
+        "server/router.js",
+        "server/api.py",
+        "server/client.ts",
+        "server/router.go",
+        "cmd/main.go",
+        "src/main/java/com/acme/ProductController.java",
+    } <= file_paths
     assert not file_paths & {
         "spec/helpers/server.js",
         "spec/router.js",
         "test_api.js",
         "src/routes_test.ts",
         "spec/api.py",
+        "spec/api.test.ts",
+        "server/router_test.go",
+        "cmd/main_test.go",
+        "src/test/java/com/acme/TestController.java",
     }
 
 
