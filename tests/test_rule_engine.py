@@ -222,6 +222,17 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "    }\n"
         "}\n"
     )
+    java_main_source = (
+        "package com.acme;\n\n"
+        "import org.springframework.boot.SpringApplication;\n"
+        "import org.springframework.boot.autoconfigure.SpringBootApplication;\n\n"
+        "@SpringBootApplication\n"
+        "public class {class_name} {\n"
+        "    public static void main(String[] args) {\n"
+        "        SpringApplication.run({class_name}.class, args);\n"
+        "    }\n"
+        "}\n"
+    )
     fetch_source = "export function load() {\n  return fetch('{route}');\n}\n"
     sources = {
         "server/app.js": express_source.replace("{route}", "/api/items"),
@@ -245,9 +256,16 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "src/main/java/com/acme/ProductController.java": java_source.replace(
             "{class_name}", "ProductController"
         ).replace("{route}", "/api/product-java"),
+        "src/main/java/com/acme/Latest.java": java_source.replace("{class_name}", "Latest").replace(
+            "{route}", "/api/latest"
+        ),
+        "src/main/java/com/acme/Contest.java": java_main_source.replace("{class_name}", "Contest"),
         "src/test/java/com/acme/TestController.java": java_source.replace(
             "{class_name}", "TestController"
         ).replace("{route}", "/api/test-java"),
+        "src/test/java/com/acme/FooTest.java": java_source.replace(
+            "{class_name}", "FooTest"
+        ).replace("{route}", "/api/foo-test"),
     }
     for rel_path, content in sources.items():
         target = repo / rel_path
@@ -269,6 +287,8 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "server/router.go",
         "cmd/main.go",
         "src/main/java/com/acme/ProductController.java",
+        "src/main/java/com/acme/Latest.java",
+        "src/main/java/com/acme/Contest.java",
     } <= file_paths
     assert not file_paths & {
         "spec/helpers/server.js",
@@ -280,6 +300,7 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "server/router_test.go",
         "cmd/main_test.go",
         "src/test/java/com/acme/TestController.java",
+        "src/test/java/com/acme/FooTest.java",
     }
 
 

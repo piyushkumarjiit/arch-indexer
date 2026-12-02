@@ -39,7 +39,6 @@ ENTRYPOINT_TEST_FILE_SUFFIXES = (
     *(f"_test.{ext}" for ext in _JS_TS_EXTENSIONS),
     *(f".test.{ext}" for ext in _JS_TS_EXTENSIONS),
     *(f".spec.{ext}" for ext in _JS_TS_EXTENSIONS),
-    "test.java",
 )
 
 
