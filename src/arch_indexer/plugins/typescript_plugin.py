@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path, is_test_path_for_entrypoints
+from arch_indexer.source_scope import in_scope, is_test_path, is_test_path_for_entrypoints
 from arch_indexer.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
@@ -210,6 +211,111 @@ def _is_ts_config_or_syntax_error(out: str) -> bool:
     if "tsconfig" in lowered or "syntaxerror" in lowered:
         return True
     return bool(re.search(r"\berror TS(?:1\d{3}|5\d{3}|18003)\b", out))
+
+
+def _resolve_bin_target(
+    pkg_dir_rel: str,
+    raw_target: str,
+    files_by_path: dict[str, dict[str, Any]],
+) -> tuple[str, str | None]:
+    """Resolve a ``package.json`` ``bin`` path to an indexed source file and module name."""
+    cleaned = raw_target.strip().lstrip("./")
+    rel_candidate = f"{pkg_dir_rel}/{cleaned}" if pkg_dir_rel and pkg_dir_rel != "." else cleaned
+    rel_candidate = os.path.normpath(rel_candidate).replace("\\", "/")
+    if rel_candidate in files_by_path:
+        return rel_candidate, files_by_path[rel_candidate].get("module")
+
+    # Map compiled dist/build JS targets back to TS/JS source files when present.
+    stripped = re.sub(r"^(?:dist|build|out)/", "", cleaned)
+    stem = re.sub(r"\.[cm]?[jt]sx?$", "", stripped)
+    prefixes = [pkg_dir_rel] if pkg_dir_rel and pkg_dir_rel != "." else []
+    for base in (*prefixes, ""):
+        for sub in ("src/", ""):
+            for ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+                probe = f"{base}/{sub}{stem}{ext}" if base else f"{sub}{stem}{ext}"
+                probe = os.path.normpath(probe).replace("\\", "/")
+                if probe in files_by_path:
+                    return probe, files_by_path[probe].get("module")
+
+    return rel_candidate, None
+
+
+def _extract_package_json_bins(
+    repo_root: Path,
+    manifest_path: Path | None,
+    file_records: list[dict[str, Any]],
+    *,
+    include_tests: bool,
+) -> list[dict[str, Any]]:
+    """Extract ``package.json`` ``bin`` entries as ``cli`` entrypoints."""
+    if not any(in_scope(f["path"], include_tests) for f in file_records if f.get("path")):
+        return []
+
+    candidates: list[Path] = []
+    root_pkg = repo_root / "package.json"
+    if root_pkg.is_file():
+        candidates.append(root_pkg)
+    if (
+        manifest_path is not None
+        and manifest_path.name == "package.json"
+        and manifest_path.is_file()
+        and manifest_path.resolve() != root_pkg.resolve()
+    ):
+        candidates.append(manifest_path)
+
+    if not candidates:
+        return []
+
+    files_by_path = {f["path"]: f for f in file_records if f.get("path")}
+    results: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for pkg_path in candidates:
+        try:
+            data = json.loads(pkg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        bin_val = data.get("bin")
+        if isinstance(bin_val, str):
+            pkg_name = str(data.get("name") or "").strip().rsplit("/", 1)[-1]
+            bin_map = {pkg_name or Path(bin_val).stem: bin_val}
+        elif isinstance(bin_val, dict):
+            bin_map = {str(k): str(v) for k, v in bin_val.items() if isinstance(v, str)}
+        else:
+            continue
+
+        try:
+            pkg_dir_rel = pkg_path.parent.relative_to(repo_root).as_posix()
+        except ValueError:
+            pkg_dir_rel = "."
+
+        for bin_name, raw_target in sorted(bin_map.items()):
+            bin_name = bin_name.strip()
+            raw_target = raw_target.strip()
+            if not bin_name or not raw_target:
+                continue
+            target_path, mod_name = _resolve_bin_target(pkg_dir_rel, raw_target, files_by_path)
+            if not in_scope(target_path, include_tests):
+                continue
+            key = (bin_name, target_path)
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                {
+                    "kind": "cli",
+                    "name": bin_name,
+                    "method": None,
+                    "route_or_trigger": bin_name,
+                    "file_path": target_path,
+                    "line": 1,
+                    "symbol_fqname": mod_name,
+                    "auth_symbols_json": "[]",
+                }
+            )
+    return results
 
 
 class TypeScriptPlugin(LanguagePlugin):
@@ -707,6 +813,15 @@ class TypeScriptPlugin(LanguagePlugin):
                 facts,
                 include_tests=include_tests,
             )
+
+        entrypoints.extend(
+            _extract_package_json_bins(
+                repo_root,
+                getattr(unit, "manifest_path", None),
+                file_records,
+                include_tests=include_tests,
+            )
+        )
 
         return IndexResult(
             unit_id=unit.unit_id,

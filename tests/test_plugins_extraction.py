@@ -2481,3 +2481,130 @@ def test_infra_scanner_records_sql_migration_schema(tmp_path: Path):
     ]
     descriptor = next(s for s in summaries if s["type"] == "migration_descriptor")
     assert descriptor["format"] == "xml"
+
+
+def test_python_pyproject_scripts_and_argparse_subcommands(tmp_path: Path):
+    """WP-MB-03: [project.scripts], argparse enclosing symbol_fqname, and add_parser subcommands."""
+    (tmp_path / "pyproject.toml").write_text(
+        """\
+[project]
+name = "demo-cli"
+version = "0.1.0"
+
+[project.scripts]
+demo = "demo_pkg.cli:main"
+
+[tool.poetry.scripts]
+demo-admin = "demo_pkg.cli:admin"
+""",
+        encoding="utf-8",
+    )
+    pkg = tmp_path / "src" / "demo_pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "cli.py").write_text(
+        """\
+import argparse
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="demo")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("run", help="Run job")
+    sub.add_parser("status", help="Show status")
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    return args
+
+
+def admin():
+    return 0
+""",
+        encoding="utf-8",
+    )
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_cli.py").write_text("def test_noop():\n    pass\n", encoding="utf-8")
+
+    plugin = PythonPlugin()
+    src_unit = IndexUnit(
+        unit_id="python:src.demo_pkg",
+        name="src.demo_pkg",
+        language="python",
+        root_dir=tmp_path,
+        files=[pkg / "__init__.py", pkg / "cli.py"],
+    )
+    test_unit = IndexUnit(
+        unit_id="python:tests",
+        name="tests",
+        language="python",
+        root_dir=tmp_path,
+        files=[tests_dir / "test_cli.py"],
+    )
+
+    res_src = plugin.index_unit_tier2(src_unit)
+    res_test = plugin.index_unit_tier2(test_unit)
+
+    # Test-only unit must not emit duplicate pyproject.toml script entrypoints.
+    assert [e for e in res_test.entrypoints if e["kind"] == "cli"] == []
+
+    cli_eps = [e for e in res_src.entrypoints if e["kind"] == "cli"]
+    by_name = {e["name"]: e for e in cli_eps}
+
+    assert by_name["demo"]["symbol_fqname"] == "demo_pkg.cli.main"
+    assert by_name["demo"]["file_path"] == "src/demo_pkg/cli.py"
+    assert by_name["demo"]["line"] == 12
+
+    assert by_name["demo-admin"]["symbol_fqname"] == "demo_pkg.cli.admin"
+    assert by_name["demo-admin"]["line"] == 17
+
+    # Argparse CLI detection resolves enclosing function, never symbol_fqname=None.
+    assert by_name["cli"]["route_or_trigger"] == "argparse"
+    assert by_name["cli"]["symbol_fqname"] == "demo_pkg.cli.main"
+    assert by_name["cli"]["line"] == 12
+
+    # Subcommands extracted with enclosing builder symbol_fqname.
+    assert by_name["run"]["symbol_fqname"] == "demo_pkg.cli.build_parser"
+    assert by_name["run"]["line"] == 7
+    assert by_name["status"]["symbol_fqname"] == "demo_pkg.cli.build_parser"
+    assert by_name["status"]["line"] == 8
+
+    assert all(e["symbol_fqname"] is not None for e in cli_eps)
+
+
+def test_typescript_package_json_bin_entrypoints(tmp_path: Path):
+    """WP-MB-03: package.json bin targets emit cli entrypoints."""
+    (tmp_path / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@acme/tool",
+                "bin": {
+                    "acme": "./dist/cli.js",
+                    "acme-helper": "./src/helper.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "cli.ts").write_text("export function run() {}\n", encoding="utf-8")
+    (src / "helper.ts").write_text("export function help() {}\n", encoding="utf-8")
+
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="typescript:root",
+        name="root",
+        language="typescript",
+        root_dir=tmp_path,
+        files=[src / "cli.ts", src / "helper.ts"],
+    )
+    res = plugin.index_unit_tier2(unit)
+    cli_eps = {e["name"]: e for e in res.entrypoints if e["kind"] == "cli"}
+
+    assert set(cli_eps) == {"acme", "acme-helper"}
+    assert cli_eps["acme"]["file_path"] == "src/cli.ts"
+    assert cli_eps["acme-helper"]["file_path"] == "src/helper.ts"

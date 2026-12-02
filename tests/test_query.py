@@ -2960,3 +2960,82 @@ def test_flow_trace_route_block_with_local_variable_roots_at_block_not_variable(
     assert code == EXIT_OK, err
     refs_payload = _json(out)
     assert refs_payload["references"][0]["caller"] == block_fq
+
+
+def test_query_reach_and_refs_staleness_warning(tmp_path: Path, capsys):
+    """T3.3: query reach/refs emit staleness warning when HEAD != created_at_commit."""
+    import subprocess
+    import time
+
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "main.py").write_text(
+        """\
+def leaf():
+    return 1
+
+
+def main():
+    return leaf()
+
+
+if __name__ == "__main__":
+    main()
+""",
+        encoding="utf-8",
+    )
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    indexed_sha = git("rev-parse", "HEAD")
+
+    cache = tmp_path / "cache"
+    main(["index", str(repo), "--cache-dir", str(cache), "--offline"])
+    capsys.readouterr()
+
+    # Fresh index: no staleness warning.
+    code, out, err = _query(capsys, str(repo), "refs", "leaf", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK, err
+    assert "warnings" not in _json(out)
+
+    # Make one scratch commit so HEAD differs from indexed commit.
+    (repo / "README.md").write_text("scratch\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-m", "scratch")
+    head_sha = git("rev-parse", "HEAD")
+    assert head_sha != indexed_sha
+
+    t0 = time.monotonic()
+    code, out, err = _query(capsys, str(repo), "refs", "leaf", "--cache-dir", str(cache))
+    assert time.monotonic() - t0 <= 2.0
+    assert code == EXIT_OK
+    assert indexed_sha in err and head_sha in err
+
+    code, out, err = _query(capsys, str(repo), "refs", "leaf", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    refs_json = _json(out)
+    assert any(indexed_sha in w and head_sha in w for w in refs_json.get("warnings", []))
+
+    t1 = time.monotonic()
+    code, out, err = _query(capsys, str(repo), "reach", "leaf", "--cache-dir", str(cache))
+    assert time.monotonic() - t1 <= 2.0
+    assert code == EXIT_OK
+    assert indexed_sha in err and head_sha in err
+
+    code, out, err = _query(capsys, str(repo), "reach", "leaf", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    reach_json = _json(out)
+    assert any(indexed_sha in w and head_sha in w for w in reach_json.get("warnings", []))

@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,7 +37,7 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path
+from arch_indexer.source_scope import in_scope, is_test_path
 from arch_indexer.toolchain import check_tool_status, get_repo_files
 
 
@@ -295,6 +296,124 @@ def _get_call_kwarg_string(
     return _extract_string_literal(
         _get_call_kwarg(call_node, source_bytes, kwarg_names), source_bytes
     )
+
+
+def _first_positional_string_arg(call_node: Node, source_bytes: bytes) -> str | None:
+    """Return the first positional string literal argument of a call, if any."""
+    args = call_node.child_by_field_name("arguments")
+    if args is None:
+        return None
+    for child in args.named_children:
+        if child.type in ("keyword_argument", "dictionary_splat", "list_splat"):
+            continue
+        return _extract_string_literal(child, source_bytes)
+    return None
+
+
+def _extract_pyproject_scripts(
+    repo_root: Path,
+    manifest_path: Path | None,
+    file_records: list[dict[str, Any]],
+    symbol_records: list[dict[str, Any]],
+    *,
+    unit_id: str = "",
+    include_tests: bool,
+) -> list[dict[str, Any]]:
+    """Extract ``[project.scripts]`` and ``[tool.poetry.scripts]`` CLI entrypoints."""
+    if not any(in_scope(f["path"], include_tests) for f in file_records if f.get("path")):
+        return []
+
+    candidates: list[Path] = []
+    root_pyproject = repo_root / "pyproject.toml"
+    if root_pyproject.is_file():
+        candidates.append(root_pyproject)
+    if (
+        manifest_path is not None
+        and manifest_path.name == "pyproject.toml"
+        and manifest_path.is_file()
+        and manifest_path.resolve() != root_pyproject.resolve()
+    ):
+        candidates.append(manifest_path)
+
+    if not candidates:
+        return []
+
+    sym_by_fq = {s["fqname"]: s for s in symbol_records if s.get("fqname")}
+    mod_to_file = {
+        f["module"]: f["path"] for f in file_records if f.get("module") and f.get("path")
+    }
+    results: list[dict[str, Any]] = []
+    seen_scripts: set[tuple[str, str]] = set()
+
+    for pyproject_path in candidates:
+        try:
+            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        try:
+            pyproject_rel = pyproject_path.relative_to(repo_root).as_posix()
+        except ValueError:
+            pyproject_rel = pyproject_path.name
+
+        script_tables: list[dict[str, Any]] = []
+        proj_scripts = data.get("project", {}).get("scripts")
+        if isinstance(proj_scripts, dict):
+            script_tables.append(proj_scripts)
+        poetry_scripts = data.get("tool", {}).get("poetry", {}).get("scripts")
+        if isinstance(poetry_scripts, dict):
+            script_tables.append(poetry_scripts)
+
+        for table in script_tables:
+            for script_name, target_spec in sorted(table.items()):
+                if not isinstance(script_name, str) or not isinstance(target_spec, str):
+                    continue
+                spec = target_spec.strip()
+                if not spec:
+                    continue
+                if ":" in spec:
+                    mod_part, _, attr_part = spec.partition(":")
+                    mod_part = mod_part.strip()
+                    attr_part = attr_part.strip()
+                    target_fq = f"{mod_part}.{attr_part}" if mod_part and attr_part else mod_part
+                else:
+                    mod_part = spec
+                    target_fq = spec
+
+                key = (script_name, target_fq)
+                if key in seen_scripts:
+                    continue
+                seen_scripts.add(key)
+
+                sym = sym_by_fq.get(target_fq)
+                if sym is not None:
+                    file_path = sym["file_path"]
+                    line = int(sym["start_line"])
+                elif mod_part in mod_to_file:
+                    file_path = mod_to_file[mod_part]
+                    line = 1
+                elif unit_id in ("python:root", ""):
+                    file_path = pyproject_rel
+                    line = 1
+                else:
+                    # Another unit owns the target module; skip fallback here to avoid duplicates.
+                    continue
+
+                if not in_scope(file_path, include_tests):
+                    continue
+
+                results.append(
+                    {
+                        "kind": "cli",
+                        "name": script_name,
+                        "method": None,
+                        "route_or_trigger": script_name,
+                        "file_path": file_path,
+                        "line": line,
+                        "symbol_fqname": target_fq,
+                        "auth_symbols_json": "[]",
+                    }
+                )
+    return results
 
 
 def _join_route_paths(*parts: str | None) -> str:
@@ -1557,6 +1676,17 @@ class PythonPlugin(LanguagePlugin):
                 include_tests=include_tests,
             )
 
+        entrypoints.extend(
+            _extract_pyproject_scripts(
+                repo_root,
+                getattr(unit, "manifest_path", None),
+                file_records,
+                symbol_records,
+                unit_id=unit.unit_id,
+                include_tests=include_tests,
+            )
+        )
+
         return IndexResult(
             unit_id=unit.unit_id,
             tier=IndexingTier.TIER2,
@@ -1800,8 +1930,9 @@ class PythonPlugin(LanguagePlugin):
         argparse_modules: set[str] = set()  # local names bound to the argparse module
         argument_parser_names: set[str] = set()  # local names bound to ArgumentParser
         parser_constructed = False
-        parses_argv = False
-        argparse_parse_calls: list[Node] = []
+        has_subparsers = False
+        argparse_parse_calls: list[tuple[Node, str | None, int]] = []
+        add_parser_calls: list[tuple[Node, str, str | None, int]] = []
         is_test = not include_tests and is_test_path(rel_path)
 
         def is_argument_parser(fn_text: str) -> bool:
@@ -1840,10 +1971,12 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
 
-        stack: list[tuple[Node, str]] = [(root, module_name)]
+        stack: list[tuple[Node, str, str | None, int]] = [(root, module_name, None, 1)]
         while stack:
-            node, scope = stack.pop()
+            node, scope, enclosing_func_fq, enclosing_func_line = stack.pop()
             child_scope = scope
+            child_func_fq = enclosing_func_fq
+            child_func_line = enclosing_func_line
 
             # 1. Imports
             if node.type == "import_statement":
@@ -1954,8 +2087,17 @@ class PythonPlugin(LanguagePlugin):
                     if is_argument_parser(fn_text):
                         parser_constructed = True
                     if called_attr in ("parse_args", "parse_known_args"):
-                        parses_argv = True
-                        argparse_parse_calls.append(node)
+                        argparse_parse_calls.append((node, enclosing_func_fq, enclosing_func_line))
+                    elif called_attr == "add_subparsers":
+                        has_subparsers = True
+                    elif called_attr == "add_parser":
+                        subcmd = _first_positional_string_arg(
+                            node, source_bytes
+                        ) or _get_call_kwarg_string(node, source_bytes, ("name",))
+                        if subcmd:
+                            add_parser_calls.append(
+                                (node, subcmd, enclosing_func_fq, enclosing_func_line)
+                            )
 
                     for alias in sorted(file_imports, key=len, reverse=True):
                         if fn_text == alias or fn_text.startswith(f"{alias}."):
@@ -2044,12 +2186,20 @@ class PythonPlugin(LanguagePlugin):
                             ):
                                 add_entrypoint(entry)
                         elif attr in RECEIVER_CLI_ATTRS.get(kind, ()):
+                            cmd_name = (
+                                (
+                                    _first_positional_string_arg(call_node, source_bytes)
+                                    or _get_call_kwarg_string(call_node, source_bytes, ("name",))
+                                )
+                                if call_node is not None
+                                else None
+                            ) or func_name
                             add_entrypoint(
                                 {
                                     "kind": "cli",
-                                    "name": func_name,
+                                    "name": cmd_name,
                                     "method": None,
-                                    "route_or_trigger": func_name,
+                                    "route_or_trigger": cmd_name,
                                     "file_path": rel_path,
                                     "line": func_line,
                                     "symbol_fqname": func_fqname,
@@ -2084,21 +2234,31 @@ class PythonPlugin(LanguagePlugin):
                 name_node = node.child_by_field_name("name")
                 if name_node is not None:
                     child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
+                    if node.type == "function_definition":
+                        child_func_fq = child_scope
+                        child_func_line = node.start_point[0] + 1
+                    else:
+                        child_func_fq = None
+                        child_func_line = 1
 
-            stack.extend((child, child_scope) for child in reversed(node.children))
+            stack.extend(
+                (child, child_scope, child_func_fq, child_func_line)
+                for child in reversed(node.children)
+            )
 
         # 3c. Argparse CLI detection: the file builds an ``ArgumentParser`` and parses
         # argv with it, or calls parse_args on an imported ArgumentParser / builder.
-        is_cli = False
-        if parser_constructed and parses_argv:
-            is_cli = True
-        elif parses_argv:
-            for call_n in argparse_parse_calls:
+        matched_parse: tuple[Node, str | None, int] | None = None
+        if parser_constructed and argparse_parse_calls:
+            matched_parse = argparse_parse_calls[0]
+        elif argparse_parse_calls:
+            for call_n, fn_fq, fn_line in argparse_parse_calls:
                 if resolver.is_argparse_receiver(module_name, call_n, source_bytes):
-                    is_cli = True
+                    matched_parse = (call_n, fn_fq, fn_line)
                     break
 
-        if is_cli:
+        if matched_parse is not None:
+            call_n, fn_fq, fn_line = matched_parse
             add_entrypoint(
                 {
                     "kind": "cli",
@@ -2106,11 +2266,29 @@ class PythonPlugin(LanguagePlugin):
                     "method": None,
                     "route_or_trigger": "argparse",
                     "file_path": rel_path,
-                    "line": 1,
-                    "symbol_fqname": None,
+                    "line": fn_line if fn_fq else (call_n.start_point[0] + 1),
+                    "symbol_fqname": fn_fq or module_name,
                     "auth_symbols_json": "[]",
                 }
             )
+
+        # 3d. Argparse subcommands (``subparsers.add_parser("<name>")``)
+        if add_parser_calls and (
+            argparse_modules or argument_parser_names or has_subparsers or parser_constructed
+        ):
+            for call_n, subcmd, fn_fq, _fn_line in add_parser_calls:
+                add_entrypoint(
+                    {
+                        "kind": "cli",
+                        "name": subcmd,
+                        "method": None,
+                        "route_or_trigger": subcmd,
+                        "file_path": rel_path,
+                        "line": call_n.start_point[0] + 1,
+                        "symbol_fqname": fn_fq or module_name,
+                        "auth_symbols_json": "[]",
+                    }
+                )
 
         if facts is not None:
             facts.extend(

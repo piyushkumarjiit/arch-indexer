@@ -28,7 +28,7 @@ from arch_indexer.callgraph import (
     resolve_enclosing_symbol,
 )
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
-from arch_indexer.graph import _build_modules
+from arch_indexer.graph import _build_modules, git_head
 from arch_indexer.source_scope import filter_rows, in_scope
 
 DEFAULT_QUERY_LIMIT: int = 100
@@ -1374,6 +1374,26 @@ def _emit_truncation_warning(
     return truncated
 
 
+def staleness_warning(conn: sqlite3.Connection, repo_root: Path | None) -> str | None:
+    """Return a warning message when ``repo_root`` HEAD differs from ``created_at_commit``."""
+    if repo_root is None:
+        return None
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'created_at_commit'").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    indexed_commit = (row[0] or "").strip() if row is not None else ""
+    if not indexed_commit:
+        return None
+    head_commit = git_head(repo_root)
+    if not head_commit or head_commit == indexed_commit:
+        return None
+    return (
+        f"index is stale (indexed at {indexed_commit}, HEAD is {head_commit}); "
+        "re-run arch-indexer index"
+    )
+
+
 def _print_file_row(file_dict: dict[str, Any]) -> None:
     print(f"{file_dict['path']}:1 {file_dict['language']} {file_dict['tier']}")
 
@@ -1574,6 +1594,11 @@ def run_query(
             symbol_counts = detail["symbols"]
             via = detail["via"]
             resolution = detail["resolution"]
+            stale = staleness_warning(conn, resolved_root)
+            warnings = [stale] if stale else []
+            if not as_json:
+                for w in warnings:
+                    sys.stderr.write(f"Warning: {w}\n")
             truncated = _emit_truncation_warning(len(references), total, "references")
             if as_json:
                 payload: dict[str, Any] = {
@@ -1585,6 +1610,8 @@ def run_query(
                     "truncated": truncated,
                     "references": references,
                 }
+                if warnings:
+                    payload["warnings"] = warnings
                 if detail["match"]:
                     payload["match"] = detail["match"]
                 if ambiguous:
@@ -1751,6 +1778,9 @@ def run_query(
                     )
                     return 1
                 raise
+            if not as_json:
+                for w in result.get("warnings", []):
+                    sys.stderr.write(f"Warning: {w}\n")
             truncated = _emit_truncation_warning(
                 result["returned"],
                 result["count"],
