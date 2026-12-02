@@ -45,7 +45,8 @@ _SQL_WRITE_TABLE_RE = re.compile(
     r"(?:INSERT|REPLACE)\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s*"
     r"(?:\(|VALUES\b|SELECT\b|DEFAULT\s+VALUES\b)"
     r"|UPDATE\s+([A-Za-z_][A-Za-z0-9_.]*)\s+SET\b"
-    r"|DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s+WHERE\b|\s+RETURNING\b|\s*;?\s*$)"
+    r"|DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s+WHERE\b|\s+RETURNING\b)"
+    r"|DELETE\s+FROM\s+(?P<delete_tail>[A-Za-z_][A-Za-z0-9_.]*)\s*;?\s*$"
     r"|MERGE\s+INTO\s+([A-Za-z_][A-Za-z0-9_.]*)\s+(?:USING|ON)\b"
     r")"
 )
@@ -299,6 +300,8 @@ def _classify_call_resource(
         for m in write_matches:
             tname = next((g for g in m.groups() if g), "").lower()
             if not tname:
+                continue
+            if m.group("delete_tail") and not is_sql_call:
                 continue
             if is_boundary_sql or tname not in _SQL_STOPWORDS:
                 out.append(("table", tname, "write"))

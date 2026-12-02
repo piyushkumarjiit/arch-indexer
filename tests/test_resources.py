@@ -243,6 +243,7 @@ def test_non_sql_prose_writes_do_not_become_table_resources() -> None:
                 {"kind": "literal", "text": '"cpaRouting update failed"'},
                 {"kind": "literal", "text": '"Failed to update trivy db"'},
                 {"kind": "literal", "text": '"Delete from orders failed"'},
+                {"kind": "literal", "text": '"Failed to delete from cache"'},
                 {"kind": "literal", "text": '"Insert into tasks failed"'},
             ]
         ),
@@ -254,13 +255,14 @@ def test_non_sql_prose_writes_do_not_become_table_resources() -> None:
             _sql_call("failed_reader", "SELECT * FROM failed"),
             _sql_call("trivy_reader", "SELECT * FROM trivy"),
             _sql_call("orders_reader", "SELECT * FROM orders"),
+            _sql_call("cache_reader", "SELECT * FROM cache"),
             _sql_call("tasks_reader", "SELECT * FROM tasks"),
         ],
-        ["ui", "failed_reader", "trivy_reader", "orders_reader", "tasks_reader"],
+        ["ui", "failed_reader", "trivy_reader", "orders_reader", "cache_reader", "tasks_reader"],
     )
     # Oracle: WP-MB-04 requires SQL context/keywords; log prose is not SQL, so the
     # matching genuine reads remain one-sided and must not promote a table resource.
-    for table in ("failed", "trivy", "orders", "tasks"):
+    for table in ("failed", "trivy", "orders", "cache", "tasks"):
         assert f"res:table:{table}" not in resources
 
 
