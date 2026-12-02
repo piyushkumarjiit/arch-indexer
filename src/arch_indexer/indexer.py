@@ -269,7 +269,7 @@ def _hydrated_file_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_previous_index(
-    db_path: Path, *, force_full: bool
+    db_path: Path, *, force_full: bool, include_tests: bool
 ) -> tuple[
     bool,
     bool,
@@ -284,6 +284,9 @@ def _load_previous_index(
 
     with IndexStore(db_path) as store:
         if store.needs_full_rebuild:
+            return True, False, {}, {}, {}, False
+        stored_scope = store.get_meta("include_tests")
+        if stored_scope != ("true" if include_tests else "false"):
             return True, False, {}, {}, {}, False
         prev_version = store.get_meta("arch_indexer_version") or ""
         prev_units = {u["unit_id"]: u for u in store.get_unit_states()}
@@ -693,7 +696,9 @@ def run_index(
         prev_files,
         prev_symbols,
         version_changed,
-    ) = _load_previous_index(cache_paths.index_db, force_full=force_full)
+    ) = _load_previous_index(
+        cache_paths.index_db, force_full=force_full, include_tests=include_tests
+    )
 
     # Phase 1: Plan per unit and hydrate unchanged units from index.db
     unit_plans = _build_unit_plans(
@@ -817,6 +822,8 @@ def run_index(
             deleted_file_paths = sorted(set(prev_files) - repo_files)
             if deleted_file_paths:
                 store.purge_files(deleted_file_paths)
+
+        store.set_meta("include_tests", "true" if include_tests else "false")
 
         for idx, plan in enumerate(unit_plans):
             if plan.action == "skip":
