@@ -1015,7 +1015,10 @@ def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[s
     except (OSError, UnicodeDecodeError):
         package = None
     if isinstance(package, dict):
-        add(package.get("name"))
+        package_name = str(package.get("name") or "").strip()
+        if package_name.startswith("@") and "/" in package_name:
+            package_name = package_name.split("/", 1)[1]
+        add(package_name)
     try:
         pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
@@ -1033,7 +1036,7 @@ def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[s
     except OSError:
         url = ""
     if url:
-        remote = url.rstrip("/").rsplit("/", 1)[-1]
+        remote = re.split(r"[/:]", url.rstrip("/"))[-1]
         add(remote.removesuffix(".git"))
     return names
 
@@ -1866,6 +1869,7 @@ def build_graph(
     )
     boundary_candidates.extend(repo_candidates)
 
+    root_part_name = repo.name.strip().lower()
     sidecar_part_names = {
         str(part.get("name") or "").strip().lower()
         for part in derive_parts(
@@ -1877,7 +1881,7 @@ def build_graph(
             overrides=repo_config,
             module_by_file=module_by_file,
         )
-    } - {""}
+    } - {"", root_part_name}
     infra_boundaries, sidecars, sidecar_edges, boundary_candidates = _collect_infra_boundaries(
         infra_rows,
         file_rows,

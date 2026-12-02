@@ -84,14 +84,14 @@ def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> N
     repo = tmp_path / "ai-limits-tracker"
     (repo / "web").mkdir(parents=True)
     (repo / "server").mkdir(parents=True)
-    (repo / "package.json").write_text('{"name": "fqd"}\n', encoding="utf-8")
+    (repo / "package.json").write_text('{"name": "@acme/fqd"}\n', encoding="utf-8")
     (repo / "web" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
     (repo / "server" / "main.ts").write_text(
         'export const url = "http://embed:8080";\n', encoding="utf-8"
     )
     (repo / "docker-compose.yml").write_text(
         "x-app-base: &app-base\n"
-        "  image: ghcr.io/acme/fqd:latest\n"
+        "  image: ghcr.io/acme/app:latest\n"
         "services:\n"
         "  fqd:\n"
         "    <<: *app-base\n"
@@ -100,6 +100,8 @@ def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> N
         "      EMBED_URL: http://embed:8080\n"
         "  fqd-web:\n"
         "    <<: *app-base\n"
+        "  backend:\n"
+        "    image: ghcr.io/acme/fqd:latest\n"
         "  embed:\n"
         "    image: ghcr.io/acme/embed:latest\n",
         encoding="utf-8",
@@ -113,6 +115,7 @@ def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> N
     sidecar_ids = {s["id"] for s in graph["sidecars"]}
     assert "svc:fqd" not in sidecar_ids
     assert "svc:fqd-web" not in sidecar_ids
+    assert "svc:backend" not in sidecar_ids
     assert "svc:embed" in sidecar_ids
 
 

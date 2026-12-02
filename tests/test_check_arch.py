@@ -18,6 +18,7 @@ from arch_indexer.checks.arch import (
     check_arch,
 )
 from arch_indexer.cli import EXIT_ERROR, EXIT_OK, EXIT_VALIDATION_FAILED, main
+from arch_indexer.graph import load_graph
 from arch_indexer.rule_engine import load_rule_overrides
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "check_arch"
@@ -845,6 +846,10 @@ def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_ca
 ) -> None:
     repo = tmp_path / "spa_repo"
     repo.mkdir()
+    (repo / "web").mkdir()
+    (repo / "web" / "index.html").write_text(
+        '<script type="module" src="/src/main.tsx"></script>\n', encoding="utf-8"
+    )
     _write_graph(
         repo,
         _minimal_graph(
@@ -989,6 +994,10 @@ def test_unreachable_react_barrel_is_reported_dead(tmp_path: Path) -> None:
     # merely contains index.tsx is still dead when nothing imports it.
     repo = tmp_path / "barrel_repo"
     repo.mkdir()
+    (repo / "web" / "src").mkdir(parents=True)
+    (repo / "web" / "index.html").write_text(
+        '<script type="module" src="/src/main.tsx"></script>\n', encoding="utf-8"
+    )
     _write_graph(
         repo,
         _minimal_graph(
@@ -1051,6 +1060,10 @@ def test_dead_module_check_skips_without_real_vite_root(tmp_path: Path) -> None:
     # module as unreachable.
     repo = tmp_path / "static_repo"
     repo.mkdir()
+    (repo / "static").mkdir()
+    (repo / "static" / "main.js").write_text("console.log('static');\n", encoding="utf-8")
+    (repo / "templates").mkdir()
+    (repo / "templates" / "index.html").write_text("<html><body></body></html>\n", encoding="utf-8")
     _write_graph(
         repo,
         _minimal_graph(
@@ -1103,6 +1116,40 @@ def test_dead_module_check_skips_without_real_vite_root(tmp_path: Path) -> None:
     report = check_arch(repo)
     assert report.dead_modules == []
     assert any("skipping entrypoint-reachability" in note for note in report.notes)
+
+
+def test_vite_spa_root_detected_from_disk_end_to_end(tmp_path: Path) -> None:
+    # Oracle: the indexer never stores index.html as a file row, so the Vite root
+    # must be discovered on disk; the module of the referenced entry script stays
+    # live while an unimported barrel is still reported dead.
+    repo = tmp_path / "vite_app"
+    (repo / "src" / "components" / "OldWidget").mkdir(parents=True)
+    (repo / "index.html").write_text(
+        "<!doctype html>\n<html><body>\n"
+        '<script type="module" src="/src/main.tsx"></script>\n'
+        "</body></html>\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "main.tsx").write_text(
+        'import { App } from "./App";\n\nexport const root = App();\n', encoding="utf-8"
+    )
+    (repo / "src" / "App.tsx").write_text(
+        "export function App() {\n  return null;\n}\n", encoding="utf-8"
+    )
+    (repo / "src" / "components" / "OldWidget" / "index.tsx").write_text(
+        "export function OldWidget() {\n  return null;\n}\n", encoding="utf-8"
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    mod_by_file = {f["path"]: f["module_id"] for f in graph["files"]}
+    dead = {item["module_id"] for item in check_arch(repo).dead_modules}
+    assert mod_by_file["src/main.tsx"] not in dead
+    assert mod_by_file["src/App.tsx"] not in dead
+    assert mod_by_file["src/components/OldWidget/index.tsx"] in dead
 
 
 def test_ts_symbol_node_ids_strip_extensions_and_preserve_server_prefix(tmp_path: Path) -> None:
