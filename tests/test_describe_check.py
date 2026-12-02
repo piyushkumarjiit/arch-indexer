@@ -204,6 +204,16 @@ def test_describe_check_passes_committed_verified_by_with_empty_cache(tmp_path: 
     assert not (cache_paths.repo_cache_dir / "claims-gate.json").exists()
 
 
+def test_describe_check_accepts_disputed_verified_by(tmp_path: Path) -> None:
+    repo, cache = _build_two_part_repo(tmp_path)
+    desc_path = repo / "docs" / "arch" / "descriptions.json"
+    base = _valid_descriptions_for_repo(repo, cache)
+    base["entries"]["part:server"]["verified_by"]["verdict"] = "disputed"
+    desc_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+
+    assert not check_descriptions(repo, desc_path, cache_dir=cache, write_js=False)
+
+
 def test_editing_one_cited_span_marks_only_that_entry_and_flows_stale(tmp_path: Path) -> None:
     repo, cache = _build_two_part_repo(tmp_path)
     desc_path = repo / "docs" / "arch" / "descriptions.json"

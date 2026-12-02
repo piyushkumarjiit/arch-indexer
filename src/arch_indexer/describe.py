@@ -1223,12 +1223,12 @@ def check_descriptions(
                     )
                 )
             else:
-                if verified_by.get("verdict") not in ("supported", "partial"):
+                if verified_by.get("verdict") not in ("supported", "partial", "disputed"):
                     errors.append(
                         DescriptionError(
                             "INVALID_VERIFIED_BY",
                             entry_id,
-                            "verified_by.verdict must be 'supported' or 'partial'",
+                            "verified_by.verdict must be 'supported', 'partial' or 'disputed'",
                         )
                     )
                 if (

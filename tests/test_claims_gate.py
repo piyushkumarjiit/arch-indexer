@@ -100,7 +100,11 @@ def test_three_judge_consensus_matches_33_footnotes_from_docverify_comparison(
             if line.strip()
         ]
         footnote_rows = [row for row in rows if str(row["key"]).split("#", 1)[1].isdigit()]
-        judge = Path(fixture).stem.replace("_verdicts", "")
+        judge = {
+            "sonnet": "claude-sonnet-4-5",
+            "deepseek": "deepseek-chat",
+            "hydrogen": "gemini-3-flash",
+        }[Path(fixture).stem.replace("_verdicts", "")]
         for row in footnote_rows:
             row["judge_model"] = judge
         paths.append(_write_jsonl(tmp_path / fixture, footnote_rows))
@@ -158,14 +162,14 @@ def test_judge_equal_to_writer_is_refused_and_exits_1(tmp_path: Path) -> None:
 def test_gate_requires_a_verdict_from_every_requested_judge(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
-        [{"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "contradicted"}],
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "contradicted"}],
     )
     plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1"])
 
     with pytest.raises(ValueError, match="distinct judge"):
         gate_claims(
             verdicts,
-            writer_model="writer-a",
+            writer_model="gpt-5",
             judges=3,
             planned_keys=["DESIGN#1"],
         )
@@ -178,7 +182,7 @@ def test_gate_requires_a_verdict_from_every_requested_judge(tmp_path: Path) -> N
             "--verdicts",
             str(verdicts),
             "--writer-model",
-            "writer-a",
+            "gpt-5",
             "--judges",
             "3",
             "--plan",
@@ -193,14 +197,14 @@ def test_gate_requires_a_verdict_from_every_requested_judge(tmp_path: Path) -> N
 def test_gate_rejects_verdicts_missing_a_planned_claim(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
-        [{"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "supported"}],
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
     )
     plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1", "DESC#part:app"])
 
     with pytest.raises(ValueError, match="DESC#part:app"):
         gate_claims(
             verdicts,
-            writer_model="writer-a",
+            writer_model="gpt-5",
             judges=1,
             planned_keys=["DESIGN#1", "DESC#part:app"],
         )
@@ -213,7 +217,7 @@ def test_gate_rejects_verdicts_missing_a_planned_claim(tmp_path: Path) -> None:
             "--verdicts",
             str(verdicts),
             "--writer-model",
-            "writer-a",
+            "gpt-5",
             "--plan",
             str(plan_path),
             "--cache-dir",
@@ -228,13 +232,13 @@ def test_gate_ignores_unplanned_verdicts_in_totals_and_rate(tmp_path: Path) -> N
     verdict_rows = [
         {
             "key": key,
-            "judge_model": "judge-a",
+            "judge_model": "claude-sonnet-5-5",
             "verdict": "partial" if index < 2 else "supported",
         }
         for index, key in enumerate(planned)
     ]
     verdict_rows += [
-        {"key": f"DESIGN#stale{index}", "judge_model": "judge-a", "verdict": "supported"}
+        {"key": f"DESIGN#stale{index}", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}
         for index in range(20)
     ]
     verdicts = _write_jsonl(tmp_path / "verdicts.jsonl", verdict_rows)
@@ -242,7 +246,7 @@ def test_gate_ignores_unplanned_verdicts_in_totals_and_rate(tmp_path: Path) -> N
 
     result = gate_claims(
         verdicts,
-        writer_model="writer-a",
+        writer_model="gpt-5",
         judges=1,
         planned_keys=planned,
     )
@@ -258,7 +262,7 @@ def test_gate_ignores_unplanned_verdicts_in_totals_and_rate(tmp_path: Path) -> N
             "--verdicts",
             str(verdicts),
             "--writer-model",
-            "writer-a",
+            "gpt-5",
             "--plan",
             str(plan_path),
             "--cache-dir",
@@ -272,19 +276,19 @@ def test_gate_requires_every_judge_to_vote_on_each_planned_claim(tmp_path: Path)
     judge_a = _write_jsonl(
         tmp_path / "judge-a.jsonl",
         [
-            {"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "contradicted"},
-            {"key": "DESIGN#2", "judge_model": "judge-a", "verdict": "supported"},
+            {"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "contradicted"},
+            {"key": "DESIGN#2", "judge_model": "claude-sonnet-5-5", "verdict": "supported"},
         ],
     )
     judge_b = _write_jsonl(
         tmp_path / "judge-b.jsonl",
-        [{"key": "DESIGN#2", "judge_model": "judge-b", "verdict": "supported"}],
+        [{"key": "DESIGN#2", "judge_model": "gemini-3-flash", "verdict": "supported"}],
     )
 
     with pytest.raises(ValueError, match="DESIGN#1"):
         gate_claims(
             [judge_a, judge_b],
-            writer_model="writer-a",
+            writer_model="gpt-5",
             judges=2,
             planned_keys=["DESIGN#1", "DESIGN#2"],
         )
@@ -293,7 +297,7 @@ def test_gate_requires_every_judge_to_vote_on_each_planned_claim(tmp_path: Path)
 def test_gate_fails_closed_when_the_claims_plan_is_missing(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
-        [{"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "supported"}],
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
     )
 
     code = main(
@@ -304,7 +308,7 @@ def test_gate_fails_closed_when_the_claims_plan_is_missing(tmp_path: Path) -> No
             "--verdicts",
             str(verdicts),
             "--writer-model",
-            "writer-a",
+            "gpt-5",
             "--cache-dir",
             str(tmp_path / "cache"),
         ]
@@ -451,7 +455,7 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
     assert keys == ["DESC#flow:app", "DESC#flow:app#step0", "DESC#part:app"]
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
-        [{"key": key, "judge_model": "judge-z", "verdict": "supported"} for key in keys],
+        [{"key": key, "judge_model": "claude-sonnet-5-5", "verdict": "supported"} for key in keys],
     )
 
     assert (
@@ -463,7 +467,7 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
                 "--verdicts",
                 str(verdicts),
                 "--writer-model",
-                "writer-a",
+                "gpt-5",
                 "--cache-dir",
                 str(cache),
             ]
@@ -474,12 +478,14 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
     data = json.loads(desc_path.read_text(encoding="utf-8"))
     for entry_id in ("part:app", "flow:app"):
         assert data["entries"][entry_id]["verified_by"] == {
-            "judge_model": "judge-z",
+            "judge_model": "claude-sonnet-5-5",
             "verdict": "supported",
             "at_commit": "",
         }
 
-    contradicted = [{"key": key, "judge_model": "judge-z", "verdict": "supported"} for key in keys]
+    contradicted = [
+        {"key": key, "judge_model": "claude-sonnet-5-5", "verdict": "supported"} for key in keys
+    ]
     contradicted[1]["verdict"] = "contradicted"
     _write_jsonl(tmp_path / "verdicts.jsonl", contradicted)
     assert (
@@ -491,7 +497,7 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
                 "--verdicts",
                 str(verdicts),
                 "--writer-model",
-                "writer-a",
+                "gpt-5",
                 "--cache-dir",
                 str(cache),
             ]
@@ -504,6 +510,49 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
     assert data["entries"]["part:app"]["verified_by"]["verdict"] == "supported"
 
 
+def test_gate_records_disputed_when_mixed_flags_reach_quorum(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    desc_path = _write_descriptions_repo(repo)
+    cache = tmp_path / "cache"
+    keys = _plan_keys(repo, cache)
+    rows: list[dict[str, object]] = []
+    for key in keys:
+        if key == "DESC#part:app":
+            rows.append({"key": key, "judge_model": "gpt-5", "verdict": "partial"})
+            rows.append({"key": key, "judge_model": "gemini-3-flash", "verdict": "bad-citation"})
+        else:
+            for judge in ("gpt-5", "gemini-3-flash"):
+                rows.append({"key": key, "judge_model": judge, "verdict": "supported"})
+    verdicts = _write_jsonl(tmp_path / "verdicts.jsonl", rows)
+
+    assert (
+        main(
+            [
+                "verify-claims",
+                "gate",
+                str(repo),
+                "--verdicts",
+                str(verdicts),
+                "--writer-model",
+                "claude-opus-5-5",
+                "--judges",
+                "2",
+                "--cache-dir",
+                str(cache),
+            ]
+        )
+        == EXIT_VALIDATION_FAILED
+    )
+
+    data = json.loads(desc_path.read_text(encoding="utf-8"))
+    assert data["entries"]["part:app"]["verified_by"] == {
+        "judge_model": "gemini-3-flash, gpt-5",
+        "verdict": "disputed",
+        "at_commit": "",
+    }
+    assert data["entries"]["flow:app"]["verified_by"]["verdict"] == "supported"
+
+
 def test_gate_requires_explicit_judge_identity(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
@@ -512,7 +561,7 @@ def test_gate_requires_explicit_judge_identity(tmp_path: Path) -> None:
     plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1"])
 
     with pytest.raises(ValueError, match="judge_model"):
-        gate_claims(verdicts, writer_model="writer-a", judges=1)
+        gate_claims(verdicts, writer_model="gpt-5", judges=1)
 
     code = main(
         [
@@ -522,7 +571,7 @@ def test_gate_requires_explicit_judge_identity(tmp_path: Path) -> None:
             "--verdicts",
             str(verdicts),
             "--writer-model",
-            "writer-a",
+            "gpt-5",
             "--plan",
             str(plan_path),
             "--cache-dir",
@@ -536,15 +585,15 @@ def test_gate_rejects_duplicate_votes_from_one_judge(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
         [
-            {"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "supported"},
-            {"key": "DESIGN#1", "judge_model": "judge-a", "verdict": "contradicted"},
+            {"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"},
+            {"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "contradicted"},
         ],
     )
 
     with pytest.raises(ValueError, match="duplicate verdict"):
         gate_claims(
             verdicts,
-            writer_model="writer-a",
+            writer_model="gpt-5",
             judges=1,
             planned_keys=["DESIGN#1"],
         )
@@ -595,7 +644,7 @@ def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
     plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESC#part:app"])
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
-        [{"key": "DESC#part:app", "judge_model": "judge-z", "verdict": "supported"}],
+        [{"key": "DESC#part:app", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
     )
 
     assert (
@@ -607,7 +656,7 @@ def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
                 "--verdicts",
                 str(verdicts),
                 "--writer-model",
-                "writer-a",
+                "gpt-5",
                 "--plan",
                 str(plan_path),
                 "--cache-dir",
@@ -619,7 +668,7 @@ def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
 
     updated = json.loads(desc_path.read_text(encoding="utf-8"))
     assert updated["entries"]["part:app"]["verified_by"] == {
-        "judge_model": "judge-z",
+        "judge_model": "claude-sonnet-5-5",
         "verdict": "supported",
         "at_commit": "",
     }
@@ -632,3 +681,431 @@ def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
         js_text.removeprefix("window.__ARCH_DESCRIPTIONS__ = ").removesuffix(";\n")
     )
     assert js_payload == updated
+
+
+def test_gate_rejects_same_model_family_and_allows_family_overrides(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
+    )
+    plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1"])
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(verdicts, writer_model="claude-opus-5-5", judges=1)
+
+    code = main(
+        [
+            "verify-claims",
+            "gate",
+            str(tmp_path),
+            "--verdicts",
+            str(verdicts),
+            "--writer-model",
+            "claude-opus-5-5",
+            "--plan",
+            str(plan_path),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert code == EXIT_ERROR
+
+    # Custom names sharing an overridden family are rejected, distinct overrides pass.
+    custom_verdicts = _write_jsonl(
+        tmp_path / "custom.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "internal-v2", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError):
+        gate_claims(
+            custom_verdicts,
+            writer_model="internal-v1",
+            writer_family="acme",
+            judge_family="acme",
+            judges=1,
+        )
+    res = gate_claims(
+        custom_verdicts,
+        writer_model="internal-v1",
+        writer_family="acme",
+        judge_family="other",
+        judges=1,
+    )
+    assert res.passed is True
+
+
+@pytest.mark.parametrize(
+    "judge_model",
+    [
+        "openrouter/anthropic/claude-sonnet-x",
+        "us.anthropic.claude-sonnet-4",
+        "bedrock/anthropic.claude-v2",
+        "openai/claude-sonnet-5-5",
+    ],
+)
+def test_gate_rejects_provider_qualified_same_family_judge(
+    tmp_path: Path, judge_model: str
+) -> None:
+    # SPEC §8.5 maps `claude-*` to the `anthropic` family; a provider-qualified
+    # identifier is still that same family and must be rejected.
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESIGN#1", "judge_model": judge_model, "verdict": "supported"}],
+    )
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(verdicts, writer_model="claude-opus-5-5", judges=1)
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            verdicts,
+            writer_model="openrouter/anthropic/claude-opus-5-5",
+            judges=1,
+        )
+
+    cross_family = _write_jsonl(
+        tmp_path / "cross.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "azure/openai/gpt-5", "verdict": "supported"}],
+    )
+    assert (
+        gate_claims(
+            cross_family,
+            writer_model="openrouter/anthropic/claude-opus-5-5",
+            judges=1,
+        ).passed
+        is True
+    )
+
+
+def test_family_overrides_use_canonical_family_names(tmp_path: Path) -> None:
+    # SPEC §8.5 names families by model prefix (`claude-*` -> `anthropic`), so an
+    # override value such as `claude` must resolve to the same `anthropic` family.
+    claude_rows = _write_jsonl(
+        tmp_path / "claude.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            writer_family="claude",
+            judges=1,
+        )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            judge_family="claude",
+            judges=1,
+        )
+
+    gpt_rows = _write_jsonl(
+        tmp_path / "gpt.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            gpt_rows,
+            writer_model="claude-opus-5-5",
+            judge_model="claude-sonnet-5-5",
+            judge_family="claude",
+            judges=1,
+        )
+
+    # A recognized name always keeps its detected family; the override is not
+    # applied to it, so a claude judge is still rejected under a claude writer.
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            judge_family="openai",
+            judges=1,
+        )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            writer_family="openai",
+            judges=1,
+        )
+
+
+def test_gate_resolves_unmapped_vendor_models(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "glm.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "glm-5.3-air", "verdict": "supported"}],
+    )
+
+    with pytest.raises(JudgeWriterConflictError, match="zhipu"):
+        gate_claims(verdicts, writer_model="glm-5.3", judges=1)
+
+
+def test_gate_refuses_unrecognized_models_without_override(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "custom.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "acme-judge", "verdict": "supported"}],
+    )
+
+    with pytest.raises(ValueError, match="Unrecognized writer_model 'acme-writer'"):
+        gate_claims(verdicts, writer_model="acme-writer", judges=1)
+    with pytest.raises(ValueError, match="Unrecognized judge_model 'acme-judge'"):
+        gate_claims(verdicts, writer_model="gpt-5", judges=1)
+    with pytest.raises(ValueError, match="Unrecognized judge_model 'acme-judge'"):
+        gate_claims(verdicts, writer_model="gpt-5", judge_model="acme-judge", judges=1)
+
+    accepted = gate_claims(
+        verdicts,
+        writer_model="acme-writer",
+        writer_family="acme",
+        judge_family="other",
+        judges=1,
+    )
+    assert accepted.passed is True
+
+
+def test_family_override_applies_only_to_unrecognized_rows(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "panel.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gemini-4-neon-medium", "verdict": "supported"},
+            {"key": "DESIGN#1", "judge_model": "acme-judge", "verdict": "supported"},
+        ],
+    )
+
+    result = gate_claims(
+        verdicts,
+        writer_model="claude-opus-5-5",
+        judge_family="meta",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert result.passed is True
+
+
+def test_quantization_suffixes_do_not_decide_family(tmp_path: Path) -> None:
+    llama = _write_jsonl(
+        tmp_path / "llama.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "Llama-3.1-8B", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="meta"):
+        gate_claims(llama, writer_model="TheBloke/Llama-2-70B-GPTQ", judges=1)
+
+    mistral = _write_jsonl(
+        tmp_path / "mistral.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "mistral-large", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="mistral"):
+        gate_claims(mistral, writer_model="Mistral-7B-Instruct-GPTQ", judges=1)
+
+
+def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
+    tmp_path: Path,
+) -> None:
+    # 1 partial + 1 supported under --judges 2 (quorum=2) -> passes, no partial consensus.
+    v_partial_supported = _write_jsonl(
+        tmp_path / "ps.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "partial"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "supported"},
+        ],
+    )
+    res_ps = gate_claims(
+        v_partial_supported,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_ps.quorum == 2
+    assert res_ps.passed is True
+    assert res_ps.partial_keys == []
+    assert res_ps.bad_citation_keys == []
+
+    # 1 partial + 1 bad-citation under --judges 2 -> mixed votes are disputed,
+    # never emitted as bad-citation, and count as at least partial in the rate.
+    v_mixed = _write_jsonl(
+        tmp_path / "mixed.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "partial"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_mixed = gate_claims(
+        v_mixed,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_mixed.quorum == 2
+    assert res_mixed.passed is False
+    assert res_mixed.partial_keys == []
+    assert res_mixed.bad_citation_keys == []
+    assert res_mixed.disputed_keys == ["DESIGN#1"]
+    assert res_mixed.partial_plus_bad_rate == 1.0
+
+    v_mixed_contradicted = _write_jsonl(
+        tmp_path / "mixed-contradicted.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "contradicted"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_mixed_contradicted = gate_claims(
+        v_mixed_contradicted,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_mixed_contradicted.contradicted_keys == []
+    assert res_mixed_contradicted.bad_citation_keys == []
+    assert res_mixed_contradicted.disputed_keys == ["DESIGN#1"]
+
+    # 2 bad-citation under --judges 2 -> reaches b_votes >= quorum and emits bad-citation.
+    v_both_bad = _write_jsonl(
+        tmp_path / "bad.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "bad-citation"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_bad = gate_claims(
+        v_both_bad,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        max_partial=0.05,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_bad.passed is False
+    assert res_bad.bad_citation_keys == ["DESIGN#1"]
+
+
+def test_plan_claims_extracts_full_sentences_across_wrapped_lines_and_preserves_long_claims(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+
+    long_detail = " ".join(f"token_{i}" for i in range(110))  # > 600 chars, < 2000 chars
+    very_long_detail = " ".join(f"word_{i}" for i in range(360))  # > 2000 chars
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec2:START -->\n"
+        "Lead sentence without citation is here for context.\n"
+        "The `app.run` helper uses a 359.999 clamp and wraps\n"
+        "across multiple physical lines before closing[^1].\n\n"
+        f"Long claim {long_detail}[^2].\n\n"
+        f"Very long claim {very_long_detail}[^3].\n"
+        "<!-- SECTION:design-sec2:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `src/app.py:1` — `run`\n"
+        "[^2]: `src/app.py:1` — `run`\n"
+        "[^3]: `src/app.py:1` — `run`\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    by_key = {c.key: c for c in claims}
+
+    c1 = by_key["DESIGN#1"]
+    assert c1.claim == (
+        "The `app.run` helper uses a 359.999 clamp and wraps "
+        "across multiple physical lines before closing[^1]."
+    )
+    assert c1.truncated is False
+    assert c1.context_hints.get("query_hints")
+
+    c2 = by_key["DESIGN#2"]
+    assert len(c2.claim) > 600
+    assert c2.claim.endswith("[^2].")
+    assert c2.truncated is False
+
+    c3 = by_key["DESIGN#3"]
+    assert len(c3.claim) == 2000
+    assert c3.truncated is True
+
+
+def test_plan_claims_extracts_uncited_non_exempt_claims_and_flags_doc_citations(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def serve():\n    return 2\n", encoding="utf-8")
+    (repo / "README.md").write_text("# App\n\nRun `serve` on port 8080.\n", encoding="utf-8")
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec1:START:exempt -->\n"
+        "Exempt overview prose without citations is ignored.\n"
+        "<!-- SECTION:design-sec1:END -->\n\n"
+        "<!-- SECTION:design-sec5:START -->\n"
+        "Configuration is environment-only and validated at startup; "
+        "`.env.example` documents every variable.\n"
+        "The server binds port 8080 when started[^1].\n"
+        "<!-- SECTION:design-sec5:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `src/app.py:1` — `serve`\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "USER_GUIDE.md").write_text(
+        "# Guide\n\n"
+        "<!-- SECTION:guide-sec1:START -->\n"
+        "1. Call `GET /api/quota` with a bearer token\n"
+        "   to inspect limits[^1].\n"
+        "<!-- SECTION:guide-sec1:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `README.md:3` — `serve`\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    by_key = {c.key: c for c in claims}
+
+    # Exempt section uncited prose is not planned; non-exempt line 8 is planned.
+    uncited_keys = [c.key for c in claims if c.source_type == "uncited"]
+    assert uncited_keys == ["DESIGN#UNCITED:8:1"]
+    assert "Configuration is environment-only" in by_key["DESIGN#UNCITED:8:1"].claim
+
+    assert by_key["DESIGN#1"].citation_is_doc is False
+    assert by_key["GUIDE#1"].citation_is_doc is True
+    assert by_key["GUIDE#1"].claim == (
+        "Call `GET /api/quota` with a bearer token to inspect limits[^1]."
+    )
+
+
+def test_plan_claims_keeps_uncited_sentences_on_one_line_distinct(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec1:START -->\n"
+        "The indexer parses Python files with tree-sitter. "
+        "It stores every symbol in SQLite tables.\n"
+        "<!-- SECTION:design-sec1:END -->\n\n"
+        "## References\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    uncited = [c for c in claims if c.source_type == "uncited"]
+
+    assert [c.claim for c in uncited] == [
+        "The indexer parses Python files with tree-sitter.",
+        "It stores every symbol in SQLite tables.",
+    ]
+    keys = [c.key for c in uncited]
+    assert keys == ["DESIGN#UNCITED:4:1", "DESIGN#UNCITED:4:2"]
+
+    # One verdict per planned claim must be accepted rather than colliding on a
+    # shared key (SPEC §8.5: one claim per uncited technical sentence).
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": key, "judge_model": "gpt-5", "verdict": "supported"} for key in keys],
+    )
+    result = gate_claims(
+        verdicts,
+        writer_model="claude-opus-5-5",
+        planned_keys=keys,
+        judges=1,
+    )
+    assert result.passed is True
+    assert result.total_claims == 2

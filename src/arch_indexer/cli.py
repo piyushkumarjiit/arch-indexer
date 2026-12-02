@@ -747,6 +747,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Judge model ID when verdict rows omit judge_model",
     )
     claims_gate.add_argument(
+        "--writer-family",
+        default=None,
+        help=(
+            "Model family for names the mapping cannot recognize "
+            "(required for an unrecognized --writer-model)"
+        ),
+    )
+    claims_gate.add_argument(
+        "--judge-family",
+        default=None,
+        help=(
+            "Model family for names the mapping cannot recognize "
+            "(required for unrecognized judge models)"
+        ),
+    )
+    claims_gate.add_argument(
         "--plan",
         default=None,
         help="Claims plan path (default: <cache>/claims-plan.json from 'verify-claims plan')",
@@ -1345,6 +1361,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     verdicts=args.verdicts,
                     writer_model=args.writer_model,
                     judge_model=args.judge_model,
+                    writer_family=args.writer_family,
+                    judge_family=args.judge_family,
                     judges=args.judges,
                     max_partial=args.max_partial,
                     plan_path=args.plan,
