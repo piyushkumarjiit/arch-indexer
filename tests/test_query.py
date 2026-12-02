@@ -2847,3 +2847,116 @@ def test_refs_via_dispatch_includes_overridden_and_supertype_callers(tmp_path: P
     assert out.splitlines() == [
         "src/c.py:5 call pkg.P.m <- pkg.C.call_port [via: pkg.P.m]",
     ]
+
+
+def test_flow_trace_route_block_with_local_variable_roots_at_block_not_variable(
+    tmp_path: Path, capsys
+) -> None:
+    """Route-literal HTTP entrypoints root at their block synthetic symbol, not a local variable."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    block_fq = "<block>:server/src/app.ts:10:15:DELETE:/api/accounts/:id"
+
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "server/src/app.ts",
+                    "language": "typescript",
+                    "sha256": "a1",
+                    "line_count": 30,
+                    "module": "server.src.app",
+                    "tier": "tree-sitter",
+                    "unit_id": "ts:server",
+                    "ecosystem": "npm",
+                },
+                {
+                    "path": "server/src/store.ts",
+                    "language": "typescript",
+                    "sha256": "s1",
+                    "line_count": 10,
+                    "module": "server.src.store",
+                    "tier": "tree-sitter",
+                    "unit_id": "ts:server",
+                    "ecosystem": "npm",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "server.src.app.handleApi",
+                    "name": "handleApi",
+                    "kind": "function",
+                    "file_path": "server/src/app.ts",
+                    "start_line": 1,
+                    "end_line": 30,
+                    "body_sha256": "fn",
+                },
+                {
+                    "fqname": "server.src.app.account3",
+                    "name": "account3",
+                    "kind": "variable",
+                    "file_path": "server/src/app.ts",
+                    "start_line": 10,
+                    "end_line": 11,
+                    "body_sha256": "var",
+                },
+                {
+                    "fqname": "server.src.store.Store.deleteAccount",
+                    "name": "deleteAccount",
+                    "kind": "method",
+                    "file_path": "server/src/store.ts",
+                    "start_line": 2,
+                    "end_line": 6,
+                    "body_sha256": "del",
+                },
+            ],
+            synthetic_symbols=[
+                {
+                    "fqname": block_fq,
+                    "kind": "block",
+                    "file_path": "server/src/app.ts",
+                    "start_line": 10,
+                    "end_line": 15,
+                }
+            ],
+            references=[
+                {
+                    "symbol_fqname": "server.src.store.Store.deleteAccount",
+                    "file_path": "server/src/app.ts",
+                    "line": 11,
+                    "col": 6,
+                    "ref_kind": "call",
+                }
+            ],
+            entrypoints=[
+                {
+                    "kind": "http",
+                    "name": "DELETE /api/accounts/:id",
+                    "method": "DELETE",
+                    "route_or_trigger": "/api/accounts/:id",
+                    "file_path": "server/src/app.ts",
+                    "line": 10,
+                    "symbol_fqname": None,
+                }
+            ],
+        )
+
+    code, out, err = _query(
+        capsys, str(repo), "flow-trace", "1", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    payload = _json(out)
+    assert payload["root_symbol"]["kind"] == "block"
+    assert payload["root_symbol"]["fqname"] == block_fq
+    assert [s["callee"] for s in payload["steps"]] == [
+        block_fq,
+        "server.src.store.Store.deleteAccount",
+    ]
+
+    code, out, err = _query(
+        capsys, str(repo), "refs", "Store.deleteAccount", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK, err
+    refs_payload = _json(out)
+    assert refs_payload["references"][0]["caller"] == block_fq

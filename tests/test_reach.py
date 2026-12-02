@@ -645,3 +645,59 @@ def test_reach_empty_kinds_reports_kinds_flag(tmp_path: Path, capsys) -> None:
     assert code == EXIT_ERROR
     assert captured.out == ""
     assert "--kinds requires at least one entrypoint kind" in captured.err
+
+
+def test_reach_route_block_with_local_variable_returns_http_entrypoint(
+    tmp_path: Path, capsys
+) -> None:
+    """Route-literal block reaches target even when a local variable sits on the call line."""
+    repo, cache, db_path = _setup_repo(tmp_path)
+    block_fq = "<block>:server/src/app.ts:10:15:DELETE:/api/accounts/:id"
+    files = [
+        _file_row("server/src/app.ts", language="typescript"),
+        _file_row("server/src/store.ts", language="typescript"),
+    ]
+    symbols = [
+        _sym("server.src.app.handleApi", "function", "server/src/app.ts", 1, 30),
+        _sym("server.src.app.account", "variable", "server/src/app.ts", 11, 11),
+        _sym("server.src.store.Store", "class", "server/src/store.ts", 1, 10),
+        _sym("server.src.store.Store.deleteAccount", "method", "server/src/store.ts", 3, 7),
+    ]
+    synthetic_symbols = [
+        {
+            "fqname": block_fq,
+            "kind": "block",
+            "file_path": "server/src/app.ts",
+            "start_line": 10,
+            "end_line": 15,
+        }
+    ]
+    references = [_ref("server.src.store.Store.deleteAccount", "server/src/app.ts", 11)]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "DELETE /api/accounts/:id",
+            "method": "DELETE",
+            "route_or_trigger": "/api/accounts/:id",
+            "file_path": "server/src/app.ts",
+            "line": 10,
+            "symbol_fqname": block_fq,
+        }
+    ]
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            synthetic_symbols=synthetic_symbols,
+            references=references,
+            entrypoints=entrypoints,
+        )
+
+    code = run_query(repo, "reach", symbol="Store.deleteAccount", as_json=True, cache_dir=cache)
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    ep = payload["chains"][0]["entrypoint"]
+    assert ep["method"] == "DELETE"
+    assert ep["route_or_trigger"] == "/api/accounts/:id"
+    assert payload["chains"][0]["edges"][0]["caller"] == block_fq

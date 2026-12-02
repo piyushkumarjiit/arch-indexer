@@ -7,7 +7,13 @@ import json
 import sqlite3
 from pathlib import Path
 
-from arch_indexer.callgraph import CallGraph, Edge, build_call_graph
+from arch_indexer.callgraph import (
+    CallGraph,
+    Edge,
+    build_call_graph,
+    build_caller_index,
+    resolve_enclosing_caller,
+)
 from arch_indexer.cli import EXIT_OK
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.query import _call_adjacency, run_query
@@ -371,3 +377,105 @@ def test_edge_kinds_for_registers_boots_http_and_legacy_wrapper(tmp_path: Path) 
     assert all(
         set(row) == {"callee", "file", "line", "sink"} for rows in legacy.values() for row in rows
     )
+
+
+def test_callgraph_route_block_beats_local_variable_and_outer_function(tmp_path: Path) -> None:
+    """Route-literal block beats outer function and ignores local variable on the call line."""
+    db_path = tmp_path / "index.db"
+    files = [
+        _file_row("server/src/app.ts", "typescript"),
+        _file_row("server/src/store.ts", "typescript"),
+    ]
+    symbols = [
+        {
+            "fqname": "server.src.app.handleApi",
+            "name": "handleApi",
+            "kind": "function",
+            "file_path": "server/src/app.ts",
+            "start_line": 1,
+            "end_line": 30,
+            "body_sha256": "fn",
+        },
+        {
+            "fqname": "server.src.app.account",
+            "name": "account",
+            "kind": "variable",
+            "file_path": "server/src/app.ts",
+            "start_line": 11,
+            "end_line": 11,
+            "body_sha256": "var",
+        },
+        {
+            "fqname": "server.src.store.Store.deleteAccount",
+            "name": "deleteAccount",
+            "kind": "method",
+            "file_path": "server/src/store.ts",
+            "start_line": 1,
+            "end_line": 5,
+            "body_sha256": "del",
+        },
+    ]
+    block_fq = "<block>:server/src/app.ts:10:15:DELETE:/api/accounts/:id"
+    synthetic_symbols = [
+        {
+            "fqname": block_fq,
+            "kind": "block",
+            "file_path": "server/src/app.ts",
+            "start_line": 10,
+            "end_line": 15,
+        },
+        {
+            "fqname": "server.src.app.<module>",
+            "kind": "module",
+            "file_path": "server/src/app.ts",
+            "start_line": 1,
+            "end_line": 40,
+        },
+    ]
+    references = [
+        {
+            "symbol_fqname": "server.src.store.Store.deleteAccount",
+            "file_path": "server/src/app.ts",
+            "line": 11,
+            "col": 6,
+            "ref_kind": "call",
+        }
+    ]
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            synthetic_symbols=synthetic_symbols,
+            references=references,
+        )
+
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        cg = build_call_graph(conn)
+
+    edges = cg.reverse["server.src.store.Store.deleteAccount"]
+    assert len(edges) == 1
+    assert edges[0].caller == block_fq
+
+    # Exact-span tie: non-synthetic function beats synthetic block.
+    tied_index = build_caller_index(
+        [
+            {
+                "fqname": "pkg.fn",
+                "kind": "function",
+                "file_path": "a.py",
+                "start_line": 10,
+                "end_line": 15,
+            }
+        ],
+        [
+            {
+                "fqname": "<block>:a.py:10:15",
+                "kind": "block",
+                "file_path": "a.py",
+                "start_line": 10,
+                "end_line": 15,
+            }
+        ],
+    )
+    assert resolve_enclosing_caller(tied_index, "a.py", 12) == "pkg.fn"
