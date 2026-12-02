@@ -3039,3 +3039,16 @@ if __name__ == "__main__":
     assert code == EXIT_OK
     reach_json = _json(out)
     assert any(indexed_sha in w and head_sha in w for w in reach_json.get("warnings", []))
+
+    # An incremental re-index must record the commit it indexed, clearing the warning.
+    reindex_code = main(["index", str(repo), "--cache-dir", str(cache), "--offline"])
+    capsys.readouterr()
+    assert reindex_code in (EXIT_OK, EXIT_DELTA_DETECTED)
+
+    code, out, err = _query(capsys, str(repo), "refs", "leaf", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert "warnings" not in _json(out)
+
+    code, out, err = _query(capsys, str(repo), "reach", "leaf", "--json", "--cache-dir", str(cache))
+    assert code == EXIT_OK
+    assert "warnings" not in _json(out)

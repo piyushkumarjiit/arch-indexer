@@ -813,7 +813,6 @@ def run_index(
     with IndexStore(cache_paths.index_db) as store:
         if needs_clear:
             store.clear_all()
-            store.set_meta("created_at_commit", head_commit)
         else:
             current_unit_ids = {plan.unit.unit_id for plan in unit_plans}
             removed_unit_ids = sorted(set(prev_units) - current_unit_ids)
@@ -1062,6 +1061,7 @@ def run_index(
         master_index = build_master_index(
             store, target_repo, include_tests=include_tests, module_depth=module_depth
         )
+        store.set_meta("created_at_commit", head_commit)
 
     # Test files stay in state.json (they are indexed for references), but they must not
     # route requirements into worker packets unless tests are explicitly in scope (gap S5).
