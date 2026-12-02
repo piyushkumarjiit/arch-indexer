@@ -1,0 +1,3 @@
+type: added
+
+`query entrypoints` now also finds the commands a package publishes through `pyproject.toml` `[project.scripts]`/`[tool.poetry.scripts]` and `package.json` `bin`, and the subcommands an `argparse` parser registers, so more real command-line entry points reach queries, `reach` chains and the viewer. A `click`/`typer` command is now named by the name its decorator declares rather than the Python function, matching what users actually type. `query refs` and `query reach` warn when the repository has moved past the commit the index was built at, and `agent-guide` reports its file count in the index's own test scope.
