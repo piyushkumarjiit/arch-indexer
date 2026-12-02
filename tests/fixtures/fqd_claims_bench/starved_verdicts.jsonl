@@ -3,7 +3,7 @@
 {"key": "DESIGN#12", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#120", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#126", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
-{"key": "DESIGN#148", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#148", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "applyDualBarrier body is not shown in span."}
 {"key": "DESIGN#15", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#153", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#157", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
@@ -11,7 +11,7 @@
 {"key": "DESIGN#185", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#198", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#213", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
-{"key": "DESIGN#215", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#215", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "PUT /api/alerts is not shown in span."}
 {"key": "DESIGN#229", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#231", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#249", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
@@ -22,7 +22,7 @@
 {"key": "DESIGN#35", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#57", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#7", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
-{"key": "DESIGN#8", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#8", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "applyDualBarrier body."}
 {"key": "DESIGN#85", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "DESIGN#88", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "GUIDE#13", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
@@ -30,7 +30,7 @@
 {"key": "GUIDE#45", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "GUIDE#50", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
 {"key": "GUIDE#7", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
-{"key": "GUIDE#9", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#9", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "notify() not shown in span."}
 {"key": "DESIGN#100", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
 {"key": "DESIGN#101", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
 {"key": "DESIGN#102", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}

@@ -23,7 +23,7 @@ from arch_indexer.checks.claims import VALID_VERDICTS  # noqa: E402
 DEFAULT_GROUND_TRUTH = _REPO_ROOT / "tests" / "fixtures" / "fqd_claims_bench" / "ground_truth.json"
 
 _STARVATION_EXCUSES_RE = re.compile(
-    r"^(?:not shown in span|outside (?:the )?span|insufficient context in span)\.?$",
+    r"(?:not shown in (?:the )?span|outside (?:the )?span|insufficient context in (?:the )?span)",
     re.IGNORECASE,
 )
 
@@ -102,7 +102,7 @@ def _rationale_pattern(token: str) -> re.Pattern[str]:
 def _matches_rationale(row: dict[str, Any], rationale_any: Sequence[str]) -> bool:
     """Return True when ``row`` states a specific factual rationale matching ``rationale_any``."""
     note = str(row.get("note") or "").strip()
-    if not note or _STARVATION_EXCUSES_RE.match(note):
+    if not note or _STARVATION_EXCUSES_RE.search(note):
         return False
     return any(_rationale_pattern(kw).search(note) for kw in rationale_any)
 

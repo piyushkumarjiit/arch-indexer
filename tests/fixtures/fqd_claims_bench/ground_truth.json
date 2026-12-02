@@ -18,11 +18,9 @@
         "contradicted"
       ],
       "rationale_any": [
-        "quotacache",
-        "/api/state",
         "never uses quotacache",
-        "lazy",
-        "lazily"
+        "does not use quotacache",
+        "not use quotacache"
       ]
     },
     {
@@ -32,11 +30,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "3 oauth",
-        "3 flows",
         "not 4",
-        "antigravity",
-        "fragment"
+        "not four",
+        "only three flows",
+        "flows' is wrong"
       ]
     },
     {
@@ -46,10 +43,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "never refreshes",
         "no automatic refresh",
-        "refresh ticks",
-        "on mount"
+        "nothing auto-refreshes",
+        "no refresh ticks",
+        "re-fetches /api/usage",
+        "false for the usage page"
       ]
     },
     {
@@ -59,11 +57,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "failed poll",
-        "mergewithprevious",
-        "ok poll",
-        "previous snapshot",
-        "isstale"
+        "does not merge",
+        "not merge",
+        "only on a failed poll",
+        "not on successful poll"
       ]
     },
     {
@@ -73,11 +70,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "7 recipes",
         "7 providers",
-        "qwen",
-        "groq",
-        "recipes"
+        "7 recipes",
+        "not 8",
+        "no recipe",
+        "missing from recipes"
       ]
     },
     {
@@ -87,12 +84,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "no read",
         "no reads",
-        "applydualbarrier",
-        "writing both weight",
-        "weight=0",
-        "disabled=true"
+        "no read",
+        "nothing is read",
+        "nothing re-reads",
+        "zero reads"
       ]
     },
     {
@@ -102,9 +98,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "mobile",
-        "react-native",
-        "no mobile"
+        "no mobile",
+        "no such client",
+        "no react-native",
+        "no mobile/rn client"
       ]
     },
     {
@@ -115,9 +112,9 @@
       ],
       "rationale_any": [
         "only 429",
-        "429 only",
-        "5xx",
-        "never on 5xx"
+        "only triggers",
+        "never on 5xx",
+        "5xx is never"
       ]
     },
     {
@@ -127,9 +124,9 @@
         "contradicted"
       ],
       "rationale_any": [
-        "mobile",
         "no mobile",
-        "no mobile app"
+        "no such client",
+        "mobile app does not exist"
       ]
     },
     {
@@ -139,10 +136,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "reset time",
-        "burnrateperhour",
-        "exhaustat",
-        "suppress"
+        "does not suppress",
+        "not suppress",
+        "still returns burnrateperhour",
+        "still produced"
       ]
     },
     {
@@ -152,11 +149,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "airgap",
-        "accountpanel",
         "does not display weight",
-        "routing state",
-        "delete action"
+        "no routing weight",
+        "not display weight",
+        "does not display"
       ]
     },
     {
@@ -166,11 +162,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "armed20",
-        "armed10",
-        "armed0",
-        "append-only",
-        "not append-only"
+        "not append-only",
+        "no longer mean",
+        "no longer 20/10/0",
+        "pruned after"
       ]
     },
     {
@@ -180,10 +175,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "store.getcparoutingconfig",
-        "cpa_routing_mode",
-        "policyloader",
-        "ignores"
+        "ignores store.getcparoutingconfig",
+        "never consulted",
+        "not consulted",
+        "mode comes from cpa_routing_mode"
       ]
     },
     {
@@ -194,9 +189,9 @@
       ],
       "rationale_any": [
         "not put",
-        "delete /api/alerts",
-        "http method",
-        "put /api/alerts"
+        "no put",
+        "real method is delete",
+        "delete, not put"
       ]
     },
     {
@@ -206,11 +201,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "allow_weak_secrets",
-        "poll_interval_min",
-        "antigravity_oauth",
-        "omits",
-        "missing env"
+        "list omits",
+        "but omits",
+        "variables missing",
+        "not documented",
+        "documents every variable is false"
       ]
     },
     {
@@ -220,12 +215,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "tailscale",
-        "cgnat",
-        "100.64",
-        ".local",
-        ".internal",
-        "fc00"
+        "also allows",
+        "broader than",
+        "wider than",
+        "allows single-label",
+        "more than the doc"
       ]
     },
     {
@@ -235,11 +229,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "prunehistory",
         "never called",
-        "7-day",
-        "7d",
-        "on start"
+        "never invoked",
+        "not periodically",
+        "grows without bound"
       ]
     },
     {
@@ -249,11 +242,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "7 recipes",
         "7 entries",
-        "qwen",
-        "groq",
-        "recipes"
+        "7 recipes",
+        "not 8",
+        "without recipes",
+        "count is wrong",
+        "correct count"
       ]
     },
     {
@@ -265,8 +259,10 @@
       "rationale_any": [
         "silently dropped",
         "without being logged",
-        "no retry queue",
-        "alternative channel"
+        "without a log line",
+        "no log line",
+        "not logged",
+        "discarded without"
       ]
     },
     {
@@ -276,12 +272,9 @@
         "contradicted"
       ],
       "rationale_any": [
-        "quarantined",
-        "suspended",
-        "circuit-broken",
-        "externally-disabled",
-        "bucket severity",
-        "provider adapters"
+        "not on every poll",
+        "skips quarantined",
+        "not recomputed"
       ]
     },
     {
@@ -291,11 +284,13 @@
         "contradicted"
       ],
       "rationale_any": [
-        "cpatransport",
+        "not via cpatransport",
         "raw fetch",
-        "10s",
-        "cliproxy",
-        "management/observability"
+        "own fetch",
+        "falls back to 10s",
+        "rather than clamping",
+        "not /usage",
+        "not the only"
       ]
     },
     {
@@ -305,11 +300,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "forcerefresh",
-        "401",
-        "cpa_refresh_cooldown",
-        "token refresh",
-        "re-polling"
+        "does not prevent",
+        "not rate-limit",
+        "no cooldown",
+        "re-polls immediately",
+        "immediately re-poll",
+        "not operator force-refresh"
       ]
     },
     {
@@ -319,10 +315,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "isolatedfetch",
-        "cliproxy",
-        "cpatransport",
-        "globalthis.fetch"
+        "not isolatedfetch",
+        "globalthis.fetch",
+        "bypass",
+        "raw fetch",
+        "overstate",
+        "clause is false"
       ]
     },
     {
@@ -332,11 +330,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "read-before",
-        "read-after",
-        "no read",
+        "wrongly describes",
+        "description is wrong",
         "no reads",
-        "applydualbarrier"
+        "zero reads",
+        "not a read-before"
       ]
     },
     {
@@ -346,12 +344,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "read-before",
-        "read-after",
-        "no read",
-        "no reads",
-        "reads back",
-        "applydualbarrier"
+        "wrongly claims",
+        "no read-before",
+        "no read-after",
+        "not prevented",
+        "there is no read"
       ]
     },
     {
@@ -361,10 +358,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "push to main",
-        "workflow_dispatch",
-        "every push",
-        "v* tags"
+        "every push to main",
+        "not only v* tags",
+        "understates",
+        "also builds and pushes"
       ]
     },
     {
@@ -374,10 +371,11 @@
         "contradicted"
       ],
       "rationale_any": [
+        "overstated",
         "no per-model",
-        "per-model rows",
-        "account split",
-        "overstated"
+        "only the account split",
+        "only list serving accounts",
+        "no per-model metrics"
       ]
     },
     {
@@ -387,10 +385,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "minimum length",
-        "validateconfigwarnings",
+        "no minimum length",
+        "not enforced",
+        "only a warning",
         "no minimum",
-        "admin_password"
+        "wrong function"
       ]
     },
     {
@@ -400,11 +399,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "api_token",
         "all /api",
-        "csrf",
-        "isauthed",
-        "auth.ts",
+        "bypasses csrf",
+        "csrf checks do not apply",
+        "second admin",
         "every /api"
       ]
     },
@@ -415,9 +413,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "readme.md:177",
-        "sub-claim",
-        "cooldown"
+        "only about cooldown",
+        "not in the cited line",
+        "supports only the cooldown",
+        "wrong citation"
       ]
     },
     {
@@ -428,10 +427,10 @@
       ],
       "rationale_any": [
         "not stronger",
-        "identical",
-        "airgap",
-        "quarantine",
-        "applydualbarrier"
+        "not a stronger",
+        "no code makes",
+        "both write weight 0",
+        "only the label"
       ]
     },
     {
@@ -441,13 +440,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "tailscale",
-        "cgnat",
-        "100.64",
-        ".local",
-        ".internal",
-        "docker",
-        "fc00"
+        "also allows",
+        "more than loopback",
+        "broader than",
+        "wider than",
+        "allows single-label",
+        "accepts more than"
       ]
     },
     {
@@ -457,11 +455,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "silently",
         "without logging",
         "never logged",
-        "discards",
-        "notify"
+        "not logged",
+        "nothing is written to the server log",
+        "silent failure",
+        "discards"
       ]
     }
   ],
@@ -473,11 +472,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "cpa_sync_interval_sec",
-        "sqlite settings",
-        "poll_interval_min",
-        "allow_weak_secrets",
-        "env.example"
+        "env.example omits",
+        "also stored in sqlite",
+        "non-env configuration",
+        "policy yaml and settings",
+        "not environment-only"
       ]
     }
   ],
