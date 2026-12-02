@@ -440,6 +440,49 @@ def test_refs_and_flow_trace_hide_test_files_unless_included(tmp_path: Path, cap
     assert "tests/orders.test.ts" in included_trace
 
 
+def test_include_tests_restores_fixture_manifests_in_dependencies(tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    fixture_pom = repo / "tests" / "fixtures" / "java_maven" / "pom.xml"
+    fixture_pom.parent.mkdir(parents=True)
+    fixture_pom.write_text(
+        "<project><dependencies><dependency>"
+        "<groupId>com.acme</groupId><artifactId>fixture-dep</artifactId><version>1.0</version>"
+        "</dependency></dependencies></project>\n",
+        encoding="utf-8",
+    )
+    deps_file = repo / "docs" / "arch" / "dependencies.json"
+
+    assert _index(repo, tmp_path) == EXIT_DELTA_DETECTED
+    default_packages = {
+        p["package"] for p in json.loads(deps_file.read_text(encoding="utf-8"))["packages"]
+    }
+    assert "com.acme.fixture-dep" not in default_packages
+
+    assert (
+        main(
+            [
+                "index",
+                "--offline",
+                str(repo),
+                "--cache-dir",
+                str(tmp_path / "cache_included"),
+                "--docs-dir",
+                "docs",
+                "--include-tests",
+            ]
+        )
+        == EXIT_DELTA_DETECTED
+    )
+    included_packages = {
+        p["package"]: p for p in json.loads(deps_file.read_text(encoding="utf-8"))["packages"]
+    }
+    fixture_pkg = included_packages["com.acme.fixture-dep"]
+    assert fixture_pkg["ecosystem"] == "maven"
+    assert fixture_pkg["sites"] == [{"path": "tests/fixtures/java_maven/pom.xml", "line": 1}]
+
+
 def test_is_fixture_path_and_default_exclusion(tmp_path: Path, capsys):
     assert is_fixture_path("tests/fixtures/java_maven/src/App.java")
     assert is_fixture_path("test/fixtures/sample.py")

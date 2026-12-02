@@ -2375,7 +2375,7 @@ def export_graph_artifacts(
     repo_cfg = load_rule_overrides(repo)
     active_rules = merge_boundary_rules(load_builtin_boundary_rules(), repo_cfg.boundary_rules)
     try:
-        repo_files = get_repo_files(repo) if repo.is_dir() else []
+        repo_files = get_repo_files(repo, include_tests=include_tests) if repo.is_dir() else []
     except Exception:
         repo_files = []
     manifests = discover_manifests(repo, repo_files)
