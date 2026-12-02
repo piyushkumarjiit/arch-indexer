@@ -132,3 +132,51 @@ def test_inline_sql_string_literals_share_table_resource_end_to_end(tmp_path: Pa
     assert orders is not None, f"missing table resource; got {sorted(resources)}"
     assert [w["path"] for w in orders["writers"]] == ["cleanup/purge.py"]
     assert [r["path"] for r in orders["readers"]] == ["reader/report.py"]
+
+
+def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> None:
+    prose_read = {
+        "kind": "call",
+        "file_path": "reader/service.py",
+        "line": 10,
+        "col": 0,
+        "name_text": "logger.info",
+        "name_fqname": "logger.info",
+        "args_json": json.dumps(
+            [
+                {"kind": "literal", "text": '"Error reading from an upstream source"'},
+                {"kind": "literal", "text": '"Select an item from an array"'},
+            ]
+        ),
+        "enclosing_fqname": "reader.log_err",
+    }
+    sql_write = _sql_call("writer", "INSERT INTO an VALUES (1)")
+    fs_write = {
+        "kind": "call",
+        "file_path": "writer/fs.ts",
+        "line": 2,
+        "col": 0,
+        "name_text": "fs.writeFile",
+        "name_fqname": "fs.writeFile",
+        "args_json": json.dumps(
+            [{"kind": "ref", "text": "filePath"}, {"kind": "literal", "text": '"utf8"'}]
+        ),
+        "enclosing_fqname": "writer.save",
+    }
+    fs_read = {
+        "kind": "call",
+        "file_path": "reader/fs.ts",
+        "line": 3,
+        "col": 0,
+        "name_text": "fs.readFile",
+        "name_fqname": "fs.readFile",
+        "args_json": json.dumps(
+            [{"kind": "ref", "text": "filePath"}, {"kind": "literal", "text": '"utf8"'}]
+        ),
+        "enclosing_fqname": "reader.load",
+    }
+    resources = _collect([prose_read, sql_write, fs_write, fs_read], ["reader", "writer"])
+    assert "res:table:an" not in resources
+    assert "res:table:upstream" not in resources
+    assert "res:table:array" not in resources
+    assert "res:path:utf8" not in resources

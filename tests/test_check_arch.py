@@ -838,3 +838,190 @@ def test_check_arch_error_handling_and_config_validation(
     with pytest.raises(ValueError, match="must be a list"):
         load_rule_overrides(repo)
     assert main(["check-arch", str(repo)]) == EXIT_ERROR
+
+
+def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_callers(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "spa_repo"
+    repo.mkdir()
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {
+                    "id": "mod:web.entry",
+                    "name": "web.entry",
+                    "language": "typescript",
+                    "path": "web/src",
+                    "file_count": 2,
+                    "depends_on": ["mod:web.ui"],
+                },
+                {
+                    "id": "mod:web.ui",
+                    "name": "web.ui",
+                    "language": "typescript",
+                    "path": "web/src/ui",
+                    "file_count": 1,
+                },
+                {
+                    "id": "mod:web.cfg",
+                    "name": "web.cfg",
+                    "language": "typescript",
+                    "path": "web",
+                    "file_count": 3,
+                },
+                {
+                    "id": "mod:rules",
+                    "name": "rules",
+                    "language": "python",
+                    "path": "src/rules",
+                    "file_count": 2,
+                },
+                {
+                    "id": "mod:api",
+                    "name": "api",
+                    "language": "python",
+                    "path": "api",
+                    "file_count": 1,
+                },
+            ],
+            files=[
+                {
+                    "path": "web/index.html",
+                    "module_id": "mod:web.entry",
+                    "language": "infra",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/src/main.tsx",
+                    "module_id": "mod:web.entry",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/src/ui/App.tsx",
+                    "module_id": "mod:web.ui",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/vite.config.ts",
+                    "module_id": "mod:web.cfg",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/vitest.config.ts",
+                    "module_id": "mod:web.cfg",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "web/src/env.d.ts",
+                    "module_id": "mod:web.cfg",
+                    "language": "typescript",
+                    "is_infra": False,
+                },
+                {
+                    "path": "src/rules/__init__.py",
+                    "module_id": "mod:rules",
+                    "language": "python",
+                    "is_infra": False,
+                },
+                {
+                    "path": "src/rules/builtin.toml",
+                    "module_id": "mod:rules",
+                    "language": "infra",
+                    "is_infra": False,
+                },
+                {
+                    "path": "api/app.py",
+                    "module_id": "mod:api",
+                    "language": "python",
+                    "is_infra": False,
+                },
+            ],
+            nodes=[
+                {
+                    "id": "ep:GET:/health",
+                    "kind": "entrypoint",
+                    "label": "GET /health",
+                    "module_id": "mod:api",
+                    "file": "api/app.py",
+                    "line": 1,
+                },
+                {
+                    "id": "sym:api.app.health",
+                    "kind": "service",
+                    "label": "health",
+                    "module_id": "mod:api",
+                    "file": "api/app.py",
+                    "line": 1,
+                },
+                {
+                    "id": "fe:GET:/api/unmatched",
+                    "kind": "frontend_caller",
+                    "label": "GET /api/unmatched",
+                    "module_id": "mod:web.ui",
+                    "file": "web/src/ui/App.tsx",
+                    "line": 5,
+                },
+            ],
+            edges=[
+                {
+                    "source": "ep:GET:/health",
+                    "target": "sym:api.app.health",
+                    "kind": "calls",
+                    "file": "api/app.py",
+                    "line": 1,
+                }
+            ],
+        ),
+    )
+    report = check_arch(repo)
+    assert report.dead_modules == []
+    assert report.orphan_entrypoints == []
+
+
+def test_ts_symbol_node_ids_strip_extensions_and_preserve_server_prefix(tmp_path: Path) -> None:
+    from arch_indexer.graph import build_graph
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "ts_norm"
+    (repo / "server" / "src").mkdir(parents=True)
+    (repo / "server" / "src" / "routes.ts").write_text(
+        "export function helper() { return 1; }\nexport function handle() { return helper(); }\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "index.db"
+    with IndexStore(db_path) as store:
+        store.conn.execute(
+            "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+            "VALUES (?, 'typescript', 'abc', 2, 'server.src.routes', 'scip')",
+            ("server/src/routes.ts",),
+        )
+        store.conn.execute(
+            "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, "
+            "start_col, end_col, visibility, body_sha256) "
+            "VALUES (?, 'helper', 'function', ?, 1, 1, 0, 35, 'public', 'h1')",
+            ("src.routes.ts.helper", "server/src/routes.ts"),
+        )
+        store.conn.execute(
+            "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, "
+            "start_col, end_col, visibility, body_sha256) "
+            "VALUES (?, 'handle', 'function', ?, 2, 2, 0, 45, 'public', 'h2')",
+            ("src.routes.ts.handle", "server/src/routes.ts"),
+        )
+        store.conn.execute(
+            'INSERT INTO "references" (symbol_fqname, file_path, line, col, ref_kind) '
+            "VALUES (?, ?, 2, 27, 'call')",
+            ("src.routes.ts.helper", "server/src/routes.ts"),
+        )
+        store.conn.commit()
+        graph = build_graph(store, repo)
+
+    sym_ids = sorted(n["id"] for n in graph["nodes"] if n["id"].startswith("sym:"))
+    assert sym_ids == ["sym:server.src.routes.handle", "sym:server.src.routes.helper"]
+    assert not any(".ts." in nid or ".tsx." in nid for nid in sym_ids)

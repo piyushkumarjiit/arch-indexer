@@ -1104,6 +1104,7 @@ def _collect_infra_boundaries(
                 raw_services.append(
                     {
                         "name": svc_name,
+                        "container_name": summary.get("container_name"),
                         "image": image or "",
                         "build": summary.get("build"),
                         "file": row["file_path"],
@@ -1142,23 +1143,52 @@ def _collect_infra_boundaries(
 
     referenced_hosts = {b["host"] for b_list in config_bindings_by_key.values() for b in b_list}
 
-    def _is_root_build(build_val: Any) -> bool:
+    def _is_repo_local_build(build_val: Any, compose_file: str) -> bool:
+        if build_val is None:
+            return False
+        ctx: str | None = None
         if isinstance(build_val, str):
-            return build_val.strip().rstrip("/") in (".", "")
-        if isinstance(build_val, dict):
-            ctx = str(build_val.get("context") or "").strip().rstrip("/")
-            return ctx in (".", "")
-        return False
+            ctx = build_val.strip()
+        elif isinstance(build_val, dict):
+            raw_ctx = build_val.get("context")
+            if isinstance(raw_ctx, str):
+                ctx = raw_ctx.strip()
+        if not ctx or "://" in ctx or ctx.startswith("git@"):
+            return False
+        base_dir = (repo / compose_file).parent
+        try:
+            resolved_repo = repo.resolve()
+            resolved_ctx = (base_dir / ctx).resolve()
+            return resolved_ctx == resolved_repo or resolved_ctx.is_relative_to(resolved_repo)
+        except OSError:
+            return False
+
+    repo_slug = repo.resolve().name.lower()
+    owned_service_names: set[str] = {repo_slug}
+    for frow in file_rows:
+        fpath = str(frow.get("path") or "")
+        if "/" in fpath:
+            top = fpath.split("/", 1)[0].lower()
+            if top and top not in (".", ".."):
+                owned_service_names.add(top)
+                owned_service_names.add(f"{repo_slug}-{top}")
+                owned_service_names.add(f"{repo_slug}_{top}")
+        mod = str(frow.get("module") or "").lower()
+        if mod:
+            owned_service_names.add(mod)
+            owned_service_names.add(f"{repo_slug}-{mod}")
 
     sidecar_map: dict[str, dict[str, Any]] = {}
     for svc in raw_services:
         sname = svc["name"]
+        cname = str(svc.get("container_name") or "").strip().lower()
         build_val = svc.get("build")
-        if build_val is not None:
-            if _is_root_build(build_val):
-                continue
-            if sname.lower() not in referenced_hosts:
-                continue
+        if _is_repo_local_build(build_val, svc["file"]):
+            continue
+        if sname.lower() in owned_service_names or (cname and cname in owned_service_names):
+            continue
+        if build_val is not None and sname.lower() not in referenced_hosts:
+            continue
         sid = f"svc:{sname}"
         if sid not in sidecar_map:
             sidecar_map[sid] = {
@@ -1964,10 +1994,37 @@ def build_graph(
     )
     service_fqnames = participants - set(handler_to_nodes)
 
+    _ts_ext_seg_re = re.compile(r"\.(?:tsx?|jsx?|mjs|cjs)(?=\.|$)")
+
+    def _normalize_sym_id(fqname: str, file_path: str | None = None) -> str:
+        head = fqname
+        tail = ""
+        for sep in ("@", "#"):
+            if sep in head:
+                head, rest = head.split(sep, 1)
+                tail = sep + rest + tail
+        head = _ts_ext_seg_re.sub("", head.replace("/", "."))
+        if file_path and "/" in file_path:
+            top, rest_path = file_path.split("/", 1)
+            rest_mod = _ts_ext_seg_re.sub("", rest_path.replace("/", "."))
+            if (
+                top
+                and not head.startswith(f"{top}.")
+                and (head == rest_mod or head.startswith(f"{rest_mod}."))
+            ):
+                head = f"{top}.{head}"
+        return f"sym:{head}{tail}"
+
+    service_node_id_by_fqname: dict[str, str] = {}
+    for fqname in sorted(service_fqnames):
+        sym_rec = symbols_by_fqname.get(fqname) or synthetic_by_fqname.get(fqname)
+        fpath = sym_rec.get("file_path") if sym_rec else None
+        service_node_id_by_fqname[fqname] = _normalize_sym_id(fqname, fpath)
+
     def node_ids_for(fqname: str) -> list[str]:
         if fqname in handler_to_nodes:
             return handler_to_nodes[fqname]
-        return [f"sym:{fqname}"] if fqname in service_fqnames else []
+        return [service_node_id_by_fqname[fqname]] if fqname in service_fqnames else []
 
     service_nodes: list[dict[str, Any]] = []
     for fqname in sorted(service_fqnames):
@@ -1983,7 +2040,7 @@ def build_graph(
             meta["dispatch_truncated"] = dispatch_truncated[fqname]
         service_nodes.append(
             {
-                "id": f"sym:{fqname}",
+                "id": service_node_id_by_fqname[fqname],
                 "kind": "module_symbol" if synthetic else "service",
                 "label": label,
                 "module_id": module_by_file.get(symbol["file_path"], "mod:root"),
