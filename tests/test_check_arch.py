@@ -1152,6 +1152,47 @@ def test_vite_spa_root_detected_from_disk_end_to_end(tmp_path: Path) -> None:
     assert mod_by_file["src/components/OldWidget/index.tsx"] in dead
 
 
+def test_nested_spa_root_without_vite_config_detected_from_ancestor_dir(tmp_path: Path) -> None:
+    # Oracle: web/index.html sits two levels above the only indexed SPA file
+    # (web/src/main.tsx) and there is no vite.config; the ancestor directory must
+    # still be searched so the SPA entry is a root even though backend
+    # entrypoints exist elsewhere, and no SPA module is reported dead.
+    repo = tmp_path / "nested_spa"
+    (repo / "web" / "src").mkdir(parents=True)
+    (repo / "api").mkdir()
+    (repo / "web" / "index.html").write_text(
+        "<!doctype html>\n<html><body>\n"
+        '<div id="root"></div>\n'
+        '<script type="module" src="/src/main.tsx"></script>\n'
+        "</body></html>\n",
+        encoding="utf-8",
+    )
+    (repo / "web" / "package.json").write_text(
+        '{"name": "web", "private": true, "type": "module"}\n', encoding="utf-8"
+    )
+    (repo / "web" / "src" / "main.tsx").write_text(
+        "export const mounted = true;\n", encoding="utf-8"
+    )
+    (repo / "api" / "app.py").write_text(
+        "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+        '@app.get("/health")\ndef health():\n    return {"ok": True}\n',
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    assert any(node.get("kind") == "entrypoint" for node in graph["nodes"])
+    mod_by_file = {f["path"]: f["module_id"] for f in graph["files"]}
+    spa_mods = {mid for path, mid in mod_by_file.items() if path.startswith("web/")}
+    assert mod_by_file["web/src/main.tsx"] in spa_mods
+    dead = {item["module_id"] for item in check_arch(repo).dead_modules}
+    assert mod_by_file["web/src/main.tsx"] not in dead
+    assert not (spa_mods & dead)
+
+
 def test_ts_symbol_node_ids_strip_extensions_and_preserve_server_prefix(tmp_path: Path) -> None:
     from arch_indexer.graph import build_graph
     from arch_indexer.store import IndexStore

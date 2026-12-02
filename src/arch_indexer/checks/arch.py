@@ -476,7 +476,7 @@ def _spa_entry_modules(
     }
     directories = {PurePosixPath(".")}
     for path in file_to_mod:
-        directories.add(PurePosixPath(path).parent)
+        directories.update(PurePosixPath(path).parents)
     roots: set[str] = set()
     for directory in sorted(directories):
         index_path = directory / "index.html"
