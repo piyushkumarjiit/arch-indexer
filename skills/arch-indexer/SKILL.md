@@ -183,11 +183,17 @@ The assembly command automatically:
 7. Deletes the consumed `*.md` drafts from `docs/.drafts/` (and the directory itself once empty) only after both gates pass; a failed gate exits `3` and keeps the drafts for the targeted fix pass.
 
 #### 3d. Gate Verification, Cross-Model Claim Check & Targeted Fixes
-- If `assemble` exits `0`: run cross-model claim verification using a judge model from a **different model family** than the writer:
+- If `assemble` exits `0`: run cross-model claim verification under the **M3(a) Repo-Reading Judge Contract** (see [judge-rubric.md](judge-rubric.md); `src/arch_indexer/` stays strictly 0-LLM):
   ```bash
   arch-indexer verify-claims plan <repo> --docs-dir docs
   ```
-  Dispatch judge worker(s) to produce `verdicts.jsonl` with an explicit `judge_model` on every row (the file name supplies no identity), then gate the docs and descriptions (`--judges 2` for release audits):
+  1. **Cross-family judge dispatch**: Dispatch `--judges` (default `1`; use `--judges 2` for release audits) independent judge worker(s) from a **different model family** than `writer_model` (e.g., `anthropic`, `openai`, `google`, `deepseek`). Same-family pairs (e.g., `claude-sonnet-*` judging `claude-opus-*`) are rejected by `verify-claims gate`.
+  2. **Repo-reading & query access**: Give each judge worker a bounded batch of `claims-plan.json` **plus** read-only access to the target repository, `rg`, and `arch-indexer query` (`def`, `refs`, `reach`, `flow-trace`, `file-symbols`, `entrypoints`). Never judge solely from the 80-line packet `span_text`.
+  3. **Anti-starvation rule**: A judge may **never** emit `partial` ("not shown in span") without first reading the cited file, following callers/callees via `arch-indexer query`, and running repo-wide `rg` for contradictory implementations.
+  4. **Doc-citation rule**: When `citation_is_doc` is `true` (e.g., citing `README.md`), the judge **must** verify the underlying source/config implementation via `arch-indexer query` / `rg`, never trusting prose in another `.md` file.
+  5. **Uncited claims**: Verify `source_type == "uncited"` claims with the same rigor against the codebase.
+  6. **Output schema**: Each judge writes JSONL rows `{key, verdict, judge_model, evidence, note}` (with an explicit `judge_model` on every row and `note` naming the specific factual defect and `file:line` for any non-`supported` verdict, per [judge-rubric.md](judge-rubric.md)).
+  Then gate the docs and descriptions (`--judges 2` for release audits):
   ```bash
   arch-indexer verify-claims gate <repo> --verdicts verdicts.jsonl --writer-model <writer-id> --judges 1
   ```
