@@ -49,48 +49,49 @@ class JudgeWriterConflictError(ValueError):
     """Raised when judge and writer share the same model family (spec §8.5)."""
 
 
+_MODEL_FAMILY_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("claude", "anthropic"),
+    ("gpt", "openai"),
+    ("chatgpt", "openai"),
+    ("gemini", "google"),
+    ("deepseek", "deepseek"),
+    ("llama", "meta"),
+    ("mistral", "mistral"),
+    ("mixtral", "mistral"),
+    ("codestral", "mistral"),
+    ("qwen", "alibaba"),
+    ("grok", "xai"),
+    ("command", "cohere"),
+)
+
+_MODEL_FAMILY_EXACT: dict[str, str] = {
+    "anthropic": "anthropic",
+    "openai": "openai",
+    "google": "google",
+    "deepseek": "deepseek",
+    "meta": "meta",
+    "mistral": "mistral",
+    "xai": "xai",
+    "cohere": "cohere",
+    "o1": "openai",
+    "o3": "openai",
+    "o4": "openai",
+}
+
+
 def _model_family(name: str) -> str:
     """Map a model identifier to its normalized model family name."""
     norm = name.strip().lower()
     if not norm:
         return ""
-    # Strip optional provider prefix like "anthropic/claude-..."
-    if "/" in norm:
-        prefix, rest = norm.split("/", 1)
-        if prefix in {
-            "anthropic",
-            "openai",
-            "google",
-            "deepseek",
-            "meta",
-            "mistral",
-            "xai",
-            "cohere",
-        }:
-            return prefix
-        norm = rest
-    if norm.startswith("claude"):
-        return "anthropic"
-    if (
-        norm.startswith(("gpt-", "chatgpt-"))
-        or norm in {"o1", "o3", "o4"}
-        or norm.startswith(("o1-", "o3-", "o4-"))
-    ):
-        return "openai"
-    if norm.startswith("gemini"):
-        return "google"
-    if norm.startswith("deepseek"):
-        return "deepseek"
-    if norm.startswith(("llama", "meta-llama")):
-        return "meta"
-    if norm.startswith(("mistral", "mixtral", "codestral")):
-        return "mistral"
-    if norm.startswith("qwen"):
-        return "alibaba"
-    if norm.startswith("grok"):
-        return "xai"
-    if norm.startswith("command-"):
-        return "cohere"
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", norm) if tok]
+    for token in tokens:
+        exact = _MODEL_FAMILY_EXACT.get(token)
+        if exact:
+            return exact
+        for prefix, family in _MODEL_FAMILY_PREFIXES:
+            if token.startswith(prefix):
+                return family
     return norm
 
 
@@ -369,11 +370,13 @@ def _is_technical_uncited_claim(text: str) -> bool:
     return not (s.startswith("![") or "[HUMAN INTENT NEEDED]" in s)
 
 
-def _extract_doc_claims(content: str) -> tuple[dict[str, list[str]], list[tuple[int, str]]]:
+def _extract_doc_claims(
+    content: str,
+) -> tuple[dict[str, list[str]], list[tuple[int, int, str]]]:
     """Extract footnoted sentences and uncited non-exempt technical claims from Markdown.
 
     Returns ``(contexts_by_fn, uncited_claims)`` where ``uncited_claims`` is a
-    list of ``(start_line, claim_text)``.
+    list of ``(start_line, line_ordinal, claim_text)``.
     """
     lines = _split_lines(content)
     # Blocks: (kind, in_non_exempt_section, [(line_no, text), ...])
@@ -498,7 +501,8 @@ def _extract_doc_claims(content: str) -> tuple[dict[str, list[str]], list[tuple[
     _flush()
 
     contexts_by_fn: dict[str, list[str]] = {}
-    uncited_claims: list[tuple[int, str]] = []
+    uncited_claims: list[tuple[int, int, str]] = []
+    uncited_ordinals: dict[int, int] = {}
 
     for kind, non_exempt, line_items in blocks:
         # Join lines with single spaces while tracking each line's offset span
@@ -539,7 +543,10 @@ def _extract_doc_claims(content: str) -> tuple[dict[str, list[str]], list[tuple[
                     seen_in_unit.add(fn_id)
                     contexts_by_fn.setdefault(fn_id, []).append(unit_text)
             elif non_exempt and _is_technical_uncited_claim(unit_text):
-                uncited_claims.append((_line_for_offset(s_off), unit_text))
+                uncited_line = _line_for_offset(s_off)
+                ordinal = uncited_ordinals.get(uncited_line, 0) + 1
+                uncited_ordinals[uncited_line] = ordinal
+                uncited_claims.append((uncited_line, ordinal, unit_text))
 
     return contexts_by_fn, uncited_claims
 
@@ -600,11 +607,11 @@ def plan_claims(
                     )
                 )
 
-            for uncited_line, uncited_text in uncited_claims:
+            for uncited_line, uncited_ordinal, uncited_text in uncited_claims:
                 claim_text, is_truncated = _truncate_claim_text(uncited_text)
                 claims.append(
                     ClaimPacket(
-                        key=f"{doc_tag}#UNCITED:{uncited_line}",
+                        key=f"{doc_tag}#UNCITED:{uncited_line}:{uncited_ordinal}",
                         source_type="uncited",
                         doc=doc_tag,
                         claim=claim_text,

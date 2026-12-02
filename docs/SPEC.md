@@ -676,7 +676,7 @@ Writer and judge must come from different **model families** (e.g., `claude-*` -
 
 `arch-indexer verify-claims plan` extracts:
 - one claim per `docs/DESIGN.md` and `docs/USER_GUIDE.md` footnote (`DESIGN#<n>`, `GUIDE#<n>`), joining wrapped Markdown lines within a paragraph, list item, or table row and splitting on sentence boundaries while preserving inline code and footnotes (never chopping at physical lines, and bounding at 2,000 characters with `truncated: true` when exceeded instead of silently truncating at 600 characters);
-- one claim per uncited technical sentence, list item, or table row in non-exempt `SECTION` blocks (`DESIGN#UNCITED:<line>`, `GUIDE#UNCITED:<line>`);
+- one claim per uncited technical sentence, list item, or table row in non-exempt `SECTION` blocks (`DESIGN#UNCITED:<line>:<ordinal>`, `GUIDE#UNCITED:<line>:<ordinal>`, where `<ordinal>` distinguishes multiple claims on the same physical line);
 - one claim per descriptions entry (`DESC#<id>`) and per flow step (`DESC#<id>#step<i>`).
 
 Each packet carries the primary cited source span (capped at 80 lines and secret-masked with the `arch_indexer.describe` detectors so secret literals and whole PEM private-key blocks become `[REDACTED]`), `citation_is_doc: true` when the cited path is a `.md`/documentation file (e.g., `README.md`) rather than source or config, and `context_hints` (enclosing `symbol_fqname` and `arch-indexer query` commands). It writes `<cache>/repos/<id>/claims-plan.json`.

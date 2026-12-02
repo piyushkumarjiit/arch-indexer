@@ -684,6 +684,48 @@ def test_gate_rejects_same_model_family_and_allows_family_overrides(tmp_path: Pa
     assert res.passed is True
 
 
+@pytest.mark.parametrize(
+    "judge_model",
+    [
+        "openrouter/anthropic/claude-sonnet-x",
+        "us.anthropic.claude-sonnet-4",
+        "bedrock/anthropic.claude-v2",
+    ],
+)
+def test_gate_rejects_provider_qualified_same_family_judge(
+    tmp_path: Path, judge_model: str
+) -> None:
+    # SPEC §8.5 maps `claude-*` to the `anthropic` family; a provider-qualified
+    # identifier is still that same family and must be rejected.
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESIGN#1", "judge_model": judge_model, "verdict": "supported"}],
+    )
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(verdicts, writer_model="claude-opus-5-5", judges=1)
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            verdicts,
+            writer_model="openrouter/anthropic/claude-opus-5-5",
+            judges=1,
+        )
+
+    cross_family = _write_jsonl(
+        tmp_path / "cross.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "azure/openai/gpt-5", "verdict": "supported"}],
+    )
+    assert (
+        gate_claims(
+            cross_family,
+            writer_model="openrouter/anthropic/claude-opus-5-5",
+            judges=1,
+        ).passed
+        is True
+    )
+
+
 def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
     tmp_path: Path,
 ) -> None:
@@ -829,11 +871,50 @@ def test_plan_claims_extracts_uncited_non_exempt_claims_and_flags_doc_citations(
 
     # Exempt section uncited prose is not planned; non-exempt line 8 is planned.
     uncited_keys = [c.key for c in claims if c.source_type == "uncited"]
-    assert uncited_keys == ["DESIGN#UNCITED:8"]
-    assert "Configuration is environment-only" in by_key["DESIGN#UNCITED:8"].claim
+    assert uncited_keys == ["DESIGN#UNCITED:8:1"]
+    assert "Configuration is environment-only" in by_key["DESIGN#UNCITED:8:1"].claim
 
     assert by_key["DESIGN#1"].citation_is_doc is False
     assert by_key["GUIDE#1"].citation_is_doc is True
     assert by_key["GUIDE#1"].claim == (
         "Call `GET /api/quota` with a bearer token to inspect limits[^1]."
     )
+
+
+def test_plan_claims_keeps_uncited_sentences_on_one_line_distinct(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec1:START -->\n"
+        "The indexer parses Python files with tree-sitter. "
+        "It stores every symbol in SQLite tables.\n"
+        "<!-- SECTION:design-sec1:END -->\n\n"
+        "## References\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    uncited = [c for c in claims if c.source_type == "uncited"]
+
+    assert [c.claim for c in uncited] == [
+        "The indexer parses Python files with tree-sitter.",
+        "It stores every symbol in SQLite tables.",
+    ]
+    keys = [c.key for c in uncited]
+    assert keys == ["DESIGN#UNCITED:4:1", "DESIGN#UNCITED:4:2"]
+
+    # One verdict per planned claim must be accepted rather than colliding on a
+    # shared key (SPEC §8.5: one claim per uncited technical sentence).
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": key, "judge_model": "gpt-5", "verdict": "supported"} for key in keys],
+    )
+    result = gate_claims(
+        verdicts,
+        writer_model="claude-opus-5-5",
+        planned_keys=keys,
+        judges=1,
+    )
+    assert result.passed is True
+    assert result.total_claims == 2
