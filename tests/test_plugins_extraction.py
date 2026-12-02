@@ -2608,3 +2608,68 @@ def test_typescript_package_json_bin_entrypoints(tmp_path: Path):
     assert set(cli_eps) == {"acme", "acme-helper"}
     assert cli_eps["acme"]["file_path"] == "src/cli.ts"
     assert cli_eps["acme-helper"]["file_path"] == "src/helper.ts"
+
+
+def test_python_pyproject_scripts_emit_once_across_units(tmp_path: Path):
+    """A manifest script is emitted only by the unit that owns its target symbol."""
+    (tmp_path / "pyproject.toml").write_text(
+        """\
+[project]
+name = "demo-cli"
+
+[project.scripts]
+demo = "demo_pkg.cli:main"
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "setup.py").write_text("VALUE = 1\n", encoding="utf-8")
+    pkg = tmp_path / "src" / "demo_pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "cli.py").write_text("def main():\n    return 0\n", encoding="utf-8")
+
+    plugin = PythonPlugin()
+    units = plugin.detect(tmp_path)
+    assert {unit.unit_id for unit in units} == {"python:root", "python:src.demo_pkg"}
+
+    cli_eps = [
+        entry
+        for unit in units
+        for entry in plugin.index_unit_tier2(unit).entrypoints
+        if entry["kind"] == "cli" and entry["name"] == "demo"
+    ]
+
+    assert len(cli_eps) == 1
+    assert cli_eps[0]["file_path"] == "src/demo_pkg/cli.py"
+    assert cli_eps[0]["symbol_fqname"] == "demo_pkg.cli.main"
+
+
+def test_typescript_package_json_bin_emits_once_across_units(tmp_path: Path):
+    """A bin target is emitted only by the unit whose files contain the resolved target."""
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "@acme/tool", "bin": {"acme": "./dist/cli.js"}}),
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (src / "cli.ts").write_text("export function run() {}\n", encoding="utf-8")
+    tooling = tmp_path / "tooling"
+    tooling.mkdir()
+    (tooling / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (tooling / "helper.ts").write_text("export function help() {}\n", encoding="utf-8")
+
+    plugin = TypeScriptPlugin()
+    units = plugin.detect(tmp_path)
+    assert {unit.unit_id for unit in units} == {"typescript:src", "typescript:tooling"}
+
+    cli_eps = [
+        entry
+        for unit in units
+        for entry in plugin.index_unit_tier2(unit).entrypoints
+        if entry["kind"] == "cli"
+    ]
+
+    assert len(cli_eps) == 1
+    assert cli_eps[0]["name"] == "acme"
+    assert cli_eps[0]["file_path"] == "src/cli.ts"

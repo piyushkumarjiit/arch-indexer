@@ -312,30 +312,17 @@ def _first_positional_string_arg(call_node: Node, source_bytes: bytes) -> str | 
 
 def _extract_pyproject_scripts(
     repo_root: Path,
-    manifest_path: Path | None,
     file_records: list[dict[str, Any]],
     symbol_records: list[dict[str, Any]],
     *,
-    unit_id: str = "",
     include_tests: bool,
 ) -> list[dict[str, Any]]:
     """Extract ``[project.scripts]`` and ``[tool.poetry.scripts]`` CLI entrypoints."""
     if not any(in_scope(f["path"], include_tests) for f in file_records if f.get("path")):
         return []
 
-    candidates: list[Path] = []
     root_pyproject = repo_root / "pyproject.toml"
-    if root_pyproject.is_file():
-        candidates.append(root_pyproject)
-    if (
-        manifest_path is not None
-        and manifest_path.name == "pyproject.toml"
-        and manifest_path.is_file()
-        and manifest_path.resolve() != root_pyproject.resolve()
-    ):
-        candidates.append(manifest_path)
-
-    if not candidates:
+    if not root_pyproject.is_file():
         return []
 
     sym_by_fq = {s["fqname"]: s for s in symbol_records if s.get("fqname")}
@@ -345,74 +332,65 @@ def _extract_pyproject_scripts(
     results: list[dict[str, Any]] = []
     seen_scripts: set[tuple[str, str]] = set()
 
-    for pyproject_path in candidates:
-        try:
-            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        try:
-            pyproject_rel = pyproject_path.relative_to(repo_root).as_posix()
-        except ValueError:
-            pyproject_rel = pyproject_path.name
+    try:
+        data = tomllib.loads(root_pyproject.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return results
 
-        script_tables: list[dict[str, Any]] = []
-        proj_scripts = data.get("project", {}).get("scripts")
-        if isinstance(proj_scripts, dict):
-            script_tables.append(proj_scripts)
-        poetry_scripts = data.get("tool", {}).get("poetry", {}).get("scripts")
-        if isinstance(poetry_scripts, dict):
-            script_tables.append(poetry_scripts)
+    script_tables: list[dict[str, Any]] = []
+    proj_scripts = data.get("project", {}).get("scripts")
+    if isinstance(proj_scripts, dict):
+        script_tables.append(proj_scripts)
+    poetry_scripts = data.get("tool", {}).get("poetry", {}).get("scripts")
+    if isinstance(poetry_scripts, dict):
+        script_tables.append(poetry_scripts)
 
-        for table in script_tables:
-            for script_name, target_spec in sorted(table.items()):
-                if not isinstance(script_name, str) or not isinstance(target_spec, str):
-                    continue
-                spec = target_spec.strip()
-                if not spec:
-                    continue
-                if ":" in spec:
-                    mod_part, _, attr_part = spec.partition(":")
-                    mod_part = mod_part.strip()
-                    attr_part = attr_part.strip()
-                    target_fq = f"{mod_part}.{attr_part}" if mod_part and attr_part else mod_part
-                else:
-                    mod_part = spec
-                    target_fq = spec
+    for table in script_tables:
+        for script_name, target_spec in sorted(table.items()):
+            if not isinstance(script_name, str) or not isinstance(target_spec, str):
+                continue
+            spec = target_spec.strip()
+            if not spec:
+                continue
+            if ":" in spec:
+                mod_part, _, attr_part = spec.partition(":")
+                mod_part = mod_part.strip()
+                attr_part = attr_part.strip()
+                target_fq = f"{mod_part}.{attr_part}" if mod_part and attr_part else mod_part
+            else:
+                mod_part = spec
+                target_fq = spec
 
-                key = (script_name, target_fq)
-                if key in seen_scripts:
-                    continue
-                seen_scripts.add(key)
+            key = (script_name, target_fq)
+            if key in seen_scripts:
+                continue
+            seen_scripts.add(key)
 
-                sym = sym_by_fq.get(target_fq)
-                if sym is not None:
-                    file_path = sym["file_path"]
-                    line = int(sym["start_line"])
-                elif mod_part in mod_to_file:
-                    file_path = mod_to_file[mod_part]
-                    line = 1
-                elif unit_id in ("python:root", ""):
-                    file_path = pyproject_rel
-                    line = 1
-                else:
-                    # Another unit owns the target module; skip fallback here to avoid duplicates.
-                    continue
+            sym = sym_by_fq.get(target_fq)
+            if sym is not None:
+                file_path = sym["file_path"]
+                line = int(sym["start_line"])
+            elif mod_part in mod_to_file:
+                file_path = mod_to_file[mod_part]
+                line = 1
+            else:
+                continue
 
-                if not in_scope(file_path, include_tests):
-                    continue
+            if not in_scope(file_path, include_tests):
+                continue
 
-                results.append(
-                    {
-                        "kind": "cli",
-                        "name": script_name,
-                        "method": None,
-                        "route_or_trigger": script_name,
-                        "file_path": file_path,
-                        "line": line,
-                        "symbol_fqname": target_fq,
-                        "auth_symbols_json": "[]",
-                    }
-                )
+            results.append(
+                {
+                    "kind": "cli",
+                    "name": script_name,
+                    "method": None,
+                    "route_or_trigger": script_name,
+                    "file_path": file_path,
+                    "line": line,
+                    "symbol_fqname": target_fq,
+                    "auth_symbols_json": "[]",
+                }
+            )
     return results
 
 
@@ -1679,10 +1657,8 @@ class PythonPlugin(LanguagePlugin):
         entrypoints.extend(
             _extract_pyproject_scripts(
                 repo_root,
-                getattr(unit, "manifest_path", None),
                 file_records,
                 symbol_records,
-                unit_id=unit.unit_id,
                 include_tests=include_tests,
             )
         )

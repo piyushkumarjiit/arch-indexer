@@ -217,7 +217,7 @@ def _resolve_bin_target(
     pkg_dir_rel: str,
     raw_target: str,
     files_by_path: dict[str, dict[str, Any]],
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None] | None:
     """Resolve a ``package.json`` ``bin`` path to an indexed source file and module name."""
     cleaned = raw_target.strip().lstrip("./")
     rel_candidate = f"{pkg_dir_rel}/{cleaned}" if pkg_dir_rel and pkg_dir_rel != "." else cleaned
@@ -237,12 +237,11 @@ def _resolve_bin_target(
                 if probe in files_by_path:
                     return probe, files_by_path[probe].get("module")
 
-    return rel_candidate, None
+    return None
 
 
 def _extract_package_json_bins(
     repo_root: Path,
-    manifest_path: Path | None,
     file_records: list[dict[str, Any]],
     *,
     include_tests: bool,
@@ -251,70 +250,61 @@ def _extract_package_json_bins(
     if not any(in_scope(f["path"], include_tests) for f in file_records if f.get("path")):
         return []
 
-    candidates: list[Path] = []
     root_pkg = repo_root / "package.json"
-    if root_pkg.is_file():
-        candidates.append(root_pkg)
-    if (
-        manifest_path is not None
-        and manifest_path.name == "package.json"
-        and manifest_path.is_file()
-        and manifest_path.resolve() != root_pkg.resolve()
-    ):
-        candidates.append(manifest_path)
-
-    if not candidates:
+    if not root_pkg.is_file():
         return []
 
     files_by_path = {f["path"]: f for f in file_records if f.get("path")}
     results: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
-    for pkg_path in candidates:
-        try:
-            data = json.loads(pkg_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        bin_val = data.get("bin")
-        if isinstance(bin_val, str):
-            pkg_name = str(data.get("name") or "").strip().rsplit("/", 1)[-1]
-            bin_map = {pkg_name or Path(bin_val).stem: bin_val}
-        elif isinstance(bin_val, dict):
-            bin_map = {str(k): str(v) for k, v in bin_val.items() if isinstance(v, str)}
-        else:
-            continue
+    try:
+        data = json.loads(root_pkg.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return results
+    if not isinstance(data, dict):
+        return results
+    bin_val = data.get("bin")
+    if isinstance(bin_val, str):
+        pkg_name = str(data.get("name") or "").strip().rsplit("/", 1)[-1]
+        bin_map = {pkg_name or Path(bin_val).stem: bin_val}
+    elif isinstance(bin_val, dict):
+        bin_map = {str(k): str(v) for k, v in bin_val.items() if isinstance(v, str)}
+    else:
+        return results
 
-        try:
-            pkg_dir_rel = pkg_path.parent.relative_to(repo_root).as_posix()
-        except ValueError:
-            pkg_dir_rel = "."
+    try:
+        pkg_dir_rel = root_pkg.parent.relative_to(repo_root).as_posix()
+    except ValueError:
+        pkg_dir_rel = "."
 
-        for bin_name, raw_target in sorted(bin_map.items()):
-            bin_name = bin_name.strip()
-            raw_target = raw_target.strip()
-            if not bin_name or not raw_target:
-                continue
-            target_path, mod_name = _resolve_bin_target(pkg_dir_rel, raw_target, files_by_path)
-            if not in_scope(target_path, include_tests):
-                continue
-            key = (bin_name, target_path)
-            if key in seen:
-                continue
-            seen.add(key)
-            results.append(
-                {
-                    "kind": "cli",
-                    "name": bin_name,
-                    "method": None,
-                    "route_or_trigger": bin_name,
-                    "file_path": target_path,
-                    "line": 1,
-                    "symbol_fqname": mod_name,
-                    "auth_symbols_json": "[]",
-                }
-            )
+    for bin_name, raw_target in sorted(bin_map.items()):
+        bin_name = bin_name.strip()
+        raw_target = raw_target.strip()
+        if not bin_name or not raw_target:
+            continue
+        resolved = _resolve_bin_target(pkg_dir_rel, raw_target, files_by_path)
+        if resolved is None:
+            continue
+        target_path, mod_name = resolved
+        if not in_scope(target_path, include_tests):
+            continue
+        key = (bin_name, target_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append(
+            {
+                "kind": "cli",
+                "name": bin_name,
+                "method": None,
+                "route_or_trigger": bin_name,
+                "file_path": target_path,
+                "line": 1,
+                "symbol_fqname": mod_name,
+                "auth_symbols_json": "[]",
+            }
+        )
     return results
 
 
@@ -817,7 +807,6 @@ class TypeScriptPlugin(LanguagePlugin):
         entrypoints.extend(
             _extract_package_json_bins(
                 repo_root,
-                getattr(unit, "manifest_path", None),
                 file_records,
                 include_tests=include_tests,
             )
