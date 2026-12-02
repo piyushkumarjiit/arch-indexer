@@ -240,6 +240,9 @@ def synthesize_resource_edges(
     return out
 
 
+_synthesize_resource_edges = synthesize_resource_edges
+
+
 def _mod_to_part_map(parts: list[dict[str, Any]] | None) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for part in parts or ():

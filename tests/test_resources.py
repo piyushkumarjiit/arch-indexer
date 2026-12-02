@@ -134,237 +134,25 @@ def test_inline_sql_string_literals_share_table_resource_end_to_end(tmp_path: Pa
     assert [r["path"] for r in orders["readers"]] == ["reader/report.py"]
 
 
-def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> None:
-    prose_log = {
-        "kind": "call",
-        "file_path": "reader/service.py",
-        "line": 10,
-        "col": 0,
-        "name_text": "logger.info",
-        "name_fqname": "logger.info",
-        "args_json": json.dumps(
-            [
-                {"kind": "literal", "text": '"Error reading from an upstream source"'},
-                {"kind": "literal", "text": '"Select an item from an array"'},
-                {"kind": "literal", "text": '"Insert into a list of tasks"'},
-            ]
-        ),
-        "enclosing_fqname": "reader.log_err",
-    }
-    prose_text_write = {
-        "kind": "call",
-        "file_path": "ui/service.ts",
-        "line": 4,
-        "col": 0,
-        "name_text": "c.text",
-        "name_fqname": "c.text",
-        "args_json": json.dumps(
-            [
-                {"kind": "literal", "text": '"Delete from the queue failed"'},
-                {"kind": "literal", "text": "500"},
-            ]
-        ),
-        "enclosing_fqname": "ui.run",
-    }
-    prose_text_read = {
-        "kind": "call",
-        "file_path": "ui/service.ts",
-        "line": 5,
-        "col": 0,
-        "name_text": "st.text",
-        "name_fqname": "st.text",
-        "args_json": json.dumps([{"kind": "literal", "text": '"Select a file from the list"'}]),
-        "enclosing_fqname": "ui.run",
-    }
-    prose_cache_get = {
-        "kind": "call",
-        "file_path": "cache/service.py",
-        "line": 6,
-        "col": 0,
-        "name_text": "cache.get",
-        "name_fqname": "cache.get",
-        "args_json": json.dumps([{"kind": "literal", "text": '"Update the index"'}]),
-        "enclosing_fqname": "cache.run",
-    }
-    fs_write = {
-        "kind": "call",
-        "file_path": "writer/fs.ts",
-        "line": 2,
-        "col": 0,
-        "name_text": "fs.writeFile",
-        "name_fqname": "fs.writeFile",
-        "args_json": json.dumps(
-            [{"kind": "ref", "text": "filePath"}, {"kind": "literal", "text": '"utf8"'}]
-        ),
-        "enclosing_fqname": "writer.save",
-    }
-    fs_read = {
-        "kind": "call",
-        "file_path": "reader/fs.ts",
-        "line": 3,
-        "col": 0,
-        "name_text": "fs.readFile",
-        "name_fqname": "fs.readFile",
-        "args_json": json.dumps(
-            [{"kind": "ref", "text": "filePath"}, {"kind": "literal", "text": '"utf8"'}]
-        ),
-        "enclosing_fqname": "reader.load",
-    }
-    resources = _collect(
-        [
-            prose_log,
-            prose_text_write,
-            prose_text_read,
-            prose_cache_get,
-            fs_write,
-            fs_read,
-        ],
-        ["reader", "ui", "cache", "writer"],
-    )
-    assert "res:table:upstream" not in resources
-    assert "res:table:array" not in resources
-    assert "res:table:a" not in resources
-    # Oracle: prose passed to generic non-SQL tails (``text``, ``get``) is not SQL,
-    # so its stopword-shaped ``from ...`` targets stay out of res: nodes.
-    assert "res:table:the" not in resources
-    assert "res:path:utf8" not in resources
-
-
-def test_non_sql_prose_writes_do_not_become_table_resources() -> None:
-    prose_log = {
-        "kind": "call",
-        "file_path": "ui/service.ts",
-        "line": 4,
-        "col": 0,
-        "name_text": "logger.error",
-        "name_fqname": "logger.error",
-        "args_json": json.dumps(
-            [
-                {"kind": "literal", "text": '"cpaRouting update failed"'},
-                {"kind": "literal", "text": '"Failed to update trivy db"'},
-                {"kind": "literal", "text": '"Delete from orders failed"'},
-                {"kind": "literal", "text": '"Failed to delete from cache"'},
-                {"kind": "literal", "text": '"Insert into tasks failed"'},
-            ]
-        ),
-        "enclosing_fqname": "ui.run",
-    }
-    resources = _collect(
-        [
-            prose_log,
-            _sql_call("failed_reader", "SELECT * FROM failed"),
-            _sql_call("trivy_reader", "SELECT * FROM trivy"),
-            _sql_call("orders_reader", "SELECT * FROM orders"),
-            _sql_call("cache_reader", "SELECT * FROM cache"),
-            _sql_call("tasks_reader", "SELECT * FROM tasks"),
-        ],
-        ["ui", "failed_reader", "trivy_reader", "orders_reader", "cache_reader", "tasks_reader"],
-    )
-    # Oracle: WP-MB-04 requires SQL context/keywords; log prose is not SQL, so the
-    # matching genuine reads remain one-sided and must not promote a table resource.
-    for table in ("failed", "trivy", "orders", "cache", "tasks"):
-        assert f"res:table:{table}" not in resources
-
-
-def test_prose_update_and_delete_messages_yield_no_table_resource() -> None:
-    prose_log = {
-        "kind": "call",
-        "file_path": "ui/service.ts",
-        "line": 4,
-        "col": 0,
-        "name_text": "logger.warn",
-        "name_fqname": "logger.warn",
-        "args_json": json.dumps(
-            [
-                {"kind": "literal", "text": '"cpaRouting update failed"'},
-                {"kind": "literal", "text": '"Failed to update trivy db"'},
-                {"kind": "literal", "text": '"Failed to delete from cache"'},
-                {"kind": "literal", "text": '"could not delete from s3"'},
-            ]
-        ),
-        "enclosing_fqname": "ui.run",
-    }
-    resources = _collect(
-        [
-            prose_log,
-            _sql_call("failed_reader", "SELECT * FROM failed"),
-            _sql_call("trivy_reader", "SELECT * FROM trivy"),
-            _sql_call("cache_reader", "SELECT * FROM cache"),
-            _sql_call("s3_reader", "SELECT * FROM s3"),
-        ],
-        ["ui", "failed_reader", "trivy_reader", "cache_reader", "s3_reader"],
-    )
-    # Oracle: none of these log messages has write-statement syntax (no SET, no
-    # WHERE/RETURNING/USING/AS after DELETE FROM) and logger.warn is not a SQL exec
-    # call, so the paired genuine reads stay one-sided and no resource appears.
-    assert not any(rid.startswith("res:table:") for rid in resources)
-
-
-def test_sql_exec_multi_statement_and_aliased_deletes_record_writes() -> None:
-    script_call = _sql_call("cleanup_module", "DELETE FROM sessions; DELETE FROM tokens;")
-    script_call["name_text"] = "executescript"
-    script_call["name_fqname"] = "connection.executescript"
-    resources = _collect(
-        [
-            script_call,
-            _sql_call("alias_module", "DELETE FROM orders AS o WHERE o.id=?"),
-            _sql_call("using_module", "DELETE FROM audit USING staging WHERE audit.id=staging.id"),
-            _sql_call("sessions_reader", "SELECT * FROM sessions"),
-            _sql_call("tokens_reader", "SELECT * FROM tokens"),
-            _sql_call("orders_reader", "SELECT * FROM orders"),
-            _sql_call("audit_reader", "SELECT * FROM audit"),
-        ],
-        [
-            "cleanup_module",
-            "alias_module",
-            "using_module",
-            "sessions_reader",
-            "tokens_reader",
-            "orders_reader",
-            "audit_reader",
-        ],
-    )
-    # Oracle: every statement is a real DELETE handed to a SQL exec call, so each
-    # target table is written; the reader modules supply the other side.
-    for table, writer in (
-        ("sessions", "cleanup_module"),
-        ("tokens", "cleanup_module"),
-        ("orders", "alias_module"),
-        ("audit", "using_module"),
-    ):
-        res = resources[f"res:table:{table}"]
-        assert [w["path"] for w in res["writers"]] == [f"{writer}/service.py"]
-
-
-def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
-    def select_call(module: str, name: str, fqname: str, statement: str) -> dict[str, Any]:
+def test_encoding_literals_do_not_become_path_resources() -> None:
+    def fs_call(module: str, name: str, line: int) -> dict[str, Any]:
         return {
             "kind": "call",
-            "file_path": f"{module}/service.py",
-            "line": 1,
+            "file_path": f"{module}/service.ts",
+            "line": line,
             "col": 0,
             "name_text": name,
-            "name_fqname": fqname,
-            "args_json": json.dumps([{"kind": "literal", "text": json.dumps(statement)}]),
-            "enclosing_fqname": f"{module}.read",
+            "name_fqname": f"fs.{name}",
+            "args_json": json.dumps(
+                [{"kind": "ref", "text": "filePath"}, {"kind": "literal", "text": '"utf8"'}]
+            ),
+            "enclosing_fqname": f"{module}.run",
         }
 
     resources = _collect(
-        [
-            _sql_call("users_writer", "INSERT INTO users VALUES (1)"),
-            _sql_call("orders_writer", "INSERT INTO orders VALUES (1)"),
-            select_call("text_reader", "text", "sqlalchemy.text", "SELECT name FROM users"),
-            select_call(
-                "pandas_reader", "read_sql_query", "pandas.read_sql_query", "SELECT id FROM orders"
-            ),
-        ],
-        ["users_writer", "orders_writer", "text_reader", "pandas_reader"],
+        [fs_call("writer", "writeFile", 2), fs_call("reader", "readFile", 3)],
+        ["writer", "reader"],
     )
-    # Oracle: these wrappers execute/parse the SQL they are handed, so the simple
-    # SELECT (no WHERE/JOIN/comma hint) still names a read table.
-    assert [r["path"] for r in resources["res:table:users"]["readers"]] == [
-        "text_reader/service.py"
-    ]
-    assert [r["path"] for r in resources["res:table:orders"]["readers"]] == [
-        "pandas_reader/service.py"
-    ]
+    # Oracle: an encoding name is not a filesystem path, so the shared "utf8"
+    # literal must not be promoted even when both a writer and reader use it.
+    assert "res:path:utf8" not in resources

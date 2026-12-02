@@ -2061,8 +2061,27 @@ def build_graph(
     )
     service_fqnames = participants - set(handler_to_nodes)
 
-    _ts_ext_seg_re = re.compile(r"\.(?:tsx?|jsx?|mjs|cjs)(?=\.|$)")
     _ts_file_exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+
+    def _strip_file_ext(path: str) -> str:
+        for ext in _ts_file_exts:
+            if path.endswith(ext):
+                return path[: -len(ext)]
+        return path
+
+    def _strip_ext_segment(head: str, file_path: str) -> str:
+        ext = next(ext for ext in _ts_file_exts if file_path.endswith(ext))
+        candidates = [file_path]
+        if "/" in file_path:
+            candidates.append(file_path.split("/", 1)[1])
+        for candidate in candidates:
+            mod = _strip_file_ext(candidate).replace("/", ".")
+            mod_ext = f"{mod}{ext}"
+            if head == mod_ext:
+                return mod
+            if head.startswith(f"{mod_ext}."):
+                return mod + head[len(mod_ext) :]
+        return head
 
     def _normalize_sym_id(fqname: str, file_path: str | None = None) -> str:
         if not file_path or not file_path.endswith(_ts_file_exts):
@@ -2073,10 +2092,10 @@ def build_graph(
             if sep in head:
                 head, rest = head.split(sep, 1)
                 tail = sep + rest + tail
-        head = _ts_ext_seg_re.sub("", head.replace("/", "."))
+        head = _strip_ext_segment(head, file_path)
         if "/" in file_path:
             top, rest_path = file_path.split("/", 1)
-            rest_mod = _ts_ext_seg_re.sub("", rest_path.replace("/", "."))
+            rest_mod = _strip_file_ext(rest_path).replace("/", ".")
             if (
                 top
                 and not head.startswith(f"{top}.")

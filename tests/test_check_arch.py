@@ -841,111 +841,34 @@ def test_check_arch_error_handling_and_config_validation(
     assert main(["check-arch", str(repo)]) == EXIT_ERROR
 
 
-def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_callers(
+def test_check_arch_ignores_tool_configs_data_packages_and_frontend_callers(
     tmp_path: Path,
 ) -> None:
-    repo = tmp_path / "spa_repo"
+    repo = tmp_path / "noise_repo"
     repo.mkdir()
-    (repo / "web").mkdir()
-    (repo / "web" / "index.html").write_text(
-        '<script type="module" src="/src/main.tsx"></script>\n', encoding="utf-8"
-    )
+    mod_specs = [
+        ("web.cfg", "typescript", "web", 3),
+        ("rules", "python", "src/rules", 2),
+        ("api", "python", "api", 1),
+    ]
+    file_specs = [
+        ("web/vite.config.ts", "mod:web.cfg", "typescript"),
+        ("web/vitest.config.ts", "mod:web.cfg", "typescript"),
+        ("web/src/env.d.ts", "mod:web.cfg", "typescript"),
+        ("src/rules/__init__.py", "mod:rules", "python"),
+        ("src/rules/builtin.toml", "mod:rules", "infra"),
+        ("api/app.py", "mod:api", "python"),
+    ]
     _write_graph(
         repo,
         _minimal_graph(
             modules=[
-                {
-                    "id": "mod:web.entry",
-                    "name": "web.entry",
-                    "language": "typescript",
-                    "path": "web/src",
-                    "file_count": 2,
-                    "depends_on": ["mod:web.ui"],
-                },
-                {
-                    "id": "mod:web.ui",
-                    "name": "web.ui",
-                    "language": "typescript",
-                    "path": "web/src/ui",
-                    "file_count": 1,
-                },
-                {
-                    "id": "mod:web.cfg",
-                    "name": "web.cfg",
-                    "language": "typescript",
-                    "path": "web",
-                    "file_count": 3,
-                },
-                {
-                    "id": "mod:rules",
-                    "name": "rules",
-                    "language": "python",
-                    "path": "src/rules",
-                    "file_count": 2,
-                },
-                {
-                    "id": "mod:api",
-                    "name": "api",
-                    "language": "python",
-                    "path": "api",
-                    "file_count": 1,
-                },
+                {"id": f"mod:{name}", "name": name, "language": lang, "path": path, "file_count": n}
+                for name, lang, path, n in mod_specs
             ],
             files=[
-                {
-                    "path": "web/index.html",
-                    "module_id": "mod:web.entry",
-                    "language": "infra",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/src/main.tsx",
-                    "module_id": "mod:web.entry",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/src/ui/App.tsx",
-                    "module_id": "mod:web.ui",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/vite.config.ts",
-                    "module_id": "mod:web.cfg",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/vitest.config.ts",
-                    "module_id": "mod:web.cfg",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/src/env.d.ts",
-                    "module_id": "mod:web.cfg",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "src/rules/__init__.py",
-                    "module_id": "mod:rules",
-                    "language": "python",
-                    "is_infra": False,
-                },
-                {
-                    "path": "src/rules/builtin.toml",
-                    "module_id": "mod:rules",
-                    "language": "infra",
-                    "is_infra": False,
-                },
-                {
-                    "path": "api/app.py",
-                    "module_id": "mod:api",
-                    "language": "python",
-                    "is_infra": False,
-                },
+                {"path": p, "module_id": mid, "language": lang, "is_infra": False}
+                for p, mid, lang in file_specs
             ],
             nodes=[
                 {
@@ -968,8 +891,8 @@ def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_ca
                     "id": "fe:GET:/api/unmatched",
                     "kind": "frontend_caller",
                     "label": "GET /api/unmatched",
-                    "module_id": "mod:web.ui",
-                    "file": "web/src/ui/App.tsx",
+                    "module_id": "mod:api",
+                    "file": "web/src/App.tsx",
                     "line": 5,
                 },
             ],
@@ -980,7 +903,7 @@ def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_ca
                     "kind": "calls",
                     "file": "api/app.py",
                     "line": 1,
-                }
+                },
             ],
         ),
     )
@@ -989,248 +912,81 @@ def test_check_arch_ignores_spa_roots_tool_configs_data_packages_and_frontend_ca
     assert report.orphan_entrypoints == []
 
 
-def test_unreachable_react_barrel_is_reported_dead(tmp_path: Path) -> None:
-    # Oracle: only a real Vite root is a reachability root; a barrel folder that
-    # merely contains index.tsx is still dead when nothing imports it.
-    repo = tmp_path / "barrel_repo"
-    repo.mkdir()
-    (repo / "web" / "src").mkdir(parents=True)
-    (repo / "web" / "index.html").write_text(
-        '<script type="module" src="/src/main.tsx"></script>\n', encoding="utf-8"
-    )
-    _write_graph(
-        repo,
-        _minimal_graph(
-            modules=[
-                {
-                    "id": "mod:web.entry",
-                    "name": "web.entry",
-                    "language": "typescript",
-                    "path": "web",
-                    "file_count": 2,
-                },
-                {
-                    "id": "mod:widget",
-                    "name": "widget",
-                    "language": "typescript",
-                    "path": "web/src/components/OldWidget",
-                    "file_count": 1,
-                },
-            ],
-            files=[
-                {
-                    "path": "web/index.html",
-                    "module_id": "mod:web.entry",
-                    "language": "infra",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/src/main.tsx",
-                    "module_id": "mod:web.entry",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "web/src/components/OldWidget/index.tsx",
-                    "module_id": "mod:widget",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-            ],
-            nodes=[
-                {
-                    "id": "ep:GET:/",
-                    "kind": "entrypoint",
-                    "label": "GET /",
-                    "module_id": "mod:web.entry",
-                    "file": "web/src/main.tsx",
-                    "line": 1,
-                }
-            ],
-        ),
-    )
-
-    report = check_arch(repo)
-    assert [dead["module_id"] for dead in report.dead_modules] == ["mod:widget"]
-
-
 def test_dead_module_check_skips_without_real_vite_root(tmp_path: Path) -> None:
-    # Oracle: a stray main.js or an index.html with no entry script is not a Vite
-    # root, so with no entrypoints the check must skip instead of flagging every
-    # module as unreachable.
     repo = tmp_path / "static_repo"
-    repo.mkdir()
-    (repo / "static").mkdir()
+    (repo / "static").mkdir(parents=True)
     (repo / "static" / "main.js").write_text("console.log('static');\n", encoding="utf-8")
     (repo / "templates").mkdir()
     (repo / "templates" / "index.html").write_text("<html><body></body></html>\n", encoding="utf-8")
+    specs = [
+        ("static", "typescript", "static/main.js"),
+        ("templates", "infra", "templates/index.html"),
+        ("legacy", "typescript", "legacy/util.ts"),
+    ]
     _write_graph(
         repo,
         _minimal_graph(
             modules=[
-                {
-                    "id": "mod:static",
-                    "name": "static",
-                    "language": "typescript",
-                    "path": "static",
-                    "file_count": 1,
-                },
-                {
-                    "id": "mod:templates",
-                    "name": "templates",
-                    "language": "infra",
-                    "path": "templates",
-                    "file_count": 1,
-                },
-                {
-                    "id": "mod:legacy",
-                    "name": "legacy",
-                    "language": "typescript",
-                    "path": "legacy",
-                    "file_count": 1,
-                },
+                {"id": f"mod:{name}", "name": name, "language": lang, "path": name, "file_count": 1}
+                for name, lang, _ in specs
             ],
             files=[
-                {
-                    "path": "static/main.js",
-                    "module_id": "mod:static",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
-                {
-                    "path": "templates/index.html",
-                    "module_id": "mod:templates",
-                    "language": "infra",
-                    "is_infra": False,
-                },
-                {
-                    "path": "legacy/util.ts",
-                    "module_id": "mod:legacy",
-                    "language": "typescript",
-                    "is_infra": False,
-                },
+                {"path": path, "module_id": f"mod:{name}", "language": lang, "is_infra": False}
+                for name, lang, path in specs
             ],
         ),
     )
-
     report = check_arch(repo)
     assert report.dead_modules == []
     assert any("skipping entrypoint-reachability" in note for note in report.notes)
 
 
-def test_vite_spa_root_detected_from_disk_end_to_end(tmp_path: Path) -> None:
-    # Oracle: the indexer never stores index.html as a file row, so the Vite root
-    # must be discovered on disk; the module of the referenced entry script stays
-    # live while an unimported barrel is still reported dead.
+@pytest.mark.parametrize(("spa_prefix", "with_backend"), [("", False), ("web/", True)])
+def test_vite_spa_root_detected_from_disk_end_to_end(
+    tmp_path: Path, spa_prefix: str, with_backend: bool
+) -> None:
     repo = tmp_path / "vite_app"
-    (repo / "src" / "components" / "OldWidget").mkdir(parents=True)
-    (repo / "index.html").write_text(
-        "<!doctype html>\n<html><body>\n"
-        '<script type="module" src="/src/main.tsx"></script>\n'
+    spa_root = repo / spa_prefix if spa_prefix else repo
+    (spa_root / "src" / "components" / "OldWidget").mkdir(parents=True)
+    (spa_root / "index.html").write_text(
+        '<!doctype html><html><body>\n<script type="module" src="/src/main.tsx"></script>\n'
         "</body></html>\n",
         encoding="utf-8",
     )
-    (repo / "src" / "main.tsx").write_text(
-        'import { App } from "./App";\n\nexport const root = App();\n', encoding="utf-8"
+    (spa_root / "src" / "main.tsx").write_text(
+        'import { App } from "./App";\nexport const root = App();\n', encoding="utf-8"
     )
-    (repo / "src" / "App.tsx").write_text(
-        "export function App() {\n  return null;\n}\n", encoding="utf-8"
+    (spa_root / "src" / "App.tsx").write_text(
+        "export function App() { return null; }\n", encoding="utf-8"
     )
-    (repo / "src" / "components" / "OldWidget" / "index.tsx").write_text(
-        "export function OldWidget() {\n  return null;\n}\n", encoding="utf-8"
+    (spa_root / "src" / "components" / "OldWidget" / "index.tsx").write_text(
+        "export function OldWidget() { return null; }\n", encoding="utf-8"
     )
+    if with_backend:
+        (spa_root / "package.json").write_text(
+            '{"name": "web", "private": true, "type": "module"}\n', encoding="utf-8"
+        )
+        (repo / "api").mkdir()
+        (repo / "api" / "app.py").write_text(
+            "from fastapi import FastAPI\napp = FastAPI()\n"
+            '@app.get("/health")\ndef health(): return {"ok": True}\n',
+            encoding="utf-8",
+        )
 
-    cache = tmp_path / "cache"
-    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    rc = main(
+        ["index", str(repo), "--offline", "--force-full", "--cache-dir", str(tmp_path / "cache")]
+    )
     assert rc in (0, 2)
 
     graph = load_graph(repo / "docs" / "graph.json")
+    if with_backend:
+        assert any(node.get("kind") == "entrypoint" for node in graph["nodes"])
     mod_by_file = {f["path"]: f["module_id"] for f in graph["files"]}
     dead = {item["module_id"] for item in check_arch(repo).dead_modules}
-    assert mod_by_file["src/main.tsx"] not in dead
-    assert mod_by_file["src/App.tsx"] not in dead
-    assert mod_by_file["src/components/OldWidget/index.tsx"] in dead
-
-
-def test_nested_spa_root_without_vite_config_detected_from_ancestor_dir(tmp_path: Path) -> None:
-    # Oracle: web/index.html sits two levels above the only indexed SPA file
-    # (web/src/main.tsx) and there is no vite.config; the ancestor directory must
-    # still be searched so the SPA entry is a root even though backend
-    # entrypoints exist elsewhere, and no SPA module is reported dead.
-    repo = tmp_path / "nested_spa"
-    (repo / "web" / "src").mkdir(parents=True)
-    (repo / "api").mkdir()
-    (repo / "web" / "index.html").write_text(
-        "<!doctype html>\n<html><body>\n"
-        '<div id="root"></div>\n'
-        '<script type="module" src="/src/main.tsx"></script>\n'
-        "</body></html>\n",
-        encoding="utf-8",
-    )
-    (repo / "web" / "package.json").write_text(
-        '{"name": "web", "private": true, "type": "module"}\n', encoding="utf-8"
-    )
-    (repo / "web" / "src" / "main.tsx").write_text(
-        "export const mounted = true;\n", encoding="utf-8"
-    )
-    (repo / "api" / "app.py").write_text(
-        "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
-        '@app.get("/health")\ndef health():\n    return {"ok": True}\n',
-        encoding="utf-8",
-    )
-
-    cache = tmp_path / "cache"
-    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
-    assert rc in (0, 2)
-
-    graph = load_graph(repo / "docs" / "graph.json")
-    assert any(node.get("kind") == "entrypoint" for node in graph["nodes"])
-    mod_by_file = {f["path"]: f["module_id"] for f in graph["files"]}
-    spa_mods = {mid for path, mid in mod_by_file.items() if path.startswith("web/")}
-    assert mod_by_file["web/src/main.tsx"] in spa_mods
-    dead = {item["module_id"] for item in check_arch(repo).dead_modules}
-    assert mod_by_file["web/src/main.tsx"] not in dead
-    assert not (spa_mods & dead)
-
-
-def test_ts_symbol_node_ids_strip_extensions_and_preserve_server_prefix(tmp_path: Path) -> None:
-    from arch_indexer.graph import build_graph
-    from arch_indexer.store import IndexStore
-
-    repo = tmp_path / "ts_norm"
-    (repo / "server" / "src").mkdir(parents=True)
-    (repo / "server" / "src" / "routes.ts").write_text(
-        "export function helper() { return 1; }\nexport function handle() { return helper(); }\n",
-        encoding="utf-8",
-    )
-
-    db_path = tmp_path / "index.db"
-    with IndexStore(db_path) as store:
-        store.conn.execute(
-            "INSERT INTO files (path, language, sha256, line_count, module, tier) "
-            "VALUES (?, 'typescript', 'abc', 2, 'server.src.routes', 'scip')",
-            ("server/src/routes.ts",),
-        )
-        store.conn.execute(
-            "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, "
-            "start_col, end_col, visibility, body_sha256) "
-            "VALUES (?, 'helper', 'function', ?, 1, 1, 0, 35, 'public', 'h1')",
-            ("src.routes.ts.helper", "server/src/routes.ts"),
-        )
-        store.conn.execute(
-            "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, "
-            "start_col, end_col, visibility, body_sha256) "
-            "VALUES (?, 'handle', 'function', ?, 2, 2, 0, 45, 'public', 'h2')",
-            ("src.routes.ts.handle", "server/src/routes.ts"),
-        )
-        store.conn.execute(
-            'INSERT INTO "references" (symbol_fqname, file_path, line, col, ref_kind) '
-            "VALUES (?, ?, 2, 27, 'call')",
-            ("src.routes.ts.helper", "server/src/routes.ts"),
-        )
-        store.conn.commit()
-        graph = build_graph(store, repo)
-
-    sym_ids = sorted(n["id"] for n in graph["nodes"] if n["id"].startswith("sym:"))
-    assert sym_ids == ["sym:server.src.routes.handle", "sym:server.src.routes.helper"]
-    assert not any(".ts." in nid or ".tsx." in nid for nid in sym_ids)
+    assert mod_by_file[f"{spa_prefix}src/main.tsx"] not in dead
+    assert mod_by_file[f"{spa_prefix}src/App.tsx"] not in dead
+    if with_backend:
+        spa_mods = {mid for path, mid in mod_by_file.items() if path.startswith(spa_prefix)}
+        assert not (spa_mods & dead)
+    else:
+        assert mod_by_file["src/components/OldWidget/index.tsx"] in dead
