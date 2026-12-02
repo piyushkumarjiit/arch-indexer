@@ -1995,8 +1995,11 @@ def build_graph(
     service_fqnames = participants - set(handler_to_nodes)
 
     _ts_ext_seg_re = re.compile(r"\.(?:tsx?|jsx?|mjs|cjs)(?=\.|$)")
+    _ts_file_exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
     def _normalize_sym_id(fqname: str, file_path: str | None = None) -> str:
+        if not file_path or not file_path.endswith(_ts_file_exts):
+            return f"sym:{fqname}"
         head = fqname
         tail = ""
         for sep in ("@", "#"):
@@ -2004,7 +2007,7 @@ def build_graph(
                 head, rest = head.split(sep, 1)
                 tail = sep + rest + tail
         head = _ts_ext_seg_re.sub("", head.replace("/", "."))
-        if file_path and "/" in file_path:
+        if "/" in file_path:
             top, rest_path = file_path.split("/", 1)
             rest_mod = _ts_ext_seg_re.sub("", rest_path.replace("/", "."))
             if (

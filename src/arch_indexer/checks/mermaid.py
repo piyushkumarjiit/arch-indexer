@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
 
 # Error codes per spec section 8.3 and review requirements
 CODE_INVALID_HEADER: str = "INVALID_HEADER"
@@ -1241,11 +1241,7 @@ def check_mermaid(
     Returns (errors, notes).
     """
     repo_path = Path(repo).resolve()
-    if cache_dir is not None:
-        cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
-        cache_root = cache_paths.repo_cache_dir.parent.parent
-        if cache_root.exists() and not cache_root.is_dir():
-            raise ValueError(f"Cache directory '{cache_dir}' is not a directory")
+    validate_cache_dir(cache_dir)
     target_docs_dir = repo_path / docs_dir
     graph_path = target_docs_dir / "graph.json"
     notes: list[str] = []

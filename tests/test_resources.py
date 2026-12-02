@@ -146,11 +146,13 @@ def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> No
             [
                 {"kind": "literal", "text": '"Error reading from an upstream source"'},
                 {"kind": "literal", "text": '"Select an item from an array"'},
+                {"kind": "literal", "text": '"Insert into a list of tasks"'},
             ]
         ),
         "enclosing_fqname": "reader.log_err",
     }
     sql_write = _sql_call("writer", "INSERT INTO an VALUES (1)")
+    sql_read = _sql_call("reader", "SELECT * FROM an")
     fs_write = {
         "kind": "call",
         "file_path": "writer/fs.ts",
@@ -175,8 +177,45 @@ def test_non_sql_prose_and_encoding_strings_are_not_emitted_as_resources() -> No
         ),
         "enclosing_fqname": "reader.load",
     }
-    resources = _collect([prose_read, sql_write, fs_write, fs_read], ["reader", "writer"])
-    assert "res:table:an" not in resources
+    resources = _collect([prose_read, sql_write, sql_read, fs_write, fs_read], ["reader", "writer"])
     assert "res:table:upstream" not in resources
     assert "res:table:array" not in resources
+    assert "res:table:a" not in resources
     assert "res:path:utf8" not in resources
+    # Oracle: ``INSERT INTO an`` and ``SELECT * FROM an`` name a real table, so a
+    # stopword-shaped identifier must not be filtered when the call is SQL.
+    an = resources["res:table:an"]
+    assert [w["path"] for w in an["writers"]] == ["writer/service.py"]
+    assert [r["path"] for r in an["readers"]] == ["reader/service.py"]
+
+
+def test_sql_wrapper_tails_emit_simple_select_reads() -> None:
+    def select_call(module: str, name: str, statement: str) -> dict[str, Any]:
+        return {
+            "kind": "call",
+            "file_path": f"{module}/service.py",
+            "line": 1,
+            "col": 0,
+            "name_text": name,
+            "name_fqname": f"{module}.{name}",
+            "args_json": json.dumps([{"kind": "literal", "text": json.dumps(statement)}]),
+            "enclosing_fqname": f"{module}.read",
+        }
+
+    resources = _collect(
+        [
+            _sql_call("users_writer", "INSERT INTO users VALUES (1)"),
+            _sql_call("orders_writer", "INSERT INTO orders VALUES (1)"),
+            select_call("text_reader", "text", "SELECT name FROM users"),
+            select_call("pandas_reader", "read_sql_query", "SELECT id FROM orders"),
+        ],
+        ["users_writer", "orders_writer", "text_reader", "pandas_reader"],
+    )
+    # Oracle: these wrappers execute/parse the SQL they are handed, so the simple
+    # SELECT (no WHERE/JOIN/comma hint) still names a read table.
+    assert [r["path"] for r in resources["res:table:users"]["readers"]] == [
+        "text_reader/service.py"
+    ]
+    assert [r["path"] for r in resources["res:table:orders"]["readers"]] == [
+        "pandas_reader/service.py"
+    ]

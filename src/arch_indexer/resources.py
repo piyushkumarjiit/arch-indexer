@@ -60,6 +60,10 @@ _SQL_EXEC_TAILS = frozenset(
         "query",
         "raw",
         "sql",
+        "text",
+        "read_sql",
+        "read_sql_query",
+        "read_sql_table",
         "exec",
         "prepare",
         "fetchall",
@@ -286,14 +290,14 @@ def _classify_call_resource(
         write_spans = [m.span() for m in write_matches]
         for m in write_matches:
             tname = m.group(1).lower()
-            if tname not in _SQL_STOPWORDS:
+            if is_sql_call or tname not in _SQL_STOPWORDS:
                 out.append(("table", tname, "write"))
         if _SQL_CONTEXT_RE.search(val) and (is_sql_call or _SQL_SYNTAX_HINT_RE.search(val)):
             for m in _SQL_READ_TABLE_RE.finditer(val):
                 if any(start <= m.start() < end for start, end in write_spans):
                     continue
                 tname = m.group(1).lower()
-                if tname not in _SQL_STOPWORDS:
+                if is_sql_call or tname not in _SQL_STOPWORDS:
                     out.append(("table", tname, "read"))
 
     # 2. Vector store / filesystem paths

@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, TextIO
 
 from arch_indexer.bundle import synthesize_resource_edges
-from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
 from arch_indexer.parts import derive_parts
 from arch_indexer.rule_engine import (
     ArchForbidRule,
@@ -884,11 +884,7 @@ def check_arch(
     repo_path = Path(repo)
     if not repo_path.is_dir():
         raise ValueError(f"Target repository directory '{repo}' does not exist")
-    if cache_dir is not None:
-        cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
-        cache_root = cache_paths.repo_cache_dir.parent.parent
-        if cache_root.exists() and not cache_root.is_dir():
-            raise ValueError(f"Cache directory '{cache_dir}' is not a directory")
+    validate_cache_dir(cache_dir)
 
     docs_root = _resolve_docs_root(repo_path, docs_dir)
     graph_path = docs_root / "graph.json"

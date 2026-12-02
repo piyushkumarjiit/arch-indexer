@@ -240,9 +240,6 @@ def synthesize_resource_edges(
     return out
 
 
-_synthesize_resource_edges = synthesize_resource_edges
-
-
 def _mod_to_part_map(parts: list[dict[str, Any]] | None) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for part in parts or ():
@@ -283,7 +280,7 @@ def aggregate_edges(
             return mod_to_part.get(mid, mid) if mid else None
         return mid
 
-    all_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    all_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     for edge in all_edges:
         src = resolve_endpoint(edge["source"])
@@ -359,7 +356,7 @@ def build_flows(
     nodes_by_id = {n["id"]: n for n in graph.get("nodes", ()) if "id" in n}
     mod_to_part = _mod_to_part_map(parts if parts is not None else list(graph.get("parts", ())))
 
-    all_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    all_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     adj: dict[str, list[dict[str, Any]]] = {}
     seen_adj: set[tuple[str, str, str]] = set()
     for edge in sorted(
@@ -654,7 +651,7 @@ def build_bundle(
         enriched_nodes.append(item)
 
     # Validate & enrich every edge (plus synthesized resource edges)
-    raw_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    raw_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     enriched_edges: list[dict[str, Any]] = []
     for edge in raw_edges:
         ev = _require_edge_evidence(edge)

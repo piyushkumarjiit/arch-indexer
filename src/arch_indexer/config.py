@@ -46,6 +46,15 @@ def get_cache_dir(cache_dir_override: str | Path | None = None) -> Path:
     return (Path.home() / ".cache" / "arch-indexer").resolve()
 
 
+def validate_cache_dir(cache_dir: str | Path | None = None) -> None:
+    """Reject a cache root that exists but is not a directory."""
+    if cache_dir is None:
+        return
+    cache_root = get_cache_dir(cache_dir)
+    if cache_root.exists() and not cache_root.is_dir():
+        raise ValueError(f"Cache directory '{cache_dir}' is not a directory")
+
+
 def get_repo_cache_id(repo_path: str | Path) -> str:
     """Compute per-repo cache ID: sha256(realpath(repo))[:16]."""
     real_path = os.path.realpath(os.path.expanduser(str(repo_path)))
