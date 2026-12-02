@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import sqlite3
 import sys
@@ -17,8 +16,8 @@ from arch_indexer.checks.citations import (
     CANONICAL_DOCS,
     FOOTNOTE_DEF_RE,
     FOOTNOTE_REF_RE,
+    SECTION_START_RE,
     _split_lines,
-    _strip_fenced_blocks_and_comments,
     parse_citation_definitions,
 )
 from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
@@ -26,14 +25,87 @@ from arch_indexer.describe import mask_secrets_span, write_descriptions_js
 from arch_indexer.graph import git_head
 
 MAX_CLAIM_SPAN_LINES = 80
+MAX_CLAIM_TEXT_CHARS = 2000
 DEFAULT_JUDGES = 1
 DEFAULT_MAX_PARTIAL = 0.05
 
 VALID_VERDICTS = frozenset({"supported", "partial", "contradicted", "bad-citation", "unprovable"})
 
+_DOC_FILE_SUFFIXES = frozenset({".md", ".markdown", ".mdx", ".rst", ".adoc"})
+
+_SECTION_END_RE = re.compile(
+    r"<!--\s*SECTION:(?P<id>[a-zA-Z0-9_\-]+):END\s*-->",
+    re.IGNORECASE,
+)
+_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+_ABBREV_RE = re.compile(
+    r"(?:\b(?i:e\.g|i\.e|etc|vs|cf|approx|fig|sec|no|dr|mr|ms)\.|(?:\b[A-Z]\.))$"
+)
+
 
 class JudgeWriterConflictError(ValueError):
-    """Raised when ``judge_model == writer_model`` (spec §8.5)."""
+    """Raised when judge and writer share the same model family (spec §8.5)."""
+
+
+def _model_family(name: str) -> str:
+    """Map a model identifier to its normalized model family name."""
+    norm = name.strip().lower()
+    if not norm:
+        return ""
+    # Strip optional provider prefix like "anthropic/claude-..."
+    if "/" in norm:
+        prefix, rest = norm.split("/", 1)
+        if prefix in {
+            "anthropic",
+            "openai",
+            "google",
+            "deepseek",
+            "meta",
+            "mistral",
+            "xai",
+            "cohere",
+        }:
+            return prefix
+        norm = rest
+    if norm.startswith("claude"):
+        return "anthropic"
+    if (
+        norm.startswith(("gpt-", "chatgpt-"))
+        or norm in {"o1", "o3", "o4"}
+        or norm.startswith(("o1-", "o3-", "o4-"))
+    ):
+        return "openai"
+    if norm.startswith("gemini"):
+        return "google"
+    if norm.startswith("deepseek"):
+        return "deepseek"
+    if norm.startswith(("llama", "meta-llama")):
+        return "meta"
+    if norm.startswith(("mistral", "mixtral", "codestral")):
+        return "mistral"
+    if norm.startswith("qwen"):
+        return "alibaba"
+    if norm.startswith("grok"):
+        return "xai"
+    if norm.startswith("command-"):
+        return "cohere"
+    return norm
+
+
+def _is_doc_path(file_rel: str | None) -> bool:
+    """Return True when ``file_rel`` points to a documentation file rather than source/config."""
+    if not file_rel:
+        return False
+    return Path(file_rel).suffix.lower() in _DOC_FILE_SUFFIXES
+
+
+def _truncate_claim_text(text: str, limit: int = MAX_CLAIM_TEXT_CHARS) -> tuple[str, bool]:
+    """Bound claim text at ``limit`` chars and report whether truncation occurred."""
+    if len(text) <= limit:
+        return text, False
+    return text[:limit], True
 
 
 @dataclass(frozen=True)
@@ -41,7 +113,7 @@ class ClaimPacket:
     """One claim to be verified by an independent judge model."""
 
     key: str
-    source_type: str  # "doc_footnote" | "description" | "flow_narration"
+    source_type: str  # "doc_footnote" | "uncited" | "description" | "flow_narration"
     doc: str
     claim: str
     cited: str | None
@@ -50,9 +122,12 @@ class ClaimPacket:
     span_start_line: int | None
     span_end_line: int | None
     span_text: str
+    citation_is_doc: bool = False
+    truncated: bool = False
+    context_hints: dict[str, Any] = field(default_factory=dict)
 
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "key": self.key,
             "source_type": self.source_type,
             "doc": self.doc,
@@ -63,7 +138,12 @@ class ClaimPacket:
             "span_start_line": self.span_start_line,
             "span_end_line": self.span_end_line,
             "span_text": self.span_text,
+            "citation_is_doc": self.citation_is_doc,
+            "truncated": self.truncated,
         }
+        if self.context_hints:
+            payload["context_hints"] = self.context_hints
+        return payload
 
 
 @dataclass
@@ -156,6 +236,314 @@ def _extract_capped_span(
     return start_line, end_line, mask_secrets_span(lines, start_line, end_line, file_path=file_rel)
 
 
+def _extract_context_hints(
+    conn: sqlite3.Connection | None,
+    file_rel: str | None,
+    line: int | None,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """Return symbol fqname and ``arch-indexer query`` hints for repo-reading judges."""
+    fqname: str | None = None
+    if conn is not None and file_rel and line is not None:
+        try:
+            rows = conn.execute(
+                "SELECT fqname, start_line, end_line FROM symbols WHERE file_path = ?",
+                (file_rel,),
+            ).fetchall()
+            containing = [
+                (str(r[0]), int(r[1]), int(r[2]))
+                for r in rows
+                if r[0] and r[1] is not None and r[2] is not None and int(r[1]) <= line <= int(r[2])
+            ]
+            if containing:
+                fqname = min(containing, key=lambda s: (s[2] - s[1], s[1]))[0]
+        except sqlite3.Error:
+            fqname = None
+
+    target_sym = fqname or (symbol.strip() if symbol and symbol.strip() else None)
+    hints: dict[str, Any] = {}
+    if fqname:
+        hints["symbol_fqname"] = fqname
+    if target_sym and " " not in target_sym:
+        hints["query_hints"] = [
+            f"arch-indexer query <repo> def {target_sym}",
+            f"arch-indexer query <repo> refs {target_sym}",
+            f"arch-indexer query <repo> reach {target_sym}",
+        ]
+    elif file_rel:
+        hints["query_hints"] = [f"arch-indexer query <repo> file-symbols {file_rel}"]
+    return hints
+
+
+def _mask_inline_spans(text: str) -> str:
+    """Replace inline code and markdown link targets with spaces of identical length."""
+    chars = list(text)
+
+    def _blank(match: re.Match[str]) -> str:
+        for i in range(match.start(), match.end()):
+            chars[i] = " "
+        return ""
+
+    # Mask backtick inline code spans (handling multi-backtick fences like ``code``)
+    re.sub(r"(`+)(?:(?!\1).)*?\1", _blank, text)
+    # Mask markdown link destinations [label](url)
+    re.sub(r"\]\([^)]*\)", _blank, text)
+    return "".join(chars)
+
+
+def _split_markdown_sentences(text: str) -> list[tuple[int, int, str]]:
+    """Split a joined Markdown paragraph/item into complete sentences.
+
+    Preserves inline code, markdown link URLs, decimal numbers, common
+    abbreviations, and trailing footnote markers ``[^n]`` attached to a
+    sentence. Returns ``[(start_offset, end_offset, sentence_text), ...]``.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    masked = _mask_inline_spans(text)
+    n = len(text)
+    sentences: list[tuple[int, int, str]] = []
+    sent_start = 0
+    i = 0
+
+    while i < n:
+        ch = masked[i]
+        if ch in ".!?":
+            # Skip decimal/version numbers like 359.999 or v1.2
+            if ch == "." and i + 1 < n and masked[i + 1].isdigit():
+                i += 1
+                continue
+            # Skip common abbreviations like e.g., i.e., etc., vs.
+            if ch == "." and _ABBREV_RE.search(masked[max(0, i - 10) : i + 1]):
+                i += 1
+                continue
+
+            end = i + 1
+            # Consume closing quotes/parens/brackets
+            while end < n and masked[end] in ")]}\"'":
+                end += 1
+            # Consume footnote refs placed immediately after punctuation: sentence.[^1][^2]
+            while end < n and masked[end : end + 2] == "[^":
+                close = masked.find("]", end + 2)
+                if close == -1:
+                    break
+                end = close + 1
+
+            # Check if followed by end-of-string or whitespace + new sentence start
+            if end == n:
+                seg = text[sent_start:end].strip()
+                if seg:
+                    sentences.append((sent_start, end, seg))
+                sent_start = end
+                break
+
+            if text[end].isspace():
+                j = end
+                while j < n and text[j].isspace():
+                    j += 1
+                # Next char starts a sentence if uppercase, digit, backtick, quote, paren, bracket
+                if j == n or text[j].isupper() or text[j].isdigit() or text[j] in "`\"'([":
+                    seg = text[sent_start:end].strip()
+                    if seg:
+                        sentences.append((sent_start, end, seg))
+                    sent_start = j
+                    i = j
+                    continue
+        i += 1
+
+    if sent_start < n:
+        seg = text[sent_start:].strip()
+        if seg:
+            sentences.append((sent_start, n, seg))
+    return sentences
+
+
+def _is_technical_uncited_claim(text: str) -> bool:
+    """Return True if an uncited sentence/row/item makes a substantive technical claim."""
+    s = text.strip()
+    if len(s) < 25 or len(s.split()) < 4:
+        return False
+    if s.endswith(":"):
+        return False
+    return not (s.startswith("![") or "[HUMAN INTENT NEEDED]" in s)
+
+
+def _extract_doc_claims(content: str) -> tuple[dict[str, list[str]], list[tuple[int, str]]]:
+    """Extract footnoted sentences and uncited non-exempt technical claims from Markdown.
+
+    Returns ``(contexts_by_fn, uncited_claims)`` where ``uncited_claims`` is a
+    list of ``(start_line, claim_text)``.
+    """
+    lines = _split_lines(content)
+    # Blocks: (kind, in_non_exempt_section, [(line_no, text), ...])
+    blocks: list[tuple[str, bool, list[tuple[int, str]]]] = []
+    cur_kind: str | None = None
+    cur_exempt_ok = False
+    cur_lines: list[tuple[int, str]] = []
+
+    def _flush() -> None:
+        nonlocal cur_kind, cur_exempt_ok, cur_lines
+        if cur_kind and cur_lines:
+            blocks.append((cur_kind, cur_exempt_ok, cur_lines))
+        cur_kind = None
+        cur_exempt_ok = False
+        cur_lines = []
+
+    in_fence: str | None = None
+    in_comment = False
+    in_section = False
+    section_exempt = False
+    in_references = False
+
+    for line_no, raw_line in enumerate(lines, start=1):
+        fence_match = _FENCE_RE.match(raw_line)
+        if in_fence is not None:
+            if (
+                fence_match
+                and fence_match.group(1)[0] == in_fence[0]
+                and len(fence_match.group(1)) >= len(in_fence)
+            ):
+                in_fence = None
+            continue
+        if fence_match:
+            _flush()
+            in_fence = fence_match.group(1)
+            continue
+
+        # Handle HTML comments and SECTION markers
+        if in_comment:
+            if "-->" in raw_line:
+                in_comment = False
+            continue
+
+        stripped = raw_line.strip()
+        if "<!--" in raw_line:
+            sec_start = SECTION_START_RE.search(raw_line)
+            if sec_start:
+                _flush()
+                in_section = True
+                section_exempt = "exempt" in (sec_start.group("flag") or "").lower()
+            elif _SECTION_END_RE.search(raw_line):
+                _flush()
+                in_section = False
+                section_exempt = False
+
+            # Strip single-line comments; if unclosed, enter multi-line comment mode
+            without_comments = re.sub(r"<!--.*?-->", "", raw_line)
+            if "<!--" in without_comments:
+                _flush()
+                in_comment = True
+                continue
+            raw_line = without_comments
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+
+        if not stripped:
+            _flush()
+            continue
+
+        if stripped.startswith("#"):
+            _flush()
+            if re.match(r"^#{1,6}\s+References\b", stripped, re.IGNORECASE):
+                in_references = True
+            elif re.match(r"^#{1,2}\s+", stripped):
+                in_references = False
+            continue
+
+        if re.match(r"^(?:[-*_]\s*){3,}$", stripped):
+            _flush()
+            continue
+
+        if FOOTNOTE_DEF_RE.match(raw_line):
+            _flush()
+            continue
+
+        if in_references:
+            _flush()
+            continue
+
+        non_exempt = in_section and not section_exempt
+
+        # Table separator row invalidates the preceding header row as a claim
+        if _TABLE_SEP_RE.match(stripped):
+            _flush()
+            if blocks and blocks[-1][0] == "table_row":
+                blocks.pop()
+            continue
+
+        if stripped.startswith("|") and "|" in stripped[1:]:
+            _flush()
+            blocks.append(("table_row", non_exempt, [(line_no, stripped)]))
+            continue
+
+        if _LIST_ITEM_RE.match(raw_line):
+            _flush()
+            cur_kind = "list_item"
+            cur_exempt_ok = non_exempt
+            cur_lines = [(line_no, stripped)]
+            continue
+
+        if cur_kind == "list_item" and (raw_line.startswith((" ", "\t")) or cur_lines):
+            cur_lines.append((line_no, stripped))
+            continue
+
+        if cur_kind != "paragraph":
+            _flush()
+            cur_kind = "paragraph"
+            cur_exempt_ok = non_exempt
+        cur_lines.append((line_no, stripped))
+
+    _flush()
+
+    contexts_by_fn: dict[str, list[str]] = {}
+    uncited_claims: list[tuple[int, str]] = []
+
+    for kind, non_exempt, line_items in blocks:
+        # Join lines with single spaces while tracking each line's offset span
+        parts: list[str] = []
+        offsets: list[tuple[int, int, int]] = []
+        pos = 0
+        for lno, ltxt in line_items:
+            if parts:
+                parts.append(" ")
+                pos += 1
+            start_pos = pos
+            parts.append(ltxt)
+            pos += len(ltxt)
+            offsets.append((start_pos, pos, lno))
+        joined = "".join(parts)
+
+        def _line_for_offset(
+            off: int,
+            line_offsets: list[tuple[int, int, int]] = offsets,
+            default_line: int = line_items[0][0],
+        ) -> int:
+            for s_off, e_off, lno in line_offsets:
+                if s_off <= off <= e_off:
+                    return lno
+            return default_line
+
+        units = (
+            [(0, len(joined), joined)] if kind == "table_row" else _split_markdown_sentences(joined)
+        )
+        for s_off, _e_off, unit_text in units:
+            no_inline_code = re.sub(r"(`+).*?\1", "", unit_text)
+            refs = [m.group("id").strip() for m in FOOTNOTE_REF_RE.finditer(no_inline_code)]
+            if refs:
+                seen_in_unit: set[str] = set()
+                for fn_id in refs:
+                    if fn_id in seen_in_unit:
+                        continue
+                    seen_in_unit.add(fn_id)
+                    contexts_by_fn.setdefault(fn_id, []).append(unit_text)
+            elif non_exempt and _is_technical_uncited_claim(unit_text):
+                uncited_claims.append((_line_for_offset(s_off), unit_text))
+
+    return contexts_by_fn, uncited_claims
+
+
 def plan_claims(
     repo: str | Path,
     docs_dir: str = DEFAULT_DOCS_DIR,
@@ -163,7 +551,7 @@ def plan_claims(
     *,
     cache_dir: str | Path | None = None,
 ) -> list[ClaimPacket]:
-    """Build verification claim packets from DESIGN/GUIDE footnotes and descriptions."""
+    """Build verification claim packets from docs, uncited prose, and descriptions."""
     repo_path = Path(repo).resolve()
     docs_root = Path(docs_dir) if Path(docs_dir).is_absolute() else repo_path / docs_dir
 
@@ -184,21 +572,7 @@ def plan_claims(
             doc_tag = "DESIGN" if doc_name == "DESIGN.md" else "GUIDE"
             content = doc_path.read_text(encoding="utf-8", errors="replace")
             definitions = parse_citation_definitions(content)
-            cleaned_lines = _split_lines(_strip_fenced_blocks_and_comments(content))
-
-            contexts_by_fn: dict[str, list[str]] = {}
-            for line in cleaned_lines:
-                if FOOTNOTE_DEF_RE.match(line):
-                    continue
-                no_inline_code = re.sub(r"(`+).*?\1", "", line)
-                refs = [m.group("id").strip() for m in FOOTNOTE_REF_RE.finditer(no_inline_code)]
-                if not refs:
-                    continue
-                stripped_line = line.strip()
-                if not stripped_line:
-                    continue
-                for fn_id in refs:
-                    contexts_by_fn.setdefault(fn_id, []).append(stripped_line)
+            contexts_by_fn, uncited_claims = _extract_doc_claims(content)
 
             def _fn_sort_key(item: tuple[str, tuple[str, int, str]]) -> tuple[int, str]:
                 fn_id = item[0]
@@ -206,19 +580,42 @@ def plan_claims(
 
             for fn_id, (file_rel, line_no, symbol) in sorted(definitions.items(), key=_fn_sort_key):
                 s_line, e_line, s_text = _extract_capped_span(repo_path, conn, file_rel, line_no)
-                claim_text = " ".join(contexts_by_fn.get(fn_id, ()))
+                raw_claim = " ".join(contexts_by_fn.get(fn_id, ()))
+                claim_text, is_truncated = _truncate_claim_text(raw_claim)
                 claims.append(
                     ClaimPacket(
                         key=f"{doc_tag}#{fn_id}",
                         source_type="doc_footnote",
                         doc=doc_tag,
-                        claim=claim_text[:600],
+                        claim=claim_text,
                         cited=f"{file_rel}:{line_no}",
                         symbol=symbol,
                         span_file=file_rel,
                         span_start_line=s_line,
                         span_end_line=e_line,
                         span_text=s_text,
+                        citation_is_doc=_is_doc_path(file_rel),
+                        truncated=is_truncated,
+                        context_hints=_extract_context_hints(conn, file_rel, line_no, symbol),
+                    )
+                )
+
+            for uncited_line, uncited_text in uncited_claims:
+                claim_text, is_truncated = _truncate_claim_text(uncited_text)
+                claims.append(
+                    ClaimPacket(
+                        key=f"{doc_tag}#UNCITED:{uncited_line}",
+                        source_type="uncited",
+                        doc=doc_tag,
+                        claim=claim_text,
+                        cited=None,
+                        symbol=None,
+                        span_file=None,
+                        span_start_line=None,
+                        span_end_line=None,
+                        span_text="",
+                        citation_is_doc=False,
+                        truncated=is_truncated,
                     )
                 )
 
@@ -249,7 +646,14 @@ def plan_claims(
                         )
                 summary = str(entry.get("summary") or "")
                 details = str(entry.get("details") or "")
-                combined_claim = f"{summary} {details}".strip()
+                combined_claim, desc_truncated = _truncate_claim_text(
+                    f"{summary} {details}".strip()
+                )
+                desc_line = (
+                    int(first_cite.rsplit(":", 1)[1])
+                    if first_cite and ":" in first_cite and first_cite.rsplit(":", 1)[1].isdigit()
+                    else None
+                )
                 claims.append(
                     ClaimPacket(
                         key=f"DESC#{node_id}",
@@ -262,6 +666,9 @@ def plan_claims(
                         span_start_line=s_line,
                         span_end_line=e_line,
                         span_text=s_text,
+                        citation_is_doc=_is_doc_path(span_file),
+                        truncated=desc_truncated,
+                        context_hints=_extract_context_hints(conn, span_file, desc_line),
                     )
                 )
                 if str(node_id).startswith("flow:") and isinstance(entry.get("steps"), list):
@@ -270,26 +677,37 @@ def plan_claims(
                             continue
                         st_cite = str(st.get("citation") or "")
                         st_file: str | None = None
+                        st_line_no: int | None = None
                         st_s, st_e, st_txt = (None, None, "")
                         if ":" in st_cite:
                             fp, lp = st_cite.rsplit(":", 1)
                             if lp.isdigit():
                                 st_file = fp
+                                st_line_no = int(lp)
                                 st_s, st_e, st_txt = _extract_capped_span(
-                                    repo_path, conn, fp, int(lp)
+                                    repo_path, conn, fp, st_line_no
                                 )
+                        st_claim, st_truncated = _truncate_claim_text(
+                            str(st.get("narration") or "")
+                        )
+                        st_sym = str(st.get("node_id") or "") or None
                         claims.append(
                             ClaimPacket(
                                 key=f"DESC#{node_id}#step{idx}",
                                 source_type="flow_narration",
                                 doc="DESCRIPTIONS",
-                                claim=str(st.get("narration") or ""),
+                                claim=st_claim,
                                 cited=st_cite or None,
-                                symbol=str(st.get("node_id") or "") or None,
+                                symbol=st_sym,
                                 span_file=st_file,
                                 span_start_line=st_s,
                                 span_end_line=st_e,
                                 span_text=st_txt,
+                                citation_is_doc=_is_doc_path(st_file),
+                                truncated=st_truncated,
+                                context_hints=_extract_context_hints(
+                                    conn, st_file, st_line_no, st_sym
+                                ),
                             )
                         )
     finally:
@@ -376,11 +794,13 @@ def gate_claims(
     judges: int = DEFAULT_JUDGES,
     max_partial: float = DEFAULT_MAX_PARTIAL,
     judge_model: str | None = None,
+    writer_family: str | None = None,
+    judge_family: str | None = None,
     planned_keys: Sequence[str] | None = None,
 ) -> GateResult:
     """Evaluate judge verdicts against the §8.5 thresholds.
 
-    Refuses ``judge_model == writer_model`` with ``JudgeWriterConflictError``.
+    Refuses same-family judge and writer models with ``JudgeWriterConflictError``.
     Raises ``ValueError`` when fewer distinct judges voted than ``judges``, and,
     when ``planned_keys`` is given, when a planned claim has no verdict or lacks
     a vote from every requested judge. With ``planned_keys``, totals and rates
@@ -389,15 +809,26 @@ def gate_claims(
     writer_norm = writer_model.strip().lower()
     if not writer_norm:
         raise ValueError("writer_model must be a non-empty string")
+    w_family = (
+        writer_family.strip().lower()
+        if writer_family and writer_family.strip()
+        else _model_family(writer_model)
+    )
     if judges < 1:
         raise ValueError("judges must be >= 1")
     if max_partial < 0.0 or max_partial > 1.0:
         raise ValueError("max_partial must be between 0.0 and 1.0")
-    if judge_model and judge_model.strip().lower() == writer_norm:
-        raise JudgeWriterConflictError(
-            f"Refusing gate: judge_model ({judge_model!r}) must differ "
-            f"from writer_model ({writer_model!r})"
+    if judge_model:
+        j_family = (
+            judge_family.strip().lower()
+            if judge_family and judge_family.strip()
+            else _model_family(judge_model)
         )
+        if j_family == w_family:
+            raise JudgeWriterConflictError(
+                f"Refusing gate: judge_model ({judge_model!r}, family {j_family!r}) "
+                f"must differ in family from writer_model ({writer_model!r}, family {w_family!r})"
+            )
 
     rows = _load_verdict_rows(verdicts_jsonl, default_judge_model=judge_model)
 
@@ -408,10 +839,15 @@ def gate_claims(
 
     for row in rows:
         j_str = str(row.get("judge_model") or "")
-        if j_str.strip().lower() == writer_norm:
+        row_family = (
+            judge_family.strip().lower()
+            if judge_family and judge_family.strip()
+            else _model_family(j_str)
+        )
+        if row_family == w_family:
             raise JudgeWriterConflictError(
-                f"Refusing gate: row {row['key']!r} has judge_model == "
-                f"writer_model ({writer_model!r})"
+                f"Refusing gate: row {row['key']!r} judge_model ({j_str!r}, family {row_family!r}) "
+                f"matches writer_model family ({writer_model!r}, family {w_family!r})"
             )
         vote = (row["key"], j_str)
         if vote in seen_votes:
@@ -443,7 +879,7 @@ def gate_claims(
                     f"--judges {judges} requires {judges}"
                 )
 
-    quorum = math.ceil(judges / 2)
+    quorum = (judges // 2) + 1
     contradicted_keys: list[str] = []
     partial_keys: list[str] = []
     bad_citation_keys: list[str] = []
@@ -456,7 +892,6 @@ def gate_claims(
         p_votes = sum(1 for v in votes if v["verdict"] == "partial")
         b_votes = sum(1 for v in votes if v["verdict"] == "bad-citation")
         pc_votes = c_votes + p_votes
-        total_flags = c_votes + p_votes + b_votes
 
         if pc_votes >= quorum:
             partial_or_contradicted_keys.append(key)
@@ -468,7 +903,7 @@ def gate_claims(
         elif pc_votes >= quorum:
             partial_keys.append(key)
             consensus = "partial"
-        elif total_flags >= quorum:
+        elif b_votes >= quorum:
             bad_citation_keys.append(key)
             consensus = "bad-citation"
 
@@ -657,6 +1092,8 @@ def run_verify_claims_gate(
     verdicts: Sequence[str | Path],
     writer_model: str,
     judge_model: str | None = None,
+    writer_family: str | None = None,
+    judge_family: str | None = None,
     judges: int = DEFAULT_JUDGES,
     max_partial: float = DEFAULT_MAX_PARTIAL,
     plan_path: str | Path | None = None,
@@ -699,6 +1136,8 @@ def run_verify_claims_gate(
             judges=judges,
             max_partial=max_partial,
             judge_model=judge_model,
+            writer_family=writer_family,
+            judge_family=judge_family,
             planned_keys=planned_keys,
         )
         _record_claim_verification(

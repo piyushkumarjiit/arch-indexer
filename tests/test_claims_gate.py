@@ -632,3 +632,208 @@ def test_gate_regenerates_descriptions_js_and_preserves_unjudged_verified_by(
         js_text.removeprefix("window.__ARCH_DESCRIPTIONS__ = ").removesuffix(";\n")
     )
     assert js_payload == updated
+
+
+def test_gate_rejects_same_model_family_and_allows_family_overrides(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "claude-sonnet-5-5", "verdict": "supported"}],
+    )
+    plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1"])
+
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(verdicts, writer_model="claude-opus-5-5", judges=1)
+
+    code = main(
+        [
+            "verify-claims",
+            "gate",
+            str(tmp_path),
+            "--verdicts",
+            str(verdicts),
+            "--writer-model",
+            "claude-opus-5-5",
+            "--plan",
+            str(plan_path),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert code == EXIT_ERROR
+
+    # Custom names sharing an overridden family are rejected, distinct overrides pass.
+    custom_verdicts = _write_jsonl(
+        tmp_path / "custom.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "internal-v2", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError):
+        gate_claims(
+            custom_verdicts,
+            writer_model="internal-v1",
+            writer_family="acme",
+            judge_family="acme",
+            judges=1,
+        )
+    res = gate_claims(
+        custom_verdicts,
+        writer_model="internal-v1",
+        writer_family="acme",
+        judge_family="other",
+        judges=1,
+    )
+    assert res.passed is True
+
+
+def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
+    tmp_path: Path,
+) -> None:
+    # 1 partial + 1 supported under --judges 2 (quorum=2) -> passes, no partial consensus.
+    v_partial_supported = _write_jsonl(
+        tmp_path / "ps.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "partial"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "supported"},
+        ],
+    )
+    res_ps = gate_claims(
+        v_partial_supported,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_ps.quorum == 2
+    assert res_ps.passed is True
+    assert res_ps.partial_keys == []
+    assert res_ps.bad_citation_keys == []
+
+    # 1 partial + 1 bad-citation under --judges 2 -> mixed votes never emit bad-citation.
+    v_mixed = _write_jsonl(
+        tmp_path / "mixed.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "partial"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_mixed = gate_claims(
+        v_mixed,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_mixed.quorum == 2
+    assert res_mixed.passed is True
+    assert res_mixed.partial_keys == []
+    assert res_mixed.bad_citation_keys == []
+
+    # 2 bad-citation under --judges 2 -> reaches b_votes >= quorum and emits bad-citation.
+    v_both_bad = _write_jsonl(
+        tmp_path / "bad.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "bad-citation"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_bad = gate_claims(
+        v_both_bad,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        max_partial=0.05,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_bad.passed is False
+    assert res_bad.bad_citation_keys == ["DESIGN#1"]
+
+
+def test_plan_claims_extracts_full_sentences_across_wrapped_lines_and_preserves_long_claims(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+
+    long_detail = " ".join(f"token_{i}" for i in range(110))  # > 600 chars, < 2000 chars
+    very_long_detail = " ".join(f"word_{i}" for i in range(360))  # > 2000 chars
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec2:START -->\n"
+        "Lead sentence without citation is here for context.\n"
+        "The `app.run` helper uses a 359.999 clamp and wraps\n"
+        "across multiple physical lines before closing[^1].\n\n"
+        f"Long claim {long_detail}[^2].\n\n"
+        f"Very long claim {very_long_detail}[^3].\n"
+        "<!-- SECTION:design-sec2:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `src/app.py:1` — `run`\n"
+        "[^2]: `src/app.py:1` — `run`\n"
+        "[^3]: `src/app.py:1` — `run`\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    by_key = {c.key: c for c in claims}
+
+    c1 = by_key["DESIGN#1"]
+    assert c1.claim == (
+        "The `app.run` helper uses a 359.999 clamp and wraps "
+        "across multiple physical lines before closing[^1]."
+    )
+    assert c1.truncated is False
+    assert c1.context_hints.get("query_hints")
+
+    c2 = by_key["DESIGN#2"]
+    assert len(c2.claim) > 600
+    assert c2.claim.endswith("[^2].")
+    assert c2.truncated is False
+
+    c3 = by_key["DESIGN#3"]
+    assert len(c3.claim) == 2000
+    assert c3.truncated is True
+
+
+def test_plan_claims_extracts_uncited_non_exempt_claims_and_flags_doc_citations(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def serve():\n    return 2\n", encoding="utf-8")
+    (repo / "README.md").write_text("# App\n\nRun `serve` on port 8080.\n", encoding="utf-8")
+    (repo / "docs" / "DESIGN.md").write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec1:START:exempt -->\n"
+        "Exempt overview prose without citations is ignored.\n"
+        "<!-- SECTION:design-sec1:END -->\n\n"
+        "<!-- SECTION:design-sec5:START -->\n"
+        "Configuration is environment-only and validated at startup; "
+        "`.env.example` documents every variable.\n"
+        "The server binds port 8080 when started[^1].\n"
+        "<!-- SECTION:design-sec5:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `src/app.py:1` — `serve`\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "USER_GUIDE.md").write_text(
+        "# Guide\n\n"
+        "<!-- SECTION:guide-sec1:START -->\n"
+        "1. Call `GET /api/quota` with a bearer token\n"
+        "   to inspect limits[^1].\n"
+        "<!-- SECTION:guide-sec1:END -->\n\n"
+        "## References\n\n"
+        "[^1]: `README.md:3` — `serve`\n",
+        encoding="utf-8",
+    )
+
+    claims = plan_claims(repo)
+    by_key = {c.key: c for c in claims}
+
+    # Exempt section uncited prose is not planned; non-exempt line 8 is planned.
+    uncited_keys = [c.key for c in claims if c.source_type == "uncited"]
+    assert uncited_keys == ["DESIGN#UNCITED:8"]
+    assert "Configuration is environment-only" in by_key["DESIGN#UNCITED:8"].claim
+
+    assert by_key["DESIGN#1"].citation_is_doc is False
+    assert by_key["GUIDE#1"].citation_is_doc is True
+    assert by_key["GUIDE#1"].claim == (
+        "Call `GET /api/quota` with a bearer token to inspect limits[^1]."
+    )
