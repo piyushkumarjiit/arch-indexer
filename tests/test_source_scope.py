@@ -453,6 +453,54 @@ def test_refs_and_flow_trace_hide_test_files_unless_included(tmp_path: Path, cap
     assert "tests/orders.test.ts" in included_trace
 
 
+def test_canonical_test_api_call_entrypoints_hidden_from_default_outputs(tmp_path: Path, capsys):
+    repo = _write_reference_fixture(tmp_path / "repo")
+    (repo / "spec").mkdir()
+    (repo / "spec" / "api.test.ts").write_text(
+        "export function runSpecTest() {\n  fetch('/spec-only');\n}\n",
+        encoding="utf-8",
+    )
+    test_files = {"spec/api.test.ts", "tests/orders.test.ts"}
+
+    assert _index(repo, tmp_path) == EXIT_DELTA_DETECTED
+    graph = load_graph(repo / "docs" / "graph.json")
+    assert not {node["file"] for node in graph["nodes"]} & test_files
+
+    assert _query(repo, tmp_path, "entrypoints", "--json", capsys=capsys) == EXIT_OK
+    default_entrypoints = json.loads(capsys.readouterr().out)["entrypoints"]
+    assert not {row["file_path"] for row in default_entrypoints} & test_files
+
+    assert (
+        _query(repo, tmp_path, "entrypoints", "--include-tests", "--json", capsys=capsys) == EXIT_OK
+    )
+    included_entrypoints = json.loads(capsys.readouterr().out)["entrypoints"]
+    test_rows = [row for row in included_entrypoints if row["file_path"] in test_files]
+    assert {row["file_path"] for row in test_rows} == test_files
+
+    for row in test_rows:
+        assert _query(repo, tmp_path, "flow-trace", str(row["id"]), capsys=capsys) == EXIT_ERROR
+        captured = capsys.readouterr()
+        assert "entrypoint not found" in captured.err
+        assert captured.out == ""
+
+        assert (
+            _query(
+                repo,
+                tmp_path,
+                "flow-trace",
+                str(row["id"]),
+                "--include-tests",
+                capsys=capsys,
+            )
+            == EXIT_OK
+        )
+        assert row["file_path"] in capsys.readouterr().out
+
+    assert _index(repo, tmp_path, "--include-tests") in (0, 2)
+    included_graph = load_graph(repo / "docs" / "graph.json")
+    assert test_files <= {node["file"] for node in included_graph["nodes"]}
+
+
 def test_include_tests_restores_fixture_manifests_in_dependencies(tmp_path: Path):
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
