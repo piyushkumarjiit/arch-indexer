@@ -504,6 +504,51 @@ def test_gate_writes_verified_by_for_passing_entry_and_clears_failing_entry(
     assert data["entries"]["part:app"]["verified_by"]["verdict"] == "supported"
 
 
+def test_gate_records_disputed_when_mixed_flags_reach_quorum(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    desc_path = _write_descriptions_repo(repo)
+    cache = tmp_path / "cache"
+    keys = _plan_keys(repo, cache)
+    rows: list[dict[str, object]] = []
+    for key in keys:
+        if key == "DESC#part:app":
+            rows.append({"key": key, "judge_model": "gpt-5", "verdict": "partial"})
+            rows.append(
+                {"key": key, "judge_model": "gemini-3-flash", "verdict": "bad-citation"}
+            )
+        else:
+            for judge in ("gpt-5", "gemini-3-flash"):
+                rows.append({"key": key, "judge_model": judge, "verdict": "supported"})
+    verdicts = _write_jsonl(tmp_path / "verdicts.jsonl", rows)
+
+    assert (
+        main(
+            [
+                "verify-claims",
+                "gate",
+                str(repo),
+                "--verdicts",
+                str(verdicts),
+                "--writer-model",
+                "writer-a",
+                "--judges",
+                "2",
+                "--cache-dir",
+                str(cache),
+            ]
+        )
+        == EXIT_VALIDATION_FAILED
+    )
+
+    data = json.loads(desc_path.read_text(encoding="utf-8"))
+    assert data["entries"]["part:app"]["verified_by"] == {
+        "judge_model": "gemini-3-flash, gpt-5",
+        "verdict": "disputed",
+        "at_commit": "",
+    }
+    assert data["entries"]["flow:app"]["verified_by"]["verdict"] == "supported"
+
+
 def test_gate_requires_explicit_judge_identity(tmp_path: Path) -> None:
     verdicts = _write_jsonl(
         tmp_path / "verdicts.jsonl",
@@ -762,6 +807,23 @@ def test_family_overrides_use_canonical_family_names(tmp_path: Path) -> None:
             judges=1,
         )
 
+    # Overrides only supply a family for unrecognized names; an override that
+    # contradicts a recognized family is refused instead of switching the rule off.
+    with pytest.raises(JudgeWriterConflictError, match="contradicts"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            judge_family="openai",
+            judges=1,
+        )
+    with pytest.raises(JudgeWriterConflictError, match="contradicts"):
+        gate_claims(
+            claude_rows,
+            writer_model="claude-opus-5-5",
+            writer_family="openai",
+            judges=1,
+        )
+
 
 def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
     tmp_path: Path,
@@ -785,7 +847,8 @@ def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
     assert res_ps.partial_keys == []
     assert res_ps.bad_citation_keys == []
 
-    # 1 partial + 1 bad-citation under --judges 2 -> mixed votes never emit bad-citation.
+    # 1 partial + 1 bad-citation under --judges 2 -> mixed votes are disputed,
+    # never emitted as bad-citation, and count as at least partial in the rate.
     v_mixed = _write_jsonl(
         tmp_path / "mixed.jsonl",
         [
@@ -800,9 +863,28 @@ def test_gate_two_judge_strict_majority_quorum_and_bad_citation_isolation(
         planned_keys=["DESIGN#1"],
     )
     assert res_mixed.quorum == 2
-    assert res_mixed.passed is True
+    assert res_mixed.passed is False
     assert res_mixed.partial_keys == []
     assert res_mixed.bad_citation_keys == []
+    assert res_mixed.disputed_keys == ["DESIGN#1"]
+    assert res_mixed.partial_plus_bad_rate == 1.0
+
+    v_mixed_contradicted = _write_jsonl(
+        tmp_path / "mixed-contradicted.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "gpt-5", "verdict": "contradicted"},
+            {"key": "DESIGN#1", "judge_model": "gemini-3-flash", "verdict": "bad-citation"},
+        ],
+    )
+    res_mixed_contradicted = gate_claims(
+        v_mixed_contradicted,
+        writer_model="claude-opus-5-5",
+        judges=2,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res_mixed_contradicted.contradicted_keys == []
+    assert res_mixed_contradicted.bad_citation_keys == []
+    assert res_mixed_contradicted.disputed_keys == ["DESIGN#1"]
 
     # 2 bad-citation under --judges 2 -> reaches b_votes >= quorum and emits bad-citation.
     v_both_bad = _write_jsonl(

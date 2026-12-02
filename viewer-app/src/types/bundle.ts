@@ -221,7 +221,7 @@ export interface DescriptionEntry {
   span_hash: string;
   verified_by: {
     judge_model: string;
-    verdict: "supported" | "partial";
+    verdict: "supported" | "partial" | "disputed";
     at_commit: string;
   } | null;
   status: "fresh" | "stale";

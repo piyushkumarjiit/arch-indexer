@@ -80,24 +80,48 @@ _MODEL_FAMILY_VENDORS: dict[str, str] = {
 }
 
 
-def _model_family(name: str) -> str:
-    """Map a model identifier to its normalized model family name."""
+def _recognized_model_family(name: str) -> str | None:
+    """Return the canonical family for a recognizable model identifier, else ``None``."""
     norm = name.strip().lower()
     if not norm:
-        return ""
+        return None
     tokens = [tok for tok in re.split(r"[^a-z0-9]+", norm) if tok]
-    for token in tokens:
+    for token in reversed(tokens):
         model = _MODEL_FAMILY_MODEL_TOKENS.get(token)
         if model:
             return model
         for prefix, family in _MODEL_FAMILY_PREFIXES:
             if token.startswith(prefix):
                 return family
-    for token in tokens:
+    for token in reversed(tokens):
         vendor = _MODEL_FAMILY_VENDORS.get(token)
         if vendor:
             return vendor
-    return norm
+    return None
+
+
+def _model_family(name: str) -> str:
+    """Map a model identifier to its normalized model family name."""
+    norm = name.strip().lower()
+    if not norm:
+        return ""
+    return _recognized_model_family(name) or norm
+
+
+def _resolve_family(name: str, override: str | None, *, role: str) -> str:
+    """Resolve a model family, applying ``override`` only to unrecognized names."""
+    recognized = _recognized_model_family(name)
+    override_family = _model_family(override) if override and override.strip() else ""
+    if override_family:
+        if recognized is None:
+            return override_family
+        if recognized != override_family:
+            raise JudgeWriterConflictError(
+                f"Refusing gate: --{role}-family {override!r} (family {override_family!r}) "
+                f"contradicts recognized {role}_model {name!r} (family {recognized!r})"
+            )
+        return recognized
+    return recognized or name.strip().lower()
 
 
 def _is_doc_path(file_rel: str | None) -> bool:
@@ -161,6 +185,7 @@ class GateResult:
     contradicted_keys: list[str] = field(default_factory=list)
     partial_keys: list[str] = field(default_factory=list)
     bad_citation_keys: list[str] = field(default_factory=list)
+    disputed_keys: list[str] = field(default_factory=list)
     partial_or_contradicted_keys: list[str] = field(default_factory=list)
     flagged_keys: list[str] = field(default_factory=list)
     partial_plus_bad_rate: float = 0.0
@@ -179,6 +204,7 @@ class GateResult:
             "contradicted_keys": self.contradicted_keys,
             "partial_keys": self.partial_keys,
             "bad_citation_keys": self.bad_citation_keys,
+            "disputed_keys": self.disputed_keys,
             "partial_or_contradicted_keys": self.partial_or_contradicted_keys,
             "flagged_keys": self.flagged_keys,
             "partial_plus_bad_rate": round(self.partial_plus_bad_rate, 6),
@@ -821,20 +847,13 @@ def gate_claims(
     writer_norm = writer_model.strip().lower()
     if not writer_norm:
         raise ValueError("writer_model must be a non-empty string")
-    w_family = (
-        _model_family(writer_family)
-        if writer_family and writer_family.strip()
-        else _model_family(writer_model)
-    )
-    judge_override_family = (
-        _model_family(judge_family) if judge_family and judge_family.strip() else ""
-    )
+    w_family = _resolve_family(writer_model, writer_family, role="writer")
     if judges < 1:
         raise ValueError("judges must be >= 1")
     if max_partial < 0.0 or max_partial > 1.0:
         raise ValueError("max_partial must be between 0.0 and 1.0")
     if judge_model:
-        j_family = judge_override_family or _model_family(judge_model)
+        j_family = _resolve_family(judge_model, judge_family, role="judge")
         if j_family == w_family:
             raise JudgeWriterConflictError(
                 f"Refusing gate: judge_model ({judge_model!r}, family {j_family!r}) "
@@ -850,7 +869,7 @@ def gate_claims(
 
     for row in rows:
         j_str = str(row.get("judge_model") or "")
-        row_family = judge_override_family or _model_family(j_str)
+        row_family = _resolve_family(j_str, judge_family, role="judge")
         if row_family == w_family:
             raise JudgeWriterConflictError(
                 f"Refusing gate: row {row['key']!r} judge_model ({j_str!r}, family {row_family!r}) "
@@ -890,6 +909,7 @@ def gate_claims(
     contradicted_keys: list[str] = []
     partial_keys: list[str] = []
     bad_citation_keys: list[str] = []
+    disputed_keys: list[str] = []
     partial_or_contradicted_keys: list[str] = []
     failures: list[dict[str, Any]] = []
 
@@ -899,6 +919,7 @@ def gate_claims(
         p_votes = sum(1 for v in votes if v["verdict"] == "partial")
         b_votes = sum(1 for v in votes if v["verdict"] == "bad-citation")
         pc_votes = c_votes + p_votes
+        flag_votes = pc_votes + b_votes
 
         if pc_votes >= quorum:
             partial_or_contradicted_keys.append(key)
@@ -913,6 +934,9 @@ def gate_claims(
         elif b_votes >= quorum:
             bad_citation_keys.append(key)
             consensus = "bad-citation"
+        elif flag_votes >= quorum:
+            disputed_keys.append(key)
+            consensus = "disputed"
 
         if consensus is not None:
             failures.append(
@@ -927,9 +951,16 @@ def gate_claims(
 
     total_claims = len(by_key)
     partial_plus_bad_rate = (
-        (len(partial_keys) + len(bad_citation_keys)) / total_claims if total_claims > 0 else 0.0
+        (len(partial_keys) + len(bad_citation_keys) + len(disputed_keys)) / total_claims
+        if total_claims > 0
+        else 0.0
     )
-    flagged_keys = sorted(set(contradicted_keys) | set(partial_keys) | set(bad_citation_keys))
+    flagged_keys = sorted(
+        set(contradicted_keys)
+        | set(partial_keys)
+        | set(bad_citation_keys)
+        | set(disputed_keys)
+    )
 
     reasons: list[str] = []
     if total_claims == 0:
@@ -947,6 +978,7 @@ def gate_claims(
         contradicted_keys=contradicted_keys,
         partial_keys=partial_keys,
         bad_citation_keys=bad_citation_keys,
+        disputed_keys=disputed_keys,
         partial_or_contradicted_keys=partial_or_contradicted_keys,
         flagged_keys=flagged_keys,
         partial_plus_bad_rate=partial_plus_bad_rate,
@@ -1035,6 +1067,7 @@ def _apply_verified_by(
         raise ValueError("descriptions.json is missing an 'entries' object")
     planned = set(planned_keys)
     partial = set(result.partial_keys)
+    disputed = set(result.disputed_keys)
     failed = set(result.contradicted_keys) | set(result.bad_citation_keys)
     for entry_id, entry in entries.items():
         if not isinstance(entry, dict):
@@ -1050,9 +1083,15 @@ def _apply_verified_by(
             continue
         verified_by: dict[str, str] | None = None
         if not (judged & failed):
+            if judged & disputed:
+                verdict = "disputed"
+            elif judged & partial:
+                verdict = "partial"
+            else:
+                verdict = "supported"
             verified_by = {
                 "judge_model": judge_label,
-                "verdict": "partial" if judged & partial else "supported",
+                "verdict": verdict,
                 "at_commit": at_commit,
             }
         entry["verified_by"] = verified_by
@@ -1172,6 +1211,7 @@ def run_verify_claims_gate(
             f"contradicted={len(result.contradicted_keys)}, "
             f"partial={len(result.partial_keys)}, "
             f"bad-citation={len(result.bad_citation_keys)}, "
+            f"disputed={len(result.disputed_keys)}, "
             f"rate={result.partial_plus_bad_rate:.1%}, quorum={result.quorum}/{result.judges})\n"
         )
         if result.reason:
