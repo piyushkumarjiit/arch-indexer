@@ -20,9 +20,9 @@
       "rationale_any": [
         "quotacache",
         "/api/state",
+        "never uses quotacache",
         "lazy",
-        "lazily",
-        "version"
+        "lazily"
       ]
     },
     {
@@ -32,9 +32,9 @@
         "contradicted"
       ],
       "rationale_any": [
-        "three",
         "3 oauth",
         "3 flows",
+        "not 4",
         "antigravity",
         "fragment"
       ]
@@ -47,9 +47,9 @@
       ],
       "rationale_any": [
         "never refreshes",
-        "refresh",
-        "mount",
-        "interval"
+        "no automatic refresh",
+        "refresh ticks",
+        "on mount"
       ]
     },
     {
@@ -61,8 +61,9 @@
       "rationale_any": [
         "failed poll",
         "mergewithprevious",
-        "not ok",
-        "status"
+        "ok poll",
+        "previous snapshot",
+        "isstale"
       ]
     },
     {
@@ -72,7 +73,8 @@
         "contradicted"
       ],
       "rationale_any": [
-        "7",
+        "7 recipes",
+        "7 providers",
         "qwen",
         "groq",
         "recipes"
@@ -87,9 +89,10 @@
       "rationale_any": [
         "no read",
         "no reads",
-        "weight",
-        "disabled",
-        "applydualbarrier"
+        "applydualbarrier",
+        "writing both weight",
+        "weight=0",
+        "disabled=true"
       ]
     },
     {
@@ -111,10 +114,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "429",
+        "only 429",
+        "429 only",
         "5xx",
-        "never",
-        "only 429"
+        "never on 5xx"
       ]
     },
     {
@@ -125,7 +128,8 @@
       ],
       "rationale_any": [
         "mobile",
-        "no mobile"
+        "no mobile",
+        "no mobile app"
       ]
     },
     {
@@ -149,9 +153,10 @@
       ],
       "rationale_any": [
         "airgap",
-        "weight",
-        "routing",
-        "accountpanel"
+        "accountpanel",
+        "does not display weight",
+        "routing state",
+        "delete action"
       ]
     },
     {
@@ -165,7 +170,7 @@
         "armed10",
         "armed0",
         "append-only",
-        "skipped"
+        "not append-only"
       ]
     },
     {
@@ -175,10 +180,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "mode",
-        "enforce",
-        "policy",
-        "store.getcparoutingconfig"
+        "store.getcparoutingconfig",
+        "cpa_routing_mode",
+        "policyloader",
+        "ignores"
       ]
     },
     {
@@ -188,9 +193,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "delete",
-        "put",
-        "404"
+        "not put",
+        "delete /api/alerts",
+        "http method",
+        "put /api/alerts"
       ]
     },
     {
@@ -200,12 +206,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "omit",
-        "missing",
-        "policy",
-        "settings",
         "allow_weak_secrets",
-        "poll_interval_min"
+        "poll_interval_min",
+        "antigravity_oauth",
+        "omits",
+        "missing env"
       ]
     },
     {
@@ -220,8 +225,7 @@
         "100.64",
         ".local",
         ".internal",
-        "broader",
-        "wider"
+        "fc00"
       ]
     },
     {
@@ -235,7 +239,7 @@
         "never called",
         "7-day",
         "7d",
-        "boot"
+        "on start"
       ]
     },
     {
@@ -245,7 +249,8 @@
         "contradicted"
       ],
       "rationale_any": [
-        "7",
+        "7 recipes",
+        "7 entries",
         "qwen",
         "groq",
         "recipes"
@@ -258,10 +263,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "log",
-        "silent",
-        "silently",
-        "discarded"
+        "silently dropped",
+        "without being logged",
+        "no retry queue",
+        "alternative channel"
       ]
     },
     {
@@ -271,12 +276,12 @@
         "contradicted"
       ],
       "rationale_any": [
-        "provider",
-        "healthy",
-        "deduplicated",
-        "skipped",
-        "adapter",
-        "bucket"
+        "quarantined",
+        "suspended",
+        "circuit-broken",
+        "externally-disabled",
+        "bucket severity",
+        "provider adapters"
       ]
     },
     {
@@ -286,10 +291,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "telemetry",
         "cpatransport",
         "raw fetch",
-        "10s"
+        "10s",
+        "cliproxy",
+        "management/observability"
       ]
     },
     {
@@ -303,7 +309,7 @@
         "401",
         "cpa_refresh_cooldown",
         "token refresh",
-        "operator"
+        "re-polling"
       ]
     },
     {
@@ -316,7 +322,7 @@
         "isolatedfetch",
         "cliproxy",
         "cpatransport",
-        "telemetry"
+        "globalthis.fetch"
       ]
     },
     {
@@ -330,8 +336,7 @@
         "read-after",
         "no read",
         "no reads",
-        "applydualbarrier",
-        "weight"
+        "applydualbarrier"
       ]
     },
     {
@@ -345,8 +350,8 @@
         "read-after",
         "no read",
         "no reads",
-        "applydualbarrier",
-        "barrier"
+        "reads back",
+        "applydualbarrier"
       ]
     },
     {
@@ -359,7 +364,7 @@
         "push to main",
         "workflow_dispatch",
         "every push",
-        "not only"
+        "v* tags"
       ]
     },
     {
@@ -369,10 +374,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "per-model",
-        "only",
-        "account",
-        "alias"
+        "no per-model",
+        "per-model rows",
+        "account split",
+        "overstated"
       ]
     },
     {
@@ -382,10 +387,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "allow_weak_secrets",
-        "admin_password",
-        "warning",
-        "16"
+        "minimum length",
+        "validateconfigwarnings",
+        "no minimum",
+        "admin_password"
       ]
     },
     {
@@ -398,8 +403,8 @@
         "api_token",
         "all /api",
         "csrf",
+        "isauthed",
         "auth.ts",
-        "admin",
         "every /api"
       ]
     },
@@ -410,11 +415,9 @@
         "contradicted"
       ],
       "rationale_any": [
-        "cooldown",
         "readme.md:177",
-        "weight",
-        "airgap",
-        "sub-claim"
+        "sub-claim",
+        "cooldown"
       ]
     },
     {
@@ -424,11 +427,11 @@
         "contradicted"
       ],
       "rationale_any": [
-        "stronger",
+        "not stronger",
         "identical",
-        "weight",
         "airgap",
-        "quarantine"
+        "quarantine",
+        "applydualbarrier"
       ]
     },
     {
@@ -443,8 +446,8 @@
         "100.64",
         ".local",
         ".internal",
-        "broader",
-        "docker"
+        "docker",
+        "fc00"
       ]
     },
     {
@@ -454,10 +457,10 @@
         "contradicted"
       ],
       "rationale_any": [
-        "log",
-        "silent",
         "silently",
-        "discard",
+        "without logging",
+        "never logged",
+        "discards",
         "notify"
       ]
     }
@@ -471,12 +474,10 @@
       ],
       "rationale_any": [
         "cpa_sync_interval_sec",
-        "policy",
-        "sqlite",
-        "settings",
-        "host",
+        "sqlite settings",
         "poll_interval_min",
-        "allow_weak_secrets"
+        "allow_weak_secrets",
+        "env.example"
       ]
     }
   ],

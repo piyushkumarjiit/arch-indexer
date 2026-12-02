@@ -13,13 +13,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_GROUND_TRUTH = (
-    Path(__file__).resolve().parent.parent
-    / "tests"
-    / "fixtures"
-    / "fqd_claims_bench"
-    / "ground_truth.json"
-)
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SRC_DIR = _REPO_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from arch_indexer.checks.claims import VALID_VERDICTS  # noqa: E402
+
+DEFAULT_GROUND_TRUTH = _REPO_ROOT / "tests" / "fixtures" / "fqd_claims_bench" / "ground_truth.json"
 
 _STARVATION_EXCUSES_RE = re.compile(
     r"^(?:not shown in span|outside (?:the )?span|insufficient context in span)\.?$",
@@ -42,6 +43,7 @@ class BenchScore:
     supported_total: int = 0
     false_alarm_rate: float = 0.0
     must_catch_missing: list[str] = field(default_factory=list)
+    missing_keys: list[str] = field(default_factory=list)
     missed_defects: list[str] = field(default_factory=list)
     label_only_misses: list[str] = field(default_factory=list)
     false_alarm_keys: list[str] = field(default_factory=list)
@@ -80,18 +82,29 @@ def load_verdicts_jsonl(path: str | Path) -> dict[str, dict[str, Any]]:
             raise ValueError(f"{verdict_path}:{line_no}: missing 'key'")
         if not isinstance(verdict, str) or not verdict.strip():
             raise ValueError(f"{verdict_path}:{line_no}: missing 'verdict'")
+        if verdict not in VALID_VERDICTS:
+            raise ValueError(
+                f"{verdict_path}:{line_no}: invalid verdict {verdict!r}; "
+                f"expected one of {sorted(VALID_VERDICTS)}"
+            )
+        if key in rows:
+            raise ValueError(f"{verdict_path}:{line_no}: duplicate key {key!r}")
         rows[key] = row
     return rows
+
+
+def _rationale_pattern(token: str) -> re.Pattern[str]:
+    prefix = r"(?<!\w)" if token[0].isalnum() or token[0] == "_" else ""
+    suffix = r"(?!\w)" if token[-1].isalnum() or token[-1] == "_" else ""
+    return re.compile(f"{prefix}{re.escape(token)}{suffix}", re.IGNORECASE)
 
 
 def _matches_rationale(row: dict[str, Any], rationale_any: Sequence[str]) -> bool:
     """Return True when ``row`` states a specific factual rationale matching ``rationale_any``."""
     note = str(row.get("note") or "").strip()
-    evidence = str(row.get("evidence") or "").strip()
     if not note or _STARVATION_EXCUSES_RE.match(note):
         return False
-    haystack = f"{note}\n{evidence}".lower()
-    return any(kw.lower() in haystack for kw in rationale_any)
+    return any(_rationale_pattern(kw).search(note) for kw in rationale_any)
 
 
 def score_verdicts(
@@ -160,6 +173,13 @@ def score_verdicts(
     supported_total = len(unanimously_supported)
     false_alarm_rate = len(false_alarm_keys) / supported_total if supported_total else 0.0
     must_catch_missing = [key for key in must_catch if key not in recalled_keys]
+    expected_keys = (
+        {item["key"] for item in consensus_defects}
+        | {item["key"] for item in uncited_defects}
+        | set(bad_citations)
+        | set(unanimously_supported)
+    )
+    missing_keys = sorted(expected_keys - rows.keys())
 
     reasons: list[str] = []
     if defect_recall < min_recall:
@@ -174,6 +194,11 @@ def score_verdicts(
         )
     if must_catch_missing:
         reasons.append(f"missed required defects: {', '.join(must_catch_missing)}")
+    if missing_keys:
+        reasons.append(
+            f"missing verdict rows for {len(missing_keys)} ground-truth keys: "
+            f"{', '.join(missing_keys)}"
+        )
 
     return BenchScore(
         passed=not reasons,
@@ -187,6 +212,7 @@ def score_verdicts(
         supported_total=supported_total,
         false_alarm_rate=false_alarm_rate,
         must_catch_missing=must_catch_missing,
+        missing_keys=missing_keys,
         missed_defects=missed_defects,
         label_only_misses=label_only_misses,
         false_alarm_keys=false_alarm_keys,

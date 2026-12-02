@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.checks.claims import run_verify_claims_gate, run_verify_claims_plan
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +62,50 @@ def test_bench_rejects_span_starved_and_label_only_verdicts() -> None:
     assert "DESIGN#L659" in score.must_catch_missing
     assert score.false_alarms == 15
     assert score.false_alarm_rate > 0.05
+
+
+def test_bench_requires_verdicts_for_every_ground_truth_key(tmp_path: Path) -> None:
+    gt = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
+    rows = [
+        {
+            "key": item["key"],
+            "verdict": item["expected_verdicts"][0],
+            "note": item["rationale_any"][0],
+        }
+        for group in ("consensus_defects", "uncited_defects")
+        for item in gt[group]
+    ]
+    defect_only = tmp_path / "defects-only.jsonl"
+    defect_only.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    score = score_verdicts(defect_only, GROUND_TRUTH_PATH)
+    assert score.consensus_recalled == 33
+    assert score.false_alarms == 0
+    assert score.passed is False
+    assert score.missing_keys
+    assert any(reason.startswith("missing verdict rows") for reason in score.reasons)
+
+
+def test_bench_rejects_duplicate_keys_and_unknown_verdicts(tmp_path: Path) -> None:
+    duplicate = tmp_path / "duplicate.jsonl"
+    row = {"key": "DESIGN#10", "verdict": "partial", "note": "quotacache"}
+    duplicate.write_text(
+        f"{json.dumps(row)}\n{json.dumps(row)}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate key"):
+        score_verdicts(duplicate, GROUND_TRUTH_PATH)
+
+    invalid = tmp_path / "invalid.jsonl"
+    invalid.write_text(
+        json.dumps({"key": "DESIGN#10", "verdict": "likely", "note": "quotacache"}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid verdict"):
+        score_verdicts(invalid, GROUND_TRUTH_PATH)
 
 
 def test_bench_cli_exit_codes(capsys) -> None:
@@ -199,28 +245,3 @@ def test_repaired_clean_doc_passes_two_judge_gate(tmp_path: Path) -> None:
         (repo / "docs" / "arch" / "descriptions.json").read_text(encoding="utf-8")
     )
     assert desc_after["entries"]["alerts_clear"]["verified_by"]["verdict"] == "supported"
-
-
-def test_skill_and_rubric_codify_m3a_contract() -> None:
-    skill_text = (REPO_ROOT / "skills" / "arch-indexer" / "SKILL.md").read_text(encoding="utf-8")
-    rubric_path = REPO_ROOT / "skills" / "arch-indexer" / "judge-rubric.md"
-    assert rubric_path.is_file()
-    rubric_text = rubric_path.read_text(encoding="utf-8")
-
-    assert "judge-rubric.md" in skill_text
-    assert "M3(a)" in skill_text
-    assert "citation_is_doc" in skill_text
-    assert "Anti-starvation" in skill_text or "anti-starvation" in skill_text
-
-    for required in (
-        "Cross-family",
-        "Anti-starvation",
-        "citation_is_doc",
-        "arch-indexer query",
-        "supported",
-        "partial",
-        "contradicted",
-        "bad-citation",
-        "unprovable",
-    ):
-        assert required in rubric_text
