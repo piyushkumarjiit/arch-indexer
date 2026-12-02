@@ -244,8 +244,11 @@ class InfraScanner(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract infra artifacts from detected files."""
+        del symbol_context, definitions, include_tests
         repo_root = unit.root_dir
         file_records: list[dict[str, Any]] = []
         infra_artifacts: list[dict[str, Any]] = []

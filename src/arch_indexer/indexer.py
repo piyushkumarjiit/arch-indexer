@@ -840,6 +840,7 @@ def run_index(
                         sub_unit,
                         symbol_context=symbol_context,
                         definitions=plan.tier2_definitions,
+                        include_tests=include_tests,
                     )
                     if plan.plugin.has_tier1_indexer and unit_reason:
                         for f in res.files:
@@ -874,6 +875,7 @@ def run_index(
                     plan.unit,
                     symbol_context=symbol_context,
                     definitions=plan.tier2_definitions,
+                    include_tests=include_tests,
                 )
                 unit_reason = tier1_res.reason
                 unit_message = truncate_fallback_message(tier1_res.message)
@@ -951,6 +953,7 @@ def run_index(
             facts=fact_recs,
             existing_entrypoints=existing_eps,
             references=ref_recs,
+            include_tests=include_tests,
         )
         if new_entries:
             store.insert_unit_data(

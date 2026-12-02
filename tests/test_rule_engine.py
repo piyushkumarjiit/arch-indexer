@@ -251,11 +251,17 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "server/router_test.go": gin_source.replace("{func_name}", "registerTest").replace(
             "{route}", "/api/test-go"
         ),
+        "internal/spec/server.go": gin_source.replace("{func_name}", "registerSpecProduct").replace(
+            "{route}", "/api/spec-go"
+        ),
         "cmd/main.go": "package main\n\nfunc main() {}\n",
         "cmd/main_test.go": "package main\n\nfunc main() {}\n",
         "src/main/java/com/acme/ProductController.java": java_source.replace(
             "{class_name}", "ProductController"
         ).replace("{route}", "/api/product-java"),
+        "src/main/java/com/acme/api/spec/OrderController.java": java_source.replace(
+            "{class_name}", "OrderController"
+        ).replace("{route}", "/api/spec-java"),
         "src/main/java/com/acme/Latest.java": java_source.replace("{class_name}", "Latest").replace(
             "{route}", "/api/latest"
         ),
@@ -266,6 +272,7 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "src/test/java/com/acme/FooTest.java": java_source.replace(
             "{class_name}", "FooTest"
         ).replace("{route}", "/api/foo-test"),
+        "app/spec/api.py": fastapi_source.format(route="/api/app-spec-python"),
     }
     for rel_path, content in sources.items():
         target = repo / rel_path
@@ -287,21 +294,46 @@ def test_entrypoint_gates_exclude_legacy_test_paths(tmp_path: Path) -> None:
         "server/router.go",
         "cmd/main.go",
         "src/main/java/com/acme/ProductController.java",
+        "src/main/java/com/acme/api/spec/OrderController.java",
         "src/main/java/com/acme/Latest.java",
         "src/main/java/com/acme/Contest.java",
+        "internal/spec/server.go",
+        "spec/api.py",
+        "app/spec/api.py",
     } <= file_paths
     assert not file_paths & {
         "spec/helpers/server.js",
         "spec/router.js",
         "test_api.js",
         "src/routes_test.ts",
-        "spec/api.py",
-        "spec/api.test.ts",
         "server/router_test.go",
         "cmd/main_test.go",
         "src/test/java/com/acme/TestController.java",
         "src/test/java/com/acme/FooTest.java",
     }
+
+    included_cache = tmp_path / "cache_included"
+    assert main(
+        [
+            "index",
+            str(repo),
+            "--offline",
+            "--include-tests",
+            "--cache-dir",
+            str(included_cache),
+        ]
+    ) in (0, 2)
+    included_cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=included_cache)
+    with IndexStore(included_cache_paths.index_db, read_only=True) as store:
+        included_file_paths = {row.get("file_path") for row in store.get_entrypoint_records()}
+    assert {
+        "spec/helpers/server.js",
+        "spec/router.js",
+        "spec/api.test.ts",
+        "server/router_test.go",
+        "src/test/java/com/acme/TestController.java",
+        "src/test/java/com/acme/FooTest.java",
+    } <= included_file_paths
 
 
 def test_route_literal_rule_excludes_mjs_test_files(tmp_path: Path) -> None:

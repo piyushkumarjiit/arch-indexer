@@ -36,7 +36,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path_for_entrypoints
+from arch_indexer.source_scope import is_test_path
 from arch_indexer.toolchain import (
     EXCLUDED_DIR_NAMES,
     _effective_runtimes,
@@ -733,6 +733,7 @@ class JavaPlugin(LanguagePlugin):
             unit,
             symbol_context=symbol_context,
             definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             return ingest_scip(
@@ -1142,7 +1143,10 @@ class JavaPlugin(LanguagePlugin):
                 self._discard_reactor_run(reactor)
         try:
             tier2_result = self.index_unit_tier2(
-                unit, symbol_context=symbol_context, definitions=definitions
+                unit,
+                symbol_context=symbol_context,
+                definitions=definitions,
+                include_tests=bool(limits.get("include_tests")),
             )
             return ingest_scip(
                 unit_copy,
@@ -1301,6 +1305,8 @@ class JavaPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract definitions, imports, calls, unresolved refs, and Spring entrypoints."""
         repo_root = unit.root_dir
@@ -1353,6 +1359,7 @@ class JavaPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -1458,12 +1465,14 @@ class JavaPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
         field_types: dict[str, str] = {}
         columns = LineColumns(source_bytes)
-        is_test = is_test_path_for_entrypoints(rel_path)
+        is_test = not include_tests and is_test_path(rel_path)
 
         walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
             (root, "", "", [], {})

@@ -28,14 +28,14 @@ TEST_FILE_PATTERNS = (
     re.compile(r"^.*(?:Test|Tests|IT)\.java$"),
 )
 
-# Entrypoint discovery keeps the broader legacy test classification: route-literal
-# and framework entrypoints must also ignore suite directories and test helpers whose
-# names do not match the language-specific module scope patterns above.
+# Entrypoint discovery keeps the broader legacy test classification for JS/TS only:
+# suite directories and helpers whose names do not match the canonical module-scope
+# patterns above.
 ENTRYPOINT_TEST_DIR_NAMES = TEST_DIR_NAMES | frozenset({"spec", "specs"})
 
 _JS_TS_EXTENSIONS = ("ts", "tsx", "js", "jsx", "mjs", "cjs")
+_JS_TS_SUFFIXES = tuple(f".{ext}" for ext in _JS_TS_EXTENSIONS)
 ENTRYPOINT_TEST_FILE_SUFFIXES = (
-    "_test.py",
     *(f"_test.{ext}" for ext in _JS_TS_EXTENSIONS),
     *(f".test.{ext}" for ext in _JS_TS_EXTENSIONS),
     *(f".spec.{ext}" for ext in _JS_TS_EXTENSIONS),
@@ -57,14 +57,14 @@ def is_test_path(path: str) -> bool:
 def is_test_path_for_entrypoints(path: str) -> bool:
     """Whether a path must never contribute an entrypoint.
 
-    This is the module-scope predicate widened with the legacy entrypoint patterns:
-    ``spec``/``specs`` suites, ``test_*`` names in any language, and ``*_test``
-    JS/TS variants, matched case-insensitively.
+    This is the module-scope predicate widened with the legacy JS/TS entrypoint
+    patterns: ``spec``/``specs`` suites, ``test_*`` names, and ``*_test`` JS/TS
+    variants, matched case-insensitively.
     """
     if is_test_path(path):
         return True
     parts = PurePosixPath(str(path).replace("\\", "/")).parts
-    if not parts:
+    if not parts or not parts[-1].lower().endswith(_JS_TS_SUFFIXES):
         return False
     if any(part.lower() in ENTRYPOINT_TEST_DIR_NAMES for part in parts[:-1]):
         return True

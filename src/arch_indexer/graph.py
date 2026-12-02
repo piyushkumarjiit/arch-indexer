@@ -1755,6 +1755,7 @@ def build_graph(
             facts=all_fact_rows,
             existing_entrypoints=entrypoint_rows,
             references=reference_rows,
+            include_tests=include_tests,
         )
         if evaluate_rules
         else []

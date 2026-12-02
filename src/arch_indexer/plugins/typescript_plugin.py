@@ -32,7 +32,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import is_test_path_for_entrypoints
+from arch_indexer.source_scope import is_test_path, is_test_path_for_entrypoints
 from arch_indexer.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
@@ -412,6 +412,7 @@ class TypeScriptPlugin(LanguagePlugin):
             unit,
             symbol_context=symbol_context,
             definitions=definitions,
+            include_tests=bool(limits.get("include_tests")),
         )
         try:
             from arch_indexer.scip import ingest_scip
@@ -646,6 +647,8 @@ class TypeScriptPlugin(LanguagePlugin):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Extract definitions, imports, calls, unresolved refs, and entrypoints."""
         repo_root = unit.root_dir
@@ -702,6 +705,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 unresolved_refs,
                 entrypoints,
                 facts,
+                include_tests=include_tests,
             )
 
         return IndexResult(
@@ -735,6 +739,8 @@ class TypeScriptPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]],
         entrypoints: list[dict[str, Any]],
         facts: list[dict[str, Any]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         file_imports: dict[str, str] = {}
@@ -743,7 +749,8 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         this_fields: dict[str, str] = {}
         curr_dir = os.path.dirname(rel_path)
-        is_test = is_test_path_for_entrypoints(rel_path)
+        is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
+        is_legacy_test_only = is_test and not is_test_path(rel_path)
 
         stack: list[Node] = [root]
         while stack:
@@ -1024,7 +1031,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 method = axios_method
                             api_call = (fn_text, method.upper(), url_value or "axios")
 
-                    if api_call is not None and not is_test:
+                    if api_call is not None and not is_legacy_test_only:
                         entrypoints.append(
                             {
                                 "kind": "api_call",

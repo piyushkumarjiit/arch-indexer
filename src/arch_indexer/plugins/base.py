@@ -221,6 +221,8 @@ class LanguagePlugin(abc.ABC):
         unit: IndexUnit,
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        *,
+        include_tests: bool = False,
     ) -> IndexResult:
         """Fallback Tier 2 (tree-sitter) AST indexing."""
         raise NotImplementedError

@@ -106,6 +106,9 @@ def test_entrypoint_test_path_restores_legacy_route_rule_coverage():
         assert not is_test_path_for_entrypoints(path), path
 
     for path in (
+        "internal/spec/server.go",
+        "src/main/java/com/acme/api/spec/OrderController.java",
+        "app/spec/api.py",
         "src/main/java/com/acme/Latest.java",
         "src/main/java/com/acme/Contest.java",
     ):
@@ -164,10 +167,14 @@ def test_include_tests_flag_restores_test_architecture(tmp_path: Path, capsys):
     graph = load_graph(repo / "docs" / "graph.json")
     assert graph["include_tests"] is True
     assert {module["name"] for module in graph["modules"]} == {"server", "tests"}
-    assert {node["file"] for node in graph["nodes"]} == {"server/app.ts"}
+    assert {node["file"] for node in graph["nodes"]} == {
+        "server/app.ts",
+        "tests/helpers.ts",
+        "tests/orders.test.ts",
+    }
     diagrams = diagram_ids(graph)
     assert "flow-orders" in diagrams
-    assert "flow-test-only" not in diagrams
+    assert "flow-test-only" in diagrams
 
     master_index = json.loads(
         next((tmp_path / "cache" / "repos").glob("*/master-index.json")).read_text(encoding="utf-8")
@@ -183,7 +190,11 @@ def test_include_tests_flag_restores_test_architecture(tmp_path: Path, capsys):
         EXIT_OK
     )
     entrypoints = json.loads(capsys.readouterr().out)
-    assert {row["file_path"] for row in entrypoints["entrypoints"]} == {"server/app.ts"}
+    assert {row["file_path"] for row in entrypoints["entrypoints"]} == {
+        "server/app.ts",
+        "tests/helpers.ts",
+        "tests/orders.test.ts",
+    }
     assert _query(repo, tmp_path, "module-summary", "tests", "--include-tests", capsys=capsys) == (
         EXIT_OK
     )
@@ -387,8 +398,8 @@ def _write_reference_fixture(path: Path) -> Path:
     return path
 
 
-def test_refs_hide_test_files_unless_included(tmp_path: Path, capsys):
-    """query refs must respect the test scope, but test entrypoints are never stored."""
+def test_refs_and_flow_trace_hide_test_files_unless_included(tmp_path: Path, capsys):
+    """query refs/flow-trace must respect the test scope (FQD run N3)."""
     repo = _write_reference_fixture(tmp_path / "repo")
     assert _index(repo, tmp_path) == EXIT_DELTA_DETECTED
     capsys.readouterr()
@@ -419,8 +430,27 @@ def test_refs_hide_test_files_unless_included(tmp_path: Path, capsys):
         _query(repo, tmp_path, "entrypoints", "--include-tests", "--json", capsys=capsys) == EXIT_OK
     )
     entrypoints = json.loads(capsys.readouterr().out)["entrypoints"]
-    assert entrypoints
-    assert all(is_test_path(row["file_path"]) is False for row in entrypoints)
+    test_entrypoint = next(row for row in entrypoints if is_test_path(row["file_path"]))
+
+    code = _query(repo, tmp_path, "flow-trace", str(test_entrypoint["id"]), capsys=capsys)
+    captured = capsys.readouterr()
+    assert code == EXIT_ERROR
+    assert "entrypoint not found" in captured.err
+    assert captured.out == ""
+
+    assert (
+        _query(
+            repo,
+            tmp_path,
+            "flow-trace",
+            str(test_entrypoint["id"]),
+            "--include-tests",
+            capsys=capsys,
+        )
+        == EXIT_OK
+    )
+    included_trace = capsys.readouterr().out
+    assert "tests/orders.test.ts" in included_trace
 
 
 def test_include_tests_restores_fixture_manifests_in_dependencies(tmp_path: Path):

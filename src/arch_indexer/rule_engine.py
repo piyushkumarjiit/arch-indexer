@@ -867,13 +867,14 @@ def _eval_route_literal_rule(
     *,
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     """Server-scoped route-literal entrypoint discovery from ``compare`` facts."""
     # Identify excluded files (tests, frontend extensions, or files importing react/vue/svelte).
     excluded_files: set[str] = {
         f["file_path"]
         for f in files
-        if is_test_path_for_entrypoints(f["file_path"])
+        if (not include_tests and is_test_path_for_entrypoints(f["file_path"]))
         or f["file_path"].lower().endswith(_FRONTEND_EXTS)
     }
     for fact in facts:
@@ -1263,6 +1264,7 @@ def evaluate_entrypoint_rules(
     existing_entrypoints: list[dict[str, Any]] | None = None,
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     """Run TOML entrypoint rules and return newly discovered entrypoint rows."""
     existing_ids = {ep.get("id") for ep in (existing_entrypoints or ()) if ep.get("id")}
@@ -1289,6 +1291,7 @@ def evaluate_entrypoint_rules(
                 facts,
                 http_wrapper_fqnames=http_wrapper_fqnames,
                 references=references,
+                include_tests=include_tests,
             )
         else:
             rows = _eval_custom_fact_entrypoint_rule(rule, files, symbols, facts)
