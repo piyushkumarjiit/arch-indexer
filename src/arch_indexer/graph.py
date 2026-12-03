@@ -535,6 +535,7 @@ _JPA_VECTOR_COL_RE = re.compile(
     re.IGNORECASE,
 )
 _JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
+_JPA_SOURCE_SUFFIXES = (".java", ".kt")
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",
@@ -597,6 +598,18 @@ def _repository_stores(
     # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
     seen_sql_files: set[str] = set()
+    text_cache: dict[str, str | None] = {}
+
+    def read_source(rel_path: str) -> str | None:
+        if rel_path not in text_cache:
+            try:
+                text_cache[rel_path] = (repo / rel_path).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                text_cache[rel_path] = None
+        return text_cache[rel_path]
+
     for row in infra_rows:
         if row.get("kind") != "sql_migration":
             continue
@@ -604,12 +617,8 @@ def _repository_stores(
         if not sql_rel or sql_rel in seen_sql_files:
             continue
         seen_sql_files.add(sql_rel)
-        sql_path = repo / sql_rel
-        if not sql_path.is_file():
-            continue
-        try:
-            sql_text = sql_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        sql_text = read_source(sql_rel)
+        if sql_text is None:
             continue
         vector_tables.update(_extract_vector_tables_from_sql(sql_text))
 
@@ -618,12 +627,10 @@ def _repository_stores(
     for sym in symbol_rows:
         if sym["kind"] not in ("class", "interface"):
             continue
-        fpath = repo / sym["file_path"]
-        if not fpath.is_file():
+        if not sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
             continue
-        try:
-            text = fpath.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        text = read_source(sym["file_path"])
+        if text is None:
             continue
         if _JPA_VECTOR_COL_RE.search(text):
             vector_entities.add(sym["name"])
@@ -666,16 +673,13 @@ def _repository_stores(
         rec["rule_ids"].add(classified[4])
 
         # Check if generic type arg on extends/implements mentions a pgvector entity.
-        if vector_entities:
-            src_path = repo / from_sym["file_path"]
-            if src_path.is_file():
-                try:
-                    src_text = src_path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    src_text = ""
-                if _repo_declares_vector_entity(src_text, from_sym["name"], vector_entities):
-                    pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
-                    repo_stores[from_fq].append(pgv)
+        if vector_entities and from_sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
+            src_text = read_source(from_sym["file_path"])
+            if src_text is not None and _repo_declares_vector_entity(
+                src_text, from_sym["name"], vector_entities
+            ):
+                pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
+                repo_stores[from_fq].append(pgv)
 
     if not repo_stores:
         return []
@@ -743,8 +747,10 @@ def _repository_stores(
                     ):
                         continue
                     lr_col = int(lr.get("col") or 0)
-                    dist = float(call_col - lr_col) if lr_col <= call_col else float("inf")
-                    if dist < best_dist or best_repo is None:
+                    if lr_col > call_col:
+                        continue
+                    dist = float(call_col - lr_col)
+                    if best_repo is None or dist < best_dist:
                         best_dist = dist
                         best_repo = cand_repo
                 if best_repo is not None:

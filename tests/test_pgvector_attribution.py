@@ -180,6 +180,15 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
             (4, {"type": "table", "table": "lsqm_document_embeddings"}),
         )
     ]
+    unresolved_refs = [
+        {
+            "file_path": svc_file,
+            "line": 1,
+            "raw_symbol": "org.springframework.stereotype.Service",
+            "language": "java",
+            "ref_kind": "import",
+        }
+    ]
 
     with IndexStore(tmp_path / "index.db") as store:
         store.insert_unit_data(
@@ -188,6 +197,7 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
             references=references,
             symbol_relations=relations,
             infra_artifacts=infra_rows,
+            unresolved_refs=unresolved_refs,
         )
         graph = build_graph(store, repo)
 
@@ -212,3 +222,108 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
         for e in pgv_edges
         for s in e.get("metadata", {}).get("sites", [])
     )
+
+
+def test_inherited_crud_write_ignores_repository_field_right_of_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = "com.acme.persistence.jpa"
+    pkg_rel = "src/main/java/com/acme/persistence/jpa"
+    (repo / pkg_rel).mkdir(parents=True)
+    (repo / pkg_rel / "ItemRepository.java").write_text(
+        f"package {pkg};\n"
+        "public interface ItemRepository extends JpaRepository<ItemEntity, String> {}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "Svc.java").write_text(
+        f"package {pkg};\npublic class Svc {{\n"
+        "  private final ItemRepository itemRepository;\n"
+        "  public void load(EmbeddingRepository r) {\n"
+        '    r.save(itemRepository.findById("i1").get());\n'
+        "  }\n}\n",
+        encoding="utf-8",
+    )
+
+    files = [
+        {
+            "path": f"{pkg_rel}/{n}",
+            "language": "java",
+            "sha256": n,
+            "line_count": 7,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        }
+        for n in ("ItemRepository.java", "Svc.java")
+    ]
+
+    def sym(fq: str, kind: str, fname: str, s: int, e: int) -> dict[str, object]:
+        return {
+            "fqname": fq,
+            "name": fq.rsplit(".", 1)[-1],
+            "kind": kind,
+            "file_path": f"{pkg_rel}/{fname}",
+            "start_line": s,
+            "end_line": e,
+            "body_sha256": fq,
+        }
+
+    symbols = [
+        sym(f"{pkg}.ItemRepository", "interface", "ItemRepository.java", 2, 2),
+        sym(f"{pkg}.Svc", "class", "Svc.java", 2, 7),
+        sym(f"{pkg}.Svc.itemRepository", "variable", "Svc.java", 3, 3),
+        sym(f"{pkg}.Svc.load", "method", "Svc.java", 4, 6),
+    ]
+    relations = [
+        {
+            "source_fqname": f"{pkg}.ItemRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{pkg_rel}/ItemRepository.java",
+            "line": 2,
+            "tier": "scip",
+        }
+    ]
+    svc_file = f"{pkg_rel}/Svc.java"
+    references = [
+        {
+            "symbol_fqname": f"{pkg}.ItemRepository",
+            "file_path": svc_file,
+            "line": 3,
+            "col": 16,
+            "ref_kind": "type",
+        },
+        {
+            "symbol_fqname": "org.springframework.data.repository.CrudRepository.save",
+            "file_path": svc_file,
+            "line": 5,
+            "col": 6,
+            "ref_kind": "call",
+        },
+        {
+            "symbol_fqname": f"{pkg}.Svc.itemRepository",
+            "file_path": svc_file,
+            "line": 5,
+            "col": 15,
+            "ref_kind": "read",
+        },
+        {
+            "symbol_fqname": "org.springframework.data.repository.CrudRepository.findById",
+            "file_path": svc_file,
+            "line": 5,
+            "col": 30,
+            "ref_kind": "call",
+        },
+    ]
+
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            references=references,
+            symbol_relations=relations,
+        )
+        graph = build_graph(store, repo)
+
+    jpa_edges = [e for e in graph["edges"] if e["target"] == "ds:jpa"]
+    assert not [e for e in jpa_edges if e["kind"] == "writes"]
+    assert any(e["kind"] == "reads" and e["line"] == 5 for e in jpa_edges)
