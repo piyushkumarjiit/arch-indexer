@@ -164,7 +164,7 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page = browser.new_page(viewport={"width": 1180, "height": 800})
         page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.goto(viewer_uri)
@@ -198,7 +198,11 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
             assert cbox["x"] + cbox["width"] <= wrap_box["x"] + wrap_box["width"] + 2
             assert cbox["y"] + cbox["height"] <= wrap_box["y"] + wrap_box["height"] + 2
 
-        # Clicking a card opens Inspector without shifting the canvas vertically, so dblclick hits
+        # Clicking a card opens Inspector without shifting the canvas vertically, so dblclick hits.
+        # The Inspector narrows the shell by 340px; the summary bar must not grow taller.
+        summary = page.locator('[data-testid="overview-summary"]')
+        summary_box_before = summary.bounding_box()
+        assert summary_box_before is not None
         first_part = page.locator('[data-testid="rf__node-part:api"]')
         box_before = first_part.bounding_box()
         assert box_before is not None
@@ -208,6 +212,9 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
         page.mouse.up()
         page.wait_for_timeout(120)
         assert page.locator('[data-testid="inspector"]').count() == 1
+        summary_box_after = summary.bounding_box()
+        assert summary_box_after is not None
+        assert abs(summary_box_after["height"] - summary_box_before["height"]) < 1.0
         box_after = first_part.bounding_box()
         assert box_after is not None
         assert abs(box_after["y"] - box_before["y"]) < 1.0
