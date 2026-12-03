@@ -395,6 +395,8 @@ class InfraScanner(LanguagePlugin):
                                         {
                                             "type": "service",
                                             "service": svc_name,
+                                            "project": data.get("name"),
+                                            "container_name": cfg.get("container_name"),
                                             "image": cfg.get("image"),
                                             "ports": cfg.get("ports", []),
                                             "volumes": cfg.get("volumes", []),

@@ -573,6 +573,96 @@ def test_build_graph_from_store_has_spec_semantics(tmp_path):
     assert graph["unresolved_refs_count"] == 2
 
 
+def test_symbol_node_ids_strip_ts_extensions_without_collisions(tmp_path):
+    # TS/JS symbol IDs strip the file's own extension segment and keep any top-level
+    # package prefix, without stripping Python modules or js/ts directory segments.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    entry_file = "server/src/app.ts"
+    file_specs = [
+        (entry_file, "typescript", "server.src.app"),
+        ("analytics/ts.py", "python", "analytics.ts"),
+        ("analytics/__init__.py", "python", "analytics"),
+        ("static/js/main.js", "typescript", "static.js.main"),
+        ("static/main.js", "typescript", "static.main"),
+        ("server/ts/app.ts", "typescript", "server.ts.app"),
+    ]
+    sym_specs = [
+        ("server.src.app.ts.handle", "handle", entry_file, 1, 8),
+        ("src.app.ts.store.deleteAccount", "deleteAccount", entry_file, 10, 20),
+        ("analytics.ts.load", "load", "analytics/ts.py", 1, 5),
+        ("analytics.load", "load", "analytics/__init__.py", 1, 5),
+        ("static.js.main.init", "init", "static/js/main.js", 1, 5),
+        ("static.main.init", "init", "static/main.js", 1, 5),
+        ("server.ts.app.run", "run", "server/ts/app.ts", 1, 5),
+    ]
+    with IndexStore(tmp_path / "store" / "index.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": path,
+                    "language": lang,
+                    "sha256": f"{idx:064x}",
+                    "line_count": 20,
+                    "module": mod,
+                    "tier": "tree-sitter",
+                }
+                for idx, (path, lang, mod) in enumerate(file_specs, 1)
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": fqname,
+                    "name": name,
+                    "kind": "function",
+                    "file_path": fpath,
+                    "start_line": start,
+                    "end_line": end,
+                    "body_sha256": f"{idx:064x}",
+                }
+                for idx, (fqname, name, fpath, start, end) in enumerate(sym_specs, 1)
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "handle",
+                    "method": "POST",
+                    "route_or_trigger": "/accounts/:id",
+                    "file_path": entry_file,
+                    "line": 1,
+                    "symbol_fqname": "server.src.app.ts.handle",
+                }
+            ]
+        )
+        store.insert_references(
+            [
+                {
+                    "symbol_fqname": fqname,
+                    "file_path": entry_file,
+                    "line": 2 + idx,
+                    "col": 4,
+                    "ref_kind": "call",
+                }
+                for idx, (fqname, *_rest) in enumerate(sym_specs[1:])
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    node_ids = [node["id"] for node in graph["nodes"]]
+    assert len(node_ids) == len(set(node_ids))
+    assert {
+        "sym:server.src.app.store.deleteAccount",
+        "sym:analytics.ts.load",
+        "sym:analytics.load",
+        "sym:static.js.main.init",
+        "sym:static.main.init",
+        "sym:server.ts.app.run",
+    } <= set(node_ids)
+
+
 def test_mermaid_tolerates_empty_and_dangling_graphs():
     empty = {
         "schema_version": "1.0",

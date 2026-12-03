@@ -156,9 +156,11 @@ def _is_boundary_id(node_id: str) -> bool:
     return node_id.startswith(("ds:", "ext:", "svc:", "res:"))
 
 
-def _synthesize_resource_edges(
+def synthesize_resource_edges(
     graph: Mapping[str, Any],
     nodes_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    strict: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert ``graph['resources']`` readers/writers into explicit edge dicts."""
     sym_to_nodes: dict[str, list[str]] = {}
@@ -186,15 +188,24 @@ def _synthesize_resource_edges(
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str, int]] = set()
     for res in graph.get("resources", ()):
+        if not isinstance(res, Mapping):
+            continue
         rid = res.get("id")
         if not rid:
             continue
         for role_key, edge_kind in (("writers", "writes"), ("readers", "reads")):
             for ev in res.get(role_key, ()):
+                if not isinstance(ev, Mapping):
+                    continue
                 fpath = str(ev.get("path") or ev.get("file") or "")
-                line = int(ev.get("line") or 0)
+                try:
+                    line = int(ev.get("line") or 0)
+                except (TypeError, ValueError):
+                    line = 0
                 if not fpath or line < 1:
-                    raise ValueError(f"Resource {rid!r} {role_key} entry missing path/line")
+                    if strict:
+                        raise ValueError(f"Resource {rid!r} {role_key} entry missing path/line")
+                    continue
                 tier = file_tier.get(fpath, "tree-sitter")
                 sym = ev.get("symbol")
                 src_ids: list[str] = []
@@ -208,16 +219,16 @@ def _synthesize_resource_edges(
                     if file_nodes:
                         src_ids = [file_nodes[0]]
                     elif fpath in file_mod:
-                        src_ids = [file_mod[fpath]]
+                        src_ids = [str(file_mod[fpath])]
                 for src in src_ids:
-                    key = (src, rid, edge_kind, fpath, line)
+                    key = (src, str(rid), edge_kind, fpath, line)
                     if key in seen:
                         continue
                     seen.add(key)
                     out.append(
                         {
                             "source": src,
-                            "target": rid,
+                            "target": str(rid),
                             "kind": edge_kind,
                             "file": fpath,
                             "line": line,
@@ -269,7 +280,7 @@ def aggregate_edges(
             return mod_to_part.get(mid, mid) if mid else None
         return mid
 
-    all_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    all_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     for edge in all_edges:
         src = resolve_endpoint(edge["source"])
@@ -345,7 +356,7 @@ def build_flows(
     nodes_by_id = {n["id"]: n for n in graph.get("nodes", ()) if "id" in n}
     mod_to_part = _mod_to_part_map(parts if parts is not None else list(graph.get("parts", ())))
 
-    all_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    all_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     adj: dict[str, list[dict[str, Any]]] = {}
     seen_adj: set[tuple[str, str, str]] = set()
     for edge in sorted(
@@ -640,7 +651,7 @@ def build_bundle(
         enriched_nodes.append(item)
 
     # Validate & enrich every edge (plus synthesized resource edges)
-    raw_edges = list(graph.get("edges", ())) + _synthesize_resource_edges(graph, nodes_by_id)
+    raw_edges = list(graph.get("edges", ())) + synthesize_resource_edges(graph, nodes_by_id)
     enriched_edges: list[dict[str, Any]] = []
     for edge in raw_edges:
         ev = _require_edge_evidence(edge)

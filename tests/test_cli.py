@@ -360,6 +360,23 @@ def test_cli_check_mermaid_dispatch(tmp_path):
     code_err = main(["check-mermaid", str(repo), "--docs-dir", "docs"])
     assert code_err == 3
 
+    # --cache-dir is accepted by both check-mermaid and check-arch (never exit 2)
+    cache = tmp_path / "c"
+    code_mermaid_cache = main(
+        ["check-mermaid", str(repo), "--docs-dir", "docs", "--cache-dir", str(cache)]
+    )
+    assert code_mermaid_cache in (0, 3)
+
+    (docs / "graph.json").write_text(
+        '{"schema_version": 2, "modules": [], "files": [], '
+        '"nodes": [], "edges": [], "resources": []}',
+        encoding="utf-8",
+    )
+    code_arch_cache = main(
+        ["check-arch", str(repo), "--docs-dir", "docs", "--cache-dir", str(cache)]
+    )
+    assert code_arch_cache in (0, 3)
+
 
 def test_cli_index_runs_toolchain_ensure_automatically(tmp_path):
     repo = FIXTURES_DIR / "python"

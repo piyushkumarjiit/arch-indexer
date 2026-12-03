@@ -199,10 +199,10 @@ def _all_graph_edges(graph: dict[str, Any]) -> list[dict[str, Any]]:
     resources = graph.get("resources") or ()
     if not resources:
         return edges
-    from arch_indexer.bundle import _synthesize_resource_edges
+    from arch_indexer.bundle import synthesize_resource_edges
 
     nodes_by_id = {str(n["id"]): n for n in graph.get("nodes", ()) if "id" in n}
-    return edges + _synthesize_resource_edges(graph, nodes_by_id)
+    return edges + synthesize_resource_edges(graph, nodes_by_id)
 
 
 def _parts_overview(

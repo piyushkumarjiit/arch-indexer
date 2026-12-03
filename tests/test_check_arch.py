@@ -18,6 +18,7 @@ from arch_indexer.checks.arch import (
     check_arch,
 )
 from arch_indexer.cli import EXIT_ERROR, EXIT_OK, EXIT_VALIDATION_FAILED, main
+from arch_indexer.graph import load_graph
 from arch_indexer.rule_engine import load_rule_overrides
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "check_arch"
@@ -838,3 +839,154 @@ def test_check_arch_error_handling_and_config_validation(
     with pytest.raises(ValueError, match="must be a list"):
         load_rule_overrides(repo)
     assert main(["check-arch", str(repo)]) == EXIT_ERROR
+
+
+def test_check_arch_ignores_tool_configs_data_packages_and_frontend_callers(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "noise_repo"
+    repo.mkdir()
+    mod_specs = [
+        ("web.cfg", "typescript", "web", 3),
+        ("rules", "python", "src/rules", 2),
+        ("api", "python", "api", 1),
+    ]
+    file_specs = [
+        ("web/vite.config.ts", "mod:web.cfg", "typescript"),
+        ("web/vitest.config.ts", "mod:web.cfg", "typescript"),
+        ("web/src/env.d.ts", "mod:web.cfg", "typescript"),
+        ("src/rules/__init__.py", "mod:rules", "python"),
+        ("src/rules/builtin.toml", "mod:rules", "infra"),
+        ("api/app.py", "mod:api", "python"),
+    ]
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {"id": f"mod:{name}", "name": name, "language": lang, "path": path, "file_count": n}
+                for name, lang, path, n in mod_specs
+            ],
+            files=[
+                {"path": p, "module_id": mid, "language": lang, "is_infra": False}
+                for p, mid, lang in file_specs
+            ],
+            nodes=[
+                {
+                    "id": "ep:GET:/health",
+                    "kind": "entrypoint",
+                    "label": "GET /health",
+                    "module_id": "mod:api",
+                    "file": "api/app.py",
+                    "line": 1,
+                },
+                {
+                    "id": "sym:api.app.health",
+                    "kind": "service",
+                    "label": "health",
+                    "module_id": "mod:api",
+                    "file": "api/app.py",
+                    "line": 1,
+                },
+                {
+                    "id": "fe:GET:/api/unmatched",
+                    "kind": "frontend_caller",
+                    "label": "GET /api/unmatched",
+                    "module_id": "mod:api",
+                    "file": "web/src/App.tsx",
+                    "line": 5,
+                },
+            ],
+            edges=[
+                {
+                    "source": "ep:GET:/health",
+                    "target": "sym:api.app.health",
+                    "kind": "calls",
+                    "file": "api/app.py",
+                    "line": 1,
+                },
+            ],
+        ),
+    )
+    report = check_arch(repo)
+    assert report.dead_modules == []
+    assert report.orphan_entrypoints == []
+
+
+def test_dead_module_check_skips_without_real_vite_root(tmp_path: Path) -> None:
+    repo = tmp_path / "static_repo"
+    (repo / "static").mkdir(parents=True)
+    (repo / "static" / "main.js").write_text("console.log('static');\n", encoding="utf-8")
+    (repo / "templates").mkdir()
+    (repo / "templates" / "index.html").write_text("<html><body></body></html>\n", encoding="utf-8")
+    specs = [
+        ("static", "typescript", "static/main.js"),
+        ("templates", "infra", "templates/index.html"),
+        ("legacy", "typescript", "legacy/util.ts"),
+    ]
+    _write_graph(
+        repo,
+        _minimal_graph(
+            modules=[
+                {"id": f"mod:{name}", "name": name, "language": lang, "path": name, "file_count": 1}
+                for name, lang, _ in specs
+            ],
+            files=[
+                {"path": path, "module_id": f"mod:{name}", "language": lang, "is_infra": False}
+                for name, lang, path in specs
+            ],
+        ),
+    )
+    report = check_arch(repo)
+    assert report.dead_modules == []
+    assert any("skipping entrypoint-reachability" in note for note in report.notes)
+
+
+@pytest.mark.parametrize(("spa_prefix", "with_backend"), [("", False), ("web/", True)])
+def test_vite_spa_root_detected_from_disk_end_to_end(
+    tmp_path: Path, spa_prefix: str, with_backend: bool
+) -> None:
+    repo = tmp_path / "vite_app"
+    spa_root = repo / spa_prefix if spa_prefix else repo
+    (spa_root / "src" / "components" / "OldWidget").mkdir(parents=True)
+    (spa_root / "index.html").write_text(
+        '<!doctype html><html><body>\n<script type="module" src="/src/main.tsx"></script>\n'
+        "</body></html>\n",
+        encoding="utf-8",
+    )
+    (spa_root / "src" / "main.tsx").write_text(
+        'import { App } from "./App";\nexport const root = App();\n', encoding="utf-8"
+    )
+    (spa_root / "src" / "App.tsx").write_text(
+        "export function App() { return null; }\n", encoding="utf-8"
+    )
+    (spa_root / "src" / "components" / "OldWidget" / "index.tsx").write_text(
+        "export function OldWidget() { return null; }\n", encoding="utf-8"
+    )
+    if with_backend:
+        (spa_root / "package.json").write_text(
+            '{"name": "web", "private": true, "type": "module"}\n', encoding="utf-8"
+        )
+        (repo / "api").mkdir()
+        (repo / "api" / "app.py").write_text(
+            "from fastapi import FastAPI\napp = FastAPI()\n"
+            '@app.get("/health")\ndef health(): return {"ok": True}\n',
+            encoding="utf-8",
+        )
+
+    rc = main(
+        ["index", str(repo), "--offline", "--force-full", "--cache-dir", str(tmp_path / "cache")]
+    )
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    if with_backend:
+        assert any(node.get("kind") == "entrypoint" for node in graph["nodes"])
+    mod_by_file = {f["path"]: f["module_id"] for f in graph["files"]}
+    dead = {item["module_id"] for item in check_arch(repo).dead_modules}
+    assert mod_by_file[f"{spa_prefix}src/main.tsx"] not in dead
+    assert mod_by_file[f"{spa_prefix}src/App.tsx"] not in dead
+    if with_backend:
+        spa_mods = {mid for path, mid in mod_by_file.items() if path.startswith(spa_prefix)}
+        assert not (spa_mods & dead)
+    else:
+        assert mod_by_file["src/components/OldWidget/index.tsx"] in dead

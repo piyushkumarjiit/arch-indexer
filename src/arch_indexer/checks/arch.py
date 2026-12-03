@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import posixpath
+import re
 import sys
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, TextIO
 
-from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.bundle import synthesize_resource_edges
+from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
 from arch_indexer.parts import derive_parts
 from arch_indexer.rule_engine import (
     ArchForbidRule,
@@ -28,6 +31,47 @@ CODE_FORBIDDEN_DEPENDENCY: str = "FORBIDDEN_DEPENDENCY"
 
 _BOUNDARY_PREFIXES = ("ds:", "ext:", "svc:", "res:")
 _ROOT_NODE_KINDS = frozenset({"entrypoint", "frontend_caller"})
+_SPA_ENTRY_SCRIPT_CANDIDATES = (
+    "main.tsx",
+    "main.ts",
+    "src/main.tsx",
+    "src/main.ts",
+)
+_SPA_SCRIPT_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+_HTML_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
+_HTML_ATTR_RE = re.compile(r"""\b(src|type)\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
+_TOOL_CONFIG_PREFIXES = (
+    "vite.config.",
+    "vitest.config.",
+    "jest.config.",
+    "tailwind.config.",
+    "postcss.config.",
+    "eslint.config.",
+    "prettier.config.",
+    "webpack.config.",
+    "rollup.config.",
+    "babel.config.",
+    "next.config.",
+    "playwright.config.",
+    "tsconfig",
+)
+_NON_EXEC_DATA_SUFFIXES = (
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".sql",
+    ".scm",
+    ".sc",
+    ".md",
+    ".txt",
+    ".csv",
+    ".svg",
+    ".png",
+    ".css",
+    ".scss",
+    ".html",
+)
 _MAX_CYCLES_PER_SCC = 25
 _MAX_TOTAL_CYCLES = 100
 _MAX_EVIDENCE_PER_HOP = 3
@@ -133,77 +177,6 @@ def _resolve_mod_to_part(
         for gid in part.get("group_ids", ()):
             mapping[str(gid)] = pid
     return mapping
-
-
-def _synthesize_resource_edges(
-    graph: Mapping[str, Any],
-    nodes_by_id: Mapping[str, Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Synthesize directed ``writes``/``reads`` edges from ``graph['resources']``."""
-    sym_to_nodes: dict[str, list[str]] = {}
-    nodes_by_file: dict[str, list[str]] = {}
-    for nid in sorted(nodes_by_id):
-        node = nodes_by_id[nid]
-        sym = node.get("symbol")
-        if sym:
-            sym_to_nodes.setdefault(str(sym), []).append(nid)
-        fpath = node.get("file")
-        if fpath:
-            nodes_by_file.setdefault(str(fpath), []).append(nid)
-
-    file_mod = {
-        f["path"]: f.get("module_id", "mod:root")
-        for f in graph.get("files", ())
-        if isinstance(f, Mapping) and f.get("path")
-    }
-
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str, int]] = set()
-    for res in graph.get("resources", ()):
-        if not isinstance(res, Mapping):
-            continue
-        rid = res.get("id")
-        if not rid:
-            continue
-        for role_key, edge_kind in (("writers", "writes"), ("readers", "reads")):
-            for ev in res.get(role_key, ()):
-                if not isinstance(ev, Mapping):
-                    continue
-                fpath = str(ev.get("path") or ev.get("file") or "")
-                try:
-                    line = int(ev.get("line") or 0)
-                except (TypeError, ValueError):
-                    line = 0
-                if not fpath or line < 1:
-                    continue
-                sym = ev.get("symbol")
-                src_ids: list[str] = []
-                if sym:
-                    if f"sym:{sym}" in nodes_by_id:
-                        src_ids = [f"sym:{sym}"]
-                    elif str(sym) in sym_to_nodes:
-                        src_ids = list(sym_to_nodes[str(sym)])
-                if not src_ids:
-                    file_nodes = nodes_by_file.get(fpath, ())
-                    if file_nodes:
-                        src_ids = [file_nodes[0]]
-                    elif fpath in file_mod:
-                        src_ids = [str(file_mod[fpath])]
-                for src in src_ids:
-                    key = (src, str(rid), edge_kind, fpath, line)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    out.append(
-                        {
-                            "source": src,
-                            "target": str(rid),
-                            "kind": edge_kind,
-                            "file": fpath,
-                            "line": line,
-                        }
-                    )
-    return out
 
 
 def _tarjan_sccs(nodes: Sequence[str], adj: Mapping[str, Sequence[str]]) -> list[list[str]]:
@@ -467,20 +440,111 @@ def _is_infra_module(
     return bool(mfiles) and all(bool(f.get("is_infra")) for f in mfiles)
 
 
+def _is_tool_config_file(fpath: str) -> bool:
+    name = PurePosixPath(fpath).name.lower()
+    return name.endswith((".d.ts", ".d.mts", ".d.cts")) or name.startswith(_TOOL_CONFIG_PREFIXES)
+
+
+def _spa_script_paths(index_path: PurePosixPath, repo_path: Path) -> list[str]:
+    try:
+        html = (repo_path / str(index_path)).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    paths: list[str] = []
+    for tag in _HTML_SCRIPT_TAG_RE.finditer(html):
+        attrs = {key.lower(): value for key, value in _HTML_ATTR_RE.findall(tag.group(1))}
+        if attrs.get("type", "").lower() != "module":
+            continue
+        src = attrs.get("src", "").strip().split("?", 1)[0].split("#", 1)[0]
+        if not src or "://" in src:
+            continue
+        paths.append(posixpath.normpath(str(index_path.parent / src.lstrip("/"))))
+    return paths
+
+
+def _spa_entry_modules(
+    files_by_mod: Mapping[str, Sequence[Mapping[str, Any]]],
+    repo_path: Path | None,
+) -> set[str]:
+    if repo_path is None:
+        return set()
+    file_to_mod = {
+        str(f.get("path")): mid
+        for mid, mfiles in files_by_mod.items()
+        for f in mfiles
+        if f.get("path")
+    }
+    directories = {PurePosixPath(".")}
+    for path in file_to_mod:
+        directories.update(PurePosixPath(path).parents)
+    roots: set[str] = set()
+    for directory in sorted(directories):
+        index_path = directory / "index.html"
+        if not (repo_path / str(index_path)).is_file():
+            continue
+        scripts = _spa_script_paths(index_path, repo_path)
+        if not scripts:
+            scripts = [
+                posixpath.normpath(str(directory / candidate))
+                for candidate in _SPA_ENTRY_SCRIPT_CANDIDATES
+            ]
+        for script in scripts:
+            if not script.endswith(_SPA_SCRIPT_EXTS):
+                continue
+            mid = file_to_mod.get(script)
+            if mid:
+                roots.add(mid)
+    return roots
+
+
+def _is_non_exec_or_config_module(
+    mid: str,
+    mfiles: Sequence[Mapping[str, Any]],
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    if not mfiles:
+        return False
+    has_data_or_cfg = False
+    for f in mfiles:
+        fpath = str(f.get("path") or "")
+        name = PurePosixPath(fpath).name.lower()
+        if _is_tool_config_file(fpath) or name.endswith(_NON_EXEC_DATA_SUFFIXES):
+            has_data_or_cfg = True
+            continue
+        if name == "__init__.py":
+            continue
+        return False
+    if has_data_or_cfg:
+        return True
+    # Pure __init__.py package with no executable service symbols in the graph.
+    return not any(
+        node.get("module_id") == mid and node.get("kind") == "service"
+        for node in nodes_by_id.values()
+    )
+
+
 def _detect_dead_modules(
     graph: Mapping[str, Any],
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     all_edges: Sequence[Mapping[str, Any]],
     mod_to_part: Mapping[str, str],
     ignore_patterns: Sequence[str],
+    repo_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Detect non-infra modules unreachable from any entrypoint or frontend caller."""
     modules = [m for m in graph.get("modules", ()) if isinstance(m, Mapping) and m.get("id")]
     if not modules:
         return [], []
 
+    files_by_mod: dict[str, list[Mapping[str, Any]]] = {}
+    for f in graph.get("files", ()):
+        if isinstance(f, Mapping) and f.get("module_id"):
+            files_by_mod.setdefault(str(f["module_id"]), []).append(f)
+
+    spa_entry_modules = _spa_entry_modules(files_by_mod, repo_path)
+
     roots = sorted(nid for nid, node in nodes_by_id.items() if node.get("kind") in _ROOT_NODE_KINDS)
-    if not roots:
+    if not roots and not spa_entry_modules:
         return [], [
             "No entrypoint or frontend_caller nodes in graph; "
             "skipping entrypoint-reachability dead-module check."
@@ -506,7 +570,7 @@ def _detect_dead_modules(
         str(nodes_by_id[nid]["module_id"])
         for nid in visited
         if nid in nodes_by_id and nodes_by_id[nid].get("module_id")
-    }
+    } | spa_entry_modules
     depends_on: dict[str, tuple[str, ...]] = {
         str(m["id"]): tuple(str(dep) for dep in m.get("depends_on") or () if isinstance(dep, str))
         for m in modules
@@ -519,16 +583,14 @@ def _detect_dead_modules(
                 reachable_modules.add(dependency)
                 live_queue.append(dependency)
 
-    files_by_mod: dict[str, list[Mapping[str, Any]]] = {}
-    for f in graph.get("files", ()):
-        if isinstance(f, Mapping) and f.get("module_id"):
-            files_by_mod.setdefault(str(f["module_id"]), []).append(f)
-
     dead: list[dict[str, Any]] = []
     for mod in sorted(modules, key=lambda m: str(m["id"])):
         mid = str(mod["id"])
         mname = str(mod.get("name") or mid.removeprefix("mod:"))
+        mfiles = files_by_mod.get(mid, ())
         if _is_infra_module(mod, files_by_mod):
+            continue
+        if _is_non_exec_or_config_module(mid, mfiles, nodes_by_id):
             continue
         if _matches_any((mid, mname), ignore_patterns):
             continue
@@ -540,7 +602,7 @@ def _detect_dead_modules(
                     "part_id": mod_to_part.get(mid),
                     "path": mod.get("path") or ".",
                     "language": mod.get("language") or "unknown",
-                    "file_count": int(mod.get("file_count") or len(files_by_mod.get(mid, ()))),
+                    "file_count": int(mod.get("file_count") or len(mfiles)),
                     "reason": "unreachable_from_entrypoints",
                 }
             )
@@ -553,7 +615,7 @@ def _detect_orphan_entrypoints(
     mod_to_part: Mapping[str, str],
     ignore_patterns: Sequence[str],
 ) -> list[dict[str, Any]]:
-    """Detect entrypoints and frontend callers completely disconnected from the graph."""
+    """Detect inbound entrypoints completely disconnected from the graph."""
     in_deg: dict[str, int] = {}
     out_deg: dict[str, int] = {}
     for edge in all_edges:
@@ -568,7 +630,7 @@ def _detect_orphan_entrypoints(
     for nid in sorted(nodes_by_id):
         node = nodes_by_id[nid]
         kind = str(node.get("kind") or "")
-        if kind not in _ROOT_NODE_KINDS:
+        if kind != "entrypoint":
             continue
         if _matches_any((nid,), ignore_patterns):
             continue
@@ -869,11 +931,13 @@ def check_arch(
     *,
     docs_dir: str = DEFAULT_DOCS_DIR,
     extra_forbid: Sequence[str] | None = None,
+    cache_dir: str | Path | None = None,
 ) -> ArchCheckReport:
     """Run deterministic architectural health checks over ``docs/graph.json``."""
     repo_path = Path(repo)
     if not repo_path.is_dir():
         raise ValueError(f"Target repository directory '{repo}' does not exist")
+    validate_cache_dir(cache_dir)
 
     docs_root = _resolve_docs_root(repo_path, docs_dir)
     graph_path = docs_root / "graph.json"
@@ -894,7 +958,7 @@ def check_arch(
         str(n["id"]): n for n in graph.get("nodes", ()) if isinstance(n, Mapping) and n.get("id")
     }
     raw_edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
-    all_edges = [*raw_edges, *_synthesize_resource_edges(graph, nodes_by_id)]
+    all_edges = [*raw_edges, *synthesize_resource_edges(graph, nodes_by_id, strict=False)]
 
     cycles, cycle_notes = _detect_cycles(all_edges, nodes_by_id, graph.get("modules", ()))
     dead_modules, dead_notes = _detect_dead_modules(
@@ -903,6 +967,7 @@ def check_arch(
         all_edges,
         mod_to_part,
         repo_cfg.arch_options.ignore_dead_modules,
+        repo_path,
     )
     orphan_entrypoints = _detect_orphan_entrypoints(
         nodes_by_id,
@@ -1008,6 +1073,7 @@ def run_check_arch(
     docs_dir: str = DEFAULT_DOCS_DIR,
     output_format: str = "text",
     forbid: Sequence[str] | None = None,
+    cache_dir: str | Path | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -1020,7 +1086,7 @@ def run_check_arch(
     stderr = err if err is not None else sys.stderr
 
     try:
-        report = check_arch(repo, docs_dir=docs_dir, extra_forbid=forbid)
+        report = check_arch(repo, docs_dir=docs_dir, extra_forbid=forbid, cache_dir=cache_dir)
     except ValueError as exc:
         stderr.write(f"Error running check-arch: {exc}\n")
         return 1

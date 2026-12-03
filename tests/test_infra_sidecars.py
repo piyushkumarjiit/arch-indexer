@@ -76,3 +76,84 @@ def test_compose_sidecar_config_binding_and_secret_redaction(tmp_path: Path) -> 
     all_infra = "\n".join(r[0] for r in infra_rows)
     assert "TOPSECRETVALUE_SHOULD_NOT_BE_STORED" not in all_infra
     assert "ANOTHERSECRET_NEVER_STORED" not in all_infra
+
+
+def test_repo_owned_compose_services_excluded_from_sidecars(tmp_path: Path) -> None:
+    # Oracle: WP-MB-04 T4.1 requires 0 own Compose sidecars, and the project name
+    # must come from a stable source, not the checkout directory name.
+    repo = tmp_path / "ai-limits-tracker"
+    (repo / "web").mkdir(parents=True)
+    (repo / "server").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "@acme/fqd"}\n', encoding="utf-8")
+    (repo / "web" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    (repo / "server" / "main.ts").write_text(
+        'export const url = "http://embed:8080";\n', encoding="utf-8"
+    )
+    (repo / "docker-compose.yml").write_text(
+        "x-app-base: &app-base\n"
+        "  image: ghcr.io/acme/app:latest\n"
+        "services:\n"
+        "  fqd:\n"
+        "    <<: *app-base\n"
+        "    environment:\n"
+        "      WEB_URL: http://fqd-web:3000\n"
+        "      EMBED_URL: http://embed:8080\n"
+        "      API_URL: http://api:8000\n"
+        "      WORKER_URL: http://worker:9000\n"
+        "  fqd-web:\n"
+        "    <<: *app-base\n"
+        "  backend:\n"
+        "    image: ghcr.io/acme/fqd:latest\n"
+        "  api:\n"
+        "    build:\n"
+        "      dockerfile: Dockerfile.api\n"
+        "  worker:\n"
+        '    build: ""\n'
+        "  embed:\n"
+        "    image: ghcr.io/acme/embed:latest\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    sidecar_ids = {s["id"] for s in graph["sidecars"]}
+    assert "svc:fqd" not in sidecar_ids
+    assert "svc:fqd-web" not in sidecar_ids
+    assert "svc:backend" not in sidecar_ids
+    assert "svc:api" not in sidecar_ids
+    assert "svc:worker" not in sidecar_ids
+    assert "svc:embed" in sidecar_ids
+
+
+def test_upstream_compose_service_named_after_config_directory_stays_external(
+    tmp_path: Path,
+) -> None:
+    # Oracle: an upstream image service is not repo-owned just because a repository
+    # directory or module carries the same name; its config-directory binding edge
+    # must survive.
+    repo = tmp_path / "svc_repo"
+    (repo / "nginx").mkdir(parents=True)
+    (repo / "nginx" / "application.yml").write_text(
+        "proxy:\n  url: http://nginx:8080\n", encoding="utf-8"
+    )
+    (repo / "nginx" / "client.py").write_text(
+        'import requests\n\n\ndef ping():\n    return requests.get("http://nginx:8080/health")\n',
+        encoding="utf-8",
+    )
+    (repo / "docker-compose.yml").write_text(
+        "services:\n  nginx:\n    image: nginx:1.27\n", encoding="utf-8"
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    sidecar_ids = {s["id"] for s in graph["sidecars"]}
+    assert "svc:nginx" in sidecar_ids
+    assert any(
+        edge["kind"] == "http_request" and edge["target"] == "svc:nginx" for edge in graph["edges"]
+    )

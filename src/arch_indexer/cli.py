@@ -648,6 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
     mermaid_parser.add_argument(
         "--format", choices=["json", "text"], default="text", help="Output format"
     )
+    mermaid_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # 7b. check-arch
     arch_parser = subparsers.add_parser(
@@ -669,6 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
     arch_parser.add_argument(
         "--format", choices=["json", "text"], default="text", help="Output format"
     )
+    arch_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # 8. describe
     describe_parser = subparsers.add_parser(
@@ -1158,6 +1160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repo=args.repo,
                 docs_dir=args.docs_dir,
                 output_format=args.format,
+                cache_dir=args.cache_dir,
             )
         except Exception as e:
             sys.stderr.write(f"Error checking mermaid diagrams: {e}\n")
@@ -1170,6 +1173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 docs_dir=args.docs_dir,
                 output_format=args.format,
                 forbid=args.forbid,
+                cache_dir=args.cache_dir,
             )
         except Exception as e:
             sys.stderr.write(f"Error checking architecture: {e}\n")

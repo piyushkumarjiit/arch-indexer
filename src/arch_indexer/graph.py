@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tomllib
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from arch_indexer.module_identity import (
     assign_module_names,
     load_module_options,
 )
+from arch_indexer.parts import derive_parts
 from arch_indexer.plugins.base import ecosystem_for_language
 from arch_indexer.resources import collect_resources
 from arch_indexer.route_link import link_calls
@@ -990,11 +992,59 @@ def _camel_to_kebab(name: str) -> str:
     return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name).lower()
 
 
+def _image_basename(image: Any) -> str:
+    if not isinstance(image, str) or not image:
+        return ""
+    return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+
+    def add(raw: Any) -> None:
+        text = str(raw or "").strip().lower()
+        if text:
+            names.add(text)
+
+    for row in infra_rows:
+        summary = _json_obj(row.get("summary_json"))
+        if isinstance(summary, dict):
+            add(summary.get("project"))
+    try:
+        package = _json_obj((repo / "package.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        package = None
+    if isinstance(package, dict):
+        package_name = str(package.get("name") or "").strip()
+        if package_name.startswith("@") and "/" in package_name:
+            package_name = package_name.split("/", 1)[1]
+        add(package_name)
+    try:
+        pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        pyproject = None
+    project = pyproject.get("project") if isinstance(pyproject, dict) else None
+    if isinstance(project, dict):
+        add(project.get("name"))
+    try:
+        url = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        url = ""
+    if url:
+        remote = re.split(r"[/:]", url.rstrip("/"))[-1]
+        add(remote.removesuffix(".git"))
+    return names
+
+
 def _sidecar_label(name: str, image: str | None) -> str:
-    if image:
-        base = image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
-        if base and base != name:
-            return f"{name} ({base})"
+    base = _image_basename(image)
+    if base and base != name:
+        return f"{name} ({base})"
     return name
 
 
@@ -1007,6 +1057,7 @@ def _collect_infra_boundaries(
     symbols_by_fqname: dict[str, dict[str, Any]],
     *,
     repo: Path,
+    part_names: set[str],
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
@@ -1104,6 +1155,7 @@ def _collect_infra_boundaries(
                 raw_services.append(
                     {
                         "name": svc_name,
+                        "container_name": summary.get("container_name"),
                         "image": image or "",
                         "build": summary.get("build"),
                         "file": row["file_path"],
@@ -1142,23 +1194,54 @@ def _collect_infra_boundaries(
 
     referenced_hosts = {b["host"] for b_list in config_bindings_by_key.values() for b in b_list}
 
-    def _is_root_build(build_val: Any) -> bool:
+    def _is_repo_local_build(build_val: Any, compose_file: str) -> bool:
+        if build_val is None:
+            return False
         if isinstance(build_val, str):
-            return build_val.strip().rstrip("/") in (".", "")
-        if isinstance(build_val, dict):
-            ctx = str(build_val.get("context") or "").strip().rstrip("/")
-            return ctx in (".", "")
-        return False
+            ctx = build_val.strip()
+        elif isinstance(build_val, dict):
+            raw_ctx = build_val.get("context")
+            ctx = raw_ctx.strip() if isinstance(raw_ctx, str) else "."
+        else:
+            ctx = "."
+        ctx = ctx or "."
+        if "://" in ctx or ctx.startswith("git@"):
+            return False
+        base_dir = (repo / compose_file).parent
+        try:
+            resolved_repo = repo.resolve()
+            resolved_ctx = (base_dir / ctx).resolve()
+            return resolved_ctx == resolved_repo or resolved_ctx.is_relative_to(resolved_repo)
+        except OSError:
+            return False
+
+    project_names = _stable_project_names(repo, infra_rows)
+    owned_names = {name.strip().lower() for name in part_names} | project_names
+
+    def _is_owned_name(name: str) -> bool:
+        if not name:
+            return False
+        if name in owned_names:
+            return True
+        return any(name.startswith(f"{project}-") for project in project_names)
 
     sidecar_map: dict[str, dict[str, Any]] = {}
     for svc in raw_services:
         sname = svc["name"]
         build_val = svc.get("build")
-        if build_val is not None:
-            if _is_root_build(build_val):
-                continue
-            if sname.lower() not in referenced_hosts:
-                continue
+        if _is_repo_local_build(build_val, svc["file"]):
+            continue
+        if any(
+            _is_owned_name(candidate)
+            for candidate in (
+                sname.strip().lower(),
+                str(svc.get("container_name") or "").strip().lower(),
+                _image_basename(svc.get("image")).lower(),
+            )
+        ):
+            continue
+        if build_val is not None and sname.lower() not in referenced_hosts:
+            continue
         sid = f"svc:{sname}"
         if sid not in sidecar_map:
             sidecar_map[sid] = {
@@ -1787,6 +1870,19 @@ def build_graph(
     )
     boundary_candidates.extend(repo_candidates)
 
+    root_part_name = repo.name.strip().lower()
+    sidecar_part_names = {
+        str(part.get("name") or "").strip().lower()
+        for part in derive_parts(
+            file_rows=file_rows,
+            modules=modules,
+            entrypoints=entrypoint_rows,
+            infra_rows=infra_rows,
+            repo=repo,
+            overrides=repo_config,
+            module_by_file=module_by_file,
+        )
+    } - {"", root_part_name}
     infra_boundaries, sidecars, sidecar_edges, boundary_candidates = _collect_infra_boundaries(
         infra_rows,
         file_rows,
@@ -1795,6 +1891,7 @@ def build_graph(
         symbols_by_file,
         symbols_by_fqname,
         repo=repo,
+        part_names=sidecar_part_names,
         rules=active_boundary_rules,
     )
     for boundary_id, record in infra_boundaries.items():
@@ -1964,10 +2061,59 @@ def build_graph(
     )
     service_fqnames = participants - set(handler_to_nodes)
 
+    _ts_file_exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+
+    def _strip_file_ext(path: str) -> str:
+        for ext in _ts_file_exts:
+            if path.endswith(ext):
+                return path[: -len(ext)]
+        return path
+
+    def _strip_ext_segment(head: str, file_path: str) -> str:
+        ext = next(ext for ext in _ts_file_exts if file_path.endswith(ext))
+        candidates = [file_path]
+        if "/" in file_path:
+            candidates.append(file_path.split("/", 1)[1])
+        for candidate in candidates:
+            mod = _strip_file_ext(candidate).replace("/", ".")
+            mod_ext = f"{mod}{ext}"
+            if head == mod_ext:
+                return mod
+            if head.startswith(f"{mod_ext}."):
+                return mod + head[len(mod_ext) :]
+        return head
+
+    def _normalize_sym_id(fqname: str, file_path: str | None = None) -> str:
+        if not file_path or not file_path.endswith(_ts_file_exts):
+            return f"sym:{fqname}"
+        head = fqname
+        tail = ""
+        for sep in ("@", "#"):
+            if sep in head:
+                head, rest = head.split(sep, 1)
+                tail = sep + rest + tail
+        head = _strip_ext_segment(head, file_path)
+        if "/" in file_path:
+            top, rest_path = file_path.split("/", 1)
+            rest_mod = _strip_file_ext(rest_path).replace("/", ".")
+            if (
+                top
+                and not head.startswith(f"{top}.")
+                and (head == rest_mod or head.startswith(f"{rest_mod}."))
+            ):
+                head = f"{top}.{head}"
+        return f"sym:{head}{tail}"
+
+    service_node_id_by_fqname: dict[str, str] = {}
+    for fqname in sorted(service_fqnames):
+        sym_rec = symbols_by_fqname.get(fqname) or synthetic_by_fqname.get(fqname)
+        fpath = sym_rec.get("file_path") if sym_rec else None
+        service_node_id_by_fqname[fqname] = _normalize_sym_id(fqname, fpath)
+
     def node_ids_for(fqname: str) -> list[str]:
         if fqname in handler_to_nodes:
             return handler_to_nodes[fqname]
-        return [f"sym:{fqname}"] if fqname in service_fqnames else []
+        return [service_node_id_by_fqname[fqname]] if fqname in service_fqnames else []
 
     service_nodes: list[dict[str, Any]] = []
     for fqname in sorted(service_fqnames):
@@ -1983,7 +2129,7 @@ def build_graph(
             meta["dispatch_truncated"] = dispatch_truncated[fqname]
         service_nodes.append(
             {
-                "id": f"sym:{fqname}",
+                "id": service_node_id_by_fqname[fqname],
                 "kind": "module_symbol" if synthetic else "service",
                 "label": label,
                 "module_id": module_by_file.get(symbol["file_path"], "mod:root"),

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
 
 # Error codes per spec section 8.3 and review requirements
 CODE_INVALID_HEADER: str = "INVALID_HEADER"
@@ -1232,6 +1232,7 @@ def check_mermaid(
     repo: str | Path,
     docs_dir: str = DEFAULT_DOCS_DIR,
     report_missing_docs: bool = True,
+    cache_dir: str | Path | None = None,
 ) -> tuple[list[MermaidError], list[str]]:
     """Check all Mermaid diagram blocks across canonical documents in target repository.
 
@@ -1240,6 +1241,7 @@ def check_mermaid(
     Returns (errors, notes).
     """
     repo_path = Path(repo).resolve()
+    validate_cache_dir(cache_dir)
     target_docs_dir = repo_path / docs_dir
     graph_path = target_docs_dir / "graph.json"
     notes: list[str] = []
@@ -1303,6 +1305,7 @@ def run_check_mermaid(
     out: TextIO | None = None,
     err: TextIO | None = None,
     report_missing_docs: bool = True,
+    cache_dir: str | Path | None = None,
 ) -> int:
     """CLI execution handler for check-mermaid.
 
@@ -1316,11 +1319,16 @@ def run_check_mermaid(
         stderr.write(f"Error: Target repository directory '{repo}' does not exist\n")
         return 1
 
-    errors, notes = check_mermaid(
-        repo=repo_path,
-        docs_dir=docs_dir,
-        report_missing_docs=report_missing_docs,
-    )
+    try:
+        errors, notes = check_mermaid(
+            repo=repo_path,
+            docs_dir=docs_dir,
+            report_missing_docs=report_missing_docs,
+            cache_dir=cache_dir,
+        )
+    except ValueError as exc:
+        stderr.write(f"Error checking mermaid diagrams: {exc}\n")
+        return 1
 
     if output_format == "json":
         result = {
