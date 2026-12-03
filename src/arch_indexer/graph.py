@@ -1871,11 +1871,12 @@ def _collect_infra_boundaries(
     for source_fq, hits in sorted(symbol_host_bindings.items()):
         if source_fq not in symbols_by_fqname:
             continue
+        code_file = symbols_by_fqname[source_fq]["file_path"]
         for host, ev in hits:
-            if host not in sidecars_by_host:
+            if host not in sidecars_by_host or ev["path"] != code_file:
                 continue
             sc = sidecars_by_host[host]
-            rel = ev["path"]
+            rel = code_file
             line_no = int(ev["line"])
             if (rel, sc["id"]) in already_linked_files:
                 continue

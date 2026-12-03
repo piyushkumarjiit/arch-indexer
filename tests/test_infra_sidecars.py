@@ -66,7 +66,18 @@ def test_compose_sidecar_config_binding_and_secret_redaction(tmp_path: Path) -> 
     assert "svc:vault" not in node_ids
     assert "svc:embed" in node_ids
 
-    assert any(e["kind"] == "http_request" and e["target"] == "svc:embed" for e in graph["edges"])
+    embed_edges = [
+        (e["source"], e["file"], e["line"])
+        for e in graph["edges"]
+        if e["kind"] == "http_request" and e["target"] == "svc:embed"
+    ]
+    assert embed_edges == [
+        ("sym:com.acme.EmbedClient.embed", "src/main/java/com/acme/EmbedClient.java", 3)
+    ]
+    embed_sidecar = next(s for s in graph["sidecars"] if s["id"] == "svc:embed")
+    assert embed_sidecar["bound_by"] == [
+        {"path": "src/main/java/com/acme/EmbedClient.java", "line": 3}
+    ]
     assert any(ds["id"] == "ds:pgvector" for ds in graph["data_stores"])
 
     # Secret-like config values must never appear in index.db or graph.json.
