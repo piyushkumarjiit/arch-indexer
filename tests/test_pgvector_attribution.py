@@ -26,6 +26,8 @@ def test_extract_vector_tables_from_sql_only_marks_vector_column_tables() -> Non
         embedding vector(1536) NOT NULL
     );
     ALTER TABLE lsqm_chunk_embeddings ALTER COLUMN embedding TYPE vector(768);
+    ALTER TABLE lsqm_auto_metadata_batches ALTER COLUMN status SET NOT NULL;
+    ALTER TABLE lsqm_auto_metadata_items ADD COLUMN kind text DEFAULT 'vector';
     """
     assert _extract_vector_tables_from_sql(sql) == {
         "lsqm_document_embeddings",

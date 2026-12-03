@@ -104,6 +104,20 @@ def test_edge_kinds() -> None:
         )
         == "reads"
     )
+    assert (
+        edge_kind_for_token(
+            "software.amazon.awssdk.services.s3.model.PutObjectRequest.builder",
+            boundary_kind="filesystem",
+        )
+        == "writes"
+    )
+    assert (
+        edge_kind_for_token(
+            "software.amazon.awssdk.services.s3.model.DeleteObjectRequest.builder",
+            boundary_kind="filesystem",
+        )
+        == "writes"
+    )
 
 
 def test_typescript_lib_global_fetch_is_http_sink() -> None:

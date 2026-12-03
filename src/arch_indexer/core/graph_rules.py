@@ -419,14 +419,15 @@ def edge_kind_for_token(token: str, *, boundary_kind: str) -> str:
     """Pick reads/writes/publishes/http_request for a token and boundary."""
     if boundary_kind in ("http_api", "webhook", "smtp", "llm_api"):
         return "http_request"
-    tail = token.rsplit(".", 1)[-1].rsplit("#", 1)[-1].lower()
     if boundary_kind == "vector_store":
         # Match against the member/method tail only, never the package prefix.
+        tail = token.rsplit(".", 1)[-1].rsplit("#", 1)[-1].lower()
         if any(verb in tail for verb in _VECTOR_WRITE_VERBS) or tail.startswith(_WRITE_VERBS):
             return "writes"
         return "reads"
     if boundary_kind == "queue":
         return "publishes"
-    if any(verb in tail for verb in _WRITE_VERBS):
+    lowered = token.lower()
+    if any(verb in lowered for verb in _WRITE_VERBS):
         return "writes"
     return "reads"

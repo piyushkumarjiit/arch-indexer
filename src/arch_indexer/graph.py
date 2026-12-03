@@ -101,10 +101,10 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
                 for e in group
                 if e.get("file") and e.get("line") is not None
             }
-        )[:5]
-        sites = [f"{path}:{line}" for path, line in site_keys]
+        )
+        sites = [f"{path}:{line}" for path, line in site_keys[:5]]
         meta = dict(earliest.get("metadata") or {})
-        meta["site_count"] = len(group)
+        meta["site_count"] = len(site_keys)
         meta["sites"] = sites
         earliest["metadata"] = meta
         deduped.append(earliest)
@@ -527,7 +527,8 @@ _SQL_VECTOR_COL_RE = re.compile(
 )
 _SQL_ALTER_VECTOR_RE = re.compile(
     r"\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:[a-zA-Z_][\w$]*\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s+"
-    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?[^;]*?\b(?:TYPE\s+)?(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
+    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+"
+    r"(?:(?:TYPE|SET\s+DATA\s+TYPE)\s+)?(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
     re.IGNORECASE,
 )
 _JPA_VECTOR_COL_RE = re.compile(
@@ -725,7 +726,6 @@ def _repository_stores(
             if owner_prefix in repo_stores:
                 repo_fq = owner_prefix
         caller: dict[str, Any] | None = None
-        is_inherited_spring_data = False
         if repo_fq is None and target_fq.startswith(_SPRING_DATA_REPO_PREFIXES):
             caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
             if caller is not None:
@@ -755,7 +755,6 @@ def _repository_stores(
                         best_repo = cand_repo
                 if best_repo is not None:
                     repo_fq = best_repo
-                    is_inherited_spring_data = True
         if repo_fq is None:
             continue
         if caller is None:
@@ -777,19 +776,18 @@ def _repository_stores(
             )
             rec["evidence"].add(f"{row['file_path']}:{row['line']}")
             rec["rule_ids"].add(rule_id)
-            cand: dict[str, Any] = {
-                "source_fqname": caller["fqname"],
-                "target": target_id,
-                "boundary": boundary,
-                "canonical": canonical,
-                "boundary_kind": kind,
-                "file": row["file_path"],
-                "line": int(row["line"]),
-                "token": target_fq,
-            }
-            if is_inherited_spring_data:
-                cand["edge_kind"] = edge_kind_for_token(target_fq, boundary_kind=kind)
-            candidates.append(cand)
+            candidates.append(
+                {
+                    "source_fqname": caller["fqname"],
+                    "target": target_id,
+                    "boundary": boundary,
+                    "canonical": canonical,
+                    "boundary_kind": kind,
+                    "file": row["file_path"],
+                    "line": int(row["line"]),
+                    "token": target_fq,
+                }
+            )
     return candidates
 
 
@@ -2503,7 +2501,7 @@ def build_graph(
             )
 
     for candidate in boundary_candidates:
-        edge_kind = candidate.get("edge_kind") or edge_kind_for_token(
+        edge_kind = edge_kind_for_token(
             candidate["token"], boundary_kind=candidate["boundary_kind"]
         )
         tier = tier_by_file.get(candidate["file"], "tree-sitter")
