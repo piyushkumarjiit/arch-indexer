@@ -691,6 +691,112 @@ def test_symbol_node_ids_strip_ts_extensions_only_for_ts_files(tmp_path):
     } <= set(node_ids)
 
 
+def test_symbol_node_ids_preserve_ts_directories_that_look_like_extensions(tmp_path):
+    # Oracle: a directory named ``js`` or ``ts`` is part of the TS module path, so
+    # only the file's own trailing extension is removed; ids stay distinct.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    db_path = tmp_path / "store" / "index.db"
+    nested_js = "static/js/main.js"
+    flat_js = "static/main.js"
+    nested_ts = "server/ts/app.ts"
+    entry_file = "server/index.ts"
+    with IndexStore(db_path) as store:
+        store.insert_files(
+            [
+                {
+                    "path": path,
+                    "language": "typescript",
+                    "sha256": "a" * 64,
+                    "line_count": 40,
+                    "module": module,
+                    "tier": "tree-sitter",
+                }
+                for path, module in (
+                    (nested_js, "static.js.main"),
+                    (flat_js, "static.main"),
+                    (nested_ts, "server.ts.app"),
+                    (entry_file, "server.index"),
+                )
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "static.js.main.init",
+                    "name": "init",
+                    "kind": "function",
+                    "file_path": nested_js,
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "b" * 64,
+                },
+                {
+                    "fqname": "static.main.init",
+                    "name": "init",
+                    "kind": "function",
+                    "file_path": flat_js,
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "c" * 64,
+                },
+                {
+                    "fqname": "server.ts.app.run",
+                    "name": "run",
+                    "kind": "function",
+                    "file_path": nested_ts,
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "d" * 64,
+                },
+                {
+                    "fqname": "server.index.start",
+                    "name": "start",
+                    "kind": "function",
+                    "file_path": entry_file,
+                    "start_line": 1,
+                    "end_line": 8,
+                    "body_sha256": "e" * 64,
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "start",
+                    "method": "GET",
+                    "route_or_trigger": "/",
+                    "file_path": entry_file,
+                    "line": 1,
+                    "symbol_fqname": "server.index.start",
+                }
+            ]
+        )
+        targets = ["static.js.main.init", "static.main.init", "server.ts.app.run"]
+        store.insert_references(
+            [
+                {
+                    "symbol_fqname": target,
+                    "file_path": entry_file,
+                    "line": 2 + index,
+                    "col": 4,
+                    "ref_kind": "call",
+                }
+                for index, target in enumerate(targets)
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    node_ids = [node["id"] for node in graph["nodes"]]
+    assert len(node_ids) == len(set(node_ids))
+    assert {
+        "sym:static.js.main.init",
+        "sym:static.main.init",
+        "sym:server.ts.app.run",
+    } <= set(node_ids)
+
+
 def test_mermaid_tolerates_empty_and_dangling_graphs():
     empty = {
         "schema_version": "1.0",
