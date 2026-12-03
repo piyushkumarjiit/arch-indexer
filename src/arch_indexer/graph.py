@@ -514,6 +514,197 @@ def _collect_boundaries(
     return boundaries, candidates
 
 
+_SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+_SQL_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_SQL_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[\"`]?[a-zA-Z_][\w$]*[\"`]?\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s*\(",
+    re.IGNORECASE,
+)
+_SQL_VECTOR_COL_RE = re.compile(
+    r"(?:^|,)\s*[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SQL_ALTER_VECTOR_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"
+    r"(?:[\"`]?[a-zA-Z_][\w$]*[\"`]?\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s+"
+    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+"
+    r"(?:(?:TYPE|SET\s+DATA\s+TYPE)\s+)?(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
+    re.IGNORECASE,
+)
+_JPA_VECTOR_COL_RE = re.compile(
+    r"""@Column\s*\([^)]*\bcolumnDefinition\s*=\s*["'][^"']*\b(?:vector|halfvec|sparsevec)\b[^"']*["']""",
+    re.IGNORECASE,
+)
+_JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
+_JPA_SOURCE_SUFFIXES = (".java", ".kt")
+_JAVA_SOURCE_SUFFIXES = (".java",)
+# SCIP Java reports a declared type occurrence as a plain read; keep accepting the
+# derived ``type`` kind for producers that do set it.
+_DECL_REF_KINDS = ("type", "read")
+_SPRING_DATA_REPO_PREFIXES = (
+    "org.springframework.data.repository.",
+    "org.springframework.data.jpa.repository.",
+)
+
+
+def _extract_vector_tables_from_sql(text: str) -> set[str]:
+    """Return lowercased table names that declare a pgvector column in SQL."""
+    cleaned = _SQL_BLOCK_COMMENT_RE.sub(" ", _SQL_LINE_COMMENT_RE.sub(" ", text))
+    tables: set[str] = set()
+    for m in _SQL_CREATE_TABLE_RE.finditer(cleaned):
+        tname = m.group(1).lower()
+        idx = m.end()
+        depth = 1
+        while idx < len(cleaned) and depth > 0:
+            ch = cleaned[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            idx += 1
+        body = cleaned[m.end() : idx - 1]
+        if _SQL_VECTOR_COL_RE.search(body):
+            tables.add(tname)
+    for m in _SQL_ALTER_VECTOR_RE.finditer(cleaned):
+        tables.add(m.group(1).lower())
+    return tables
+
+
+def _repo_declares_vector_entity(header: str, vector_entities: set[str]) -> bool:
+    """Return True if the repository declaration header names a vector entity."""
+    if not re.search(r"\b(?:extends|implements)\b|:", header):
+        return False
+    for gen in re.finditer(r"<([^<>]+)>", header):
+        for arg in re.split(r"[,\s]+", gen.group(1).strip()):
+            if arg and arg in vector_entities:
+                return True
+    return False
+
+
+def _declaration_header(src_text: str, sym_name: str) -> str:
+    """Return the text after ``class``/``interface <sym_name>`` up to the body brace."""
+    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
+    return "\n".join(m.group(1) for m in decl_re.finditer(src_text))
+
+
+_IDENT_CHARS_RE = re.compile(r"[A-Za-z0-9_$]+")
+_IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
+def _source_line(lines: list[str], line_no: int) -> str | None:
+    if 1 <= line_no <= len(lines):
+        return lines[line_no - 1]
+    return None
+
+
+def _prev_nonspace(lines: list[str], line_no: int, col: int) -> tuple[int, int] | None:
+    """Return the 0-based ``(line_index, col)`` of the last non-space char before ``col``."""
+    li = line_no - 1
+    ci = col
+    while li >= 0:
+        line = lines[li]
+        ci -= 1
+        while ci >= 0 and line[ci].isspace():
+            ci -= 1
+        if ci >= 0:
+            return li, ci
+        li -= 1
+        if li >= 0:
+            ci = len(lines[li])
+    return None
+
+
+def _ident_start(lines: list[str], line_no: int, col: int) -> int:
+    """Walk a 0-based identifier end position back to its start on the same line."""
+    line = _source_line(lines, line_no)
+    if line is None:
+        return col
+    i = col
+    while i >= 0 and (line[i].isalnum() or line[i] in "_$"):
+        i -= 1
+    return i + 1
+
+
+def _exact_receiver(
+    lines: list[str], line_no: int, col: int, callee_name: str
+) -> tuple[str, int, int] | None:
+    """Return ``(name, line, col)`` of the identifier directly left of the callee token."""
+    line = _source_line(lines, line_no)
+    if line is None or not callee_name or not line.startswith(callee_name, col):
+        return None
+    pos = _prev_nonspace(lines, line_no, col)
+    if pos is None:
+        return None
+    li, ci = pos
+    if lines[li][ci] != ".":
+        return None
+    if ci > 0 and lines[li][ci - 1] == "?":
+        ci -= 1
+    pos = _prev_nonspace(lines, li + 1, ci)
+    if pos is None:
+        return None
+    li, ci = pos
+    start = _ident_start(lines, li + 1, ci)
+    name = lines[li][start : ci + 1]
+    if not _IDENT_RE.fullmatch(name):
+        return None
+    return name, li + 1, start
+
+
+def _member_access_qualifier(lines: list[str], line_no: int, col: int) -> str | None:
+    """Return the identifier before the member-access dot preceding ``col``.
+
+    ``None`` means the identifier is not preceded by a dot at all.
+    """
+    pos = _prev_nonspace(lines, line_no, col)
+    if pos is None:
+        return None
+    li, ci = pos
+    if lines[li][ci] != ".":
+        return None
+    pos = _prev_nonspace(lines, li + 1, ci)
+    if pos is None:
+        return ""
+    li, ci = pos
+    start = _ident_start(lines, li + 1, ci)
+    name = lines[li][start : ci + 1]
+    return name if _IDENT_RE.fullmatch(name) else ""
+
+
+def _type_simple_name(fqname: str) -> str:
+    return fqname.rsplit(".", 1)[-1]
+
+
+def _declares_typed_ident(line: str, col: int, type_name: str, ident: str) -> bool:
+    """Return True when ``type_name ident`` starts at ``col`` on the given line."""
+    rest = line[col:]
+    if not rest.startswith(type_name):
+        return False
+    i = len(type_name)
+    if i < len(rest) and rest[i] == "<":
+        depth = 0
+        while i < len(rest):
+            if rest[i] == "<":
+                depth += 1
+            elif rest[i] == ">":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+    while i < len(rest) and rest[i].isspace():
+        i += 1
+    if not rest.startswith(ident, i):
+        return False
+    j = i + len(ident)
+    if j < len(rest) and _IDENT_CHARS_RE.match(rest, j):
+        return False
+    while j < len(rest) and rest[j].isspace():
+        j += 1
+    return j >= len(rest) or rest[j] in ";=,)"
+
+
 def _repository_stores(
     symbol_rows: list[dict[str, Any]],
     symbols_by_fqname: dict[str, dict[str, Any]],
@@ -530,51 +721,55 @@ def _repository_stores(
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
     classify = _graph_token_classifier(rules, classifier)
-    # Map pgvector extension tables from SQL migrations to detect pgvector JPA entities.
+    # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
-    ext_by_sql_file: dict[str, list[str]] = {}
-    tables_by_sql_file: dict[str, list[str]] = {}
+    seen_sql_files: set[str] = set()
+    lines_cache: dict[str, list[str]] = {}
+
+    def read_text(rel_path: str) -> str | None:
+        try:
+            return (repo / rel_path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    def read_lines(rel_path: str) -> list[str]:
+        if rel_path not in lines_cache:
+            text = read_text(rel_path)
+            lines_cache[rel_path] = text.splitlines() if text is not None else []
+        return lines_cache[rel_path]
+
     for row in infra_rows:
         if row.get("kind") != "sql_migration":
             continue
-        try:
-            summary = json.loads(row["summary_json"])
-        except (TypeError, ValueError):
+        sql_rel = row.get("file_path")
+        if not sql_rel or sql_rel in seen_sql_files:
             continue
-        if not isinstance(summary, dict):
+        seen_sql_files.add(sql_rel)
+        sql_text = read_text(sql_rel)
+        if sql_text is None:
             continue
-        if summary.get("type") == "extension" and str(summary.get("name", "")).lower() in (
-            "vector",
-            "pgvector",
-        ):
-            ext_by_sql_file.setdefault(row["file_path"], []).append(str(summary["name"]).lower())
-        elif summary.get("type") == "table" and summary.get("table"):
-            tables_by_sql_file.setdefault(row["file_path"], []).append(
-                str(summary["table"]).lower()
-            )
-    for sql_file in ext_by_sql_file:
-        for t in tables_by_sql_file.get(sql_file, ()):
-            vector_tables.add(t)
+        vector_tables.update(_extract_vector_tables_from_sql(sql_text))
 
-    # Scan entity annotations (@Table(name="..."), columnDefinition="vector") for vector entities.
+    # Scan entity annotations (@Table, @Column(columnDefinition="...vector...")) for vectors.
     vector_entities: set[str] = set()
-    if vector_tables or ext_by_sql_file:
-        for sym in symbol_rows:
-            if sym["kind"] not in ("class", "interface"):
-                continue
-            fpath = repo / sym["file_path"]
-            if not fpath.is_file():
-                continue
-            try:
-                text = fpath.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if "columnDefinition" in text and "vector" in text.lower():
-                vector_entities.add(sym["name"])
-                vector_entities.add(sym["fqname"])
-                continue
-            tmatch = re.search(r"""@Table\([^)]*name\s*=\s*["']([^"']+)["']""", text)
-            if tmatch and tmatch.group(1).lower() in vector_tables:
+    repo_headers: dict[str, str] = {}
+    entity_syms_by_file: dict[str, list[dict[str, Any]]] = {}
+    for sym in symbol_rows:
+        if sym["kind"] not in ("class", "interface"):
+            continue
+        if not sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
+            continue
+        entity_syms_by_file.setdefault(sym["file_path"], []).append(sym)
+    for rel_path, entity_syms in entity_syms_by_file.items():
+        text = read_text(rel_path)
+        if text is None:
+            continue
+        has_vector_column = _JPA_VECTOR_COL_RE.search(text) is not None
+        tmatch = _JPA_TABLE_NAME_RE.search(text)
+        table_name = tmatch.group(1).lower() if tmatch else None
+        for sym in entity_syms:
+            repo_headers[sym["fqname"]] = _declaration_header(text, sym["name"])
+            if has_vector_column or (table_name is not None and table_name in vector_tables):
                 vector_entities.add(sym["name"])
                 vector_entities.add(sym["fqname"])
 
@@ -610,16 +805,10 @@ def _repository_stores(
         rec["rule_ids"].add(classified[4])
 
         # Check if generic type arg on extends/implements mentions a pgvector entity.
-        if vector_entities:
-            src_path = repo / from_sym["file_path"]
-            if src_path.is_file():
-                try:
-                    src_text = src_path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    src_text = ""
-                if any(ent_name in src_text for ent_name in vector_entities):
-                    pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
-                    repo_stores[from_fq].append(pgv)
+        header = repo_headers.get(from_fq)
+        if vector_entities and header and _repo_declares_vector_entity(header, vector_entities):
+            pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
+            repo_stores[from_fq].append(pgv)
 
     if not repo_stores:
         return []
@@ -634,6 +823,83 @@ def _repository_stores(
         if owner in repo_stores:
             method_to_repo[fq] = owner
 
+    field_symbols_by_fqname: dict[str, dict[str, Any]] = {
+        sym["fqname"]: sym for sym in symbol_rows if sym["kind"] in ("variable", "field")
+    }
+    refs_by_file_line: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    refs_by_file_pos: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+    type_refs_by_file: dict[str, list[dict[str, Any]]] = {}
+    for r in ref_rows:
+        refs_by_file_line.setdefault((r["file_path"], int(r["line"])), []).append(r)
+        refs_by_file_pos.setdefault(
+            (r["file_path"], int(r["line"]), int(r.get("col") or 0)), []
+        ).append(r)
+        if r.get("ref_kind") in _DECL_REF_KINDS:
+            type_refs_by_file.setdefault(r["file_path"], []).append(r)
+
+    field_repo_fq: dict[str, str] = {}
+    for field_fq, field_sym in field_symbols_by_fqname.items():
+        if not field_sym["file_path"].endswith(_JAVA_SOURCE_SUFFIXES):
+            continue
+        start = int(field_sym["start_line"])
+        end = int(field_sym.get("end_line") or start)
+        typed_refs: list[tuple[int, dict[str, Any]]] = []
+        for line_no in range(start, end + 1):
+            for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
+                if dr.get("ref_kind") in _DECL_REF_KINDS and dr["symbol_fqname"] in repo_stores:
+                    typed_refs.append((line_no, dr))
+        if not typed_refs:
+            continue
+        lines = read_lines(field_sym["file_path"])
+        for line_no, dr in typed_refs:
+            line_text = _source_line(lines, line_no)
+            if line_text is None:
+                continue
+            type_fq = dr["symbol_fqname"]
+            if _declares_typed_ident(
+                line_text, int(dr.get("col") or 0), _type_simple_name(type_fq), field_sym["name"]
+            ):
+                field_repo_fq[field_fq] = type_fq
+                break
+
+    def resolve_inherited_receiver(row: dict[str, Any], caller: dict[str, Any]) -> str | None:
+        lines = read_lines(row["file_path"])
+        callee_name = _type_simple_name(row["symbol_fqname"])
+        receiver = _exact_receiver(lines, int(row["line"]), int(row.get("col") or 0), callee_name)
+        if receiver is None:
+            return None
+        recv_name, recv_line, recv_col = receiver
+        for dr in refs_by_file_pos.get((row["file_path"], recv_line, recv_col), ()):
+            if dr.get("ref_kind") != "read":
+                continue
+            field_repo = field_repo_fq.get(dr["symbol_fqname"])
+            if field_repo is not None:
+                return field_repo
+        if _member_access_qualifier(lines, recv_line, recv_col) not in (None, "this"):
+            return None
+        call_line = int(row["line"])
+        local_refs = sorted(
+            (
+                tr
+                for tr in type_refs_by_file.get(row["file_path"], ())
+                if int(caller["start_line"]) <= int(tr["line"]) <= call_line
+            ),
+            key=lambda tr: int(tr["line"]),
+            reverse=True,
+        )
+        for tr in local_refs:
+            type_fq = tr["symbol_fqname"]
+            if type_fq not in repo_stores:
+                continue
+            line_text = _source_line(lines, int(tr["line"]))
+            if line_text is None:
+                continue
+            if _declares_typed_ident(
+                line_text, int(tr.get("col") or 0), _type_simple_name(type_fq), recv_name
+            ):
+                return type_fq
+        return None
+
     candidates: list[dict[str, Any]] = []
     for row in ref_rows:
         if row.get("ref_kind") != "call":
@@ -644,9 +910,15 @@ def _repository_stores(
             owner_prefix = target_fq.rsplit(".", 1)[0]
             if owner_prefix in repo_stores:
                 repo_fq = owner_prefix
+        caller: dict[str, Any] | None = None
+        if repo_fq is None and target_fq.startswith(_SPRING_DATA_REPO_PREFIXES):
+            caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
+            if caller is not None:
+                repo_fq = resolve_inherited_receiver(row, caller)
         if repo_fq is None:
             continue
-        caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
+        if caller is None:
+            caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
         if caller is None or caller["fqname"] == target_fq:
             continue
         for boundary, kind, canonical, label, rule_id in repo_stores[repo_fq]:
