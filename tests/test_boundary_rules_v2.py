@@ -762,7 +762,7 @@ def test_frontend_fetch_relative_and_template_suppresses_ext_http_and_evidence(
     assert graph["unlinked_external_sinks"] == []
 
 
-def test_frontend_fetch_identifier_keeps_ext_http_while_relative_route_suppressed(
+def test_frontend_fetch_placeholder_route_suppresses_ext_http(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -853,6 +853,4 @@ def test_frontend_fetch_identifier_keeps_ext_http_while_relative_route_suppresse
         graph = build_graph(store, repo)
 
     http_edges = [e for e in graph["edges"] if e["kind"] == "http_request"]
-    assert [(e["source"], e["target"], e["line"]) for e in http_edges] == [
-        ("sym:ui/http.ts.loadExternal", "ext:http", 3)
-    ]
+    assert http_edges == []

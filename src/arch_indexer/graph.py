@@ -147,12 +147,12 @@ _SKIP_URL_CALL_NAMES = frozenset(
 _LOGGER_CALL_RE = re.compile(r"(?:^|\.)(?:log|logger|LOG)\.")
 
 
-def _is_relative_frontend_route(value: str) -> bool:
-    """Return True for same-origin path or base-URL template routes."""
-    value = value.strip()
-    if not value or value in ("fetch", "axios"):
+def _is_absolute_http_url(value: str) -> bool:
+    """Return True when ``value`` is a literal ``http(s)://host`` URL."""
+    m = _URL_LITERAL_RE.match(value.strip())
+    if not m:
         return False
-    return value.startswith(("/", "${"))
+    return bool(urlparse(m.group(0)).hostname)
 
 
 def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
@@ -2301,7 +2301,7 @@ def build_graph(
         (ep["file_path"], int(ep["line"]))
         for ep in entrypoint_rows
         if ep.get("kind") == "api_call"
-        and _is_relative_frontend_route(str(ep.get("route_or_trigger") or ""))
+        and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
     }
     boundaries, boundary_candidates = _collect_boundaries(
         ref_rows,
