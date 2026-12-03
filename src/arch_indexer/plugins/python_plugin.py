@@ -2190,7 +2190,7 @@ class PythonPlugin(LanguagePlugin):
                     cond_text = (
                         _get_node_text(cond, source_bytes).replace(" ", "").replace("'", '"')
                     )
-                    if cond_text in ('__name__=="__main__"', '"__main__"==__name__'):
+                    if '__name__=="__main__"' in cond_text or '"__main__"==__name__' in cond_text:
                         add_entrypoint(
                             {
                                 "kind": "main",
