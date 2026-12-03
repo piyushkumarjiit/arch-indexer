@@ -141,6 +141,62 @@ _CFG_PROPS_PREFIX_RE = re.compile(
     r"""@ConfigurationProperties\([^)]*prefix\s*=\s*["']([^"']+)["']"""
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+_SKIP_URL_CALL_NAMES = frozenset(
+    {"header", "setHeader", "addHeader", "startsWith", "endsWith", "contains"}
+)
+_LOGGER_CALL_RE = re.compile(r"(?:^|\.)(?:log|logger|LOG)\.")
+
+
+def _is_absolute_http_url(value: str) -> bool:
+    """Return True when ``value`` is a literal ``http(s)://host`` URL."""
+    m = _URL_LITERAL_RE.match(value.strip())
+    if not m:
+        return False
+    return bool(urlparse(m.group(0)).hostname)
+
+
+def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
+    """Return True for header setters, string predicates, and logger calls."""
+    if receiver_text in ("log", "logger", "LOG") or _LOGGER_CALL_RE.search(name_text):
+        return True
+    leaf = name_text.rsplit(".", 1)[-1]
+    return leaf in _SKIP_URL_CALL_NAMES or leaf.startswith("equals")
+
+
+def _should_skip_url_line(line: str, url_start: int) -> bool:
+    """Return True when a URL at ``url_start`` is in a comment or non-host call."""
+    stripped = line.lstrip()
+    if stripped.startswith(("//", "#", "/*", "*")):
+        return True
+    prefix = line[:url_start]
+    if re.search(r"(?:^|\s)(?://|#)", prefix):
+        return True
+    last_open = prefix.rfind("/*")
+    if last_open != -1 and last_open > prefix.rfind("*/"):
+        return True
+
+    call_stack: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(prefix):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "(":
+            before = prefix[:idx].rstrip()
+            m = re.search(r"([A-Za-z_.$][\w.$]*)$", before)
+            call_stack.append(m.group(1) if m else "")
+        elif ch == ")" and call_stack:
+            call_stack.pop()
+
+    return any(c and _is_non_host_url_call(c) for c in call_stack)
 
 
 def _row_dicts(store: IndexStore, query: str) -> list[dict[str, Any]]:
@@ -420,6 +476,7 @@ def _collect_boundaries(
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
     classifier: BoundaryRuleIndex | None = None,
     eco_by_file: dict[str, str | None] | None = None,
+    suppressed_http_sites: set[tuple[str, int]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Detect data stores/sinks and symbol-to-boundary candidates.
 
@@ -432,6 +489,7 @@ def _collect_boundaries(
     boundaries: dict[str, dict[str, Any]] = {}
     candidates: list[dict[str, Any]] = []
     ecos = eco_by_file or {}
+    suppressed_http = suppressed_http_sites or set()
     classify = _graph_token_classifier(rules, classifier)
     type_import_sites = {
         (row["file_path"], int(row["line"]))
@@ -452,6 +510,8 @@ def _collect_boundaries(
             return
         boundary, kind, canonical, label, rule_id = classified
         target_id = _boundary_id(boundary, canonical)
+        if target_id == "ext:http" and (file_path, int(line)) in suppressed_http:
+            return
         record = boundaries.setdefault(
             target_id,
             {
@@ -1649,6 +1709,11 @@ def _collect_infra_boundaries(
                             )
                         )
         elif fkind == "call":
+            if _is_non_host_url_call(
+                str(fact.get("name_text") or ""),
+                str(fact.get("receiver_text") or ""),
+            ):
+                continue
             for arg in _json_list(fact.get("args_json")):
                 if arg.get("kind") == "literal":
                     m = _URL_LITERAL_RE.search(str(arg.get("text") or ""))
@@ -1666,14 +1731,6 @@ def _collect_infra_boundaries(
                                 symbol_host_bindings.setdefault(enc["fqname"], []).append(
                                     (parsed.hostname.lower(), ev)
                                 )
-                            file_host_bindings.setdefault(fact["file_path"], []).append(
-                                (
-                                    parsed.hostname.lower(),
-                                    m.group(0),
-                                    int(fact["line"]),
-                                    fact["file_path"],
-                                )
-                            )
 
     for frow in file_rows:
         if frow.get("language") == "infra":
@@ -1716,11 +1773,15 @@ def _collect_infra_boundaries(
                         )
             if "http://" in line or "https://" in line:
                 for um in _URL_LITERAL_RE.finditer(line):
+                    if _should_skip_url_line(line, um.start()):
+                        continue
                     parsed = urlparse(um.group(0))
                     if parsed.hostname:
-                        file_host_bindings.setdefault(rel, []).append(
-                            (parsed.hostname.lower(), um.group(0), idx, rel)
-                        )
+                        enc = _enclosing_symbol(symbols_by_file, rel, idx)
+                        if enc:
+                            symbol_host_bindings.setdefault(enc["fqname"], []).append(
+                                (parsed.hostname.lower(), {"path": rel, "line": idx})
+                            )
 
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
@@ -1804,9 +1865,51 @@ def _collect_infra_boundaries(
         else:
             remaining_candidates.append(cand)
 
-    # Also emit sidecar edges for Java/Python client files whose config keys bind a sidecar
+    # Also emit sidecar edges for symbols/files whose host bindings match a sidecar
     # directly even when no external `java.net.http` ref row was emitted in `references`.
     already_linked_files = {(e["file"], e["target"]) for e in sidecar_edges}
+
+    def sidecar_source_symbol(
+        rel: str, line_no: int, symbol: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        if symbol is not None and symbol["kind"] in ("method", "function"):
+            return symbol
+        enc = _enclosing_symbol(symbols_by_file, rel, line_no)
+        file_callables = [
+            s
+            for s in symbols_by_file.get(rel, ())
+            if s["kind"] in ("method", "function") and s.get("rank", 0) == 0
+        ]
+        if enc and enc["kind"] in ("method", "function"):
+            return enc
+        return file_callables[0] if file_callables else enc
+
+    for source_fq, hits in sorted(symbol_host_bindings.items()):
+        if source_fq not in symbols_by_fqname:
+            continue
+        source_sym = symbols_by_fqname[source_fq]
+        code_file = source_sym["file_path"]
+        for host, ev in hits:
+            if host not in sidecars_by_host or ev["path"] != code_file:
+                continue
+            sc = sidecars_by_host[host]
+            line_no = int(ev["line"])
+            target_sym = sidecar_source_symbol(code_file, line_no, source_sym)
+            if target_sym is None or target_sym["fqname"] not in symbols_by_fqname:
+                continue
+            if (code_file, sc["id"]) in already_linked_files:
+                continue
+            sc["bound_by"].append({"path": code_file, "line": line_no})
+            sidecar_edges.append(
+                {
+                    "source_fqname": target_sym["fqname"],
+                    "target": sc["id"],
+                    "kind": "http_request",
+                    "file": code_file,
+                    "line": line_no,
+                }
+            )
+            already_linked_files.add((code_file, sc["id"]))
     for rel, hits in sorted(file_host_bindings.items()):
         for host, _key, line_no, _ev_path in hits:
             if host not in sidecars_by_host:
@@ -1814,19 +1917,7 @@ def _collect_infra_boundaries(
             sc = sidecars_by_host[host]
             if (rel, sc["id"]) in already_linked_files:
                 continue
-            # Pick a callable method/function in that file (prefer non-constructor, non-getter),
-            # else fall back to enclosing class symbol.
-            enc = _enclosing_symbol(symbols_by_file, rel, line_no)
-            file_callables = [
-                s
-                for s in symbols_by_file.get(rel, ())
-                if s["kind"] in ("method", "function") and s.get("rank", 0) == 0
-            ]
-            target_sym = (
-                enc
-                if (enc and enc["kind"] in ("method", "function"))
-                else (file_callables[0] if file_callables else enc)
-            )
+            target_sym = sidecar_source_symbol(rel, line_no)
             if target_sym is None or target_sym["fqname"] not in symbols_by_fqname:
                 continue
             sc["bound_by"].append({"path": rel, "line": line_no})
@@ -2206,6 +2297,12 @@ def build_graph(
         include_tests,
     )
 
+    suppressed_http_sites = {
+        (ep["file_path"], int(ep["line"]))
+        for ep in entrypoint_rows
+        if ep.get("kind") == "api_call"
+        and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
+    }
     boundaries, boundary_candidates = _collect_boundaries(
         ref_rows,
         unresolved_rows,
@@ -2214,6 +2311,7 @@ def build_graph(
         rules=active_boundary_rules,
         classifier=boundary_classifier,
         eco_by_file=eco_by_file,
+        suppressed_http_sites=suppressed_http_sites,
     )
 
     repo_candidates = _repository_stores(
