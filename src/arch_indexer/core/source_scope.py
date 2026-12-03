@@ -1,9 +1,11 @@
-"""Deterministic test-code classification for architecture outputs (trial gap S5).
+"""Deterministic path classification for architecture outputs (trial gap S5).
 
 Test files stay in the index so ``query def``/``query refs`` keep working, but they
 are not architecture: by default they must not become modules, documentation
 packets, entrypoints, diagram domains or module summaries. Callers opt in with
-``include_tests=True`` (CLI ``--include-tests``).
+``include_tests=True`` (CLI ``--include-tests``). The same module answers whether a
+path is JavaScript/TypeScript and whether it is a JS/TS tool configuration or
+declaration file, so the planner and the graph share one answer.
 """
 
 from __future__ import annotations
