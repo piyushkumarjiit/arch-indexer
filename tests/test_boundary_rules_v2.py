@@ -613,9 +613,9 @@ def test_boundary_edges_deduplicated_with_site_count_and_sorted_sites(tmp_path: 
     assert edge["line"] == 5
     assert edge["metadata"]["site_count"] == 7
     assert edge["metadata"]["sites"] == [
+        "src/dao.py:5",
         "src/dao.py:12",
         "src/dao.py:18",
         "src/dao.py:25",
         "src/dao.py:30",
-        "src/dao.py:40",
     ]

@@ -90,13 +90,14 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
     for group in grouped.values():
         group.sort(key=lambda e: (e.get("file") or "", int(e.get("line") or 0)))
         earliest = dict(group[0])
-        sites = sorted(
+        site_keys = sorted(
             {
-                f"{e['file']}:{int(e['line'])}"
+                (e["file"], int(e["line"]))
                 for e in group
                 if e.get("file") and e.get("line") is not None
             }
         )[:5]
+        sites = [f"{path}:{line}" for path, line in site_keys]
         meta = dict(earliest.get("metadata") or {})
         meta["site_count"] = len(group)
         meta["sites"] = sites
