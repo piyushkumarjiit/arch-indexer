@@ -287,6 +287,9 @@ body,
   overflow: hidden;
 }
 
+/* These bars must keep one fixed height in every overflow state: the Inspector narrows the
+   shell, and a bar that wraps or only shows a scrollbar when it overflows would shift the
+   graph down, so a double-click meant for a card lands elsewhere. */
 .arch-summary-panel,
 .arch-band-bar {
   background: rgba(15, 23, 42, 0.9);
@@ -295,7 +298,9 @@ body,
   display: flex;
   align-items: center;
   gap: 16px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: scroll;
+  white-space: nowrap;
   font-size: 12px;
 }
 
@@ -303,6 +308,7 @@ body,
   display: flex;
   align-items: baseline;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .arch-stat-val {
@@ -320,7 +326,8 @@ body,
   align-items: center;
   gap: 6px;
   margin-left: auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .arch-band-pill {
@@ -329,6 +336,7 @@ body,
   border-radius: 999px;
   padding: 2px 10px;
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .arch-band-pill.is-primary {

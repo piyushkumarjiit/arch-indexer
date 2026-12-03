@@ -772,3 +772,321 @@ def test_join_rolls_up_part_and_mod_metrics_and_node_to_part(tmp_path: Path) -> 
         assert part_id not in ov["node_to_part"]
     finally:
         store.close()
+
+
+def _ci_attr(key: str, value: str | int) -> dict[str, Any]:
+    decoded = {"intValue": str(value)} if isinstance(value, int) else {"stringValue": value}
+    return {"key": key, "value": decoded}
+
+
+def _ci_span(
+    trace: str,
+    span_id: str,
+    name: str,
+    start_ns: int,
+    *,
+    parent: str = "",
+    attrs: tuple[tuple[str, str | int], ...] = (),
+    exception: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    span: dict[str, Any] = {
+        "traceId": trace,
+        "spanId": span_id,
+        "name": name,
+        "startTimeUnixNano": str(start_ns),
+        "endTimeUnixNano": str(start_ns + 5_000_000),
+        "attributes": [_ci_attr(key, value) for key, value in attrs],
+        "status": {"code": "STATUS_CODE_ERROR" if exception else "STATUS_CODE_OK"},
+    }
+    if parent:
+        span["parentSpanId"] = parent
+    if exception:
+        exc_type, frame = exception
+        span["events"] = [
+            {
+                "timeUnixNano": str(start_ns + 2_000_000),
+                "name": "exception",
+                "attributes": [
+                    _ci_attr("exception.type", exc_type),
+                    _ci_attr("exception.stacktrace", frame),
+                ],
+            }
+        ]
+    return span
+
+
+def _unit_file(path: str, language: str, module: str) -> dict[str, Any]:
+    return {
+        "path": path,
+        "language": language,
+        "sha256": path,
+        "line_count": 1,
+        "module": module,
+        "tier": "tree-sitter",
+    }
+
+
+def _unit_symbol(
+    fqname: str, path: str, start: int, end: int, kind: str = "function"
+) -> dict[str, Any]:
+    return {
+        "fqname": fqname,
+        "name": fqname.rsplit(".", 1)[-1],
+        "kind": kind,
+        "file_path": path,
+        "start_line": start,
+        "end_line": end,
+        "body_sha256": fqname,
+    }
+
+
+def _http_entry(
+    name: str, method: str, route: str, path: str, line: int, fqname: str
+) -> dict[str, Any]:
+    return {
+        "kind": "http",
+        "name": name,
+        "method": method,
+        "route_or_trigger": route,
+        "file_path": path,
+        "line": line,
+        "symbol_fqname": fqname,
+    }
+
+
+def _chunk(part_id: str, nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"schema_version": "2.0", "part_id": part_id, "nodes": nodes}
+
+
+def test_join_ci_platform_shaped_multipart_and_exception_rollup(tmp_path: Path) -> None:
+    """CI_Platform-shaped multi-part OTLP spans match >=80% and roll up exceptions/frames."""
+    api_file = "api/main.py"
+    pipe_file = "pipeline/address.py"
+    web_file = "web/src/api/client.ts"
+    store = IndexStore(tmp_path / "ci.db")
+    try:
+        store.insert_unit_data(
+            unit_id="python:api",
+            files=[_unit_file(api_file, "python", "api.main")],
+            symbols=[
+                _unit_symbol("api.main.healthz", api_file, 10, 14),
+                _unit_symbol("api.main.submit_job", api_file, 30, 50),
+                _unit_symbol("api.main.get_job_status", api_file, 60, 70),
+            ],
+            entrypoints=[
+                _http_entry("healthz", "GET", "/healthz", api_file, 10, "api.main.healthz"),
+                _http_entry(
+                    "submit_job", "POST", "/jobs/submit", api_file, 30, "api.main.submit_job"
+                ),
+                _http_entry(
+                    "get_job_status",
+                    "GET",
+                    "/jobs/{manifest_id}",
+                    api_file,
+                    60,
+                    "api.main.get_job_status",
+                ),
+            ],
+        )
+        store.insert_unit_data(
+            unit_id="python:pipeline",
+            files=[_unit_file(pipe_file, "python", "pipeline.address")],
+            symbols=[_unit_symbol("pipeline.address.standardize", pipe_file, 70, 90)],
+        )
+        store.insert_unit_data(
+            unit_id="typescript:web",
+            files=[_unit_file(web_file, "typescript", "web.src.api.client")],
+            symbols=[
+                _unit_symbol(
+                    "web.src.api.client.ApiClient.requestBytes", web_file, 265, 285, "method"
+                )
+            ],
+        )
+
+        overview: dict[str, Any] = {
+            "schema_version": "2.0",
+            "repo_name": "CI_Platform",
+            "generated_at_commit": "f8b32b6",
+            "parts": [
+                {"id": "part:api", "name": "api", "root": "api", "group_ids": ["mod:api"]},
+                {
+                    "id": "part:shared",
+                    "name": "shared",
+                    "root": ".",
+                    "group_ids": ["mod:pipeline"],
+                },
+                {
+                    "id": "part:web",
+                    "name": "web",
+                    "root": "web",
+                    "group_ids": ["mod:web.src.api"],
+                },
+            ],
+            "groups": [
+                {"id": "mod:api", "part_id": "part:api"},
+                {"id": "mod:pipeline", "part_id": "part:shared"},
+                {"id": "mod:web.src.api", "part_id": "part:web"},
+            ],
+            "boundaries": [],
+            "edges": [],
+            "flow_index": [],
+            "delta": {"changed_files": [], "new_files": []},
+            "chunks": {},
+        }
+        chunks: dict[str, Any] = {
+            "part:api": _chunk(
+                "part:api",
+                [
+                    {
+                        "id": "ep:GET:/healthz",
+                        "kind": "entrypoint",
+                        "label": "GET /healthz",
+                        "module_id": "mod:api",
+                        "file": api_file,
+                        "line": 10,
+                        "metadata": {"kind": "http", "method": "GET", "route": "/healthz"},
+                    },
+                    {
+                        "id": "ep:POST:/jobs/submit",
+                        "kind": "entrypoint",
+                        "label": "POST /jobs/submit",
+                        "module_id": "mod:api",
+                        "file": api_file,
+                        "line": 30,
+                        "metadata": {"kind": "http", "method": "POST", "route": "/jobs/submit"},
+                    },
+                    {
+                        "id": "ep:GET:/jobs/{manifest_id}",
+                        "kind": "entrypoint",
+                        "label": "GET /jobs/{manifest_id}",
+                        "module_id": "mod:api",
+                        "file": api_file,
+                        "line": 60,
+                        "metadata": {
+                            "kind": "http",
+                            "method": "GET",
+                            "route": "/jobs/{manifest_id}",
+                        },
+                    },
+                ],
+            ),
+            "part:shared": _chunk(
+                "part:shared",
+                [
+                    {
+                        "id": "sym:pipeline.address.standardize",
+                        "kind": "service",
+                        "label": "standardize",
+                        "module_id": "mod:pipeline",
+                        "file": pipe_file,
+                        "line": 72,
+                    },
+                ],
+            ),
+            "part:web": _chunk(
+                "part:web",
+                [
+                    {
+                        "id": "sym:web.src.api.client.ApiClient.requestBytes",
+                        "kind": "service",
+                        "label": "requestBytes",
+                        "module_id": "mod:web.src.api",
+                        "file": web_file,
+                        "line": 265,
+                    },
+                ],
+            ),
+        }
+
+        base_ns = 1_730_000_000_000_000_000
+        healthz_trace = "11112222333344445555666677778801"
+        submit_trace = "11112222333344445555666677778806"
+        web_trace = "11112222333344445555666677778809"
+        api_spans = [
+            _ci_span(
+                healthz_trace,
+                f"100000000000000{index}",
+                "GET /healthz",
+                base_ns + index * 10_000_000,
+                attrs=(("http.route", "/healthz"), ("http.request.method", "GET")),
+            )
+            for index in range(1, 6)
+        ] + [
+            _ci_span(
+                submit_trace,
+                "1000000000000006",
+                "POST /jobs/submit",
+                base_ns + 100_000_000,
+                attrs=(
+                    ("http.route", "/jobs/submit"),
+                    ("http.request.method", "POST"),
+                    ("code.filepath", api_file),
+                    ("code.lineno", 32),
+                ),
+                exception=("RuntimeError", '  File "api/main.py", line 32, in submit_job\n'),
+            ),
+            _ci_span(
+                submit_trace,
+                "1000000000000007",
+                "pipeline.address.standardize",
+                base_ns + 120_000_000,
+                parent="1000000000000006",
+                attrs=(("code.filepath", pipe_file), ("code.lineno", 72)),
+            ),
+            _ci_span(
+                "11112222333344445555666677778808",
+                "1000000000000008",
+                "GET /jobs/{manifest_id}",
+                base_ns + 300_000_000,
+                attrs=(
+                    ("http.route", "/jobs/{manifest_id}"),
+                    ("http.request.method", "GET"),
+                ),
+            ),
+        ]
+        web_spans = [
+            _ci_span(
+                web_trace,
+                f"100000000000001{index}",
+                "ApiClient.requestBytes",
+                base_ns + 500_000_000 + index * 10_000_000,
+                attrs=(("code.filepath", web_file), ("code.lineno", 265)),
+            )
+            for index in range(1, 3)
+        ]
+        otlp_path = tmp_path / "ci_smoke.json"
+        otlp_path.write_text(
+            json.dumps(
+                {
+                    "resourceSpans": [
+                        {
+                            "resource": {"attributes": [_ci_attr("service.name", "ci-api")]},
+                            "scopeSpans": [{"spans": api_spans}],
+                        },
+                        {
+                            "resource": {"attributes": [_ci_attr("service.name", "ci-web")]},
+                            "scopeSpans": [{"spans": web_spans}],
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        spans = load_otlp_json(otlp_path)
+        assert len(spans) == 10
+
+        ov = join(spans, overview, chunks, store)
+        assert ov["unmatched"]["span_count"] == 0
+        for part_id in ("part:api", "part:shared", "part:web"):
+            assert part_id in ov["node_metrics"]
+        for mod_id in ("mod:api", "mod:pipeline", "mod:web.src.api"):
+            assert mod_id in ov["node_metrics"]
+
+        assert ov["node_metrics"]["part:api"]["top_exceptions"] == [["RuntimeError", 1]]
+        assert ov["node_metrics"]["mod:api"]["top_exceptions"] == [["RuntimeError", 1]]
+        assert ov["node_metrics"]["part:api"]["error_frames"] == [
+            {"file": "api/main.py", "line": 32, "fqname": "api.main.submit_job"}
+        ]
+        assert "ep:POST:/jobs/submit->sym:pipeline.address.standardize" in ov["edge_metrics"]
+    finally:
+        store.close()

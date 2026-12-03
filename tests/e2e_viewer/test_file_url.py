@@ -113,3 +113,122 @@ def test_file_url_viewer_drilldown_and_zero_console_errors(tmp_path: Path) -> No
         browser.close()
 
     assert console_errors == []
+
+
+def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path) -> None:
+    """CI_Platform-shaped multi-part smoke: viewport fit, non-blank cards, no shift on click."""
+    if not has_viewer_v2_dist():
+        pytest.skip("viewer/dist is absent")
+    if not _chromium_available():
+        pytest.skip("Chromium / Playwright not available on host")
+
+    from playwright.sync_api import sync_playwright
+
+    repo = tmp_path / "ci_shaped"
+    (repo / "api").mkdir(parents=True)
+    (repo / "pipeline").mkdir(parents=True)
+    (repo / "web" / "src" / "api").mkdir(parents=True)
+    (repo / "web" / "package.json").write_text('{"name":"web"}', encoding="utf-8")
+    (repo / "api" / "main.py").write_text(
+        "from fastapi import FastAPI\n"
+        "from pipeline.address import standardize\n"
+        "app = FastAPI()\n"
+        "@app.get('/healthz')\n"
+        "def healthz():\n"
+        "    return {'ok': True}\n"
+        "@app.post('/jobs/submit')\n"
+        "def submit_job():\n"
+        "    return standardize('123 main')\n"
+        "@app.get('/jobs/{manifest_id}')\n"
+        "def get_job(manifest_id: str):\n"
+        "    return {'id': manifest_id}\n",
+        encoding="utf-8",
+    )
+    (repo / "pipeline" / "address.py").write_text(
+        "def standardize(addr: str) -> str:\n    return addr.strip().upper()\n",
+        encoding="utf-8",
+    )
+    (repo / "web" / "src" / "api" / "client.ts").write_text(
+        "export async function submitJob(url: string) {\n  return fetch(url);\n}\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+
+    viewer_uri = (repo / "docs" / "flow-viewer.html").resolve().as_uri()
+    errors: list[str] = []
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1180, "height": 800})
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(viewer_uri)
+        page.wait_for_selector('[data-testid="overview-summary"]')
+        page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
+
+        # Overview fits viewport without page scrollbars and all cards fit inside canvas wrap
+        doc_dims = page.evaluate(
+            "() => ({"
+            "sw: document.documentElement.scrollWidth, "
+            "cw: document.documentElement.clientWidth, "
+            "sh: document.documentElement.scrollHeight, "
+            "ch: document.documentElement.clientHeight"
+            "})"
+        )
+        assert doc_dims["sw"] <= doc_dims["cw"]
+        assert doc_dims["sh"] <= doc_dims["ch"]
+
+        wrap_box = page.locator(".arch-canvas-wrap").bounding_box()
+        assert wrap_box is not None
+        cards = page.locator(".arch-node-card")
+        card_count = cards.count()
+        assert card_count >= 2
+        for i in range(card_count):
+            card = cards.nth(i)
+            assert card.inner_text().strip() != ""
+            cbox = card.bounding_box()
+            assert cbox is not None
+            assert cbox["x"] >= wrap_box["x"] - 2
+            assert cbox["y"] >= wrap_box["y"] - 2
+            assert cbox["x"] + cbox["width"] <= wrap_box["x"] + wrap_box["width"] + 2
+            assert cbox["y"] + cbox["height"] <= wrap_box["y"] + wrap_box["height"] + 2
+
+        # Clicking a card opens Inspector without shifting the canvas vertically, so dblclick hits.
+        # The Inspector narrows the shell by 340px; the summary bar must not grow taller.
+        summary = page.locator('[data-testid="overview-summary"]')
+        summary_box_before = summary.bounding_box()
+        assert summary_box_before is not None
+        first_part = page.locator('[data-testid="rf__node-part:api"]')
+        box_before = first_part.bounding_box()
+        assert box_before is not None
+        pt = (box_before["x"] + box_before["width"] / 2, box_before["y"] + box_before["height"] / 2)
+        page.mouse.move(*pt)
+        page.mouse.down()
+        page.mouse.up()
+        page.wait_for_timeout(120)
+        assert page.locator('[data-testid="inspector"]').count() == 1
+        summary_box_after = summary.bounding_box()
+        assert summary_box_after is not None
+        assert abs(summary_box_after["height"] - summary_box_before["height"]) < 1.0
+        box_after = first_part.bounding_box()
+        assert box_after is not None
+        assert abs(box_after["y"] - box_before["y"]) < 1.0
+
+        page.mouse.down(click_count=2)
+        page.mouse.up(click_count=2)
+        page.wait_for_selector('[data-testid="part-bands"]')
+        page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
+
+        part_cards = page.locator(".arch-node-card")
+        assert part_cards.count() >= 1
+        for i in range(part_cards.count()):
+            assert part_cards.nth(i).inner_text().strip() != ""
+
+        browser.close()
+
+    assert errors == []
