@@ -431,8 +431,7 @@ def test_mysql_multi_table_update_shares_the_table_resource_end_to_end(tmp_path:
         encoding="utf-8",
     )
     (repo / "reader" / "report.py").write_text(
-        "def read_orders(conn):\n"
-        '    return conn.execute("SELECT * FROM orders").fetchall()\n',
+        'def read_orders(conn):\n    return conn.execute("SELECT * FROM orders").fetchall()\n',
         encoding="utf-8",
     )
 
@@ -539,17 +538,15 @@ def test_prose_only_ui_messages_do_not_promote_a_table_resource(tmp_path: Path) 
     (repo / "writer").mkdir(parents=True)
     (repo / "sqlreader").mkdir(parents=True)
     (repo / "frontend" / "messages.py").write_text(
-        "def note(messages):\n"
-        '    return messages.get("Failed to update profile")\n',
+        'def note(messages):\n    return messages.get("Failed to update profile")\n',
         encoding="utf-8",
     )
     (repo / "reader" / "logs.py").write_text(
-        "def read_note(messages):\n"
-        '    return messages.get("Failed to load from profile")\n',
+        'def read_note(messages):\n    return messages.get("Failed to load from profile")\n',
         encoding="utf-8",
     )
     (repo / "writer" / "purge.py").write_text(
-        'def purge_orders(conn):\n    conn.execute("UPDATE orders SET status = \'void\'")\n',
+        "def purge_orders(conn):\n    conn.execute(\"UPDATE orders SET status = 'void'\")\n",
         encoding="utf-8",
     )
     (repo / "sqlreader" / "report.py").write_text(
@@ -571,4 +568,3 @@ def test_prose_only_ui_messages_do_not_promote_a_table_resource(tmp_path: Path) 
     orders = resources["res:table:orders"]
     assert [w["path"] for w in orders["writers"]] == ["writer/purge.py"]
     assert [r["path"] for r in orders["readers"]] == ["sqlreader/report.py"]
-
