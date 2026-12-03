@@ -367,6 +367,40 @@ def test_normalise_route_preserves_segment_with_query_ternary_suffix() -> None:
     ]
 
 
+def test_normalise_route_keeps_optional_chaining_and_nullish_params() -> None:
+    assert normalise_route("/api/items/${item?.id}") == ["api", "items", "*"]
+    assert normalise_route("/api/users/${user?.id}/orders") == ["api", "users", "*", "orders"]
+    assert normalise_route("/api/items/${id ?? 0}") == ["api", "items", "*"]
+    assert normalise_route("/api/${admin ? 'a' : 'u'}/list") == ["api", "*", "list"]
+
+
+def test_optional_chaining_path_param_links_parameterised_route() -> None:
+    entries = [
+        {"id": "ep:GET:/api/items", "file": "be/items.py", "method": "GET", "path": "/api/items"},
+        {
+            "id": "ep:GET:/api/items/{id}",
+            "file": "be/items.py",
+            "method": "GET",
+            "path": "/api/items/{id}",
+        },
+    ]
+    calls = [
+        {
+            "source_id": "fe:item",
+            "file": "fe/items.ts",
+            "line": 3,
+            "method": "GET",
+            "path": "/api/items/${item?.id}",
+        }
+    ]
+
+    edges = link_calls(calls, entries)
+
+    assert [(e["target"], e["confidence"]) for e in edges] == [
+        ("ep:GET:/api/items/{id}", "heuristic")
+    ]
+
+
 def test_score_rejects_single_literal_suffix_for_multi_segment_call() -> None:
     assert score(["actuator", "health"], ["health"]) is None
     assert score(["orders"], ["api", "store", "orders"]) is not None

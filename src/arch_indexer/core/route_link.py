@@ -33,10 +33,20 @@ from typing import Any
 _SCHEME_HOST_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*")
 _PARAM_SEGMENT_RE = re.compile(r"^(?:\$\{[^}]+\}|\{[^}]+\}|<[^>]+>|:[A-Za-z_][A-Za-z0-9_]*|%[sd])$")
 _INLINE_PARAM_RE = re.compile(r"\$\{[^}]+\}|\{[^}]+\}|<[^>]+>")
+_QUERY_TEMPLATE_RE = re.compile(r"""(?<![\w'"`])['"`][?&]""")
 
 
-def _strip_query_templates(raw: str) -> str:
-    """Strip balanced ``${...}`` expressions containing ``?`` before query splitting."""
+def _is_query_suffix(raw: str, start: int, end: int, expr: str) -> bool:
+    """True when ``expr`` is a query-string suffix of a literal route segment."""
+    if start == 0 or raw[start - 1] == "/":
+        return False
+    if end < len(raw) and raw[end] == "/":
+        return False
+    return _QUERY_TEMPLATE_RE.search(expr) is not None
+
+
+def _strip_query(raw: str) -> str:
+    """Remove a query string or ``${...}`` query suffix from a route."""
     out: list[str] = []
     i = 0
     n = len(raw)
@@ -52,25 +62,22 @@ def _strip_query_templates(raw: str) -> str:
                     depth -= 1
                 j += 1
             expr = raw[i:j]
-            if depth == 0 and "?" in expr:
-                if j < n and raw[j] == "&":
-                    break
-                i = j
-                continue
+            if depth == 0 and _is_query_suffix(raw, i, j, expr):
+                break
             out.append(expr)
             i = j
-        else:
-            out.append(raw[i])
-            i += 1
+            continue
+        if raw[i] in "?#":
+            break
+        out.append(raw[i])
+        i += 1
     return "".join(out)
 
 
 def _strip_scheme_and_query(text: str) -> str:
     raw = text.strip().strip("\"'`")
     raw = _SCHEME_HOST_RE.sub("", raw)
-    raw = _strip_query_templates(raw)
-    raw = raw.split("?", 1)[0].split("#", 1)[0]
-    return raw
+    return _strip_query(raw)
 
 
 def normalise_route(text: str) -> list[str]:
@@ -165,9 +172,10 @@ def link_calls(
     """Match frontend ``api_calls`` against backend ``http_entries``.
 
     Ports floorplan ``matchCalls`` (``routes.mjs:400-471``) including learned caller
-    base prefixes. An unresolved tie gives no edge. ``confidence`` is ``"exact"``
-    only when the call literal matches the route literal identically, otherwise
-    ``"heuristic"``.
+    base prefixes. ``confidence`` is ``"exact"`` only when the call literal matches
+    the route literal identically, otherwise ``"heuristic"``. When every tied hit
+    shares the same normalised ``(method, path)``, each receives an ``"ambiguous"``
+    edge; any other tie emits no edge.
     """
     routes: list[dict[str, Any]] = []
     for entry in http_entries:
