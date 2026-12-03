@@ -35,9 +35,40 @@ _PARAM_SEGMENT_RE = re.compile(r"^(?:\$\{[^}]+\}|\{[^}]+\}|<[^>]+>|:[A-Za-z_][A-
 _INLINE_PARAM_RE = re.compile(r"\$\{[^}]+\}|\{[^}]+\}|<[^>]+>")
 
 
+def _strip_query_templates(raw: str) -> str:
+    """Strip balanced ``${...}`` expressions containing ``?`` before query splitting."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i : i + 2] == "${":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                ch = raw[j]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                j += 1
+            expr = raw[i:j]
+            if depth == 0 and "?" in expr:
+                if j < n and raw[j] == "&":
+                    break
+                i = j
+                continue
+            out.append(expr)
+            i = j
+        else:
+            out.append(raw[i])
+            i += 1
+    return "".join(out)
+
+
 def _strip_scheme_and_query(text: str) -> str:
     raw = text.strip().strip("\"'`")
     raw = _SCHEME_HOST_RE.sub("", raw)
+    raw = _strip_query_templates(raw)
     raw = raw.split("?", 1)[0].split("#", 1)[0]
     return raw
 
@@ -81,6 +112,8 @@ def score(call_segs: list[str], route_segs: list[str]) -> dict[str, Any] | None:
     wild += loose
     extra = max(len(call_segs), len(route_segs)) - n
     if literal == 0:
+        return None
+    if literal == 1 and wild == 0 and sum(1 for s in call_segs if s != "*") >= 2:
         return None
     weak = (literal == 1 and wild == 0 and extra > 2) or (literal == 1 and wild > 0 and extra > 0)
     prefix = "/".join(route_segs[: len(route_segs) - n]) if len(route_segs) > len(call_segs) else ""
@@ -272,37 +305,47 @@ def link_calls(
             if narrowed:
                 keep = narrowed
 
-        # Spec §6.1: A tie gives no edge.
-        if len(keep) != 1:
+        if not keep:
             continue
-
-        chosen = keep[0]["route"]
-        target_id = chosen["id"]
-        dedup_key = (source_id, target_id, call_line)
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
+        is_ambiguous = len(keep) > 1
+        if is_ambiguous:
+            distinct_routes = {(h["route"]["method"], tuple(h["route"]["segs"])) for h in keep}
+            if len(distinct_routes) != 1:
+                continue
 
         call_path = call.get("path") or ""
-        exact_lit = _route_literal_equal(call_path, chosen["path"]) and (
-            chosen["method"] == "ANY" or call_method == chosen["method"]
-        )
-        edges.append(
-            {
-                "source": source_id,
-                "target": target_id,
-                "kind": "http_request",
-                "confidence": "exact" if exact_lit else "heuristic",
-                "metadata": {
-                    "file_path": call_file,
-                    "line": call_line,
-                    "method": chosen["method"],
-                    "call_path": call_path,
-                    "route_path": chosen["path"],
-                },
-                "evidence": [{"path": call_file, "line": call_line}],
+        for hit in keep:
+            chosen = hit["route"]
+            target_id = chosen["id"]
+            dedup_key = (source_id, target_id, call_line)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            exact_lit = _route_literal_equal(call_path, chosen["path"]) and (
+                chosen["method"] == "ANY" or call_method == chosen["method"]
+            )
+            metadata: dict[str, Any] = {
+                "file_path": call_file,
+                "line": call_line,
+                "method": chosen["method"],
+                "call_path": call_path,
+                "route_path": chosen["path"],
             }
-        )
+            if is_ambiguous:
+                metadata["tie"] = "duplicate_route"
+            edges.append(
+                {
+                    "source": source_id,
+                    "target": target_id,
+                    "kind": "http_request",
+                    "confidence": (
+                        "ambiguous" if is_ambiguous else ("exact" if exact_lit else "heuristic")
+                    ),
+                    "metadata": metadata,
+                    "evidence": [{"path": call_file, "line": call_line}],
+                }
+            )
 
     edges.sort(
         key=lambda e: (

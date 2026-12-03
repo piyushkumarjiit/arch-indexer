@@ -379,3 +379,10 @@ def test_bundle_exports_boundary_metadata_sites_to_edge_evidence() -> None:
         ("src/dao.py", 20),
         ("src/dao.py", 30),
     ]
+
+
+def test_source_from_item_maps_ambiguous_to_rule() -> None:
+    from arch_indexer.core.bundle import _source_from_item
+
+    assert _source_from_item({"confidence": "ambiguous"}) == "rule"
+    assert _source_from_item({"confidence": "ambiguous", "tier": "scip"}) == "scip"

@@ -77,6 +77,17 @@ def _string_value(node: Node | None, source_bytes: bytes) -> str | None:
     return _get_node_text(node, source_bytes)[1:-1]
 
 
+def _unwrap_single_arg_call(node: Node | None) -> Node | None:
+    """Return the sole argument of ``ident(arg)``, or ``None``."""
+    if node is None or node.type != "call_expression":
+        return None
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "identifier":
+        return None
+    args = _arg_nodes(node.child_by_field_name("arguments"))
+    return args[0] if len(args) == 1 else None
+
+
 def _object_property(node: Node | None, key: str, source_bytes: bytes) -> Node | None:
     """Return the value node of ``key`` in an object literal, if present."""
     if node is None or node.type != "object":
@@ -1102,14 +1113,21 @@ class TypeScriptPlugin(LanguagePlugin):
                     second = args[1] if len(args) > 1 else None
                     api_call: tuple[str, str, str] | None = None
                     if fn_text in GLOBAL_FETCH_CALLEES:
-                        route_url = _string_value(first, source_bytes) or "fetch"
-                        method = (
-                            _string_value(
-                                _object_property(second, "method", source_bytes), source_bytes
+                        route_url = _string_value(first, source_bytes)
+                        if route_url is None:
+                            route_url = _string_value(_unwrap_single_arg_call(first), source_bytes)
+                        if route_url:
+                            options_node = second
+                            if options_node is not None and options_node.type == "call_expression":
+                                options_node = _unwrap_single_arg_call(options_node)
+                            method = (
+                                _string_value(
+                                    _object_property(options_node, "method", source_bytes),
+                                    source_bytes,
+                                )
+                                or "GET"
                             )
-                            or "GET"
-                        )
-                        api_call = ("fetch", method.upper(), route_url)
+                            api_call = ("fetch", method.upper(), route_url)
                     else:
                         axios_match = re.fullmatch(
                             r"(?:[\w$.]+\.)?axios(?:\.(get|post|put|delete|patch|request))?",
