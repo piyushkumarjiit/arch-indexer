@@ -296,15 +296,9 @@ body,
   align-items: center;
   gap: 16px;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow-x: scroll;
   white-space: nowrap;
   font-size: 12px;
-}
-
-.arch-summary-panel::-webkit-scrollbar,
-.arch-band-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .arch-summary-stat {
