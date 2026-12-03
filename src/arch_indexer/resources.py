@@ -40,10 +40,120 @@ _VECTOR_OR_FILE_WRITE = (
 _QUEUE_READ = ("subscribe", "consume", "listen", "poll", "receive", "on_message")
 _QUEUE_WRITE = ("publish", "send", "produce", "emit", "enqueue", "convertandsend", "push")
 
+_SQL_IDENT = r"([A-Za-z_][A-Za-z0-9_.]*)"
+
+# Real write-statement syntax: trusted in any call's string literal.
 _SQL_WRITE_TABLE_RE = re.compile(
-    r"(?i)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO|MERGE\s+INTO)\s+([A-Za-z_][A-Za-z0-9_.]*)"
+    r"(?is)\b(?:"
+    rf"(?:INSERT|REPLACE)\s+INTO\s+{_SQL_IDENT}\s*(?:\(|VALUES\b|SELECT\b|DEFAULT\s+VALUES\b)"
+    rf"|UPDATE\s+{_SQL_IDENT}\s+SET\b"
+    rf"|DELETE\s+FROM\s+{_SQL_IDENT}(?=\s+(?:WHERE|RETURNING|USING|AS)\b)"
+    rf"|MERGE\s+INTO\s+{_SQL_IDENT}\s+(?:USING|ON)\b"
+    r")"
+)
+# Bare write statements are trusted only under a real SQL exec call, where they may
+# carry aliases or sit among multiple statements.
+_SQL_EXEC_WRITE_TABLE_RE = re.compile(
+    r"(?is)\b(?:"
+    rf"(?:INSERT|REPLACE)\s+INTO\s+{_SQL_IDENT}\s*"
+    r"(?:\(|VALUES\b|SELECT\b|SET\b|DEFAULT\s+VALUES\b)"
+    rf"|UPDATE\s+{_SQL_IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s+SET\b"
+    rf"|DELETE\s+FROM\s+{_SQL_IDENT}"
+    rf"|MERGE\s+INTO\s+{_SQL_IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?"
+    r"\s+(?:USING|ON)\b"
+    r")"
 )
 _SQL_READ_TABLE_RE = re.compile(r"(?i)\bFROM\s+([A-Za-z_][A-Za-z0-9_.]*)")
+_SQL_CONTEXT_RE = re.compile(
+    r"(?is)\b(?:SELECT\s+(?:\*|[A-Za-z_\"`(\[][^;]*?)\s+FROM\b"
+    r"|UPDATE\s+[A-Za-z_][A-Za-z0-9_.]*(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?"
+    r"\s+SET\b[^;]*?\bFROM\b)"
+)
+_SQL_SYNTAX_HINT_RE = re.compile(
+    r"(?is)(?:\bSELECT\s+\*|\bSELECT\s+[^;]*?,|\bWHERE\b|\bJOIN\b|\bGROUP\s+BY\b"
+    r"|\bORDER\s+BY\b|\bLIMIT\b|\bHAVING\b|\bSET\s+[A-Za-z_][A-Za-z0-9_.]*\s*=)"
+)
+_SQL_EXEC_TAILS = frozenset(
+    {
+        "execute",
+        "executemany",
+        "executescript",
+        "query",
+        "raw",
+        "sql",
+        "read_sql",
+        "read_sql_query",
+        "read_sql_table",
+        "exec",
+        "prepare",
+        "fetchall",
+        "fetchone",
+        "fetchmany",
+        "all",
+        "get",
+        "run",
+    }
+)
+_SQL_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "its",
+        "they",
+        "them",
+        "their",
+        "we",
+        "our",
+        "you",
+        "your",
+        "my",
+        "all",
+        "any",
+        "each",
+        "every",
+        "some",
+        "no",
+        "none",
+        "null",
+        "true",
+        "false",
+        "which",
+        "what",
+        "where",
+        "when",
+        "who",
+        "here",
+        "there",
+        "above",
+        "below",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "of",
+        "by",
+        "with",
+        "from",
+        "into",
+        "onto",
+        "and",
+        "or",
+        "not",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+    }
+)
 _NON_PATH_LITERALS = frozenset(
     {
         "utf8",
@@ -193,18 +303,30 @@ def _classify_call_resource(
                 resolved_vals.append(val)
 
     # 1. SQL literals in call args -> table read/write
+    bkind = (b_cand.get("kind") or b_cand.get("boundary_kind") or "") if b_cand else ""
+    is_boundary_sql = b_cand is not None and bkind == "sql"
+    is_sql_call = (
+        is_boundary_sql or tail in _SQL_EXEC_TAILS or (tail == "text" and "sqlalchemy" in lowered)
+    )
     for val in resolved_vals:
-        write_matches = list(_SQL_WRITE_TABLE_RE.finditer(val))
+        write_re = _SQL_EXEC_WRITE_TABLE_RE if is_sql_call else _SQL_WRITE_TABLE_RE
+        write_matches = list(write_re.finditer(val))
         write_spans = [m.span() for m in write_matches]
         for m in write_matches:
-            out.append(("table", m.group(1).lower(), "write"))
-        for m in _SQL_READ_TABLE_RE.finditer(val):
-            if any(start <= m.start() < end for start, end in write_spans):
+            tname = next((g for g in m.groups() if g), "").lower()
+            if not tname:
                 continue
-            out.append(("table", m.group(1).lower(), "read"))
+            if is_boundary_sql or tname not in _SQL_STOPWORDS:
+                out.append(("table", tname, "write"))
+        if _SQL_CONTEXT_RE.search(val) and (is_sql_call or _SQL_SYNTAX_HINT_RE.search(val)):
+            for m in _SQL_READ_TABLE_RE.finditer(val):
+                if any(start <= m.start() < end for start, end in write_spans):
+                    continue
+                tname = m.group(1).lower()
+                if is_boundary_sql or tname not in _SQL_STOPWORDS:
+                    out.append(("table", tname, "read"))
 
     # 2. Vector store / filesystem paths
-    bkind = (b_cand.get("kind") or b_cand.get("boundary_kind") or "") if b_cand else ""
     is_path_call = (
         (b_cand is not None and bkind == "vector_store")
         or any(tok in lowered for tok in ("faiss", "chroma", "pathlib", "shutil", "fs."))
