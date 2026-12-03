@@ -101,10 +101,10 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
                 for e in group
                 if e.get("file") and e.get("line") is not None
             }
-        )
-        sites = [f"{path}:{line}" for path, line in site_keys[:5]]
+        )[:5]
+        sites = [f"{path}:{line}" for path, line in site_keys]
         meta = dict(earliest.get("metadata") or {})
-        meta["site_count"] = len(site_keys)
+        meta["site_count"] = len(group)
         meta["sites"] = sites
         earliest["metadata"] = meta
         deduped.append(earliest)
