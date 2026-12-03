@@ -744,3 +744,175 @@ def test_inherited_crud_write_uses_exact_syntactic_receiver(tmp_path: Path) -> N
     assert multiline_pgv and multiline_pgv[0]["line"] == 16
 
     assert any(e["source"] == this_sym for e in pgv_writes)
+
+
+def test_inherited_crud_writes_across_multiple_field_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = "com.acme.persistence.jpa"
+    pkg_rel = "src/main/java/com/acme/persistence/jpa"
+    (repo / pkg_rel).mkdir(parents=True)
+
+    (repo / pkg_rel / "EmbeddingEntity.java").write_text(
+        f"package {pkg};\n"
+        "public class EmbeddingEntity {\n"
+        '  @Column(columnDefinition = "vector(1536)")\n'
+        "  private float[] embedding;\n}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "ItemEntity.java").write_text(
+        f"package {pkg};\npublic class ItemEntity {{\n  private String id;\n}}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "ItemRepository.java").write_text(
+        f"package {pkg};\n"
+        "public interface ItemRepository extends JpaRepository<ItemEntity, String> {}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "EmbeddingRepository.java").write_text(
+        f"package {pkg};\n"
+        "public interface EmbeddingRepository extends JpaRepository<EmbeddingEntity, String> {}\n",
+        encoding="utf-8",
+    )
+    first_source = (
+        f"package {pkg};\n"
+        "public class FirstSvc {\n"
+        "  private final ItemRepository itemRepository;\n"
+        "  public void persistItem(Object e) { itemRepository.save(e); }\n"
+        "}\n"
+    )
+    (repo / pkg_rel / "FirstSvc.java").write_text(first_source, encoding="utf-8")
+    second_source = (
+        f"package {pkg};\n"
+        "public class SecondSvc {\n"
+        "  private final EmbeddingRepository embeddingRepository;\n"
+        "  public void persistEmbedding(EmbeddingEntity e) { embeddingRepository.save(e); }\n"
+        "}\n"
+    )
+    (repo / pkg_rel / "SecondSvc.java").write_text(second_source, encoding="utf-8")
+    web_rel = "web/app.ts"
+    (repo / web_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / web_rel).write_text("export const itemCache = {};\n", encoding="utf-8")
+
+    files = [
+        {
+            "path": f"{pkg_rel}/{n}",
+            "language": "java",
+            "sha256": n,
+            "line_count": 5,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        }
+        for n in (
+            "EmbeddingEntity.java",
+            "ItemEntity.java",
+            "ItemRepository.java",
+            "EmbeddingRepository.java",
+            "FirstSvc.java",
+            "SecondSvc.java",
+        )
+    ]
+    files.append(
+        {
+            "path": web_rel,
+            "language": "typescript",
+            "sha256": "web",
+            "line_count": 1,
+            "module": "web",
+            "tier": "tier2",
+            "ecosystem": "npm",
+        }
+    )
+
+    def sym(fq: str, kind: str, fname: str, s: int, e: int) -> dict[str, object]:
+        return {
+            "fqname": fq,
+            "name": fq.rsplit(".", 1)[-1],
+            "kind": kind,
+            "file_path": f"{pkg_rel}/{fname}",
+            "start_line": s,
+            "end_line": e,
+            "body_sha256": fq,
+        }
+
+    symbols = [
+        sym(f"{pkg}.EmbeddingEntity", "class", "EmbeddingEntity.java", 2, 5),
+        sym(f"{pkg}.ItemEntity", "class", "ItemEntity.java", 2, 4),
+        sym(f"{pkg}.ItemRepository", "interface", "ItemRepository.java", 2, 2),
+        sym(f"{pkg}.EmbeddingRepository", "interface", "EmbeddingRepository.java", 2, 2),
+        sym(f"{pkg}.FirstSvc", "class", "FirstSvc.java", 2, 5),
+        sym(f"{pkg}.FirstSvc.itemRepository", "variable", "FirstSvc.java", 3, 3),
+        {
+            "fqname": "web.app.itemCache",
+            "name": "itemCache",
+            "kind": "variable",
+            "file_path": web_rel,
+            "start_line": 1,
+            "end_line": 1,
+            "body_sha256": "cache",
+        },
+        sym(f"{pkg}.FirstSvc.persistItem", "method", "FirstSvc.java", 4, 4),
+        sym(f"{pkg}.SecondSvc", "class", "SecondSvc.java", 2, 5),
+        sym(f"{pkg}.SecondSvc.embeddingRepository", "variable", "SecondSvc.java", 3, 3),
+        sym(f"{pkg}.SecondSvc.persistEmbedding", "method", "SecondSvc.java", 4, 4),
+    ]
+    relations = [
+        {
+            "source_fqname": f"{pkg}.ItemRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{pkg_rel}/ItemRepository.java",
+            "line": 2,
+            "tier": "scip",
+        },
+        {
+            "source_fqname": f"{pkg}.EmbeddingRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{pkg_rel}/EmbeddingRepository.java",
+            "line": 2,
+            "tier": "scip",
+        },
+    ]
+    first_file = f"{pkg_rel}/FirstSvc.java"
+    second_file = f"{pkg_rel}/SecondSvc.java"
+    crud_save = "org.springframework.data.repository.CrudRepository.save"
+    references = [
+        _svc_ref(f"{pkg}.ItemRepository", first_file, first_source, 3, "ItemRepository", "type"),
+        _svc_ref(
+            f"{pkg}.FirstSvc.itemRepository", first_file, first_source, 4, "itemRepository", "read"
+        ),
+        _svc_ref(crud_save, first_file, first_source, 4, "save", "call"),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository",
+            second_file,
+            second_source,
+            3,
+            "EmbeddingRepository",
+            "type",
+        ),
+        _svc_ref(
+            f"{pkg}.SecondSvc.embeddingRepository",
+            second_file,
+            second_source,
+            4,
+            "embeddingRepository",
+            "read",
+        ),
+        _svc_ref(crud_save, second_file, second_source, 4, "save", "call"),
+    ]
+
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            references=references,
+            symbol_relations=relations,
+        )
+        graph = build_graph(store, repo)
+
+    writes = [e for e in graph["edges"] if e["kind"] == "writes"]
+    first_writes = [e for e in writes if e["source"] == f"sym:{pkg}.FirstSvc.persistItem"]
+    second_writes = [e for e in writes if e["source"] == f"sym:{pkg}.SecondSvc.persistEmbedding"]
+    assert {e["target"] for e in first_writes} == {"ds:jpa"}
+    assert {e["target"] for e in second_writes} == {"ds:jpa", "ds:pgvector"}

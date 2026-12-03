@@ -539,6 +539,7 @@ _JPA_VECTOR_COL_RE = re.compile(
 )
 _JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
 _JPA_SOURCE_SUFFIXES = (".java", ".kt")
+_JAVA_SOURCE_SUFFIXES = (".java",)
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",
@@ -838,29 +839,28 @@ def _repository_stores(
 
     field_repo_fq: dict[str, str] = {}
     for field_fq, field_sym in field_symbols_by_fqname.items():
-        lines = read_lines(field_sym["file_path"])
+        if not field_sym["file_path"].endswith(_JAVA_SOURCE_SUFFIXES):
+            continue
         start = int(field_sym["start_line"])
         end = int(field_sym.get("end_line") or start)
-        matched_repo: str | None = None
+        typed_refs: list[tuple[int, dict[str, Any]]] = []
         for line_no in range(start, end + 1):
+            for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
+                if dr.get("ref_kind") == "type" and dr["symbol_fqname"] in repo_stores:
+                    typed_refs.append((line_no, dr))
+        if not typed_refs:
+            continue
+        lines = read_lines(field_sym["file_path"])
+        for line_no, dr in typed_refs:
             line_text = _source_line(lines, line_no)
             if line_text is None:
                 continue
-            for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
-                if dr.get("ref_kind") != "type":
-                    continue
-                repo = dr["symbol_fqname"]
-                if repo not in repo_stores:
-                    continue
-                if _declares_typed_ident(
-                    line_text, int(dr.get("col") or 0), _type_simple_name(repo), field_sym["name"]
-                ):
-                    matched_repo = repo
-                    break
-            if matched_repo is not None:
+            type_fq = dr["symbol_fqname"]
+            if _declares_typed_ident(
+                line_text, int(dr.get("col") or 0), _type_simple_name(type_fq), field_sym["name"]
+            ):
+                field_repo_fq[field_fq] = type_fq
                 break
-        if matched_repo is not None:
-            field_repo_fq[field_fq] = matched_repo
 
     def resolve_inherited_receiver(row: dict[str, Any], caller: dict[str, Any]) -> str | None:
         lines = read_lines(row["file_path"])
@@ -888,16 +888,16 @@ def _repository_stores(
             reverse=True,
         )
         for tr in local_refs:
-            repo = tr["symbol_fqname"]
-            if repo not in repo_stores:
+            type_fq = tr["symbol_fqname"]
+            if type_fq not in repo_stores:
                 continue
             line_text = _source_line(lines, int(tr["line"]))
             if line_text is None:
                 continue
             if _declares_typed_ident(
-                line_text, int(tr.get("col") or 0), _type_simple_name(repo), recv_name
+                line_text, int(tr.get("col") or 0), _type_simple_name(type_fq), recv_name
             ):
-                return repo
+                return type_fq
         return None
 
     candidates: list[dict[str, Any]] = []
