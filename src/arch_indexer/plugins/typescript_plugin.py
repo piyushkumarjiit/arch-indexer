@@ -25,6 +25,7 @@ from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, g
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.extract import callee_token_node
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -847,6 +848,7 @@ class TypeScriptPlugin(LanguagePlugin):
         include_tests: bool = False,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
+        columns = LineColumns(source_bytes)
         file_imports: dict[str, str] = {}
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
@@ -1004,7 +1006,6 @@ class TypeScriptPlugin(LanguagePlugin):
                 fn_node = node.child_by_field_name("function")
                 args_node = node.child_by_field_name("arguments")
                 line = node.start_point[0] + 1
-                col = node.start_point[1]
 
                 if fn_node:
                     fn_text = _get_node_text(fn_node, source_bytes).strip()
@@ -1036,12 +1037,13 @@ class TypeScriptPlugin(LanguagePlugin):
                             rest = f".{parts[2]}" if len(parts) > 2 else ""
                             target_fqname = this_fields[parts[1]] + rest
 
+                    tok = callee_token_node(fn_node)
                     references.append(
                         {
                             "symbol_fqname": target_fqname,
                             "file_path": rel_path,
-                            "line": line,
-                            "col": col,
+                            "line": tok.start_point[0] + 1,
+                            "col": columns.col(tok.start_point[0], tok.start_point[1]),
                             "ref_kind": "call",
                         }
                     )
