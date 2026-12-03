@@ -33,8 +33,8 @@ import tree_sitter_python as tspython
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Query
 
+from arch_indexer.core.packages import canonical_root
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.packages import canonical_root
 
 _QUERY_DIR = Path(__file__).parent / "queries"
 _MAX_TEXT = 200

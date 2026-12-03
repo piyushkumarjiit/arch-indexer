@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from arch_indexer.graph_rules import (
+from arch_indexer.core.graph_rules import (
     PACKAGE_SINK_RULES,
     PACKAGE_STORE_RULES,
     classify_token_rule,
 )
-from arch_indexer.store import IndexStore
-from arch_indexer.toolchain import get_pinned_tool_version
+from arch_indexer.core.store import IndexStore
+from arch_indexer.core.toolchain import get_pinned_tool_version
 
 _CALL_TOKEN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.:$@/-]*)\s*\(")
 _SOURCE_QUOTE_RE = re.compile(r"Source:\s*'([^']+)'")

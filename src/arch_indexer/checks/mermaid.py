@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
 
 # Error codes per spec section 8.3 and review requirements
 CODE_INVALID_HEADER: str = "INVALID_HEADER"
@@ -70,7 +70,7 @@ def _split_lines(text: str) -> list[str]:
 
 def _load_graph(graph_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     """Load docs/graph.json once for all AUTO-DIAGRAM checks in a run."""
-    from arch_indexer.graph import load_graph
+    from arch_indexer.core.graph_io import load_graph
 
     if not graph_path.is_file():
         return None, None
@@ -92,7 +92,7 @@ def verify_auto_diagram(
     When ``docs/graph.json`` is absent there is nothing to compare against, so
     the block is left to the syntax validator and no mismatch is reported.
     """
-    from arch_indexer.mermaid_gen import generate_diagram
+    from arch_indexer.core.mermaid_gen import generate_diagram
 
     if graph is None:
         return True, None
@@ -1247,7 +1247,7 @@ def check_mermaid(
     notes: list[str] = []
     errors: list[MermaidError] = []
 
-    from arch_indexer.mermaid_gen import diagram_ids, load_parts_for_docs
+    from arch_indexer.core.mermaid_gen import diagram_ids, load_parts_for_docs
 
     parts = load_parts_for_docs(repo_path, docs_dir)
     graph, graph_error = _load_graph(graph_path)

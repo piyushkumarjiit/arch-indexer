@@ -17,12 +17,14 @@ from typing import Any
 import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
 
-from arch_indexer.config import (
+from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.source_scope import in_scope, is_test_path
+from arch_indexer.core.toolchain import check_tool_status, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -37,8 +39,6 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import in_scope, is_test_path
-from arch_indexer.toolchain import check_tool_status, get_repo_files
 
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
@@ -1160,7 +1160,7 @@ class PythonPlugin(LanguagePlugin):
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 (SCIP) indexing within memory/timeout limits."""
-        from arch_indexer.scip import scip_output_path
+        from arch_indexer.plugins.scip import scip_output_path
 
         cache_dir = get_cache_dir(limits.get("cache_dir"))
         tool_status = check_tool_status("scip-python", cache_dir=cache_dir)
@@ -1239,7 +1239,7 @@ class PythonPlugin(LanguagePlugin):
             include_tests=bool(limits.get("include_tests")),
         )
         try:
-            from arch_indexer.scip import ingest_scip
+            from arch_indexer.plugins.scip import ingest_scip
 
             return ingest_scip(
                 scip_file,

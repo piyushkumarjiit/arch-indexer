@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.dependencies import build_dependencies, discover_manifests
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
@@ -95,21 +96,6 @@ _CFG_PROPS_PREFIX_RE = re.compile(
     r"""@ConfigurationProperties\([^)]*prefix\s*=\s*["']([^"']+)["']"""
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
-
-
-def git_head(repo_path: str | Path) -> str | None:
-    """Return the repository HEAD commit, or None when it is not a git checkout."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        head = proc.stdout.strip()
-        return head if proc.returncode == 0 and head else None
-    except OSError:
-        return None
 
 
 def _row_dicts(store: IndexStore, query: str) -> list[dict[str, Any]]:
@@ -2505,10 +2491,3 @@ def export_graph_artifacts(
         "overview": bundle_result["overview_path"],
         "arch_dir": arch_dir,
     }
-
-
-def load_graph(path: str | Path) -> dict[str, Any]:
-    """Load a graph.json payload."""
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-    return data if isinstance(data, dict) else {}

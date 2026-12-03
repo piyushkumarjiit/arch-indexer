@@ -14,12 +14,14 @@ from typing import Any
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
-from arch_indexer.config import (
+from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.source_scope import in_scope, is_test_path, is_test_path_for_entrypoints
+from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -33,8 +35,6 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
-from arch_indexer.source_scope import in_scope, is_test_path, is_test_path_for_entrypoints
-from arch_indexer.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
@@ -421,7 +421,7 @@ class TypeScriptPlugin(LanguagePlugin):
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 (SCIP) indexing within memory/timeout limits."""
-        from arch_indexer.scip import scip_output_path
+        from arch_indexer.plugins.scip import scip_output_path
 
         if unit.metadata.get("no_manifest"):
             return FallbackSignal(
@@ -511,7 +511,7 @@ class TypeScriptPlugin(LanguagePlugin):
             include_tests=bool(limits.get("include_tests")),
         )
         try:
-            from arch_indexer.scip import ingest_scip
+            from arch_indexer.plugins.scip import ingest_scip
 
             return ingest_scip(
                 scip_file,

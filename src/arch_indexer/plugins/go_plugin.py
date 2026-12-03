@@ -13,10 +13,17 @@ from typing import Any
 import tree_sitter_go as tsgo
 from tree_sitter import Language, Node, Parser
 
-from arch_indexer.config import (
+from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
     get_cache_dir,
+)
+from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.toolchain import (
+    EXCLUDED_DIR_NAMES,
+    check_host_runtimes,
+    check_tool_status,
+    get_repo_files,
 )
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
@@ -30,13 +37,6 @@ from arch_indexer.plugins.base import (
     build_name_table,
     ecosystem_for_language,
     relations_from_inherits_facts,
-)
-from arch_indexer.source_scope import is_test_path
-from arch_indexer.toolchain import (
-    EXCLUDED_DIR_NAMES,
-    check_host_runtimes,
-    check_tool_status,
-    get_repo_files,
 )
 
 _GO_LANGUAGE = Language(tsgo.language())
@@ -479,7 +479,7 @@ class GoPlugin(LanguagePlugin):
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> IndexResult | FallbackSignal:
         """Attempt precise Tier 1 indexing via ``scip-go`` (offline via GOPROXY=off)."""
-        from arch_indexer.scip import ingest_scip, scip_output_path
+        from arch_indexer.plugins.scip import ingest_scip, scip_output_path
 
         if unit.metadata.get("no_manifest"):
             return FallbackSignal(

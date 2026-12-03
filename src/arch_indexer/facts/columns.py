@@ -18,6 +18,6 @@ class LineColumns:
         line = self._lines[row]
         if line[:byte_col].isascii():
             return byte_col
-        from arch_indexer.scip import _utf8_column_index
+        from arch_indexer.core.columns import _utf8_column_index
 
         return _utf8_column_index(line.decode("utf-8", errors="replace"), byte_col)

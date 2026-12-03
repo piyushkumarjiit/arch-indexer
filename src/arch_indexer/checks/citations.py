@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.markdown_utils import (
+    _mask_lines,
+    _split_lines,
+    mask_fenced_code_blocks,
+)
 
 # Standard error codes per spec section 8.2 and review requirements
 CODE_MISSING_FILE: str = "MISSING_FILE"
@@ -72,16 +77,6 @@ class CitationError:
         if self.footnote_id:
             return f"{self.code}: {self.document} [^{self.footnote_id}]"
         return f"{self.code}: {self.document}"
-
-
-def _split_lines(text: str) -> list[str]:
-    """Split text strictly on newline boundaries (\n and \r\n), preserving form feeds."""
-    text = text.replace("\r\n", "\n")
-    if not text:
-        return []
-    if text.endswith("\n"):
-        text = text[:-1]
-    return text.split("\n")
 
 
 def _strip_fenced_blocks_and_comments(text: str) -> str:
@@ -660,7 +655,6 @@ AUTO_DIAGRAM_BLOCK_RE = re.compile(
 )
 HEADING_RE = re.compile(r"^(?P<level>#{1,6})\s+(?P<heading>.+?)\s*$")
 H2_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
-FENCE_OPEN_RE = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 
 
 def slugify_heading(text: str) -> str:
@@ -692,21 +686,6 @@ def section_has_body(section_text: str) -> bool:
     return any(
         line.strip() and not line.strip().startswith("#") and not FOOTNOTE_DEF_RE.match(line)
         for line in _split_lines(cleaned)
-    )
-
-
-def mask_fenced_code_blocks(text: str) -> str:
-    """Blank out fenced code blocks while preserving exact character offsets."""
-    raw_lines = text.splitlines(keepends=True)
-    line_parts: list[tuple[str, str]] = []
-    for raw_line in raw_lines:
-        content = raw_line.rstrip("\r\n")
-        ending = raw_line[len(content) :]
-        line_parts.append((content, ending))
-    masked_bodies = _mask_lines([content for content, _ in line_parts], mask_comments=False)
-    return "".join(
-        (" " * len(content) if masked == "" and content else masked) + ending
-        for (content, ending), masked in zip(line_parts, masked_bodies, strict=True)
     )
 
 
@@ -851,69 +830,6 @@ def parse_doc_sections(doc_text: str, doc_rel: str) -> list[DocSection]:
             )
         )
     return sections
-
-
-def _mask_lines(lines: Sequence[str], *, mask_comments: bool = True) -> list[str]:
-    """Blank out fenced code blocks (and optionally HTML comments) while preserving line count."""
-    masked: list[str] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    in_comment = False
-    for line in lines:
-        if in_fence:
-            stripped = line.strip()
-            if len(stripped) >= fence_len and set(stripped) == {fence_char}:
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-            masked.append("")
-            continue
-        if not in_comment:
-            fence_match = FENCE_OPEN_RE.match(line)
-            if fence_match:
-                fence = fence_match.group("fence")
-                info = fence_match.group("info")
-                if not (fence[0] == "`" and "`" in info):
-                    in_fence = True
-                    fence_char = fence[0]
-                    fence_len = len(fence)
-                    masked.append("")
-                    continue
-        chars = list(line)
-        index = 0
-        while index < len(line):
-            if in_comment:
-                end = line.find("-->", index)
-                if end == -1:
-                    if mask_comments:
-                        for pos in range(index, len(line)):
-                            chars[pos] = " "
-                    index = len(line)
-                else:
-                    if mask_comments:
-                        for pos in range(index, end + 3):
-                            chars[pos] = " "
-                    index = end + 3
-                    in_comment = False
-                continue
-            start = line.find("<!--", index)
-            if start == -1:
-                break
-            end = line.find("-->", start + 4)
-            if end == -1:
-                if mask_comments:
-                    for pos in range(start, len(line)):
-                        chars[pos] = " "
-                in_comment = True
-                index = len(line)
-            else:
-                if mask_comments:
-                    for pos in range(start, end + 3):
-                        chars[pos] = " "
-                index = end + 3
-        masked.append("".join(chars))
-    return masked
 
 
 def _masked_citation_lines(lines: Sequence[str]) -> list[str]:

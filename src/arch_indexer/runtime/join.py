@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.route_link import normalise_route
+from arch_indexer.core.route_link import normalise_route
 from arch_indexer.runtime.otlp import Span
 from arch_indexer.viewer.renderer import safe_json_embed
 

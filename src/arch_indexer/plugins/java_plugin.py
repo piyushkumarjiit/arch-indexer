@@ -15,11 +15,18 @@ from typing import Any
 import tree_sitter_java as tsjava
 from tree_sitter import Language, Node, Parser
 
-from arch_indexer.config import (
+from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
     get_cache_dir,
     get_jvm_heap_mb,
+)
+from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.toolchain import (
+    EXCLUDED_DIR_NAMES,
+    _effective_runtimes,
+    check_tool_status,
+    get_repo_files,
 )
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
@@ -35,13 +42,6 @@ from arch_indexer.plugins.base import (
     build_name_table,
     ecosystem_for_language,
     relations_from_inherits_facts,
-)
-from arch_indexer.source_scope import is_test_path
-from arch_indexer.toolchain import (
-    EXCLUDED_DIR_NAMES,
-    _effective_runtimes,
-    check_tool_status,
-    get_repo_files,
 )
 
 
@@ -243,7 +243,7 @@ def _relative_posix(path: Path, root: Path) -> str:
 
 def _scip_document_paths(scip_file: Path) -> set[str]:
     """Relative paths of every document in a SCIP index (empty if unreadable)."""
-    from arch_indexer.scip import iter_scip_file
+    from arch_indexer.plugins.scip import iter_scip_file
 
     try:
         return {msg.relative_path for field_num, msg in iter_scip_file(scip_file) if field_num == 2}
@@ -671,7 +671,7 @@ class JavaPlugin(LanguagePlugin):
         may already hold this unit's documents (see :meth:`prepare_tier1`);
         otherwise the unit builds on its own.
         """
-        from arch_indexer.scip import ingest_scip, scip_output_path
+        from arch_indexer.plugins.scip import ingest_scip, scip_output_path
 
         if unit.metadata.get("no_manifest"):
             return FallbackSignal(
@@ -968,7 +968,7 @@ class JavaPlugin(LanguagePlugin):
 
     def _prepare_maven_reactor(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
         """Optionally index the whole Maven reactor with one scip-java invocation."""
-        from arch_indexer.scip import scip_output_path
+        from arch_indexer.plugins.scip import scip_output_path
 
         if not limits.get("maven_reactor"):
             return
@@ -1029,7 +1029,7 @@ class JavaPlugin(LanguagePlugin):
 
     def _prepare_gradle_reactors(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
         """Index multi-project Gradle builds with one root scip-java invocation per root."""
-        from arch_indexer.scip import scip_output_path
+        from arch_indexer.plugins.scip import scip_output_path
 
         by_root: dict[str, list[IndexUnit]] = {}
         for unit in units:
@@ -1118,7 +1118,7 @@ class JavaPlugin(LanguagePlugin):
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
     ) -> IndexResult | None:
         """Ingest one unit from a shared reactor/multi-project ``.scip``; ``None`` runs alone."""
-        from arch_indexer.scip import ingest_scip, scip_output_path
+        from arch_indexer.plugins.scip import ingest_scip, scip_output_path
 
         unit_copy = scip_output_path(
             limits.get("scip_tmp_dir"), unit, get_cache_dir(limits.get("cache_dir"))
