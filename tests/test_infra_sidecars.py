@@ -256,6 +256,16 @@ def test_unbound_zero_edge_sidecar_suppressed_while_bound_kept(tmp_path: Path) -
         'import requests\n\n\ndef ping():\n    return requests.get("http://embed:8080/v1")\n',
         encoding="utf-8",
     )
+    (repo / "src" / "EmbedClient.java").write_text(
+        "package com.acme;\n"
+        "public class EmbedClient {\n"
+        '    private static final String BASE = "http://embed:80";\n'
+        "    public String embed() {\n"
+        "        return BASE;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
     (repo / "compose.yaml").write_text(
         "services:\n"
         "  embed:\n"
@@ -275,7 +285,13 @@ def test_unbound_zero_edge_sidecar_suppressed_while_bound_kept(tmp_path: Path) -
     assert sidecar_ids == {"svc:embed"}
     assert "svc:embed" in node_ids
     assert "svc:orphan-sidecar" not in node_ids
-    assert any(e["kind"] == "http_request" and e["target"] == "svc:embed" for e in graph["edges"])
+    embed_sources = {
+        e["source"]
+        for e in graph["edges"]
+        if e["kind"] == "http_request" and e["target"] == "svc:embed"
+    }
+    assert "sym:com.acme.EmbedClient.embed" in embed_sources
+    assert "sym:com.acme.EmbedClient" not in embed_sources
 
 
 def test_host_binding_skips_headers_loggers_predicates_and_comments(tmp_path: Path) -> None:

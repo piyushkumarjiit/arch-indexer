@@ -1868,29 +1868,48 @@ def _collect_infra_boundaries(
     # Also emit sidecar edges for symbols/files whose host bindings match a sidecar
     # directly even when no external `java.net.http` ref row was emitted in `references`.
     already_linked_files = {(e["file"], e["target"]) for e in sidecar_edges}
+
+    def sidecar_source_symbol(
+        rel: str, line_no: int, symbol: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        if symbol is not None and symbol["kind"] in ("method", "function"):
+            return symbol
+        enc = _enclosing_symbol(symbols_by_file, rel, line_no)
+        file_callables = [
+            s
+            for s in symbols_by_file.get(rel, ())
+            if s["kind"] in ("method", "function") and s.get("rank", 0) == 0
+        ]
+        if enc and enc["kind"] in ("method", "function"):
+            return enc
+        return file_callables[0] if file_callables else enc
+
     for source_fq, hits in sorted(symbol_host_bindings.items()):
         if source_fq not in symbols_by_fqname:
             continue
-        code_file = symbols_by_fqname[source_fq]["file_path"]
+        source_sym = symbols_by_fqname[source_fq]
+        code_file = source_sym["file_path"]
         for host, ev in hits:
             if host not in sidecars_by_host or ev["path"] != code_file:
                 continue
             sc = sidecars_by_host[host]
-            rel = code_file
             line_no = int(ev["line"])
-            if (rel, sc["id"]) in already_linked_files:
+            target_sym = sidecar_source_symbol(code_file, line_no, source_sym)
+            if target_sym is None or target_sym["fqname"] not in symbols_by_fqname:
                 continue
-            sc["bound_by"].append({"path": rel, "line": line_no})
+            if (code_file, sc["id"]) in already_linked_files:
+                continue
+            sc["bound_by"].append({"path": code_file, "line": line_no})
             sidecar_edges.append(
                 {
-                    "source_fqname": source_fq,
+                    "source_fqname": target_sym["fqname"],
                     "target": sc["id"],
                     "kind": "http_request",
-                    "file": rel,
+                    "file": code_file,
                     "line": line_no,
                 }
             )
-            already_linked_files.add((rel, sc["id"]))
+            already_linked_files.add((code_file, sc["id"]))
     for rel, hits in sorted(file_host_bindings.items()):
         for host, _key, line_no, _ev_path in hits:
             if host not in sidecars_by_host:
@@ -1898,19 +1917,7 @@ def _collect_infra_boundaries(
             sc = sidecars_by_host[host]
             if (rel, sc["id"]) in already_linked_files:
                 continue
-            # Pick a callable method/function in that file (prefer non-constructor, non-getter),
-            # else fall back to enclosing class symbol.
-            enc = _enclosing_symbol(symbols_by_file, rel, line_no)
-            file_callables = [
-                s
-                for s in symbols_by_file.get(rel, ())
-                if s["kind"] in ("method", "function") and s.get("rank", 0) == 0
-            ]
-            target_sym = (
-                enc
-                if (enc and enc["kind"] in ("method", "function"))
-                else (file_callables[0] if file_callables else enc)
-            )
+            target_sym = sidecar_source_symbol(rel, line_no)
             if target_sym is None or target_sym["fqname"] not in symbols_by_fqname:
                 continue
             sc["bound_by"].append({"path": rel, "line": line_no})
