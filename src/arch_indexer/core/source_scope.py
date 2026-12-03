@@ -35,6 +35,23 @@ ENTRYPOINT_TEST_DIR_NAMES = TEST_DIR_NAMES | frozenset({"spec", "specs"})
 
 _JS_TS_EXTENSIONS = ("ts", "tsx", "js", "jsx", "mjs", "cjs")
 _JS_TS_SUFFIXES = tuple(f".{ext}" for ext in _JS_TS_EXTENSIONS)
+
+# JS/TS tool configuration filename prefixes excluded from architecture & wrapper scope.
+TOOL_CONFIG_PREFIXES = (
+    "vite.config.",
+    "vitest.config.",
+    "jest.config.",
+    "tailwind.config.",
+    "postcss.config.",
+    "eslint.config.",
+    "prettier.config.",
+    "webpack.config.",
+    "rollup.config.",
+    "babel.config.",
+    "next.config.",
+    "playwright.config.",
+    "tsconfig",
+)
 ENTRYPOINT_TEST_FILE_SUFFIXES = (
     *(f"_test.{ext}" for ext in _JS_TS_EXTENSIONS),
     *(f".test.{ext}" for ext in _JS_TS_EXTENSIONS),
@@ -85,6 +102,20 @@ def is_fixture_path(path: str) -> bool:
         lowered[idx] in {"test", "tests"} and lowered[idx + 1] == "fixtures"
         for idx in range(len(lowered) - 1)
     )
+
+
+@lru_cache(maxsize=16384)
+def is_js_ts_path(path: str) -> bool:
+    """Whether ``path`` has a JavaScript or TypeScript file extension."""
+    name = PurePosixPath(str(path).replace("\\", "/")).name.lower()
+    return name.endswith(_JS_TS_SUFFIXES)
+
+
+@lru_cache(maxsize=16384)
+def is_tool_config_file(path: str) -> bool:
+    """Whether ``path`` is a JS/TS tool configuration or declaration file."""
+    name = PurePosixPath(str(path).replace("\\", "/")).name.lower()
+    return name.endswith((".d.ts", ".d.mts", ".d.cts")) or name.startswith(TOOL_CONFIG_PREFIXES)
 
 
 def in_scope(path: str, include_tests: bool) -> bool:

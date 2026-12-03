@@ -96,6 +96,24 @@ _COMPARE_METHOD_OPS = {
 _EQ_OPERATORS = frozenset({"==", "==="})
 
 
+def callee_token_node(node: Node) -> Node:
+    """Return the identifier token node for a call target expression."""
+    cur = node
+    while cur.type in ("parenthesized_expression", "non_null_expression", "as_expression"):
+        inner = cur.child_by_field_name("expression")
+        if inner is None:
+            named = cur.named_children
+            if not named:
+                break
+            inner = named[0]
+        cur = inner
+    if cur.type == "member_expression":
+        prop = cur.child_by_field_name("property")
+        if prop is not None:
+            return prop
+    return cur
+
+
 @cache
 def _language(key: str) -> Language:
     if key == "python":
@@ -1251,7 +1269,11 @@ class _Extractor:
             bound = [c for n, r, c in aliases if n == head and r <= row]
             if bound and (external := self.resolve_external(bound[-1])):
                 name_fqname = f"{external}.{rest}" if rest else external
-        extra: dict[str, Any] = {}
+        tok = callee_token_node(callee_node)
+        extra: dict[str, Any] = {
+            "callee_line": tok.start_point[0] + 1,
+            "callee_col": self.columns.col(tok.start_point[0], tok.start_point[1]),
+        }
         if is_new:
             extra["new"] = True
         enclosing_params = self._function_params(function)

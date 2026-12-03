@@ -23,6 +23,7 @@ from arch_indexer.core.rule_engine import (
     load_rule_overrides,
     parse_forbid_rule,
 )
+from arch_indexer.core.source_scope import is_tool_config_file
 
 CODE_DEPENDENCY_CYCLE: str = "DEPENDENCY_CYCLE"
 CODE_DEAD_MODULE: str = "DEAD_MODULE"
@@ -40,21 +41,6 @@ _SPA_ENTRY_SCRIPT_CANDIDATES = (
 _SPA_SCRIPT_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 _HTML_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
 _HTML_ATTR_RE = re.compile(r"""\b(src|type)\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
-_TOOL_CONFIG_PREFIXES = (
-    "vite.config.",
-    "vitest.config.",
-    "jest.config.",
-    "tailwind.config.",
-    "postcss.config.",
-    "eslint.config.",
-    "prettier.config.",
-    "webpack.config.",
-    "rollup.config.",
-    "babel.config.",
-    "next.config.",
-    "playwright.config.",
-    "tsconfig",
-)
 _NON_EXEC_DATA_SUFFIXES = (
     ".toml",
     ".yaml",
@@ -440,11 +426,6 @@ def _is_infra_module(
     return bool(mfiles) and all(bool(f.get("is_infra")) for f in mfiles)
 
 
-def _is_tool_config_file(fpath: str) -> bool:
-    name = PurePosixPath(fpath).name.lower()
-    return name.endswith((".d.ts", ".d.mts", ".d.cts")) or name.startswith(_TOOL_CONFIG_PREFIXES)
-
-
 def _spa_script_paths(index_path: PurePosixPath, repo_path: Path) -> list[str]:
     try:
         html = (repo_path / str(index_path)).read_text(encoding="utf-8", errors="ignore")
@@ -508,7 +489,7 @@ def _is_non_exec_or_config_module(
     for f in mfiles:
         fpath = str(f.get("path") or "")
         name = PurePosixPath(fpath).name.lower()
-        if _is_tool_config_file(fpath) or name.endswith(_NON_EXEC_DATA_SUFFIXES):
+        if is_tool_config_file(fpath) or name.endswith(_NON_EXEC_DATA_SUFFIXES):
             has_data_or_cfg = True
             continue
         if name == "__init__.py":

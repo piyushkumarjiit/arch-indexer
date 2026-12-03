@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
+from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
 from arch_indexer.dependencies import build_dependencies, discover_manifests
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
@@ -748,6 +749,151 @@ def _unquote_arg(text: str) -> str | None:
     return None
 
 
+_HTTP_ROOT_EXACT = frozenset(
+    {
+        "fetch",
+        "window.fetch",
+        "globalthis.fetch",
+        "axios",
+        "ky",
+        "got",
+        "superagent",
+        "ofetch",
+    }
+)
+
+
+def _strip_template_interpolations(raw: str) -> str:
+    """Replace balanced ``${...}`` template interpolations with ``*``."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "$" and i + 1 < n and raw[i + 1] == "{":
+            depth = 1
+            j = i + 2
+            quote: str | None = None
+            while j < n and depth > 0:
+                ch = raw[j]
+                if quote is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                elif ch in ("'", '"', "`"):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                j += 1
+            out.append("*")
+            i = j
+            continue
+        out.append(raw[i])
+        i += 1
+    return "".join(out)
+
+
+def _is_valid_http_url_or_route(url_val: str) -> bool:
+    """Return True if ``url_val`` is an HTTP URL or route path literal/template."""
+    if not url_val:
+        return False
+    normalized = _strip_template_interpolations(url_val)
+    if not (
+        normalized.startswith("/")
+        or normalized.startswith("http://")
+        or normalized.startswith("https://")
+        or normalized.startswith("*/")
+    ):
+        return False
+    return not any(ch.isspace() or ch in '<>"' for ch in normalized)
+
+
+def _extract_object_property_value(obj_text: str, prop: str) -> str | None:
+    """Extract the top-level ``prop`` value (or shorthand) from a JS/TS ``{ ... }`` literal."""
+    s = obj_text.strip()
+    if not (s.startswith("{") and s.endswith("}")):
+        return None
+    entries: list[str] = []
+    n = len(s)
+    i = 1
+    entry_start = 1
+    brace_depth = 1
+    paren_depth = 0
+    bracket_depth = 0
+    # Stack items: ("str", quote_char) | ("tpl", "`") | ("interp", brace_depth_on_entry)
+    stack: list[tuple[str, Any]] = []
+    while i < n:
+        ch = s[i]
+        top = stack[-1] if stack else None
+        if top is not None and top[0] == "str":
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == top[1]:
+                stack.pop()
+            i += 1
+            continue
+        if top is not None and top[0] == "tpl":
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                stack.pop()
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and s[i + 1] == "{":
+                brace_depth += 1
+                stack.append(("interp", brace_depth))
+                i += 2
+                continue
+            i += 1
+            continue
+
+        if ch in ("'", '"'):
+            stack.append(("str", ch))
+        elif ch == "`":
+            stack.append(("tpl", "`"))
+        elif ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if brace_depth == 1 and paren_depth == 0 and bracket_depth == 0:
+                entries.append(s[entry_start:i])
+                break
+            brace_depth -= 1
+            if top is not None and top[0] == "interp" and brace_depth < top[1]:
+                stack.pop()
+        elif ch == "," and brace_depth == 1 and paren_depth == 0 and bracket_depth == 0:
+            entries.append(s[entry_start:i])
+            entry_start = i + 1
+        i += 1
+
+    prop_re = re.compile(
+        rf"""^(?:{re.escape(prop)}|['"]{re.escape(prop)}['"])\s*:\s*(.+)$""",
+        re.DOTALL,
+    )
+    for entry in entries:
+        item = entry.strip()
+        if not item or item.startswith("..."):
+            continue
+        if item == prop:
+            return prop
+        m = prop_re.match(item)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
 def _http_wrappers(
     all_facts: list[dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
@@ -756,15 +902,48 @@ def _http_wrappers(
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None,
     *,
     classifier: BoundaryRuleIndex | None = None,
+    reference_rows: list[dict[str, Any]] | None = None,
+    include_tests: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Detect in-repo HTTP client wrappers and emit synthetic ``fe:`` caller entries/edges."""
+    """Detect in-repo JS/TS HTTP client wrappers and emit synthetic ``fe:`` caller entries/edges."""
     classify = _graph_token_classifier(rules, classifier)
+
+    def in_wrapper_scope(fpath: str) -> bool:
+        return (
+            is_js_ts_path(fpath)
+            and not is_tool_config_file(fpath)
+            and (include_tests or not is_test_path(fpath))
+        )
+
+    js_symbols_by_fqname = {
+        fq: sym for fq, sym in symbols_by_fqname.items() if in_wrapper_scope(sym["file_path"])
+    }
+    same_file_by_name: dict[tuple[str, str], list[str]] = {}
+    for fq, sym in js_symbols_by_fqname.items():
+        sname = str(sym.get("name") or fq.rsplit(".", 1)[-1])
+        same_file_by_name.setdefault((sym["file_path"], sname), []).append(fq)
+
+    call_refs_by_point: dict[tuple[str, int, int], list[str]] = {}
+    for ref in reference_rows or ():
+        if ref.get("ref_kind") != "call":
+            continue
+        rpath = ref.get("file_path")
+        rline = ref.get("line")
+        rcol = ref.get("col")
+        rfq = ref.get("symbol_fqname")
+        if not rpath or rline is None or rcol is None or not rfq:
+            continue
+        rpath_s = str(rpath)
+        if not in_wrapper_scope(rpath_s):
+            continue
+        call_refs_by_point.setdefault((rpath_s, int(rline), int(rcol)), []).append(str(rfq))
+
     # Map literal constants and prefix helper functions (e.g. `lsqmApi = (p='') => '/api/...${p}'`).
     literal_consts: dict[tuple[str, str], str] = {}
     prefix_fns: dict[tuple[str, str], str] = {}
     prefix_fn_by_name: dict[str, list[str]] = {}
     for fact in all_facts:
-        if fact.get("kind") != "literal_const":
+        if fact.get("kind") != "literal_const" or not in_wrapper_scope(fact["file_path"]):
             continue
         payload = _json_obj(fact.get("args_json"))
         if not isinstance(payload, dict) or not fact.get("name_text"):
@@ -779,22 +958,22 @@ def _http_wrappers(
         else:
             literal_consts[(fact["file_path"], name)] = val
 
-    # Seed HTTP-client calls: fetch / axios / HTTP-client package roots (spec §6.1).
+    # Seed HTTP-client calls: fetch / axios / ky / got / superagent / ofetch / npm http_api rules.
     def is_http_root_call(fact: dict[str, Any]) -> bool:
         name = str(fact.get("name_text") or "")
-        tail = name.rsplit(".", 1)[-1].lower()
-        if tail in ("fetch", "axios"):
-            return True
-        if name.lower().startswith("axios."):
+        lowered = name.lower()
+        if lowered in _HTTP_ROOT_EXACT or lowered.startswith("axios."):
             return True
         for candidate in (fact.get("name_fqname"), name):
             if candidate:
-                cls = classify(str(candidate))
+                cls = classify(str(candidate), ecosystem="npm")
                 if cls is not None and cls[1] == "http_api":
                     return True
         return False
 
-    call_facts = [f for f in all_facts if f.get("kind") == "call"]
+    call_facts = [
+        f for f in all_facts if f.get("kind") == "call" and in_wrapper_scope(f["file_path"])
+    ]
     # Identify wrapper functions: wrapper_fq -> set of URL parameter indices.
     wrapper_params: dict[str, set[int]] = {}
     calls_by_enclosing: dict[str, list[dict[str, Any]]] = {}
@@ -803,7 +982,7 @@ def _http_wrappers(
         enc = _enclosing_symbol(
             symbols_by_file, fact["file_path"], int(fact["line"]), fact.get("col")
         )
-        if enc is None or enc["fqname"] not in symbols_by_fqname:
+        if enc is None or enc["fqname"] not in js_symbols_by_fqname:
             continue
         calls_by_enclosing.setdefault(enc["fqname"], []).append(fact)
 
@@ -815,13 +994,22 @@ def _http_wrappers(
         args = _json_list(fact.get("args_json"))
         indices: set[int] = set()
         for arg in args:
+            if arg.get("pos") != 0:
+                continue
             txt = str(arg.get("text") or "").strip()
+            if txt.startswith("{") and txt.endswith("}"):
+                target_txt = _extract_object_property_value(txt, "url")
+                if target_txt is None:
+                    continue
+            else:
+                target_txt = txt
             for idx, pname in enumerate(params):
-                if txt == pname or re.search(rf"\b{re.escape(str(pname))}\b", txt):
+                pstr = str(pname)
+                if target_txt == pstr or re.search(rf"\b{re.escape(pstr)}\b", target_txt):
                     indices.add(idx)
         return indices
 
-    # Level 0 wrappers directly calling fetch/axios/httpClient with a param.
+    # Level 0 wrappers directly calling fetch/axios/httpClient with a URL param.
     for enc_fq, facts_list in calls_by_enclosing.items():
         for fact in facts_list:
             if not is_http_root_call(fact):
@@ -830,27 +1018,48 @@ def _http_wrappers(
             if p_idxs:
                 wrapper_params.setdefault(enc_fq, set()).update(p_idxs)
 
-    # Propagate 1..3 hops for layered wrappers (e.g. apiRequest -> trackedFetch -> fetch).
-    by_short_name: dict[str, list[str]] = {}
-    for fq in symbols_by_fqname:
-        by_short_name.setdefault(fq.rsplit(".", 1)[-1], []).append(fq)
-
-    def resolve_call_target_fqs(fact: dict[str, Any]) -> list[str]:
+    def resolve_call_target_fqs(fact: dict[str, Any], enc_fq: str | None = None) -> list[str]:
         out: list[str] = []
-        nfq = fact.get("name_fqname")
-        if nfq and nfq in symbols_by_fqname:
-            out.append(nfq)
-        nt = str(fact.get("name_text") or "").rsplit(".", 1)[-1]
-        for cand in by_short_name.get(nt, ()):
-            if cand not in out:
-                out.append(cand)
+
+        def add_target(fq: str | None) -> None:
+            if fq and fq in js_symbols_by_fqname and fq not in out:
+                out.append(fq)
+
+        add_target(fact.get("name_fqname"))
+
+        fpath = fact["file_path"]
+        extra = _json_obj(fact.get("extra_json"))
+        callee_line = extra.get("callee_line") if isinstance(extra, dict) else None
+        callee_col = extra.get("callee_col") if isinstance(extra, dict) else None
+        if callee_line is not None and callee_col is not None:
+            for cand in call_refs_by_point.get((fpath, int(callee_line), int(callee_col)), ()):
+                add_target(cand)
+        else:
+            col = fact.get("col")
+            if col is not None:
+                for cand in call_refs_by_point.get((fpath, int(fact["line"]), int(col)), ()):
+                    add_target(cand)
+
+        nt = str(fact.get("name_text") or "").strip()
+        short = nt.rsplit(".", 1)[-1]
+        if "." not in nt:
+            for cand in same_file_by_name.get((fpath, nt), ()):
+                add_target(cand)
+        elif nt.startswith("this.") and nt.count(".") == 1:
+            if enc_fq and "." in enc_fq:
+                add_target(f"{enc_fq.rsplit('.', 1)[0]}.{short}")
+        else:
+            for cand in same_file_by_name.get((fpath, short), ()):
+                if cand.endswith(f".{nt}"):
+                    add_target(cand)
         return out
 
+    # Propagate 1..3 hops for layered wrappers (e.g. apiRequest -> trackedFetch -> fetch).
     for _hop in range(3):
         changed = False
         for enc_fq, facts_list in calls_by_enclosing.items():
             for fact in facts_list:
-                targets = resolve_call_target_fqs(fact)
+                targets = resolve_call_target_fqs(fact, enc_fq)
                 if not any(t in wrapper_params for t in targets):
                     continue
                 target_idxs: set[int] = set()
@@ -912,14 +1121,15 @@ def _http_wrappers(
     seen_sites: set[tuple[str, int, str]] = set()
 
     for fact in call_facts:
-        targets = resolve_call_target_fqs(fact)
+        fpath = fact["file_path"]
+        line = int(fact["line"])
+        enc = _enclosing_symbol(symbols_by_file, fpath, line, fact.get("col"))
+        targets = resolve_call_target_fqs(fact, enc["fqname"] if enc else None)
         matched_idxs: set[int] = set()
         for t in targets:
             matched_idxs.update(wrapper_params.get(t, ()))
         if not matched_idxs:
             continue
-        fpath = fact["file_path"]
-        line = int(fact["line"])
         if (fpath, line) in existing_api_sites:
             continue
         args = _json_list(fact.get("args_json"))
@@ -929,7 +1139,7 @@ def _http_wrappers(
                 url_val = resolve_url_arg(arg, fpath)
                 if url_val:
                     break
-        if not url_val or "/" not in url_val:
+        if not url_val or not _is_valid_http_url_or_route(url_val):
             continue
         extra = _json_obj(fact.get("extra_json"))
         http_method = extra.get("http_method") if isinstance(extra, dict) else None
@@ -939,7 +1149,6 @@ def _http_wrappers(
         seen_sites.add(key)
 
         fe_id = f"fe:{http_method or 'CALL'}:{url_val}@{fpath}:{line}"
-        enc = _enclosing_symbol(symbols_by_file, fpath, line, fact.get("col"))
         wrapper_calls.append(
             {
                 "id": fe_id,
@@ -950,7 +1159,7 @@ def _http_wrappers(
                 "caller_fqname": enc["fqname"] if enc else None,
             }
         )
-        if enc is not None and enc["fqname"] in symbols_by_fqname:
+        if enc is not None and enc["fqname"] in js_symbols_by_fqname:
             wrapper_caller_edges.append(
                 {
                     "caller_fqname": enc["fqname"],
@@ -1976,6 +2185,8 @@ def build_graph(
         entrypoint_rows,
         active_boundary_rules,
         classifier=boundary_classifier,
+        reference_rows=reference_rows,
+        include_tests=include_tests,
     )
     for wc in wrapper_calls:
         entrypoint_nodes.append(
