@@ -774,7 +774,7 @@ def _detect_rule_violations(
         if fpath and mid:
             file_mod.setdefault(str(fpath), str(mid))
 
-    for boundary_key in ("data_stores", "external_sinks"):
+    for boundary_key in ("data_stores", "external_sinks", "unlinked_external_sinks"):
         for rec in graph.get(boundary_key, ()):
             if not isinstance(rec, Mapping) or not rec.get("id"):
                 continue

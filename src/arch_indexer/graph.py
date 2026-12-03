@@ -2367,13 +2367,13 @@ def build_graph(
 
     incident_targets = {edge["target"] for edge in edges}
 
-    def boundary_records(which: str) -> list[dict[str, Any]]:
+    def boundary_records(which: str, *, has_edges: bool | None = None) -> list[dict[str, Any]]:
         records = []
         for boundary_id in sorted(boundaries):
             record = boundaries[boundary_id]
             if record["boundary"] != which:
                 continue
-            if which == "sink" and boundary_id not in incident_targets:
+            if has_edges is not None and (boundary_id in incident_targets) != has_edges:
                 continue
             entry: dict[str, Any] = {
                 "id": boundary_id,
@@ -2402,7 +2402,8 @@ def build_graph(
         "nodes": nodes,
         "edges": edges,
         "data_stores": boundary_records("datastore"),
-        "external_sinks": boundary_records("sink"),
+        "external_sinks": boundary_records("sink", has_edges=True),
+        "unlinked_external_sinks": boundary_records("sink", has_edges=False),
         "resources": resources,
         "sidecars": sidecars,
         "unresolved_refs_count": len(unresolved_rows),

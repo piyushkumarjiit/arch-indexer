@@ -18,8 +18,9 @@ from arch_indexer.checks.arch import (
     check_arch,
 )
 from arch_indexer.cli import EXIT_ERROR, EXIT_OK, EXIT_VALIDATION_FAILED, main
-from arch_indexer.graph import load_graph
+from arch_indexer.graph import build_graph, load_graph
 from arch_indexer.rule_engine import load_rule_overrides
+from arch_indexer.store import IndexStore
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "check_arch"
 
@@ -750,6 +751,97 @@ def test_check_arch_forbid_rules_wildcards_cli_and_evidence_fallback(
     assert ("mod:api -> ds:redis", "api/app.py", "writes") in rules_hit
     # api/app.py:3 matched via edge for ep:* -> ds:*, and ui -> ds:postgres matched via evidence
     assert payload["summary"]["rule_violations"] == 3
+
+
+@pytest.mark.parametrize("api_has_edge", [False, True])
+def test_check_arch_flags_import_only_sink_evidence_from_unlinked_sinks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], api_has_edge: bool
+) -> None:
+    repo = tmp_path / "sinks"
+    repo.mkdir()
+    files = [
+        {
+            "path": "ui/client.py",
+            "language": "python",
+            "sha256": "a" * 64,
+            "line_count": 10,
+            "module": "mod.ui",
+            "tier": "tree-sitter",
+            "ecosystem": "pypi",
+        }
+    ]
+    refs = [
+        {
+            "file_path": "ui/client.py",
+            "line": 1,
+            "raw_symbol": "openai.OpenAI",
+            "language": "python",
+            "ref_kind": "import",
+        }
+    ]
+    symbols = []
+    if api_has_edge:
+        files.append(
+            {
+                "path": "api/app.py",
+                "language": "python",
+                "sha256": "b" * 64,
+                "line_count": 10,
+                "module": "mod.api",
+                "tier": "tree-sitter",
+                "ecosystem": "pypi",
+            }
+        )
+        symbols.append(
+            {
+                "fqname": "api.app.call_llm",
+                "name": "call_llm",
+                "kind": "function",
+                "file_path": "api/app.py",
+                "start_line": 1,
+                "end_line": 8,
+                "body_sha256": "c" * 64,
+            }
+        )
+        refs.append(
+            {
+                "file_path": "api/app.py",
+                "line": 5,
+                "raw_symbol": "openai.OpenAI",
+                "language": "python",
+                "ref_kind": "call",
+            }
+        )
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(files)
+        if symbols:
+            store.insert_symbols(symbols)
+        store.insert_unresolved_refs(refs)
+        graph = build_graph(store, repo)
+
+    assert [rec["id"] for rec in graph["external_sinks"]] == (
+        ["ext:openai"] if api_has_edge else []
+    )
+    assert [rec["id"] for rec in graph["unlinked_external_sinks"]] == (
+        [] if api_has_edge else ["ext:openai"]
+    )
+
+    graph["parts"] = [
+        {"id": f"part:{module['path']}", "group_ids": [module["id"]]}
+        for module in graph["modules"]
+    ]
+    _write_graph(repo, graph)
+    (repo / ".arch-indexer.toml").write_text(
+        '[arch.rules]\nforbid = ["part:ui -> ext:openai"]\n',
+        encoding="utf-8",
+    )
+
+    rc = main(["check-arch", str(repo), "--format", "json"])
+    assert rc == EXIT_VALIDATION_FAILED
+    payload = json.loads(capsys.readouterr().out)
+    assert [
+        (v["rule"], v["file"], v["line"], v["edge_kind"]) for v in payload["rule_violations"]
+    ] == [("part:ui -> ext:openai", "ui/client.py", 1, "evidence")]
 
 
 def test_check_arch_custom_docs_dir(tmp_path: Path) -> None:

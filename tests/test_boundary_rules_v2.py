@@ -459,6 +459,7 @@ def test_com_github_maven_prefixes_emit_no_github_boundary(tmp_path: Path) -> No
         )
         graph = build_graph(store, repo)
     assert all(s["id"] != "ext:github" for s in graph["external_sinks"])
+    assert all(s["id"] != "ext:github" for s in graph["unlinked_external_sinks"])
     assert all(e["target"] != "ext:github" for e in graph["edges"])
 
 
@@ -513,6 +514,11 @@ def test_http_exception_type_refs_emit_no_http_request_edges(tmp_path: Path) -> 
         graph = build_graph(store, repo)
     assert [e for e in graph["edges"] if e["kind"] == "http_request"] == []
     assert graph["external_sinks"] == []
+    assert [rec["id"] for rec in graph["unlinked_external_sinks"]] == ["ext:http"]
+    assert graph["unlinked_external_sinks"][0]["evidence"] == [
+        "src/Engine.java:12",
+        "src/Engine.java:14",
+    ]
 
 
 def test_zero_edge_external_sink_suppressed_while_sql_schema_kept(tmp_path: Path) -> None:
@@ -558,6 +564,8 @@ def test_zero_edge_external_sink_suppressed_while_sql_schema_kept(tmp_path: Path
         )
         graph = build_graph(store, repo)
     assert graph["external_sinks"] == []
+    assert [rec["id"] for rec in graph["unlinked_external_sinks"]] == ["ext:stripe"]
+    assert graph["unlinked_external_sinks"][0]["evidence"] == ["src/client.py:1"]
     assert [ds["id"] for ds in graph["data_stores"]] == ["ds:sql-schema"]
 
 
