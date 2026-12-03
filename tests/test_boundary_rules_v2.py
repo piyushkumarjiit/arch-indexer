@@ -82,6 +82,28 @@ def test_edge_kinds() -> None:
     assert edge_kind_for_token(f"{base}.similarity_search", boundary_kind="vector_store") == "reads"
     assert edge_kind_for_token(f"{base}.save_local", boundary_kind="vector_store") == "writes"
     assert edge_kind_for_token(f"{base}.from_documents", boundary_kind="vector_store") == "writes"
+    # Package prefix containing "persist" must not trigger writes on read methods.
+    pkg = "com.acme.autometadata.persistence.jpa.SpringDataEmbeddingRepository"
+    assert (
+        edge_kind_for_token(f"{pkg}.findNearestNeighbors", boundary_kind="vector_store") == "reads"
+    )
+    assert edge_kind_for_token(f"{pkg}.countEmbeddings", boundary_kind="vector_store") == "reads"
+    assert edge_kind_for_token(f"{pkg}.saveEmbedding", boundary_kind="vector_store") == "writes"
+    assert edge_kind_for_token(f"{pkg}.upsertEmbedding", boundary_kind="vector_store") == "writes"
+    assert (
+        edge_kind_for_token(
+            "org.springframework.data.repository.CrudRepository.save",
+            boundary_kind="vector_store",
+        )
+        == "writes"
+    )
+    assert (
+        edge_kind_for_token(
+            "org.springframework.data.repository.CrudRepository.findById",
+            boundary_kind="vector_store",
+        )
+        == "reads"
+    )
 
 
 def test_typescript_lib_global_fetch_is_http_sink() -> None:

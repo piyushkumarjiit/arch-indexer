@@ -515,6 +515,69 @@ def _collect_boundaries(
     return boundaries, candidates
 
 
+_SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+_SQL_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_SQL_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[a-zA-Z_][\w$]*\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s*\(",
+    re.IGNORECASE,
+)
+_SQL_VECTOR_COL_RE = re.compile(
+    r"(?:^|,)\s*[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SQL_ALTER_VECTOR_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:[a-zA-Z_][\w$]*\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s+"
+    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?[^;]*?\b(?:TYPE\s+)?(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
+    re.IGNORECASE,
+)
+_JPA_VECTOR_COL_RE = re.compile(
+    r"""@Column\s*\([^)]*\bcolumnDefinition\s*=\s*["'][^"']*\b(?:vector|halfvec|sparsevec)\b[^"']*["']""",
+    re.IGNORECASE,
+)
+_JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
+_SPRING_DATA_REPO_PREFIXES = (
+    "org.springframework.data.repository.",
+    "org.springframework.data.jpa.repository.",
+)
+
+
+def _extract_vector_tables_from_sql(text: str) -> set[str]:
+    """Return lowercased table names that declare a pgvector column in SQL."""
+    cleaned = _SQL_BLOCK_COMMENT_RE.sub(" ", _SQL_LINE_COMMENT_RE.sub(" ", text))
+    tables: set[str] = set()
+    for m in _SQL_CREATE_TABLE_RE.finditer(cleaned):
+        tname = m.group(1).lower()
+        idx = m.end()
+        depth = 1
+        while idx < len(cleaned) and depth > 0:
+            ch = cleaned[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            idx += 1
+        body = cleaned[m.end() : idx - 1]
+        if _SQL_VECTOR_COL_RE.search(body):
+            tables.add(tname)
+    for m in _SQL_ALTER_VECTOR_RE.finditer(cleaned):
+        tables.add(m.group(1).lower())
+    return tables
+
+
+def _repo_declares_vector_entity(src_text: str, sym_name: str, vector_entities: set[str]) -> bool:
+    """Return True if the repository's extends/implements generic args name a vector entity."""
+    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
+    for m in decl_re.finditer(src_text):
+        header = m.group(1)
+        if not re.search(r"\b(?:extends|implements)\b", header):
+            continue
+        for gen in re.finditer(r"<([^<>]+)>", header):
+            for arg in re.split(r"[,\s]+", gen.group(1).strip()):
+                if arg and arg in vector_entities:
+                    return True
+    return False
+
+
 def _repository_stores(
     symbol_rows: list[dict[str, Any]],
     symbols_by_fqname: dict[str, dict[str, Any]],
@@ -531,53 +594,45 @@ def _repository_stores(
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
     classify = _graph_token_classifier(rules, classifier)
-    # Map pgvector extension tables from SQL migrations to detect pgvector JPA entities.
+    # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
-    ext_by_sql_file: dict[str, list[str]] = {}
-    tables_by_sql_file: dict[str, list[str]] = {}
+    seen_sql_files: set[str] = set()
     for row in infra_rows:
         if row.get("kind") != "sql_migration":
             continue
+        sql_rel = row.get("file_path")
+        if not sql_rel or sql_rel in seen_sql_files:
+            continue
+        seen_sql_files.add(sql_rel)
+        sql_path = repo / sql_rel
+        if not sql_path.is_file():
+            continue
         try:
-            summary = json.loads(row["summary_json"])
-        except (TypeError, ValueError):
+            sql_text = sql_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
-        if not isinstance(summary, dict):
-            continue
-        if summary.get("type") == "extension" and str(summary.get("name", "")).lower() in (
-            "vector",
-            "pgvector",
-        ):
-            ext_by_sql_file.setdefault(row["file_path"], []).append(str(summary["name"]).lower())
-        elif summary.get("type") == "table" and summary.get("table"):
-            tables_by_sql_file.setdefault(row["file_path"], []).append(
-                str(summary["table"]).lower()
-            )
-    for sql_file in ext_by_sql_file:
-        for t in tables_by_sql_file.get(sql_file, ()):
-            vector_tables.add(t)
+        vector_tables.update(_extract_vector_tables_from_sql(sql_text))
 
-    # Scan entity annotations (@Table(name="..."), columnDefinition="vector") for vector entities.
+    # Scan entity annotations (@Table, @Column(columnDefinition="...vector...")) for vectors.
     vector_entities: set[str] = set()
-    if vector_tables or ext_by_sql_file:
-        for sym in symbol_rows:
-            if sym["kind"] not in ("class", "interface"):
-                continue
-            fpath = repo / sym["file_path"]
-            if not fpath.is_file():
-                continue
-            try:
-                text = fpath.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if "columnDefinition" in text and "vector" in text.lower():
-                vector_entities.add(sym["name"])
-                vector_entities.add(sym["fqname"])
-                continue
-            tmatch = re.search(r"""@Table\([^)]*name\s*=\s*["']([^"']+)["']""", text)
-            if tmatch and tmatch.group(1).lower() in vector_tables:
-                vector_entities.add(sym["name"])
-                vector_entities.add(sym["fqname"])
+    for sym in symbol_rows:
+        if sym["kind"] not in ("class", "interface"):
+            continue
+        fpath = repo / sym["file_path"]
+        if not fpath.is_file():
+            continue
+        try:
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _JPA_VECTOR_COL_RE.search(text):
+            vector_entities.add(sym["name"])
+            vector_entities.add(sym["fqname"])
+            continue
+        tmatch = _JPA_TABLE_NAME_RE.search(text)
+        if tmatch and tmatch.group(1).lower() in vector_tables:
+            vector_entities.add(sym["name"])
+            vector_entities.add(sym["fqname"])
 
     # Repositories: in-repo types extending/implementing an external datastore base.
     repo_stores: dict[str, list[tuple[str, str, str, str, str]]] = {}
@@ -618,7 +673,7 @@ def _repository_stores(
                     src_text = src_path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     src_text = ""
-                if any(ent_name in src_text for ent_name in vector_entities):
+                if _repo_declares_vector_entity(src_text, from_sym["name"], vector_entities):
                     pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
                     repo_stores[from_fq].append(pgv)
 
@@ -635,6 +690,26 @@ def _repository_stores(
         if owner in repo_stores:
             method_to_repo[fq] = owner
 
+    field_symbols_by_fqname: dict[str, dict[str, Any]] = {
+        sym["fqname"]: sym for sym in symbol_rows if sym["kind"] in ("variable", "field")
+    }
+    refs_by_file_line: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for r in ref_rows:
+        refs_by_file_line.setdefault((r["file_path"], int(r["line"])), []).append(r)
+
+    field_repo_fq: dict[str, str] = {}
+    for field_fq, field_sym in field_symbols_by_fqname.items():
+        decl_key = (field_sym["file_path"], int(field_sym["start_line"]))
+        decl_refs = refs_by_file_line.get(decl_key, ())
+        matched_repo: str | None = None
+        for dr in decl_refs:
+            if dr["symbol_fqname"] in repo_stores:
+                matched_repo = dr["symbol_fqname"]
+                if dr.get("ref_kind") == "type":
+                    break
+        if matched_repo is not None:
+            field_repo_fq[field_fq] = matched_repo
+
     candidates: list[dict[str, Any]] = []
     for row in ref_rows:
         if row.get("ref_kind") != "call":
@@ -645,9 +720,40 @@ def _repository_stores(
             owner_prefix = target_fq.rsplit(".", 1)[0]
             if owner_prefix in repo_stores:
                 repo_fq = owner_prefix
+        caller: dict[str, Any] | None = None
+        is_inherited_spring_data = False
+        if repo_fq is None and target_fq.startswith(_SPRING_DATA_REPO_PREFIXES):
+            caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
+            if caller is not None:
+                enclosing_class = (
+                    caller["fqname"].rsplit(".", 1)[0] if "." in caller["fqname"] else ""
+                )
+                line_refs = refs_by_file_line.get((row["file_path"], int(row["line"])), ())
+                call_col = int(row.get("col") or 0)
+                best_repo: str | None = None
+                best_dist: float = float("inf")
+                for lr in line_refs:
+                    if lr.get("ref_kind") != "read":
+                        continue
+                    cand_repo = field_repo_fq.get(lr["symbol_fqname"])
+                    if cand_repo is None:
+                        continue
+                    if enclosing_class and not lr["symbol_fqname"].startswith(
+                        enclosing_class + "."
+                    ):
+                        continue
+                    lr_col = int(lr.get("col") or 0)
+                    dist = float(call_col - lr_col) if lr_col <= call_col else float("inf")
+                    if dist < best_dist or best_repo is None:
+                        best_dist = dist
+                        best_repo = cand_repo
+                if best_repo is not None:
+                    repo_fq = best_repo
+                    is_inherited_spring_data = True
         if repo_fq is None:
             continue
-        caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
+        if caller is None:
+            caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
         if caller is None or caller["fqname"] == target_fq:
             continue
         for boundary, kind, canonical, label, rule_id in repo_stores[repo_fq]:
@@ -665,18 +771,19 @@ def _repository_stores(
             )
             rec["evidence"].add(f"{row['file_path']}:{row['line']}")
             rec["rule_ids"].add(rule_id)
-            candidates.append(
-                {
-                    "source_fqname": caller["fqname"],
-                    "target": target_id,
-                    "boundary": boundary,
-                    "canonical": canonical,
-                    "boundary_kind": kind,
-                    "file": row["file_path"],
-                    "line": int(row["line"]),
-                    "token": target_fq,
-                }
-            )
+            cand: dict[str, Any] = {
+                "source_fqname": caller["fqname"],
+                "target": target_id,
+                "boundary": boundary,
+                "canonical": canonical,
+                "boundary_kind": kind,
+                "file": row["file_path"],
+                "line": int(row["line"]),
+                "token": target_fq,
+            }
+            if is_inherited_spring_data:
+                cand["edge_kind"] = edge_kind_for_token(target_fq, boundary_kind=kind)
+            candidates.append(cand)
     return candidates
 
 
@@ -2390,7 +2497,7 @@ def build_graph(
             )
 
     for candidate in boundary_candidates:
-        edge_kind = edge_kind_for_token(
+        edge_kind = candidate.get("edge_kind") or edge_kind_for_token(
             candidate["token"], boundary_kind=candidate["boundary_kind"]
         )
         tier = tier_by_file.get(candidate["file"], "tree-sitter")
