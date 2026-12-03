@@ -166,6 +166,8 @@ def test_image_basename_handles_unresolved_env_expressions() -> None:
     assert _image_basename("${ACP_IMAGE:?set ACP_IMAGE}") == ""
     assert _image_basename("ghcr.io/org/${SVC_IMAGE:-app}:1.2") == ""
     assert _image_basename("ghcr.io/org/svc:1.2") == "svc"
+    assert _image_basename("${REGISTRY}/svc:${TAG}") == "svc"
+    assert _image_basename("${IMG:-ghcr.io/org/app}") == ""
     assert _image_basename("nginx@sha256:deadbeef") == "nginx"
     assert _image_basename(None) == ""
 

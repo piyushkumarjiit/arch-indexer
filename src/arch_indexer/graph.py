@@ -1089,10 +1089,10 @@ def _image_basename(image: Any) -> str:
     if not isinstance(image, str):
         return ""
     stripped = image.strip()
-    if not stripped or stripped.startswith("${"):
+    if not stripped:
         return ""
     base = stripped.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
-    if "${" in base:
+    if "${" in base or "}" in base:
         return ""
     return base
 
@@ -1569,14 +1569,13 @@ def _collect_infra_boundaries(
             )
             already_linked_files.add((rel, sc["id"]))
 
-    linked_sidecar_ids = {e["target"] for e in sidecar_edges}
     sidecars_list: list[dict[str, Any]] = []
     for sid in sorted(sidecar_map):
         sc = sidecar_map[sid]
         dedup_bound: dict[tuple[str, int], dict[str, Any]] = {}
         for ev in sc["bound_by"]:
             dedup_bound.setdefault((ev["path"], int(ev["line"])), ev)
-        if sid not in linked_sidecar_ids and not dedup_bound:
+        if not dedup_bound:
             continue
         sidecars_list.append(
             {
