@@ -312,11 +312,18 @@ def test_http_wrapper_config_object_url_scanner(tmp_path: Path) -> None:
         "export function nestedIgnored(notAUrl: string, body: object) {\n"
         "  return axios({ headers: { url: notAUrl }, data: body });\n"
         "}\n"
+        "export function requestConfig(config: object) {\n"
+        "  return axios(config);\n"
+        "}\n"
+        "export function saveSetting(value: string) {\n"
+        "  return requestConfig({ url: '/api/settings', data: value });\n"
+        "}\n"
         "export function useAll() {\n"
         "  tplWrapper('/api/tpl', 'GET');\n"
         "  callWrapper('/api/call', {});\n"
         "  shorthandWrapper('/api/short', 'POST');\n"
         "  nestedIgnored('/api/nested-ignored', {});\n"
+        "  saveSetting('/home/user/report.csv');\n"
         "}\n"
     )
     (repo / "frontend" / "client.ts").write_text(src, encoding="utf-8")

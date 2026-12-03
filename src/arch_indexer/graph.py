@@ -894,6 +894,24 @@ def _extract_object_property_value(obj_text: str, prop: str) -> str | None:
     return None
 
 
+def _url_param_indices(args: list[Any], params: list[Any], url_positions: set[int]) -> set[int]:
+    """Indices of ``params`` forwarded as the URL argument at ``url_positions``."""
+    indices: set[int] = set()
+    for arg in args:
+        if arg.get("pos") not in url_positions:
+            continue
+        target = str(arg.get("text") or "").strip()
+        if target.startswith("{") and target.endswith("}"):
+            target = _extract_object_property_value(target, "url")
+            if target is None:
+                continue
+        for idx, pname in enumerate(params):
+            pstr = str(pname)
+            if target == pstr or re.search(rf"\b{re.escape(pstr)}\b", target):
+                indices.add(idx)
+    return indices
+
+
 def _http_wrappers(
     all_facts: list[dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
@@ -977,44 +995,27 @@ def _http_wrappers(
     # Identify wrapper functions: wrapper_fq -> set of URL parameter indices.
     wrapper_params: dict[str, set[int]] = {}
     calls_by_enclosing: dict[str, list[dict[str, Any]]] = {}
+    calls_with_enclosing: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
 
     for fact in call_facts:
         enc = _enclosing_symbol(
             symbols_by_file, fact["file_path"], int(fact["line"]), fact.get("col")
         )
+        calls_with_enclosing.append((fact, enc))
         if enc is None or enc["fqname"] not in js_symbols_by_fqname:
             continue
         calls_by_enclosing.setdefault(enc["fqname"], []).append(fact)
-
-    def _forwarded_param_indices(fact: dict[str, Any]) -> set[int]:
-        extra = _json_obj(fact.get("extra_json"))
-        params = extra.get("enclosing_params") if isinstance(extra, dict) else None
-        if not isinstance(params, list) or not params:
-            return set()
-        args = _json_list(fact.get("args_json"))
-        indices: set[int] = set()
-        for arg in args:
-            if arg.get("pos") != 0:
-                continue
-            txt = str(arg.get("text") or "").strip()
-            if txt.startswith("{") and txt.endswith("}"):
-                target_txt = _extract_object_property_value(txt, "url")
-                if target_txt is None:
-                    continue
-            else:
-                target_txt = txt
-            for idx, pname in enumerate(params):
-                pstr = str(pname)
-                if target_txt == pstr or re.search(rf"\b{re.escape(pstr)}\b", target_txt):
-                    indices.add(idx)
-        return indices
 
     # Level 0 wrappers directly calling fetch/axios/httpClient with a URL param.
     for enc_fq, facts_list in calls_by_enclosing.items():
         for fact in facts_list:
             if not is_http_root_call(fact):
                 continue
-            p_idxs = _forwarded_param_indices(fact)
+            extra = _json_obj(fact.get("extra_json"))
+            params = extra.get("enclosing_params") if isinstance(extra, dict) else None
+            if not isinstance(params, list) or not params:
+                continue
+            p_idxs = _url_param_indices(_json_list(fact.get("args_json")), params, {0})
             if p_idxs:
                 wrapper_params.setdefault(enc_fq, set()).update(p_idxs)
 
@@ -1070,17 +1071,10 @@ def _http_wrappers(
                 if not isinstance(enc_params, list):
                     continue
                 args = _json_list(fact.get("args_json"))
-                for arg in args:
-                    pos = arg.get("pos")
-                    if pos not in target_idxs:
-                        continue
-                    atxt = str(arg.get("text") or "")
-                    for p_idx, pname in enumerate(enc_params):
-                        if (
-                            atxt == pname or re.search(rf"\b{re.escape(str(pname))}\b", atxt)
-                        ) and p_idx not in wrapper_params.get(enc_fq, ()):
-                            wrapper_params.setdefault(enc_fq, set()).add(p_idx)
-                            changed = True
+                for p_idx in _url_param_indices(args, enc_params, target_idxs):
+                    if p_idx not in wrapper_params.get(enc_fq, ()):
+                        wrapper_params.setdefault(enc_fq, set()).add(p_idx)
+                        changed = True
         if not changed:
             break
 
@@ -1120,10 +1114,9 @@ def _http_wrappers(
     wrapper_caller_edges: list[dict[str, Any]] = []
     seen_sites: set[tuple[str, int, str]] = set()
 
-    for fact in call_facts:
+    for fact, enc in calls_with_enclosing:
         fpath = fact["file_path"]
         line = int(fact["line"])
-        enc = _enclosing_symbol(symbols_by_file, fpath, line, fact.get("col"))
         targets = resolve_call_target_fqs(fact, enc["fqname"] if enc else None)
         matched_idxs: set[int] = set()
         for t in targets:
