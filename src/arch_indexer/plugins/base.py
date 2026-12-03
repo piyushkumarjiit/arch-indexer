@@ -2,31 +2,23 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.config import DEFAULT_CHUNK_FILES
-
-
-class IndexingTier(str, Enum):
-    """Indexing tier indicating parser fidelity."""
-
-    TIER1 = "scip"
-    TIER2 = "tree-sitter"
-
-
-@dataclass
-class IndexUnit:
-    """Logical partitioning unit for indexing (e.g. package, tsconfig project, maven module)."""
-
-    unit_id: str
-    name: str
-    language: str
-    root_dir: Path
-    files: list[Path] = field(default_factory=list)
-    metadata: dict[str, Any] = field(default_factory=dict)
+from arch_indexer.core.config import DEFAULT_CHUNK_FILES
+from arch_indexer.core.plugin_types import (
+    IndexingTier as IndexingTier,
+)
+from arch_indexer.core.plugin_types import (
+    IndexResult as IndexResult,
+)
+from arch_indexer.core.plugin_types import (
+    IndexUnit as IndexUnit,
+)
+from arch_indexer.core.plugin_types import (
+    ecosystem_for_language as ecosystem_for_language,
+)
 
 
 @dataclass
@@ -37,44 +29,6 @@ class FallbackSignal:
     # "oom_limit", "timeout", "tool_unavailable", "build_failure")
     reason: str
     message: str = ""
-
-
-@dataclass
-class IndexResult:
-    """Outcome of indexing a single IndexUnit."""
-
-    unit_id: str
-    tier: IndexingTier
-    success: bool
-    scip_path: Path | None = None
-    symbols_count: int = 0
-    files_indexed: list[Path] = field(default_factory=list)
-    unresolved_refs: list[dict[str, Any]] = field(default_factory=list)
-    fallback_reason: str | None = None
-    error_message: str | None = None
-    files: list[dict[str, Any]] = field(default_factory=list)
-    symbols: list[dict[str, Any]] = field(default_factory=list)
-    references: list[dict[str, Any]] = field(default_factory=list)
-    entrypoints: list[dict[str, Any]] = field(default_factory=list)
-    infra_artifacts: list[dict[str, Any]] = field(default_factory=list)
-    facts: list[dict[str, Any]] = field(default_factory=list)
-    symbol_relations: list[dict[str, Any]] = field(default_factory=list)
-
-
-_LANGUAGE_ECOSYSTEM = {
-    "python": "pypi",
-    "typescript": "npm",
-    "javascript": "npm",
-    "java": "maven",
-    "go": "go",
-}
-
-
-def ecosystem_for_language(language: str | None) -> str | None:
-    """Return canonical package ecosystem name for a source language, else None."""
-    if not language:
-        return None
-    return _LANGUAGE_ECOSYSTEM.get(language.lower())
 
 
 def relations_from_inherits_facts(facts: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

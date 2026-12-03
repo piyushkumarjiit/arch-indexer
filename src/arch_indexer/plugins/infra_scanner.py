@@ -11,20 +11,20 @@ from urllib.parse import urlparse
 
 import yaml
 
-from arch_indexer.config import DEFAULT_CHUNK_FILES
+from arch_indexer.core.config import DEFAULT_CHUNK_FILES
+from arch_indexer.core.toolchain import (
+    get_repo_files,
+    is_config_binding_file,
+    is_infra_file,
+    is_k8s_manifest_content,
+    is_sql_migration_file,
+)
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
     IndexResult,
     IndexUnit,
     LanguagePlugin,
-)
-from arch_indexer.toolchain import (
-    get_repo_files,
-    is_config_binding_file,
-    is_infra_file,
-    is_k8s_manifest_content,
-    is_sql_migration_file,
 )
 
 _SQL_TOKEN_RE = re.compile(

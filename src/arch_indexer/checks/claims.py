@@ -20,9 +20,9 @@ from arch_indexer.checks.citations import (
     _split_lines,
     parse_citation_definitions,
 )
-from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
-from arch_indexer.describe import mask_secrets_span, write_descriptions_js
-from arch_indexer.graph import git_head
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.graph_io import git_head
+from arch_indexer.core.masking import mask_secrets_span, write_descriptions_js
 
 MAX_CLAIM_SPAN_LINES = 80
 MAX_CLAIM_TEXT_CHARS = 2000

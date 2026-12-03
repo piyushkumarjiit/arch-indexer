@@ -14,10 +14,10 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, TextIO
 
-from arch_indexer.bundle import synthesize_resource_edges
-from arch_indexer.config import DEFAULT_DOCS_DIR, validate_cache_dir
-from arch_indexer.parts import derive_parts
-from arch_indexer.rule_engine import (
+from arch_indexer.core.bundle import synthesize_resource_edges
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
+from arch_indexer.core.parts import derive_parts
+from arch_indexer.core.rule_engine import (
     ArchForbidRule,
     RepoRuleConfig,
     load_rule_overrides,

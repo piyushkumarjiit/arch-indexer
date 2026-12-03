@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from arch_indexer.config import RepoCachePaths, get_jvm_heap_mb
-from arch_indexer.toolchain import resolve_dataflow_engine
+from arch_indexer.core.config import RepoCachePaths, get_jvm_heap_mb
+from arch_indexer.core.toolchain import resolve_dataflow_engine
 
 
 def default_joern_script_path() -> Path:

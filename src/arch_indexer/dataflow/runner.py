@@ -11,7 +11,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.source_scope import in_scope
+from arch_indexer.core.store import IndexStore
+from arch_indexer.core.toolchain import resolve_dataflow_engine
 from arch_indexer.dataflow.export import export_dataflow
 from arch_indexer.dataflow.joern import run_joern
 from arch_indexer.dataflow.opengrep import run_opengrep
@@ -27,9 +30,6 @@ from arch_indexer.dataflow.sarif import (
     normalise_joern,
     normalise_sarif,
 )
-from arch_indexer.source_scope import in_scope
-from arch_indexer.store import IndexStore
-from arch_indexer.toolchain import resolve_dataflow_engine
 
 _SUPPORTED_LANGS = ("python", "typescript", "java")
 _PYTHON_DISPATCH_RULE_ID = "arch-dataflow.internal.python-dispatch"

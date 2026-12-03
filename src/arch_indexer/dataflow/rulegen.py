@@ -12,8 +12,8 @@ from typing import Any
 
 import yaml
 
-from arch_indexer.graph_rules import PACKAGE_SINK_RULES, PACKAGE_STORE_RULES
-from arch_indexer.rule_engine import BoundaryRule
+from arch_indexer.core.graph_rules import PACKAGE_SINK_RULES, PACKAGE_STORE_RULES
+from arch_indexer.core.rule_engine import BoundaryRule
 
 _LANG_ALIASES = {
     "py": "python",

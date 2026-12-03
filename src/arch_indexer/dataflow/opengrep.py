@@ -9,8 +9,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from arch_indexer.config import RepoCachePaths
-from arch_indexer.toolchain import resolve_dataflow_engine
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.toolchain import resolve_dataflow_engine
 
 
 def run_opengrep(
