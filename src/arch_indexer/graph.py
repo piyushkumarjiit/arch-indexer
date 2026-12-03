@@ -847,10 +847,7 @@ def _repository_stores(
         typed_refs: list[tuple[int, dict[str, Any]]] = []
         for line_no in range(start, end + 1):
             for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
-                if (
-                    dr.get("ref_kind") in _DECL_REF_KINDS
-                    and dr["symbol_fqname"] in repo_stores
-                ):
+                if dr.get("ref_kind") in _DECL_REF_KINDS and dr["symbol_fqname"] in repo_stores:
                     typed_refs.append((line_no, dr))
         if not typed_refs:
             continue
