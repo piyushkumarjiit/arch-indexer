@@ -827,8 +827,7 @@ def test_check_arch_flags_import_only_sink_evidence_from_unlinked_sinks(
     )
 
     graph["parts"] = [
-        {"id": f"part:{module['path']}", "group_ids": [module["id"]]}
-        for module in graph["modules"]
+        {"id": f"part:{module['path']}", "group_ids": [module["id"]]} for module in graph["modules"]
     ]
     _write_graph(repo, graph)
     (repo / ".arch-indexer.toml").write_text(
