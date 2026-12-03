@@ -107,11 +107,11 @@ def test_rag_file_yields_vector_store_and_ollama(tmp_path: Path) -> None:
     assert ("sym:rag.service.ask", "ext:ollama", "http_request") in kinds
 
 
-def test_graph_schema_version_is_1_3(tmp_path: Path) -> None:
+def test_graph_schema_version_is_1_4(tmp_path: Path) -> None:
     with IndexStore(tmp_path / "s.db") as store:
         store.insert_files([_file("app/a.py")])
         graph = build_graph(store, tmp_path)
-    assert graph["schema_version"] == "1.3"
+    assert graph["schema_version"] == "1.4"
 
 
 def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch) -> None:
@@ -126,7 +126,7 @@ def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch
 
     expected_stores: dict[str, dict] = {}
     expected_sinks: dict[str, dict] = {}
-    expected_edges: set[tuple[str, str, str, int]] = set()
+    expected_edge_lines: dict[tuple[str, str, str], int] = {}
     for token, line in rows:
         rule = classify_token_rule(token)
         if rule is None:
@@ -139,9 +139,10 @@ def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch
             {"id": target, "kind": kind, "label": label, "evidence": set(), "rule_id": rule_id},
         )
         record["evidence"].add(f"app/a.py:{line}")
-        expected_edges.add(
-            ("sym:app.a.run", target, edge_kind_for_token(token, boundary_kind=kind), line)
-        )
+        ekey = ("sym:app.a.run", target, edge_kind_for_token(token, boundary_kind=kind))
+        if ekey not in expected_edge_lines or line < expected_edge_lines[ekey]:
+            expected_edge_lines[ekey] = line
+    expected_edges = {(s, t, k, ln) for (s, t, k), ln in expected_edge_lines.items()}
     for record in list(expected_stores.values()) + list(expected_sinks.values()):
         record["evidence"] = sorted(record["evidence"])
 

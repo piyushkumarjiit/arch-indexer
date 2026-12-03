@@ -400,3 +400,230 @@ def test_boundary_rule_index_memoizes_http_wrappers_repo_stores_and_dependencies
         )
         build_dependencies(import_facts, [], [], boundary_rules=rules)
         assert uncached_calls == 1
+
+
+def test_com_github_maven_prefixes_emit_no_github_boundary(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Cache.java",
+                    "language": "java",
+                    "sha256": "a" * 64,
+                    "line_count": 20,
+                    "module": "mod.cache",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "com.acme.Cache.build",
+                    "name": "build",
+                    "kind": "method",
+                    "file_path": "src/Cache.java",
+                    "start_line": 5,
+                    "end_line": 18,
+                    "body_sha256": "b" * 64,
+                }
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Cache.java",
+                    "line": 2,
+                    "raw_symbol": "com.github.benmanes.caffeine.cache.Caffeine",
+                    "language": "java",
+                    "ref_kind": "import",
+                },
+                {
+                    "file_path": "src/Cache.java",
+                    "line": 3,
+                    "raw_symbol": "com.github",
+                    "language": "java",
+                    "ref_kind": "import",
+                },
+                {
+                    "file_path": "src/Cache.java",
+                    "line": 10,
+                    "raw_symbol": "com.github.benmanes.caffeine.cache.Caffeine.newBuilder",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+            ]
+        )
+        graph = build_graph(store, repo)
+    assert all(s["id"] != "ext:github" for s in graph["external_sinks"])
+    assert all(s["id"] != "ext:github" for s in graph["unlinked_external_sinks"])
+    assert all(e["target"] != "ext:github" for e in graph["edges"])
+
+
+def test_http_exception_type_refs_emit_no_http_request_edges(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Engine.java",
+                    "language": "java",
+                    "sha256": "b" * 64,
+                    "line_count": 30,
+                    "module": "mod.engine",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "com.acme.Engine.stream",
+                    "name": "stream",
+                    "kind": "method",
+                    "file_path": "src/Engine.java",
+                    "start_line": 5,
+                    "end_line": 25,
+                    "body_sha256": "b" * 64,
+                }
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Engine.java",
+                    "line": 12,
+                    "raw_symbol": "java.net.http.HttpTimeoutException",
+                    "language": "java",
+                    "ref_kind": None,
+                },
+                {
+                    "file_path": "src/Engine.java",
+                    "line": 14,
+                    "raw_symbol": "java.net.http.HttpConnectTimeoutException",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+            ]
+        )
+        graph = build_graph(store, repo)
+    assert [e for e in graph["edges"] if e["kind"] == "http_request"] == []
+    assert graph["external_sinks"] == []
+    assert [rec["id"] for rec in graph["unlinked_external_sinks"]] == ["ext:http"]
+    assert graph["unlinked_external_sinks"][0]["evidence"] == [
+        "src/Engine.java:12",
+        "src/Engine.java:14",
+    ]
+
+
+def test_zero_edge_external_sink_suppressed_while_sql_schema_kept(tmp_path: Path) -> None:
+    import json
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/client.py",
+                    "language": "python",
+                    "sha256": "c" * 64,
+                    "line_count": 10,
+                    "module": "mod.client",
+                    "tier": "tree-sitter",
+                    "ecosystem": "pypi",
+                }
+            ]
+        )
+        # Import-only sink reference: adds evidence to boundaries, emits 0 edges.
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/client.py",
+                    "line": 1,
+                    "raw_symbol": "stripe",
+                    "language": "python",
+                    "ref_kind": "import",
+                }
+            ]
+        )
+        store.insert_infra_artifacts(
+            [
+                {
+                    "file_path": "db/001_init.sql",
+                    "line": 1,
+                    "kind": "sql_migration",
+                    "summary_json": json.dumps({"type": "table", "table": "users"}),
+                }
+            ]
+        )
+        graph = build_graph(store, repo)
+    assert graph["external_sinks"] == []
+    assert [rec["id"] for rec in graph["unlinked_external_sinks"]] == ["ext:stripe"]
+    assert graph["unlinked_external_sinks"][0]["evidence"] == ["src/client.py:1"]
+    assert [ds["id"] for ds in graph["data_stores"]] == ["ds:sql-schema"]
+
+
+def test_boundary_edges_deduplicated_with_site_count_and_sorted_sites(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/dao.py",
+                    "language": "python",
+                    "sha256": "d" * 64,
+                    "line_count": 60,
+                    "module": "mod.dao",
+                    "tier": "tree-sitter",
+                    "ecosystem": "pypi",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "src.dao.load_all",
+                    "name": "load_all",
+                    "kind": "function",
+                    "file_path": "src/dao.py",
+                    "start_line": 1,
+                    "end_line": 55,
+                    "body_sha256": "b" * 64,
+                }
+            ]
+        )
+        # 7 calls to sqlite3.connect -> 1 edge with site_count=7, sites capped at 5.
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/dao.py",
+                    "line": ln,
+                    "raw_symbol": "sqlite3.connect",
+                    "language": "python",
+                    "ref_kind": "call",
+                }
+                for ln in (40, 12, 30, 5, 25, 18, 50)
+            ]
+        )
+        graph = build_graph(store, repo)
+    assert graph["schema_version"] == "1.4"
+    ds_edges = [e for e in graph["edges"] if e["target"] == "ds:sqlite"]
+    assert len(ds_edges) == 1
+    edge = ds_edges[0]
+    assert edge["file"] == "src/dao.py"
+    assert edge["line"] == 5
+    assert edge["metadata"]["site_count"] == 7
+    assert edge["metadata"]["sites"] == [
+        "src/dao.py:5",
+        "src/dao.py:12",
+        "src/dao.py:18",
+        "src/dao.py:25",
+        "src/dao.py:30",
+    ]

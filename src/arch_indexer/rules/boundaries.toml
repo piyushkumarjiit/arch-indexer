@@ -751,9 +751,10 @@ kind = "external"
 boundary_kind = "http_api"
 canonical = "github"
 label = "GitHub API"
-match = { sink_token = "github" }
+match = { package = "github", anchor = "root" }
+ecosystems = ["pypi"]
 confidence = "exact"
-examples = { positive = ["github.Github"], negative = ["github.com/gin-gonic/gin"] }
+examples = { positive = ["github.Github"], negative = ["github.com/gin-gonic/gin", "com.github.benmanes.caffeine.cache.Caffeine"] }
 
 [[rule]]
 id = "builtin:java.net.http"

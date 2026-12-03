@@ -297,3 +297,85 @@ def test_export_bundle_degrades_only_when_docstrings_are_unavailable(tmp_path: P
     store = _sqlite_store("symbols")
     result = export_bundle(tmp_path, tmp_path / "docs", graph, store=store)
     assert result["overview_path"].is_file()
+
+
+def test_bundle_exports_boundary_metadata_sites_to_edge_evidence() -> None:
+    from arch_indexer.core.bundle import build_bundle
+
+    graph = {
+        "schema_version": "1.4",
+        "repo_name": "demo",
+        "generated_at_commit": "abc1234",
+        "include_tests": False,
+        "tier_summary": {"scip_files": 0, "treesitter_files": 1, "total_files": 1},
+        "modules": [
+            {
+                "id": "mod:dao",
+                "name": "dao",
+                "language": "python",
+                "path": "src/dao.py",
+                "file_count": 1,
+                "tier": "tree-sitter",
+            }
+        ],
+        "files": [],
+        "nodes": [
+            {
+                "id": "sym:src.dao.load",
+                "kind": "service",
+                "label": "load",
+                "module_id": "mod:dao",
+                "file": "src/dao.py",
+                "line": 5,
+                "symbol": "src.dao.load",
+                "tier": "tree-sitter",
+                "confidence": "heuristic",
+            }
+        ],
+        "edges": [
+            {
+                "source": "sym:src.dao.load",
+                "target": "ds:sqlite",
+                "kind": "reads",
+                "file": "src/dao.py",
+                "line": 10,
+                "tier": "tree-sitter",
+                "confidence": "heuristic",
+                "metadata": {
+                    "site_count": 3,
+                    "sites": ["src/dao.py:10", "src/dao.py:20", "src/dao.py:30"],
+                },
+            }
+        ],
+        "data_stores": [
+            {
+                "id": "ds:sqlite",
+                "kind": "sql",
+                "label": "SQLite",
+                "evidence": ["src/dao.py:10", "src/dao.py:20", "src/dao.py:30"],
+            }
+        ],
+        "external_sinks": [],
+        "resources": [],
+        "sidecars": [],
+    }
+    parts = [
+        {
+            "id": "part:core",
+            "name": "Core",
+            "kind": "service",
+            "modules": ["mod:dao"],
+            "file_count": 1,
+        }
+    ]
+    _, chunks, _ = build_bundle(graph, parts)
+    edge = chunks["part:core"]["edges"][0]
+    assert edge["metadata"] == {
+        "site_count": 3,
+        "sites": ["src/dao.py:10", "src/dao.py:20", "src/dao.py:30"],
+    }
+    assert [(ev["file"], ev["line"]) for ev in edge["evidence"]] == [
+        ("src/dao.py", 10),
+        ("src/dao.py", 20),
+        ("src/dao.py", 30),
+    ]
