@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Deterministic graph export for the architecture index (SPEC 6.1, v1.3)."""
+"""Deterministic graph export for the architecture index (SPEC 6.1, v1.4)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 import subprocess
 import tomllib
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -48,7 +49,7 @@ from arch_indexer.store import IndexStore
 from arch_indexer.toolchain import get_repo_files
 from arch_indexer.viewer import has_viewer_v2_dist, render_viewer, render_viewer_v2
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 DEFAULT_DISPATCH_FANOUT_CAP = 5
 DISPATCH_FANOUT_CAP = DEFAULT_DISPATCH_FANOUT_CAP
 
@@ -63,6 +64,45 @@ def _graph_token_classifier(
         return active_classifier.classify_token_rule(token, ecosystem=ecosystem)
 
     return classify
+
+
+_BOUNDARY_PREFIXES = ("ds:", "ext:", "svc:", "res:")
+
+
+def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse duplicate boundary edges per ``(source, target, kind)``.
+
+    Non-boundary edges are returned unchanged; boundary edges (target prefixed
+    with ``ds:``, ``ext:``, ``svc:``, or ``res:``) keep their earliest site as
+    ``file``/``line`` and record ``metadata.site_count`` and up to 5 sorted
+    ``metadata.sites`` (``path:line``).
+    """
+    non_boundary: list[dict[str, Any]] = []
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for edge in raw_edges:
+        if edge["target"].startswith(_BOUNDARY_PREFIXES):
+            key = (edge["source"], edge["target"], edge["kind"])
+            grouped.setdefault(key, []).append(edge)
+        else:
+            non_boundary.append(edge)
+
+    deduped: list[dict[str, Any]] = list(non_boundary)
+    for group in grouped.values():
+        group.sort(key=lambda e: (e.get("file") or "", int(e.get("line") or 0)))
+        earliest = dict(group[0])
+        sites = sorted(
+            {
+                f"{e['file']}:{int(e['line'])}"
+                for e in group
+                if e.get("file") and e.get("line") is not None
+            }
+        )[:5]
+        meta = dict(earliest.get("metadata") or {})
+        meta["site_count"] = len(group)
+        meta["sites"] = sites
+        earliest["metadata"] = meta
+        deduped.append(earliest)
+    return deduped
 
 
 # Symbol kinds that may become service nodes; fields, parameters and locals may not.
@@ -359,6 +399,13 @@ def _external_root(symbol: str) -> str:
     return head
 
 
+def _is_exception_type_token(token: str) -> bool:
+    """Return True when ``token`` names an Exception, Error, or Throwable type."""
+    base = token.split("#", 1)[0].split("(", 1)[0].rstrip(".")
+    leaf = base.rsplit(".", 1)[-1].rsplit("/", 1)[-1]
+    return bool(leaf) and leaf[0].isupper() and leaf.endswith(("Exception", "Error", "Throwable"))
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -419,6 +466,8 @@ def _collect_boundaries(
         if ref_kind in ("type", "import"):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
+            return
+        if kind in ("http_api", "llm_api") and _is_exception_type_token(token):
             return
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
@@ -2297,7 +2346,7 @@ def build_graph(
             )
 
     edges = sorted(
-        edge_map.values(),
+        _dedup_boundary_edges(edge_map.values()),
         key=lambda edge: (
             edge["source"],
             edge["target"],
@@ -2315,11 +2364,15 @@ def build_graph(
     }
     nodes.sort(key=lambda node: (kind_rank.get(node["kind"], 9), node["id"]))
 
+    incident_targets = {edge["target"] for edge in edges}
+
     def boundary_records(which: str) -> list[dict[str, Any]]:
         records = []
         for boundary_id in sorted(boundaries):
             record = boundaries[boundary_id]
             if record["boundary"] != which:
+                continue
+            if which == "sink" and boundary_id not in incident_targets:
                 continue
             entry: dict[str, Any] = {
                 "id": boundary_id,

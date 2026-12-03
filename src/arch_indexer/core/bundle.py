@@ -139,8 +139,16 @@ def _require_node_evidence(node: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _require_edge_evidence(edge: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw_items: list[Any] = list(edge.get("evidence") or ())
+    meta = edge.get("metadata")
+    if isinstance(meta, Mapping):
+        sites = meta.get("sites")
+        if isinstance(sites, (list, tuple)):
+            raw_items.extend(sites)
+            if edge.get("file") and edge.get("line") is not None:
+                raw_items.append({"file": edge["file"], "line": edge["line"]})
     ev = _normalize_evidence_list(
-        edge.get("evidence"),
+        raw_items or edge.get("evidence"),
         fallback_file=edge.get("file"),
         fallback_line=edge.get("line"),
         default_source=_source_from_item(edge),
