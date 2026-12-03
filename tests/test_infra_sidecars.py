@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 from arch_indexer.cli import main
-from arch_indexer.graph import _image_basename, load_graph
+from arch_indexer.graph import _image_basename, build_graph, load_graph
 from arch_indexer.store import IndexStore
 
 
@@ -264,3 +265,233 @@ def test_unbound_zero_edge_sidecar_suppressed_while_bound_kept(tmp_path: Path) -
     assert "svc:embed" in node_ids
     assert "svc:orphan-sidecar" not in node_ids
     assert any(e["kind"] == "http_request" and e["target"] == "svc:embed" for e in graph["edges"])
+
+
+def test_host_binding_skips_headers_loggers_predicates_and_comments(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    java_src = (
+        "package com.example;\n"
+        "import java.net.http.HttpClient;\n"
+        "public class AiConnectivityChecker {\n"
+        "    public void check(HttpClient client, String url) {\n"
+        "        // docs: https://docs.example.org/help\n"
+        '        log.info("Checking https://log.example.org/status");\n'
+        '        if (url.startsWith("https://prefix.example.org/")) return;\n'
+        '        var req = builder.header("HTTP-Referer", "https://opentext.com/acp");\n'
+        "        client.send(req, null);\n"
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "AiConnectivityChecker.java").write_text(java_src, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/AiConnectivityChecker.java",
+                    "language": "java",
+                    "sha256": "a" * 64,
+                    "line_count": len(java_src.splitlines()),
+                    "module": "mod.checker",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "com.example.AiConnectivityChecker",
+                    "name": "AiConnectivityChecker",
+                    "kind": "class",
+                    "file_path": "src/AiConnectivityChecker.java",
+                    "start_line": 3,
+                    "end_line": 11,
+                    "body_sha256": "b" * 64,
+                },
+                {
+                    "fqname": "com.example.AiConnectivityChecker.check",
+                    "name": "check",
+                    "kind": "method",
+                    "file_path": "src/AiConnectivityChecker.java",
+                    "start_line": 4,
+                    "end_line": 10,
+                    "body_sha256": "c" * 64,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/AiConnectivityChecker.java",
+                    "line": 8,
+                    "col": 18,
+                    "kind": "call",
+                    "name_text": "builder.header",
+                    "receiver_text": "builder",
+                    "args_json": json.dumps(
+                        [
+                            {"kind": "literal", "text": '"HTTP-Referer"'},
+                            {"kind": "literal", "text": '"https://opentext.com/acp"'},
+                        ]
+                    ),
+                }
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/AiConnectivityChecker.java",
+                    "line": 9,
+                    "raw_symbol": "java.net.http.HttpClient.send",
+                    "language": "java",
+                    "ref_kind": "call",
+                }
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    ext_ids = {s["id"] for s in graph["external_sinks"]}
+    assert "ext:host:opentext.com" not in ext_ids
+    assert "ext:host:docs.example.org" not in ext_ids
+    assert "ext:host:log.example.org" not in ext_ids
+    assert "ext:host:prefix.example.org" not in ext_ids
+    assert "ext:http" in ext_ids
+    http_edges = [e for e in graph["edges"] if e["kind"] == "http_request"]
+    assert [(e["source"], e["target"]) for e in http_edges] == [
+        ("sym:com.example.AiConnectivityChecker.check", "ext:http")
+    ]
+
+
+def test_url_literal_scoped_to_symbol_while_literal_const_is_file_wide(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    py_src = (
+        "import requests\n\n"
+        "def download_model(repo):\n"
+        '    url = f"https://huggingface.co/{repo}"\n'
+        "    return requests.get(url)\n\n"
+        "def unrelated_call():\n"
+        "    return requests.get(dynamic_url())\n"
+    )
+    java_src = (
+        "package com.example;\n"
+        "import java.net.http.HttpClient;\n"
+        "public class OpenAiClient {\n"
+        '    private static final String DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";\n'
+        "    public void summarize(HttpClient client) {\n"
+        "        client.send(null, null);\n"
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "fetch_models.py").write_text(py_src, encoding="utf-8")
+    (repo / "src" / "OpenAiClient.java").write_text(java_src, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/fetch_models.py",
+                    "language": "python",
+                    "sha256": "1" * 64,
+                    "line_count": len(py_src.splitlines()),
+                    "module": "mod.models",
+                    "tier": "tree-sitter",
+                    "ecosystem": "pypi",
+                },
+                {
+                    "path": "src/OpenAiClient.java",
+                    "language": "java",
+                    "sha256": "2" * 64,
+                    "line_count": len(java_src.splitlines()),
+                    "module": "mod.ai",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "src.fetch_models.download_model",
+                    "name": "download_model",
+                    "kind": "function",
+                    "file_path": "src/fetch_models.py",
+                    "start_line": 3,
+                    "end_line": 5,
+                    "body_sha256": "3" * 64,
+                },
+                {
+                    "fqname": "src.fetch_models.unrelated_call",
+                    "name": "unrelated_call",
+                    "kind": "function",
+                    "file_path": "src/fetch_models.py",
+                    "start_line": 7,
+                    "end_line": 8,
+                    "body_sha256": "4" * 64,
+                },
+                {
+                    "fqname": "com.example.OpenAiClient",
+                    "name": "OpenAiClient",
+                    "kind": "class",
+                    "file_path": "src/OpenAiClient.java",
+                    "start_line": 3,
+                    "end_line": 8,
+                    "body_sha256": "5" * 64,
+                },
+                {
+                    "fqname": "com.example.OpenAiClient.summarize",
+                    "name": "summarize",
+                    "kind": "method",
+                    "file_path": "src/OpenAiClient.java",
+                    "start_line": 5,
+                    "end_line": 7,
+                    "body_sha256": "6" * 64,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/OpenAiClient.java",
+                    "line": 4,
+                    "col": 1,
+                    "kind": "literal_const",
+                    "name_text": "DEFAULT_BASE_URL",
+                    "args_json": json.dumps({"value": "https://openrouter.ai/api/v1"}),
+                }
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/fetch_models.py",
+                    "line": 5,
+                    "raw_symbol": "requests.get",
+                    "language": "python",
+                    "ref_kind": "call",
+                },
+                {
+                    "file_path": "src/fetch_models.py",
+                    "line": 8,
+                    "raw_symbol": "requests.get",
+                    "language": "python",
+                    "ref_kind": "call",
+                },
+                {
+                    "file_path": "src/OpenAiClient.java",
+                    "line": 6,
+                    "raw_symbol": "java.net.http.HttpClient.send",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_pairs = {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == "http_request"}
+    assert ("sym:src.fetch_models.download_model", "ext:host:huggingface.co") in http_pairs
+    assert ("sym:src.fetch_models.unrelated_call", "ext:http") in http_pairs
+    assert ("sym:src.fetch_models.unrelated_call", "ext:host:huggingface.co") not in http_pairs
+    assert ("sym:com.example.OpenAiClient.summarize", "ext:host:openrouter.ai") in http_pairs

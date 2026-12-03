@@ -663,3 +663,100 @@ def test_boundary_edges_deduplicated_with_site_count_and_sorted_sites(tmp_path: 
         "src/dao.py:25",
         "src/dao.py:30",
     ]
+
+
+def test_frontend_fetch_relative_and_template_suppresses_ext_http_and_evidence(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "ui").mkdir(parents=True)
+    ts_src = (
+        "export async function loadSession(baseUrl: string, path: string) {\n"
+        "  await fetch(`${baseUrl}${path}`);\n"
+        "  await fetch('/api/x');\n"
+        "  return fetch('https://api.example.com/x');\n"
+        "}\n"
+    )
+    (repo / "ui" / "http.ts").write_text(ts_src, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "ui/http.ts",
+                    "language": "typescript",
+                    "sha256": "d" * 64,
+                    "line_count": len(ts_src.splitlines()),
+                    "module": "mod.ui",
+                    "tier": "scip",
+                    "ecosystem": "npm",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "ui/http.ts.loadSession",
+                    "name": "loadSession",
+                    "kind": "function",
+                    "file_path": "ui/http.ts",
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "e" * 64,
+                }
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "GET",
+                    "route_or_trigger": "${baseUrl}${path}",
+                    "file_path": "ui/http.ts",
+                    "line": 2,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "GET",
+                    "route_or_trigger": "/api/x",
+                    "file_path": "ui/http.ts",
+                    "line": 3,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "GET",
+                    "route_or_trigger": "https://api.example.com/x",
+                    "file_path": "ui/http.ts",
+                    "line": 4,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "ui/http.ts",
+                    "line": ln,
+                    "raw_symbol": "lib.lib.dom.d.ts.fetch",
+                    "language": "typescript",
+                    "ref_kind": "call",
+                }
+                for ln in (2, 3, 4)
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_edges = [e for e in graph["edges"] if e["kind"] == "http_request"]
+    assert [(e["source"], e["target"], e["line"]) for e in http_edges] == [
+        ("sym:ui/http.ts.loadSession", "ext:host:api.example.com", 4)
+    ]
+    assert [s["id"] for s in graph["external_sinks"]] == ["ext:host:api.example.com"]
+    assert graph["unlinked_external_sinks"] == []
