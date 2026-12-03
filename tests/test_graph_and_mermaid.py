@@ -573,81 +573,55 @@ def test_build_graph_from_store_has_spec_semantics(tmp_path):
     assert graph["unresolved_refs_count"] == 2
 
 
-def test_symbol_node_ids_strip_ts_extensions_only_for_ts_files(tmp_path):
-    # Oracle: WP-MB-04 scopes extension stripping to TypeScript/JavaScript module
-    # IDs, and graph node ids must be unique. A Python module named ``ts`` keeps
-    # its ``ts`` segment, while a TS file path drops the extension segment.
+def test_symbol_node_ids_strip_ts_extensions_without_collisions(tmp_path):
+    # TS/JS symbol IDs strip the file's own extension segment and keep any top-level
+    # package prefix, without stripping Python modules or js/ts directory segments.
     repo = tmp_path / "repo"
     repo.mkdir()
-    db_path = tmp_path / "store" / "index.db"
-    ts_file = "server/src/app.ts"
-    with IndexStore(db_path) as store:
+    entry_file = "server/src/app.ts"
+    file_specs = [
+        (entry_file, "typescript", "server.src.app"),
+        ("analytics/ts.py", "python", "analytics.ts"),
+        ("analytics/__init__.py", "python", "analytics"),
+        ("static/js/main.js", "typescript", "static.js.main"),
+        ("static/main.js", "typescript", "static.main"),
+        ("server/ts/app.ts", "typescript", "server.ts.app"),
+    ]
+    sym_specs = [
+        ("server.src.app.ts.handle", "handle", entry_file, 1, 8),
+        ("src.app.ts.store.deleteAccount", "deleteAccount", entry_file, 10, 20),
+        ("analytics.ts.load", "load", "analytics/ts.py", 1, 5),
+        ("analytics.load", "load", "analytics/__init__.py", 1, 5),
+        ("static.js.main.init", "init", "static/js/main.js", 1, 5),
+        ("static.main.init", "init", "static/main.js", 1, 5),
+        ("server.ts.app.run", "run", "server/ts/app.ts", 1, 5),
+    ]
+    with IndexStore(tmp_path / "store" / "index.db") as store:
         store.insert_files(
             [
                 {
-                    "path": ts_file,
-                    "language": "typescript",
-                    "sha256": "a" * 64,
-                    "line_count": 40,
-                    "module": "server.src.app",
-                    "tier": "tree-sitter",
-                },
-                {
-                    "path": "analytics/ts.py",
-                    "language": "python",
-                    "sha256": "b" * 64,
+                    "path": path,
+                    "language": lang,
+                    "sha256": f"{idx:064x}",
                     "line_count": 20,
-                    "module": "analytics.ts",
+                    "module": mod,
                     "tier": "tree-sitter",
-                },
-                {
-                    "path": "analytics/__init__.py",
-                    "language": "python",
-                    "sha256": "c" * 64,
-                    "line_count": 20,
-                    "module": "analytics",
-                    "tier": "tree-sitter",
-                },
+                }
+                for idx, (path, lang, mod) in enumerate(file_specs, 1)
             ]
         )
         store.insert_symbols(
             [
                 {
-                    "fqname": "server.src.app.ts.handle",
-                    "name": "handle",
+                    "fqname": fqname,
+                    "name": name,
                     "kind": "function",
-                    "file_path": ts_file,
-                    "start_line": 1,
-                    "end_line": 8,
-                    "body_sha256": "d" * 64,
-                },
-                {
-                    "fqname": "src.app.ts.store.deleteAccount",
-                    "name": "deleteAccount",
-                    "kind": "function",
-                    "file_path": ts_file,
-                    "start_line": 10,
-                    "end_line": 20,
-                    "body_sha256": "e" * 64,
-                },
-                {
-                    "fqname": "analytics.ts.load",
-                    "name": "load",
-                    "kind": "function",
-                    "file_path": "analytics/ts.py",
-                    "start_line": 1,
-                    "end_line": 5,
-                    "body_sha256": "f" * 64,
-                },
-                {
-                    "fqname": "analytics.load",
-                    "name": "load",
-                    "kind": "function",
-                    "file_path": "analytics/__init__.py",
-                    "start_line": 1,
-                    "end_line": 5,
-                    "body_sha256": "g" * 64,
-                },
+                    "file_path": fpath,
+                    "start_line": start,
+                    "end_line": end,
+                    "body_sha256": f"{idx:064x}",
+                }
+                for idx, (fqname, name, fpath, start, end) in enumerate(sym_specs, 1)
             ]
         )
         store.insert_entrypoints(
@@ -657,27 +631,22 @@ def test_symbol_node_ids_strip_ts_extensions_only_for_ts_files(tmp_path):
                     "name": "handle",
                     "method": "POST",
                     "route_or_trigger": "/accounts/:id",
-                    "file_path": ts_file,
+                    "file_path": entry_file,
                     "line": 1,
                     "symbol_fqname": "server.src.app.ts.handle",
                 }
             ]
         )
-        targets = [
-            "src.app.ts.store.deleteAccount",
-            "analytics.ts.load",
-            "analytics.load",
-        ]
         store.insert_references(
             [
                 {
-                    "symbol_fqname": target,
-                    "file_path": ts_file,
-                    "line": 2 + index,
+                    "symbol_fqname": fqname,
+                    "file_path": entry_file,
+                    "line": 2 + idx,
                     "col": 4,
                     "ref_kind": "call",
                 }
-                for index, target in enumerate(targets)
+                for idx, (fqname, *_rest) in enumerate(sym_specs[1:])
             ]
         )
         graph = build_graph(store, repo)
@@ -688,109 +657,6 @@ def test_symbol_node_ids_strip_ts_extensions_only_for_ts_files(tmp_path):
         "sym:server.src.app.store.deleteAccount",
         "sym:analytics.ts.load",
         "sym:analytics.load",
-    } <= set(node_ids)
-
-
-def test_symbol_node_ids_preserve_ts_directories_that_look_like_extensions(tmp_path):
-    # Oracle: a directory named ``js`` or ``ts`` is part of the TS module path, so
-    # only the file's own trailing extension is removed; ids stay distinct.
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    db_path = tmp_path / "store" / "index.db"
-    nested_js = "static/js/main.js"
-    flat_js = "static/main.js"
-    nested_ts = "server/ts/app.ts"
-    entry_file = "server/index.ts"
-    with IndexStore(db_path) as store:
-        store.insert_files(
-            [
-                {
-                    "path": path,
-                    "language": "typescript",
-                    "sha256": "a" * 64,
-                    "line_count": 40,
-                    "module": module,
-                    "tier": "tree-sitter",
-                }
-                for path, module in (
-                    (nested_js, "static.js.main"),
-                    (flat_js, "static.main"),
-                    (nested_ts, "server.ts.app"),
-                    (entry_file, "server.index"),
-                )
-            ]
-        )
-        store.insert_symbols(
-            [
-                {
-                    "fqname": "static.js.main.init",
-                    "name": "init",
-                    "kind": "function",
-                    "file_path": nested_js,
-                    "start_line": 1,
-                    "end_line": 5,
-                    "body_sha256": "b" * 64,
-                },
-                {
-                    "fqname": "static.main.init",
-                    "name": "init",
-                    "kind": "function",
-                    "file_path": flat_js,
-                    "start_line": 1,
-                    "end_line": 5,
-                    "body_sha256": "c" * 64,
-                },
-                {
-                    "fqname": "server.ts.app.run",
-                    "name": "run",
-                    "kind": "function",
-                    "file_path": nested_ts,
-                    "start_line": 1,
-                    "end_line": 5,
-                    "body_sha256": "d" * 64,
-                },
-                {
-                    "fqname": "server.index.start",
-                    "name": "start",
-                    "kind": "function",
-                    "file_path": entry_file,
-                    "start_line": 1,
-                    "end_line": 8,
-                    "body_sha256": "e" * 64,
-                },
-            ]
-        )
-        store.insert_entrypoints(
-            [
-                {
-                    "kind": "http",
-                    "name": "start",
-                    "method": "GET",
-                    "route_or_trigger": "/",
-                    "file_path": entry_file,
-                    "line": 1,
-                    "symbol_fqname": "server.index.start",
-                }
-            ]
-        )
-        targets = ["static.js.main.init", "static.main.init", "server.ts.app.run"]
-        store.insert_references(
-            [
-                {
-                    "symbol_fqname": target,
-                    "file_path": entry_file,
-                    "line": 2 + index,
-                    "col": 4,
-                    "ref_kind": "call",
-                }
-                for index, target in enumerate(targets)
-            ]
-        )
-        graph = build_graph(store, repo)
-
-    node_ids = [node["id"] for node in graph["nodes"]]
-    assert len(node_ids) == len(set(node_ids))
-    assert {
         "sym:static.js.main.init",
         "sym:static.main.init",
         "sym:server.ts.app.run",
