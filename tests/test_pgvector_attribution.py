@@ -111,7 +111,9 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
         "    embeddingRepository.findNearestNeighbors(q);\n"
         '    itemRepository.findItemsByBatchId("b1");\n'
         '    itemRepository.findById("i1");\n'
-        "  }\n}\n"
+        "  }\n"
+        "  public void saveByParam(EmbeddingRepository repo, EmbeddingEntity e) { repo.save(e); }\n"
+        "}\n"
     )
     (repo / pkg_rel / "MetadataService.java").write_text(svc_source, encoding="utf-8")
 
@@ -159,11 +161,12 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
             3,
             3,
         ),
-        sym(f"{pkg}.MetadataService", "class", "MetadataService.java", 2, 11),
+        sym(f"{pkg}.MetadataService", "class", "MetadataService.java", 2, 12),
         sym(f"{pkg}.MetadataService.itemRepository", "variable", "MetadataService.java", 3, 3),
         sym(f"{pkg}.MetadataService.embeddingRepository", "variable", "MetadataService.java", 4, 4),
         sym(f"{pkg}.MetadataService.saveEmbedding", "method", "MetadataService.java", 5, 5),
         sym(f"{pkg}.MetadataService.queryAll", "method", "MetadataService.java", 6, 10),
+        sym(f"{pkg}.MetadataService.saveByParam", "method", "MetadataService.java", 11, 11),
     ]
     relations = [
         {
@@ -179,9 +182,10 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
     svc_file = f"{pkg_rel}/MetadataService.java"
 
     references = [
-        _svc_ref(f"{pkg}.ItemRepository", svc_file, svc_source, 3, "ItemRepository", "type"),
+        # SCIP Java reports a declared type occurrence as a plain read, not "type".
+        _svc_ref(f"{pkg}.ItemRepository", svc_file, svc_source, 3, "ItemRepository", "read"),
         _svc_ref(
-            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 4, "EmbeddingRepository", "type"
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 4, "EmbeddingRepository", "read"
         ),
         _svc_ref(
             f"{pkg}.MetadataService.embeddingRepository",
@@ -232,6 +236,18 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
             "findById",
             "call",
         ),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 11, "EmbeddingRepository", "read"
+        ),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.save",
+            svc_file,
+            svc_source,
+            11,
+            "save",
+            "call",
+            1,
+        ),
     ]
     infra_rows = [
         {
@@ -270,10 +286,14 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
     pgv_edges = [e for e in graph["edges"] if e["target"] == "ds:pgvector"]
     jpa_edges = [e for e in graph["edges"] if e["target"] == "ds:jpa"]
     save_sym = f"sym:{pkg}.MetadataService.saveEmbedding"
+    save_by_param_sym = f"sym:{pkg}.MetadataService.saveByParam"
     query_sym = f"sym:{pkg}.MetadataService.queryAll"
 
     assert any(e["source"] == save_sym and e["kind"] == "writes" for e in pgv_edges)
     assert any(e["source"] == save_sym and e["kind"] == "writes" for e in jpa_edges)
+    # A parameter declared with an in-repo repository type resolves the same way a field does.
+    assert any(e["source"] == save_by_param_sym and e["kind"] == "writes" for e in pgv_edges)
+    assert any(e["source"] == save_by_param_sym and e["kind"] == "writes" for e in jpa_edges)
     assert any(e["source"] == query_sym and e["kind"] == "reads" for e in pgv_edges)
     assert not any(e["source"] == query_sym and e["kind"] == "writes" for e in pgv_edges)
 

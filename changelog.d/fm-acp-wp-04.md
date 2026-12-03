@@ -1,0 +1,3 @@
+type: fixed
+
+Spring Data `CrudRepository`/`JpaRepository` calls inherited by an in-repo repository now attribute their reads and writes to the repository field, parameter or local used as the exact receiver, so `graph.json` no longer credits another repository or the framework base. pgvector detection now follows `vector`/`halfvec`/`sparsevec` columns declared in SQL migrations and JPA `@Column(columnDefinition = ...)` annotations instead of any table in a migration that enables the extension. Whether a vector-store token is a read or a write now depends only on its member or method tail, so package names no longer turn every call into a write.

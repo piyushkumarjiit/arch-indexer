@@ -540,6 +540,9 @@ _JPA_VECTOR_COL_RE = re.compile(
 _JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
 _JPA_SOURCE_SUFFIXES = (".java", ".kt")
 _JAVA_SOURCE_SUFFIXES = (".java",)
+# SCIP Java reports a declared type occurrence as a plain read; keep accepting the
+# derived ``type`` kind for producers that do set it.
+_DECL_REF_KINDS = ("type", "read")
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",
@@ -832,7 +835,7 @@ def _repository_stores(
         refs_by_file_pos.setdefault(
             (r["file_path"], int(r["line"]), int(r.get("col") or 0)), []
         ).append(r)
-        if r.get("ref_kind") == "type":
+        if r.get("ref_kind") in _DECL_REF_KINDS:
             type_refs_by_file.setdefault(r["file_path"], []).append(r)
 
     field_repo_fq: dict[str, str] = {}
@@ -844,7 +847,10 @@ def _repository_stores(
         typed_refs: list[tuple[int, dict[str, Any]]] = []
         for line_no in range(start, end + 1):
             for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
-                if dr.get("ref_kind") == "type" and dr["symbol_fqname"] in repo_stores:
+                if (
+                    dr.get("ref_kind") in _DECL_REF_KINDS
+                    and dr["symbol_fqname"] in repo_stores
+                ):
                     typed_refs.append((line_no, dr))
         if not typed_refs:
             continue
