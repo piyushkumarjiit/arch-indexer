@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import tomllib
 from collections import Counter
 from collections.abc import Iterable
@@ -1087,9 +1086,15 @@ def _camel_to_kebab(name: str) -> str:
 
 
 def _image_basename(image: Any) -> str:
-    if not isinstance(image, str) or not image:
+    if not isinstance(image, str):
         return ""
-    return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+    stripped = image.strip()
+    if not stripped:
+        return ""
+    base = stripped.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+    if "${" in base or "}" in base:
+        return ""
+    return base
 
 
 def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[str]:
@@ -1120,18 +1125,6 @@ def _stable_project_names(repo: Path, infra_rows: list[dict[str, Any]]) -> set[s
     project = pyproject.get("project") if isinstance(pyproject, dict) else None
     if isinstance(project, dict):
         add(project.get("name"))
-    try:
-        url = subprocess.run(
-            ["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    except OSError:
-        url = ""
-    if url:
-        remote = re.split(r"[/:]", url.rstrip("/"))[-1]
-        add(remote.removesuffix(".git"))
     return names
 
 
@@ -1582,6 +1575,8 @@ def _collect_infra_boundaries(
         dedup_bound: dict[tuple[str, int], dict[str, Any]] = {}
         for ev in sc["bound_by"]:
             dedup_bound.setdefault((ev["path"], int(ev["line"])), ev)
+        if not dedup_bound:
+            continue
         sidecars_list.append(
             {
                 "id": sc["id"],
