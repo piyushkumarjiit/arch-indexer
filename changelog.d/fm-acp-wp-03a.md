@@ -1,0 +1,3 @@
+type: changed
+
+`docs/graph.json` is now schema `1.4`: repeated boundary edges collapse to one edge per source, target and kind with `metadata.site_count` and up to five `metadata.sites`, and a sink with no edges moves to the new `unlinked_external_sinks` array, which `check-arch` still scans, so import-only and module-level boundary usage is still reported. The built-in `ext:github` rule now matches only the PyPI `github` package root, so Maven coordinates such as `com.github.benmanes` are no longer reported as GitHub API calls, and a token naming an `Exception`, `Error` or `Throwable` type no longer emits an HTTP or LLM boundary edge.
