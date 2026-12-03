@@ -569,18 +569,21 @@ def _extract_vector_tables_from_sql(text: str) -> set[str]:
     return tables
 
 
-def _repo_declares_vector_entity(src_text: str, sym_name: str, vector_entities: set[str]) -> bool:
-    """Return True if the repository's extends/implements generic args name a vector entity."""
-    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
-    for m in decl_re.finditer(src_text):
-        header = m.group(1)
-        if not re.search(r"\b(?:extends|implements)\b|:", header):
-            continue
-        for gen in re.finditer(r"<([^<>]+)>", header):
-            for arg in re.split(r"[,\s]+", gen.group(1).strip()):
-                if arg and arg in vector_entities:
-                    return True
+def _repo_declares_vector_entity(header: str, vector_entities: set[str]) -> bool:
+    """Return True if the repository declaration header names a vector entity."""
+    if not re.search(r"\b(?:extends|implements)\b|:", header):
+        return False
+    for gen in re.finditer(r"<([^<>]+)>", header):
+        for arg in re.split(r"[,\s]+", gen.group(1).strip()):
+            if arg and arg in vector_entities:
+                return True
     return False
+
+
+def _declaration_header(src_text: str, sym_name: str) -> str:
+    """Return the text after ``class``/``interface <sym_name>`` up to the body brace."""
+    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
+    return "\n".join(m.group(1) for m in decl_re.finditer(src_text))
 
 
 _IDENT_CHARS_RE = re.compile(r"[A-Za-z0-9_$]+")
@@ -719,23 +722,17 @@ def _repository_stores(
     # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
     seen_sql_files: set[str] = set()
-    text_cache: dict[str, str | None] = {}
-
-    def read_source(rel_path: str) -> str | None:
-        if rel_path not in text_cache:
-            try:
-                text_cache[rel_path] = (repo / rel_path).read_text(
-                    encoding="utf-8", errors="replace"
-                )
-            except OSError:
-                text_cache[rel_path] = None
-        return text_cache[rel_path]
-
     lines_cache: dict[str, list[str]] = {}
+
+    def read_text(rel_path: str) -> str | None:
+        try:
+            return (repo / rel_path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
 
     def read_lines(rel_path: str) -> list[str]:
         if rel_path not in lines_cache:
-            text = read_source(rel_path)
+            text = read_text(rel_path)
             lines_cache[rel_path] = text.splitlines() if text is not None else []
         return lines_cache[rel_path]
 
@@ -746,29 +743,33 @@ def _repository_stores(
         if not sql_rel or sql_rel in seen_sql_files:
             continue
         seen_sql_files.add(sql_rel)
-        sql_text = read_source(sql_rel)
+        sql_text = read_text(sql_rel)
         if sql_text is None:
             continue
         vector_tables.update(_extract_vector_tables_from_sql(sql_text))
 
     # Scan entity annotations (@Table, @Column(columnDefinition="...vector...")) for vectors.
     vector_entities: set[str] = set()
+    repo_headers: dict[str, str] = {}
+    entity_syms_by_file: dict[str, list[dict[str, Any]]] = {}
     for sym in symbol_rows:
         if sym["kind"] not in ("class", "interface"):
             continue
         if not sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
             continue
-        text = read_source(sym["file_path"])
+        entity_syms_by_file.setdefault(sym["file_path"], []).append(sym)
+    for rel_path, entity_syms in entity_syms_by_file.items():
+        text = read_text(rel_path)
         if text is None:
             continue
-        if _JPA_VECTOR_COL_RE.search(text):
-            vector_entities.add(sym["name"])
-            vector_entities.add(sym["fqname"])
-            continue
+        has_vector_column = _JPA_VECTOR_COL_RE.search(text) is not None
         tmatch = _JPA_TABLE_NAME_RE.search(text)
-        if tmatch and tmatch.group(1).lower() in vector_tables:
-            vector_entities.add(sym["name"])
-            vector_entities.add(sym["fqname"])
+        table_name = tmatch.group(1).lower() if tmatch else None
+        for sym in entity_syms:
+            repo_headers[sym["fqname"]] = _declaration_header(text, sym["name"])
+            if has_vector_column or (table_name is not None and table_name in vector_tables):
+                vector_entities.add(sym["name"])
+                vector_entities.add(sym["fqname"])
 
     # Repositories: in-repo types extending/implementing an external datastore base.
     repo_stores: dict[str, list[tuple[str, str, str, str, str]]] = {}
@@ -802,13 +803,10 @@ def _repository_stores(
         rec["rule_ids"].add(classified[4])
 
         # Check if generic type arg on extends/implements mentions a pgvector entity.
-        if vector_entities and from_sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
-            src_text = read_source(from_sym["file_path"])
-            if src_text is not None and _repo_declares_vector_entity(
-                src_text, from_sym["name"], vector_entities
-            ):
-                pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
-                repo_stores[from_fq].append(pgv)
+        header = repo_headers.get(from_fq)
+        if vector_entities and header and _repo_declares_vector_entity(header, vector_entities):
+            pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
+            repo_stores[from_fq].append(pgv)
 
     if not repo_stores:
         return []
