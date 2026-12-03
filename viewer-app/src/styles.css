@@ -287,6 +287,9 @@ body,
   overflow: hidden;
 }
 
+/* These bars must keep one fixed height in every overflow state: the Inspector narrows the
+   shell, and a bar that wraps or only shows a scrollbar when it overflows would shift the
+   graph down, so a double-click meant for a card lands elsewhere. */
 .arch-summary-panel,
 .arch-band-bar {
   background: rgba(15, 23, 42, 0.9);
