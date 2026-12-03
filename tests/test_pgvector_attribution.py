@@ -28,10 +28,21 @@ def test_extract_vector_tables_from_sql_only_marks_vector_column_tables() -> Non
     ALTER TABLE lsqm_chunk_embeddings ALTER COLUMN embedding TYPE vector(768);
     ALTER TABLE lsqm_auto_metadata_batches ALTER COLUMN status SET NOT NULL;
     ALTER TABLE lsqm_auto_metadata_items ADD COLUMN kind text DEFAULT 'vector';
+    CREATE TABLE IF NOT EXISTS "public"."quoted_embeddings" (
+        id uuid PRIMARY KEY,
+        embedding vector(1536) NOT NULL
+    );
+    ALTER TABLE IF EXISTS lsqm_if_exists_embeddings ALTER COLUMN embedding TYPE vector(768);
+    ALTER TABLE "public"."lsqm_quoted_alter" ADD COLUMN embedding vector(768);
+    ALTER TABLE lsqm_new_embeddings ADD COLUMN IF NOT EXISTS embedding vector(768);
     """
     assert _extract_vector_tables_from_sql(sql) == {
         "lsqm_document_embeddings",
         "lsqm_chunk_embeddings",
+        "quoted_embeddings",
+        "lsqm_if_exists_embeddings",
+        "lsqm_quoted_alter",
+        "lsqm_new_embeddings",
     }
 
 
@@ -329,3 +340,159 @@ def test_inherited_crud_write_ignores_repository_field_right_of_call(tmp_path: P
     jpa_edges = [e for e in graph["edges"] if e["target"] == "ds:jpa"]
     assert not [e for e in jpa_edges if e["kind"] == "writes"]
     assert any(e["kind"] == "reads" and e["line"] == 5 for e in jpa_edges)
+
+
+def test_kotlin_vector_repository_and_annotated_field_attribution(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = "com.acme.persistence.jpa"
+    java_rel = "src/main/java/com/acme/persistence/jpa"
+    kotlin_rel = "src/main/kotlin/com/acme/persistence/jpa"
+    (repo / java_rel).mkdir(parents=True)
+    (repo / kotlin_rel).mkdir(parents=True)
+
+    (repo / java_rel / "EmbeddingEntity.java").write_text(
+        f"package {pkg};\n"
+        "public class EmbeddingEntity {\n"
+        '  @Column(columnDefinition = "vector(1536)")\n'
+        "  private float[] embedding;\n}\n",
+        encoding="utf-8",
+    )
+    (repo / kotlin_rel / "EmbeddingRepository.kt").write_text(
+        f"package {pkg}\n"
+        "import org.springframework.data.jpa.repository.JpaRepository\n"
+        "interface EmbeddingRepository : JpaRepository<EmbeddingEntity, UUID>\n",
+        encoding="utf-8",
+    )
+    (repo / java_rel / "Svc.java").write_text(
+        f"package {pkg};\npublic class Svc {{\n"
+        "  @Autowired\n"
+        "  private final EmbeddingRepository embeddingRepository;\n"
+        "  public void save(EmbeddingEntity e) { embeddingRepository.save(e); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    files = [
+        {
+            "path": f"{java_rel}/EmbeddingEntity.java",
+            "language": "java",
+            "sha256": "entity",
+            "line_count": 5,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        },
+        {
+            "path": f"{kotlin_rel}/EmbeddingRepository.kt",
+            "language": "kotlin",
+            "sha256": "repo",
+            "line_count": 3,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        },
+        {
+            "path": f"{java_rel}/Svc.java",
+            "language": "java",
+            "sha256": "svc",
+            "line_count": 6,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        },
+    ]
+    symbols = [
+        {
+            "fqname": f"{pkg}.EmbeddingEntity",
+            "name": "EmbeddingEntity",
+            "kind": "class",
+            "file_path": f"{java_rel}/EmbeddingEntity.java",
+            "start_line": 2,
+            "end_line": 5,
+            "body_sha256": "entity",
+        },
+        {
+            "fqname": f"{pkg}.EmbeddingRepository",
+            "name": "EmbeddingRepository",
+            "kind": "interface",
+            "file_path": f"{kotlin_rel}/EmbeddingRepository.kt",
+            "start_line": 3,
+            "end_line": 3,
+            "body_sha256": "repo",
+        },
+        {
+            "fqname": f"{pkg}.Svc",
+            "name": "Svc",
+            "kind": "class",
+            "file_path": f"{java_rel}/Svc.java",
+            "start_line": 2,
+            "end_line": 6,
+            "body_sha256": "svc",
+        },
+        {
+            "fqname": f"{pkg}.Svc.embeddingRepository",
+            "name": "embeddingRepository",
+            "kind": "variable",
+            "file_path": f"{java_rel}/Svc.java",
+            "start_line": 3,
+            "end_line": 4,
+            "body_sha256": "field",
+        },
+        {
+            "fqname": f"{pkg}.Svc.save",
+            "name": "save",
+            "kind": "method",
+            "file_path": f"{java_rel}/Svc.java",
+            "start_line": 5,
+            "end_line": 5,
+            "body_sha256": "method",
+        },
+    ]
+    relations = [
+        {
+            "source_fqname": f"{pkg}.EmbeddingRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{kotlin_rel}/EmbeddingRepository.kt",
+            "line": 3,
+            "tier": "scip",
+        }
+    ]
+    svc_file = f"{java_rel}/Svc.java"
+    references = [
+        {
+            "symbol_fqname": f"{pkg}.EmbeddingRepository",
+            "file_path": svc_file,
+            "line": 4,
+            "col": 17,
+            "ref_kind": "type",
+        },
+        {
+            "symbol_fqname": f"{pkg}.Svc.embeddingRepository",
+            "file_path": svc_file,
+            "line": 5,
+            "col": 41,
+            "ref_kind": "read",
+        },
+        {
+            "symbol_fqname": "org.springframework.data.repository.CrudRepository.save",
+            "file_path": svc_file,
+            "line": 5,
+            "col": 61,
+            "ref_kind": "call",
+        },
+    ]
+
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            references=references,
+            symbol_relations=relations,
+        )
+        graph = build_graph(store, repo)
+
+    pgv_writes = [
+        e for e in graph["edges"] if e["target"] == "ds:pgvector" and e["kind"] == "writes"
+    ]
+    assert [e["source"] for e in pgv_writes] == [f"sym:{pkg}.Svc.save"]

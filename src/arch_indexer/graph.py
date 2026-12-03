@@ -518,7 +518,8 @@ def _collect_boundaries(
 _SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
 _SQL_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
 _SQL_CREATE_TABLE_RE = re.compile(
-    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[a-zA-Z_][\w$]*\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s*\(",
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[\"`]?[a-zA-Z_][\w$]*[\"`]?\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s*\(",
     re.IGNORECASE,
 )
 _SQL_VECTOR_COL_RE = re.compile(
@@ -526,8 +527,9 @@ _SQL_VECTOR_COL_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _SQL_ALTER_VECTOR_RE = re.compile(
-    r"\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:[a-zA-Z_][\w$]*\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s+"
-    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+"
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"
+    r"(?:[\"`]?[a-zA-Z_][\w$]*[\"`]?\.)?[\"`]?([a-zA-Z_][\w$]*)[\"`]?\s+"
+    r"(?:ADD|ALTER)\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[\"`]?[a-zA-Z_][\w$]*[\"`]?\s+"
     r"(?:(?:TYPE|SET\s+DATA\s+TYPE)\s+)?(?:public\.|pg_catalog\.)?(?:vector|halfvec|sparsevec)\b",
     re.IGNORECASE,
 )
@@ -571,7 +573,7 @@ def _repo_declares_vector_entity(src_text: str, sym_name: str, vector_entities: 
     decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
     for m in decl_re.finditer(src_text):
         header = m.group(1)
-        if not re.search(r"\b(?:extends|implements)\b", header):
+        if not re.search(r"\b(?:extends|implements)\b|:", header):
             continue
         for gen in re.finditer(r"<([^<>]+)>", header):
             for arg in re.split(r"[,\s]+", gen.group(1).strip()):
@@ -704,14 +706,17 @@ def _repository_stores(
 
     field_repo_fq: dict[str, str] = {}
     for field_fq, field_sym in field_symbols_by_fqname.items():
-        decl_key = (field_sym["file_path"], int(field_sym["start_line"]))
-        decl_refs = refs_by_file_line.get(decl_key, ())
+        start = int(field_sym["start_line"])
+        end = int(field_sym.get("end_line") or start)
         matched_repo: str | None = None
-        for dr in decl_refs:
-            if dr["symbol_fqname"] in repo_stores:
-                matched_repo = dr["symbol_fqname"]
-                if dr.get("ref_kind") == "type":
-                    break
+        for line in range(start, end + 1):
+            type_match = False
+            for dr in refs_by_file_line.get((field_sym["file_path"], line), ()):
+                if dr["symbol_fqname"] in repo_stores:
+                    matched_repo = dr["symbol_fqname"]
+                    type_match = type_match or dr.get("ref_kind") == "type"
+            if type_match:
+                break
         if matched_repo is not None:
             field_repo_fq[field_fq] = matched_repo
 
