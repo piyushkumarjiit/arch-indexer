@@ -760,3 +760,99 @@ def test_frontend_fetch_relative_and_template_suppresses_ext_http_and_evidence(
     ]
     assert [s["id"] for s in graph["external_sinks"]] == ["ext:host:api.example.com"]
     assert graph["unlinked_external_sinks"] == []
+
+
+def test_frontend_fetch_identifier_keeps_ext_http_while_relative_route_suppressed(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "ui").mkdir(parents=True)
+    ts_src = (
+        "const GITHUB = 'https://api.github.com';\n"
+        "export function loadExternal() {\n"
+        "  return fetch(GITHUB);\n"
+        "}\n"
+        "export function loadRelative() {\n"
+        "  return fetch('/api/x');\n"
+        "}\n"
+    )
+    (repo / "ui" / "http.ts").write_text(ts_src, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "ui/http.ts",
+                    "language": "typescript",
+                    "sha256": "f" * 64,
+                    "line_count": len(ts_src.splitlines()),
+                    "module": "mod.ui",
+                    "tier": "scip",
+                    "ecosystem": "npm",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "ui/http.ts.loadExternal",
+                    "name": "loadExternal",
+                    "kind": "function",
+                    "file_path": "ui/http.ts",
+                    "start_line": 2,
+                    "end_line": 4,
+                    "body_sha256": "a" * 64,
+                },
+                {
+                    "fqname": "ui/http.ts.loadRelative",
+                    "name": "loadRelative",
+                    "kind": "function",
+                    "file_path": "ui/http.ts",
+                    "start_line": 5,
+                    "end_line": 7,
+                    "body_sha256": "b" * 64,
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "GET",
+                    "route_or_trigger": "fetch",
+                    "file_path": "ui/http.ts",
+                    "line": 3,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "GET",
+                    "route_or_trigger": "/api/x",
+                    "file_path": "ui/http.ts",
+                    "line": 6,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "ui/http.ts",
+                    "line": ln,
+                    "raw_symbol": "lib.lib.dom.d.ts.fetch",
+                    "language": "typescript",
+                    "ref_kind": "call",
+                }
+                for ln in (3, 6)
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_edges = [e for e in graph["edges"] if e["kind"] == "http_request"]
+    assert [(e["source"], e["target"], e["line"]) for e in http_edges] == [
+        ("sym:ui/http.ts.loadExternal", "ext:http", 3)
+    ]
