@@ -13,7 +13,7 @@ Every technical claim in the generated documents is traceable to the code throug
 2. **Detect changes (no AI).** Compares the repository with the previous run and reports only what changed, so an unchanged repository costs nothing to re-check.
 3. **Graph and visualise (no AI).** Exports a control- and data-flow graph, generates the Mermaid diagrams used in the design document, and builds an offline HTML viewer for exploring flows from entry points to data stores, LLM APIs and external sinks.
 4. **Write (AI workers, bounded).** Writers read the index through a local query tool, draft only the sections affected by a change, and cite the code for every claim. Plain-language descriptions of parts, groups, boundaries and key flows are planned and linted by the same pipeline.
-5. **Assemble and verify.** Assembly runs with no AI: it merges the drafts, embeds the diagrams and runs the citation and diagram checks. Independent judge models then verify the claims against the cited code.
+5. **Assemble and verify.** Assembly runs with no AI: it merges the drafts, embeds the diagrams and runs the citation and diagram checks. Independent repo-reading judge models from a different model family then verify the claims against the codebase, following documentation citations into the source instead of trusting prose.
 
 Querying, graphing, assembly and validation run offline; indexing runs toolchain ensure automatically unless `--offline` is passed, `toolchain prime` is the explicit online step that prepares a Java repository's local Maven or Gradle cache, and `index --maven-online` / `index --gradle-online` are the opt-ins that let Maven or Gradle fetch during indexing.
 

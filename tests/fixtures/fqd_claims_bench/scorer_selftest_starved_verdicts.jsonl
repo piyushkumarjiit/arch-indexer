@@ -1,0 +1,281 @@
+{"key": "DESIGN#10", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#104", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#12", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#120", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#126", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#148", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "applyDualBarrier body is not shown in span."}
+{"key": "DESIGN#15", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#153", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#157", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#162", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#185", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#198", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#213", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#215", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "PUT /api/alerts is not shown in span."}
+{"key": "DESIGN#229", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#231", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#249", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#252", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#260", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#3", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#32", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#35", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#57", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#7", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#8", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "applyDualBarrier body."}
+{"key": "DESIGN#85", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "DESIGN#88", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#13", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#4", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#45", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#50", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#7", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Detail not shown in the provided span; logic, input/output, mode, status, version, host and settings handling are outside the 80-line window."}
+{"key": "GUIDE#9", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "notify() not shown in span."}
+{"key": "DESIGN#100", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#101", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#102", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#105", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#106", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#107", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#108", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#109", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#11", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#110", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#111", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#112", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#113", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#114", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#115", "verdict": "partial", "judge_model": "gpt-5", "evidence": "", "note": "Not shown in span."}
+{"key": "DESIGN#116", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#118", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#121", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#122", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#123", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#124", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#125", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#127", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#128", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#129", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#13", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#130", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#131", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#132", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#133", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#134", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#135", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#136", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#137", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#138", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#14", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#140", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#141", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#142", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#143", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#144", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#145", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#146", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#147", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#150", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#151", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#152", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#155", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#156", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#158", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#16", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#160", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#161", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#163", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#164", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#165", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#166", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#167", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#168", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#17", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#170", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#171", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#172", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#173", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#174", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#175", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#176", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#177", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#178", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#179", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#18", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#180", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#181", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#182", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#184", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#186", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#187", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#188", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#189", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#19", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#190", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#196", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#199", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#2", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#20", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#200", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#201", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#202", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#203", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#204", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#205", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#206", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#207", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#208", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#209", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#21", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#210", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#211", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#212", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#214", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#216", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#217", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#218", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#219", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#22", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#220", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#221", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#222", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#223", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#224", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#226", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#227", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#228", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#23", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#232", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#233", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#234", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#235", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#236", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#237", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#238", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#24", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#240", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#241", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#242", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#243", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#245", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#246", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#247", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#248", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#25", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#250", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#251", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#253", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#254", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#255", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#256", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#257", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#259", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#26", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#261", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#262", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#263", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#27", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#28", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#29", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#30", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#33", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#34", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#37", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#38", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#39", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#4", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#41", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#42", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#43", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#44", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#45", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#46", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#47", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#48", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#49", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#5", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#50", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#51", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#52", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#53", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#54", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#55", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#56", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#58", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#59", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#60", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#63", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#64", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#65", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#66", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#67", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#68", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#69", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#70", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#71", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#72", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#73", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#74", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#75", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#76", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#77", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#78", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#79", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#80", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#81", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#82", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#83", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#84", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#87", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#89", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#9", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#90", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#91", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#92", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#93", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#95", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#96", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#97", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#98", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "DESIGN#99", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#10", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#11", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#12", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#14", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#15", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#17", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#18", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#19", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#2", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#20", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#21", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#22", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#23", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#27", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#28", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#29", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#3", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#30", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#31", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#32", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#33", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#34", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#35", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#37", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#38", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#39", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#40", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#41", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#42", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#43", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#44", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#47", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#48", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#49", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#5", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#51", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#52", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#53", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#54", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#6", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}
+{"key": "GUIDE#8", "verdict": "supported", "judge_model": "gpt-5", "evidence": "", "note": ""}

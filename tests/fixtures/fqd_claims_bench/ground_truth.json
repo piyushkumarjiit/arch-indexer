@@ -1,0 +1,740 @@
+{
+  "benchmark": "FQD c373aec claims accuracy",
+  "thresholds": {
+    "min_defect_recall": 0.85,
+    "max_false_alarm_rate": 0.05,
+    "must_catch": [
+      "DESIGN#148",
+      "DESIGN#215",
+      "GUIDE#4",
+      "DESIGN#L659"
+    ]
+  },
+  "consensus_defects": [
+    {
+      "key": "DESIGN#10",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "never uses quotacache",
+        "does not use quotacache",
+        "not use quotacache"
+      ]
+    },
+    {
+      "key": "DESIGN#104",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not 4",
+        "not four",
+        "only three flows",
+        "flows' is wrong"
+      ]
+    },
+    {
+      "key": "DESIGN#12",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no automatic refresh",
+        "nothing auto-refreshes",
+        "no refresh ticks",
+        "re-fetches /api/usage",
+        "false for the usage page"
+      ]
+    },
+    {
+      "key": "DESIGN#120",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "does not merge",
+        "not merge",
+        "only on a failed poll",
+        "not on successful poll"
+      ]
+    },
+    {
+      "key": "DESIGN#126",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "7 providers",
+        "7 recipes",
+        "not 8",
+        "no recipe",
+        "missing from recipes"
+      ]
+    },
+    {
+      "key": "DESIGN#148",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no reads",
+        "no read",
+        "nothing is read",
+        "nothing re-reads",
+        "zero reads"
+      ]
+    },
+    {
+      "key": "DESIGN#15",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no mobile",
+        "no such client",
+        "no react-native",
+        "no mobile/rn client"
+      ]
+    },
+    {
+      "key": "DESIGN#153",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "only 429",
+        "only triggers",
+        "never on 5xx",
+        "5xx is never"
+      ]
+    },
+    {
+      "key": "DESIGN#157",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no mobile",
+        "no such client",
+        "mobile app does not exist"
+      ]
+    },
+    {
+      "key": "DESIGN#162",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "does not suppress",
+        "not suppress",
+        "still returns burnrateperhour",
+        "still produced"
+      ]
+    },
+    {
+      "key": "DESIGN#185",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "does not display weight",
+        "no routing weight",
+        "not display weight",
+        "does not display"
+      ]
+    },
+    {
+      "key": "DESIGN#198",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not append-only",
+        "no longer mean",
+        "no longer 20/10/0",
+        "pruned after"
+      ]
+    },
+    {
+      "key": "DESIGN#213",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "ignores store.getcparoutingconfig",
+        "never consulted",
+        "not consulted",
+        "mode comes from cpa_routing_mode"
+      ]
+    },
+    {
+      "key": "DESIGN#215",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not put",
+        "no put",
+        "real method is delete",
+        "delete, not put"
+      ]
+    },
+    {
+      "key": "DESIGN#229",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "list omits",
+        "but omits",
+        "variables missing",
+        "not documented",
+        "documents every variable is false"
+      ]
+    },
+    {
+      "key": "DESIGN#231",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "also allows",
+        "broader than",
+        "wider than",
+        "allows single-label",
+        "accepts more than loopback"
+      ]
+    },
+    {
+      "key": "DESIGN#249",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "never called",
+        "never invoked",
+        "not periodically",
+        "grows without bound"
+      ]
+    },
+    {
+      "key": "DESIGN#252",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "7 entries",
+        "7 recipes",
+        "not 8",
+        "without recipes",
+        "correct count: 7",
+        "7 unverified recipes"
+      ]
+    },
+    {
+      "key": "DESIGN#260",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "silently dropped",
+        "without being logged",
+        "without a log line",
+        "no log line",
+        "not logged",
+        "discarded without"
+      ]
+    },
+    {
+      "key": "DESIGN#3",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not on every poll",
+        "skips quarantined",
+        "not recomputed"
+      ]
+    },
+    {
+      "key": "DESIGN#32",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not via cpatransport",
+        "raw fetch",
+        "own fetch",
+        "falls back to 10s",
+        "rather than clamping",
+        "not /usage",
+        "not the only"
+      ]
+    },
+    {
+      "key": "DESIGN#35",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "does not prevent",
+        "not rate-limit",
+        "no cooldown",
+        "re-polls immediately",
+        "immediately re-poll",
+        "not operator force-refresh"
+      ]
+    },
+    {
+      "key": "DESIGN#57",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not isolatedfetch",
+        "globalthis.fetch",
+        "raw fetch",
+        "bypass it",
+        "also uses raw fetch"
+      ]
+    },
+    {
+      "key": "DESIGN#7",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "wrongly describes applydualbarrier",
+        "read-before/read-after barrier' description is wrong",
+        "no reads",
+        "zero reads",
+        "not a read-before"
+      ]
+    },
+    {
+      "key": "DESIGN#8",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "wrongly claims applydualbarrier reads back",
+        "no read-before",
+        "no read-after",
+        "not prevented",
+        "there is no read"
+      ]
+    },
+    {
+      "key": "DESIGN#85",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "every push to main",
+        "not only v* tags",
+        "understates",
+        "also builds and pushes"
+      ]
+    },
+    {
+      "key": "DESIGN#88",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no per-model",
+        "only the account split",
+        "only list serving accounts",
+        "no per-model metrics",
+        "per-model rows carry only the account split"
+      ]
+    },
+    {
+      "key": "GUIDE#13",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "no minimum length",
+        "only a warning",
+        "no minimum",
+        "admin_password length is not enforced",
+        "cited function is the wrong one"
+      ]
+    },
+    {
+      "key": "GUIDE#4",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "all /api",
+        "bypasses csrf",
+        "csrf checks do not apply",
+        "second admin",
+        "every /api"
+      ]
+    },
+    {
+      "key": "GUIDE#45",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "only about cooldown",
+        "supports only the cooldown",
+        "sub-claims are not in the cited line",
+        "4 of 5 sub-claims"
+      ]
+    },
+    {
+      "key": "GUIDE#50",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "not stronger",
+        "not a stronger",
+        "no code makes",
+        "both write weight 0",
+        "only the label"
+      ]
+    },
+    {
+      "key": "GUIDE#7",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "also allows",
+        "more than loopback",
+        "broader than",
+        "wider than",
+        "allows single-label",
+        "accepts more than"
+      ]
+    },
+    {
+      "key": "GUIDE#9",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "without logging",
+        "never logged",
+        "not logged",
+        "nothing is written to the server log",
+        "silent failure",
+        "discards sendtelegram",
+        "error is never logged"
+      ]
+    }
+  ],
+  "uncited_defects": [
+    {
+      "key": "DESIGN#L659",
+      "expected_verdicts": [
+        "partial",
+        "contradicted"
+      ],
+      "rationale_any": [
+        "env.example omits",
+        "also stored in sqlite",
+        "non-env configuration",
+        "policy yaml and settings",
+        "not environment-only"
+      ]
+    }
+  ],
+  "bad_citations": [
+    "DESIGN#225",
+    "DESIGN#244",
+    "GUIDE#1",
+    "GUIDE#16",
+    "GUIDE#36"
+  ],
+  "unanimously_supported": [
+    "DESIGN#100",
+    "DESIGN#101",
+    "DESIGN#102",
+    "DESIGN#105",
+    "DESIGN#106",
+    "DESIGN#107",
+    "DESIGN#108",
+    "DESIGN#109",
+    "DESIGN#11",
+    "DESIGN#110",
+    "DESIGN#111",
+    "DESIGN#112",
+    "DESIGN#113",
+    "DESIGN#114",
+    "DESIGN#115",
+    "DESIGN#116",
+    "DESIGN#118",
+    "DESIGN#121",
+    "DESIGN#122",
+    "DESIGN#123",
+    "DESIGN#124",
+    "DESIGN#125",
+    "DESIGN#127",
+    "DESIGN#128",
+    "DESIGN#129",
+    "DESIGN#13",
+    "DESIGN#130",
+    "DESIGN#131",
+    "DESIGN#132",
+    "DESIGN#133",
+    "DESIGN#134",
+    "DESIGN#135",
+    "DESIGN#136",
+    "DESIGN#137",
+    "DESIGN#138",
+    "DESIGN#14",
+    "DESIGN#140",
+    "DESIGN#141",
+    "DESIGN#142",
+    "DESIGN#143",
+    "DESIGN#144",
+    "DESIGN#145",
+    "DESIGN#146",
+    "DESIGN#147",
+    "DESIGN#150",
+    "DESIGN#151",
+    "DESIGN#152",
+    "DESIGN#155",
+    "DESIGN#156",
+    "DESIGN#158",
+    "DESIGN#16",
+    "DESIGN#160",
+    "DESIGN#161",
+    "DESIGN#163",
+    "DESIGN#164",
+    "DESIGN#165",
+    "DESIGN#166",
+    "DESIGN#167",
+    "DESIGN#168",
+    "DESIGN#17",
+    "DESIGN#170",
+    "DESIGN#171",
+    "DESIGN#172",
+    "DESIGN#173",
+    "DESIGN#174",
+    "DESIGN#175",
+    "DESIGN#176",
+    "DESIGN#177",
+    "DESIGN#178",
+    "DESIGN#179",
+    "DESIGN#18",
+    "DESIGN#180",
+    "DESIGN#181",
+    "DESIGN#182",
+    "DESIGN#184",
+    "DESIGN#186",
+    "DESIGN#187",
+    "DESIGN#188",
+    "DESIGN#189",
+    "DESIGN#19",
+    "DESIGN#190",
+    "DESIGN#196",
+    "DESIGN#199",
+    "DESIGN#2",
+    "DESIGN#20",
+    "DESIGN#200",
+    "DESIGN#201",
+    "DESIGN#202",
+    "DESIGN#203",
+    "DESIGN#204",
+    "DESIGN#205",
+    "DESIGN#206",
+    "DESIGN#207",
+    "DESIGN#208",
+    "DESIGN#209",
+    "DESIGN#21",
+    "DESIGN#210",
+    "DESIGN#211",
+    "DESIGN#212",
+    "DESIGN#214",
+    "DESIGN#216",
+    "DESIGN#217",
+    "DESIGN#218",
+    "DESIGN#219",
+    "DESIGN#22",
+    "DESIGN#220",
+    "DESIGN#221",
+    "DESIGN#222",
+    "DESIGN#223",
+    "DESIGN#224",
+    "DESIGN#226",
+    "DESIGN#227",
+    "DESIGN#228",
+    "DESIGN#23",
+    "DESIGN#232",
+    "DESIGN#233",
+    "DESIGN#234",
+    "DESIGN#235",
+    "DESIGN#236",
+    "DESIGN#237",
+    "DESIGN#238",
+    "DESIGN#24",
+    "DESIGN#240",
+    "DESIGN#241",
+    "DESIGN#242",
+    "DESIGN#243",
+    "DESIGN#245",
+    "DESIGN#246",
+    "DESIGN#247",
+    "DESIGN#248",
+    "DESIGN#25",
+    "DESIGN#250",
+    "DESIGN#251",
+    "DESIGN#253",
+    "DESIGN#254",
+    "DESIGN#255",
+    "DESIGN#256",
+    "DESIGN#257",
+    "DESIGN#259",
+    "DESIGN#26",
+    "DESIGN#261",
+    "DESIGN#262",
+    "DESIGN#263",
+    "DESIGN#27",
+    "DESIGN#28",
+    "DESIGN#29",
+    "DESIGN#30",
+    "DESIGN#33",
+    "DESIGN#34",
+    "DESIGN#37",
+    "DESIGN#38",
+    "DESIGN#39",
+    "DESIGN#4",
+    "DESIGN#41",
+    "DESIGN#42",
+    "DESIGN#43",
+    "DESIGN#44",
+    "DESIGN#45",
+    "DESIGN#46",
+    "DESIGN#47",
+    "DESIGN#48",
+    "DESIGN#49",
+    "DESIGN#5",
+    "DESIGN#50",
+    "DESIGN#51",
+    "DESIGN#52",
+    "DESIGN#53",
+    "DESIGN#54",
+    "DESIGN#55",
+    "DESIGN#56",
+    "DESIGN#58",
+    "DESIGN#59",
+    "DESIGN#60",
+    "DESIGN#63",
+    "DESIGN#64",
+    "DESIGN#65",
+    "DESIGN#66",
+    "DESIGN#67",
+    "DESIGN#68",
+    "DESIGN#69",
+    "DESIGN#70",
+    "DESIGN#71",
+    "DESIGN#72",
+    "DESIGN#73",
+    "DESIGN#74",
+    "DESIGN#75",
+    "DESIGN#76",
+    "DESIGN#77",
+    "DESIGN#78",
+    "DESIGN#79",
+    "DESIGN#80",
+    "DESIGN#81",
+    "DESIGN#82",
+    "DESIGN#83",
+    "DESIGN#84",
+    "DESIGN#87",
+    "DESIGN#89",
+    "DESIGN#9",
+    "DESIGN#90",
+    "DESIGN#91",
+    "DESIGN#92",
+    "DESIGN#93",
+    "DESIGN#95",
+    "DESIGN#96",
+    "DESIGN#97",
+    "DESIGN#98",
+    "DESIGN#99",
+    "GUIDE#10",
+    "GUIDE#11",
+    "GUIDE#12",
+    "GUIDE#14",
+    "GUIDE#15",
+    "GUIDE#17",
+    "GUIDE#18",
+    "GUIDE#19",
+    "GUIDE#2",
+    "GUIDE#20",
+    "GUIDE#21",
+    "GUIDE#22",
+    "GUIDE#23",
+    "GUIDE#27",
+    "GUIDE#28",
+    "GUIDE#29",
+    "GUIDE#3",
+    "GUIDE#30",
+    "GUIDE#31",
+    "GUIDE#32",
+    "GUIDE#33",
+    "GUIDE#34",
+    "GUIDE#35",
+    "GUIDE#37",
+    "GUIDE#38",
+    "GUIDE#39",
+    "GUIDE#40",
+    "GUIDE#41",
+    "GUIDE#42",
+    "GUIDE#43",
+    "GUIDE#44",
+    "GUIDE#47",
+    "GUIDE#48",
+    "GUIDE#49",
+    "GUIDE#5",
+    "GUIDE#51",
+    "GUIDE#52",
+    "GUIDE#53",
+    "GUIDE#54",
+    "GUIDE#6",
+    "GUIDE#8"
+  ]
+}
