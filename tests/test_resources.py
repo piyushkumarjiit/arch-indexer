@@ -387,6 +387,67 @@ def test_sql_exec_aliased_update_merge_and_insert_set_record_writes() -> None:
     }
 
 
+def test_sql_exec_multi_table_updates_record_the_leading_table_write() -> None:
+    calls = [
+        _sql_call(
+            "join_update",
+            "UPDATE orders o JOIN customers c ON c.id = o.cid SET o.status = 'shipped'",
+        ),
+        _sql_call(
+            "inner_join_update",
+            "UPDATE ledger l INNER JOIN customers c ON c.id = l.cid SET l.total = 1",
+        ),
+        _sql_call("comma_update", "UPDATE audit, customers SET audit.actor = customers.id"),
+        _sql_call("orders_reader", "SELECT * FROM orders"),
+        _sql_call("ledger_reader", "SELECT * FROM ledger"),
+        _sql_call("audit_reader", "SELECT * FROM audit"),
+        _sql_call("customers_writer", "INSERT INTO customers (id) VALUES (1)"),
+        _sql_call("customers_reader", "SELECT * FROM customers"),
+    ]
+    resources = _collect(calls, [c["enclosing_fqname"].split(".")[0] for c in calls])
+    # Oracle: MySQL/Doris multi-table UPDATE syntax puts the written table first and
+    # the JOIN/extra tables after it, so only the leading table is a write target.
+    for table, writer in (
+        ("orders", "join_update"),
+        ("ledger", "inner_join_update"),
+        ("audit", "comma_update"),
+    ):
+        res = resources[f"res:table:{table}"]
+        assert [w["path"] for w in res["writers"]] == [f"{writer}/service.py"]
+    customers = resources["res:table:customers"]
+    assert [w["path"] for w in customers["writers"]] == ["customers_writer/service.py"]
+    assert {r["path"] for r in customers["readers"]} == {"customers_reader/service.py"}
+
+
+def test_mysql_multi_table_update_shares_the_table_resource_end_to_end(tmp_path: Path) -> None:
+    """A MySQL JOIN UPDATE survives extraction, so its target table joins the resource."""
+    repo = tmp_path / "repo"
+    (repo / "cleanup").mkdir(parents=True)
+    (repo / "reader").mkdir(parents=True)
+    (repo / "cleanup" / "purge.py").write_text(
+        "def close_orders(conn):\n"
+        '    conn.execute("UPDATE orders o JOIN customers c ON c.id = o.cid '
+        "SET o.status = 'closed'\")\n",
+        encoding="utf-8",
+    )
+    (repo / "reader" / "report.py").write_text(
+        "def read_orders(conn):\n"
+        '    return conn.execute("SELECT * FROM orders").fetchall()\n',
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    resources = {r["id"]: r for r in graph["resources"]}
+    orders = resources.get("res:table:orders")
+    assert orders is not None, f"missing table resource; got {sorted(resources)}"
+    assert [w["path"] for w in orders["writers"]] == ["cleanup/purge.py"]
+    assert [r["path"] for r in orders["readers"]] == ["reader/report.py"]
+
+
 def test_sql_exec_upserts_row_locks_and_prose_do_not_add_false_writes() -> None:
     prose_run = _sql_call("prose_run", 'subprocess.run("npm update lodash")')
     prose_run["name_text"] = "subprocess.run"
