@@ -197,8 +197,10 @@ def test_http_wrapper_same_line_chain_and_unrelated_receiver(tmp_path: Path) -> 
     (repo / "frontend").mkdir(parents=True)
     (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
     (repo / "frontend" / "http.ts").write_text(
+        "import { get } from 'idb-keyval';\n"
         "export function apiRequest(url: string) { return fetch(url); }\n"
-        "export class ApiClient {\n  get(url: string) { return fetch(url); }\n}\n",
+        "export class ApiClient {\n  get(url: string) { return fetch(url); }\n}\n"
+        "export function readKey() { return get('/cache/key'); }\n",
         encoding="utf-8",
     )
     (repo / "frontend" / "app.ts").write_text(

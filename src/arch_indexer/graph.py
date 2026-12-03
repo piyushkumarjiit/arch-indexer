@@ -1045,7 +1045,8 @@ def _http_wrappers(
         short = nt.rsplit(".", 1)[-1]
         if "." not in nt:
             for cand in same_file_by_name.get((fpath, nt), ()):
-                add_target(cand)
+                if js_symbols_by_fqname[cand].get("kind") != "method":
+                    add_target(cand)
         elif nt.startswith("this.") and nt.count(".") == 1:
             if enc_fq and "." in enc_fq:
                 add_target(f"{enc_fq.rsplit('.', 1)[0]}.{short}")
