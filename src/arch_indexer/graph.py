@@ -582,6 +582,123 @@ def _repo_declares_vector_entity(src_text: str, sym_name: str, vector_entities: 
     return False
 
 
+_IDENT_CHARS_RE = re.compile(r"[A-Za-z0-9_$]+")
+_IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
+def _source_line(lines: list[str], line_no: int) -> str | None:
+    if 1 <= line_no <= len(lines):
+        return lines[line_no - 1]
+    return None
+
+
+def _prev_nonspace(lines: list[str], line_no: int, col: int) -> tuple[int, int] | None:
+    """Return the 0-based ``(line_index, col)`` of the last non-space char before ``col``."""
+    li = line_no - 1
+    ci = col
+    while li >= 0:
+        line = lines[li]
+        ci -= 1
+        while ci >= 0 and line[ci].isspace():
+            ci -= 1
+        if ci >= 0:
+            return li, ci
+        li -= 1
+        if li >= 0:
+            ci = len(lines[li])
+    return None
+
+
+def _ident_start(lines: list[str], line_no: int, col: int) -> int:
+    """Walk a 0-based identifier end position back to its start on the same line."""
+    line = _source_line(lines, line_no)
+    if line is None:
+        return col
+    i = col
+    while i >= 0 and (line[i].isalnum() or line[i] in "_$"):
+        i -= 1
+    return i + 1
+
+
+def _exact_receiver(
+    lines: list[str], line_no: int, col: int, callee_name: str
+) -> tuple[str, int, int] | None:
+    """Return ``(name, line, col)`` of the identifier directly left of the callee token."""
+    line = _source_line(lines, line_no)
+    if line is None or not callee_name or not line.startswith(callee_name, col):
+        return None
+    pos = _prev_nonspace(lines, line_no, col)
+    if pos is None:
+        return None
+    li, ci = pos
+    if lines[li][ci] != ".":
+        return None
+    if ci > 0 and lines[li][ci - 1] == "?":
+        ci -= 1
+    pos = _prev_nonspace(lines, li + 1, ci)
+    if pos is None:
+        return None
+    li, ci = pos
+    start = _ident_start(lines, li + 1, ci)
+    name = lines[li][start : ci + 1]
+    if not _IDENT_RE.fullmatch(name):
+        return None
+    return name, li + 1, start
+
+
+def _member_access_qualifier(lines: list[str], line_no: int, col: int) -> str | None:
+    """Return the identifier before the member-access dot preceding ``col``.
+
+    ``None`` means the identifier is not preceded by a dot at all.
+    """
+    pos = _prev_nonspace(lines, line_no, col)
+    if pos is None:
+        return None
+    li, ci = pos
+    if lines[li][ci] != ".":
+        return None
+    pos = _prev_nonspace(lines, li + 1, ci)
+    if pos is None:
+        return ""
+    li, ci = pos
+    start = _ident_start(lines, li + 1, ci)
+    name = lines[li][start : ci + 1]
+    return name if _IDENT_RE.fullmatch(name) else ""
+
+
+def _type_simple_name(fqname: str) -> str:
+    return fqname.rsplit(".", 1)[-1]
+
+
+def _declares_typed_ident(line: str, col: int, type_name: str, ident: str) -> bool:
+    """Return True when ``type_name ident`` starts at ``col`` on the given line."""
+    rest = line[col:]
+    if not rest.startswith(type_name):
+        return False
+    i = len(type_name)
+    if i < len(rest) and rest[i] == "<":
+        depth = 0
+        while i < len(rest):
+            if rest[i] == "<":
+                depth += 1
+            elif rest[i] == ">":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+    while i < len(rest) and rest[i].isspace():
+        i += 1
+    if not rest.startswith(ident, i):
+        return False
+    j = i + len(ident)
+    if j < len(rest) and _IDENT_CHARS_RE.match(rest, j):
+        return False
+    while j < len(rest) and rest[j].isspace():
+        j += 1
+    return j >= len(rest) or rest[j] in ";=,)"
+
+
 def _repository_stores(
     symbol_rows: list[dict[str, Any]],
     symbols_by_fqname: dict[str, dict[str, Any]],
@@ -612,6 +729,14 @@ def _repository_stores(
             except OSError:
                 text_cache[rel_path] = None
         return text_cache[rel_path]
+
+    lines_cache: dict[str, list[str]] = {}
+
+    def read_lines(rel_path: str) -> list[str]:
+        if rel_path not in lines_cache:
+            text = read_source(rel_path)
+            lines_cache[rel_path] = text.splitlines() if text is not None else []
+        return lines_cache[rel_path]
 
     for row in infra_rows:
         if row.get("kind") != "sql_migration":
@@ -701,24 +826,79 @@ def _repository_stores(
         sym["fqname"]: sym for sym in symbol_rows if sym["kind"] in ("variable", "field")
     }
     refs_by_file_line: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    refs_by_file_pos: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+    type_refs_by_file: dict[str, list[dict[str, Any]]] = {}
     for r in ref_rows:
         refs_by_file_line.setdefault((r["file_path"], int(r["line"])), []).append(r)
+        refs_by_file_pos.setdefault(
+            (r["file_path"], int(r["line"]), int(r.get("col") or 0)), []
+        ).append(r)
+        if r.get("ref_kind") == "type":
+            type_refs_by_file.setdefault(r["file_path"], []).append(r)
 
     field_repo_fq: dict[str, str] = {}
     for field_fq, field_sym in field_symbols_by_fqname.items():
+        lines = read_lines(field_sym["file_path"])
         start = int(field_sym["start_line"])
         end = int(field_sym.get("end_line") or start)
         matched_repo: str | None = None
-        for line in range(start, end + 1):
-            type_match = False
-            for dr in refs_by_file_line.get((field_sym["file_path"], line), ()):
-                if dr["symbol_fqname"] in repo_stores:
-                    matched_repo = dr["symbol_fqname"]
-                    type_match = type_match or dr.get("ref_kind") == "type"
-            if type_match:
+        for line_no in range(start, end + 1):
+            line_text = _source_line(lines, line_no)
+            if line_text is None:
+                continue
+            for dr in refs_by_file_line.get((field_sym["file_path"], line_no), ()):
+                if dr.get("ref_kind") != "type":
+                    continue
+                repo = dr["symbol_fqname"]
+                if repo not in repo_stores:
+                    continue
+                if _declares_typed_ident(
+                    line_text, int(dr.get("col") or 0), _type_simple_name(repo), field_sym["name"]
+                ):
+                    matched_repo = repo
+                    break
+            if matched_repo is not None:
                 break
         if matched_repo is not None:
             field_repo_fq[field_fq] = matched_repo
+
+    def resolve_inherited_receiver(row: dict[str, Any], caller: dict[str, Any]) -> str | None:
+        lines = read_lines(row["file_path"])
+        callee_name = _type_simple_name(row["symbol_fqname"])
+        receiver = _exact_receiver(lines, int(row["line"]), int(row.get("col") or 0), callee_name)
+        if receiver is None:
+            return None
+        recv_name, recv_line, recv_col = receiver
+        for dr in refs_by_file_pos.get((row["file_path"], recv_line, recv_col), ()):
+            if dr.get("ref_kind") != "read":
+                continue
+            field_repo = field_repo_fq.get(dr["symbol_fqname"])
+            if field_repo is not None:
+                return field_repo
+        if _member_access_qualifier(lines, recv_line, recv_col) not in (None, "this"):
+            return None
+        call_line = int(row["line"])
+        local_refs = sorted(
+            (
+                tr
+                for tr in type_refs_by_file.get(row["file_path"], ())
+                if int(caller["start_line"]) <= int(tr["line"]) <= call_line
+            ),
+            key=lambda tr: int(tr["line"]),
+            reverse=True,
+        )
+        for tr in local_refs:
+            repo = tr["symbol_fqname"]
+            if repo not in repo_stores:
+                continue
+            line_text = _source_line(lines, int(tr["line"]))
+            if line_text is None:
+                continue
+            if _declares_typed_ident(
+                line_text, int(tr.get("col") or 0), _type_simple_name(repo), recv_name
+            ):
+                return repo
+        return None
 
     candidates: list[dict[str, Any]] = []
     for row in ref_rows:
@@ -734,32 +914,7 @@ def _repository_stores(
         if repo_fq is None and target_fq.startswith(_SPRING_DATA_REPO_PREFIXES):
             caller = _enclosing_symbol(symbols_by_file, row["file_path"], int(row["line"]))
             if caller is not None:
-                enclosing_class = (
-                    caller["fqname"].rsplit(".", 1)[0] if "." in caller["fqname"] else ""
-                )
-                line_refs = refs_by_file_line.get((row["file_path"], int(row["line"])), ())
-                call_col = int(row.get("col") or 0)
-                best_repo: str | None = None
-                best_dist: float = float("inf")
-                for lr in line_refs:
-                    if lr.get("ref_kind") != "read":
-                        continue
-                    cand_repo = field_repo_fq.get(lr["symbol_fqname"])
-                    if cand_repo is None:
-                        continue
-                    if enclosing_class and not lr["symbol_fqname"].startswith(
-                        enclosing_class + "."
-                    ):
-                        continue
-                    lr_col = int(lr.get("col") or 0)
-                    if lr_col > call_col:
-                        continue
-                    dist = float(call_col - lr_col)
-                    if best_repo is None or dist < best_dist:
-                        best_dist = dist
-                        best_repo = cand_repo
-                if best_repo is not None:
-                    repo_fq = best_repo
+                repo_fq = resolve_inherited_receiver(row, caller)
         if repo_fq is None:
             continue
         if caller is None:

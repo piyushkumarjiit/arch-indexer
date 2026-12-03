@@ -10,6 +10,23 @@ from arch_indexer.graph import _extract_vector_tables_from_sql, build_graph
 from arch_indexer.store import IndexStore
 
 
+def _svc_ref(
+    fq: str, file_path: str, source: str, line_no: int, needle: str, kind: str, nth: int = 0
+) -> dict[str, object]:
+    """Build a reference row whose column points at ``needle`` in the real source line."""
+    line = source.splitlines()[line_no - 1]
+    col = -1
+    for _ in range(nth + 1):
+        col = line.index(needle, col + 1)
+    return {
+        "symbol_fqname": fq,
+        "file_path": file_path,
+        "line": line_no,
+        "col": col,
+        "ref_kind": kind,
+    }
+
+
 def test_extract_vector_tables_from_sql_only_marks_vector_column_tables() -> None:
     sql = """
     -- vector comment should be ignored
@@ -85,7 +102,7 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
         "  void findNearestNeighbors(float[] query);\n}\n",
         encoding="utf-8",
     )
-    (repo / pkg_rel / "MetadataService.java").write_text(
+    svc_source = (
         f"package {pkg};\npublic class MetadataService {{\n"
         "  private final ItemRepository itemRepository;\n"
         "  private final EmbeddingRepository embeddingRepository;\n"
@@ -94,9 +111,9 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
         "    embeddingRepository.findNearestNeighbors(q);\n"
         '    itemRepository.findItemsByBatchId("b1");\n'
         '    itemRepository.findById("i1");\n'
-        "  }\n}\n",
-        encoding="utf-8",
+        "  }\n}\n"
     )
+    (repo / pkg_rel / "MetadataService.java").write_text(svc_source, encoding="utf-8")
 
     file_names = (
         "ItemEntity.java",
@@ -161,24 +178,60 @@ def test_pgvector_precision_and_inherited_crud_repository_writes(tmp_path: Path)
     ]
     svc_file = f"{pkg_rel}/MetadataService.java"
 
-    def ref(fq: str, line: int, col: int, kind: str) -> dict[str, object]:
-        return {
-            "symbol_fqname": fq,
-            "file_path": svc_file,
-            "line": line,
-            "col": col,
-            "ref_kind": kind,
-        }
-
     references = [
-        ref(f"{pkg}.ItemRepository", 3, 16, "type"),
-        ref(f"{pkg}.EmbeddingRepository", 4, 16, "type"),
-        ref(f"{pkg}.MetadataService.embeddingRepository", 5, 47, "read"),
-        ref("org.springframework.data.repository.CrudRepository.save", 5, 67, "call"),
-        ref(f"{pkg}.EmbeddingRepository.findNearestNeighbors", 7, 24, "call"),
-        ref(f"{pkg}.ItemRepository.findItemsByBatchId", 8, 19, "call"),
-        ref(f"{pkg}.MetadataService.itemRepository", 9, 4, "read"),
-        ref("org.springframework.data.repository.CrudRepository.findById", 9, 19, "call"),
+        _svc_ref(f"{pkg}.ItemRepository", svc_file, svc_source, 3, "ItemRepository", "type"),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 4, "EmbeddingRepository", "type"
+        ),
+        _svc_ref(
+            f"{pkg}.MetadataService.embeddingRepository",
+            svc_file,
+            svc_source,
+            5,
+            "embeddingRepository",
+            "read",
+        ),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.save",
+            svc_file,
+            svc_source,
+            5,
+            "save",
+            "call",
+            1,
+        ),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository.findNearestNeighbors",
+            svc_file,
+            svc_source,
+            7,
+            "findNearestNeighbors",
+            "call",
+        ),
+        _svc_ref(
+            f"{pkg}.ItemRepository.findItemsByBatchId",
+            svc_file,
+            svc_source,
+            8,
+            "findItemsByBatchId",
+            "call",
+        ),
+        _svc_ref(
+            f"{pkg}.MetadataService.itemRepository",
+            svc_file,
+            svc_source,
+            9,
+            "itemRepository",
+            "read",
+        ),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.findById",
+            svc_file,
+            svc_source,
+            9,
+            "findById",
+            "call",
+        ),
     ]
     infra_rows = [
         {
@@ -247,14 +300,14 @@ def test_inherited_crud_write_ignores_repository_field_right_of_call(tmp_path: P
         "public interface ItemRepository extends JpaRepository<ItemEntity, String> {}\n",
         encoding="utf-8",
     )
-    (repo / pkg_rel / "Svc.java").write_text(
+    svc_source = (
         f"package {pkg};\npublic class Svc {{\n"
         "  private final ItemRepository itemRepository;\n"
         "  public void load(EmbeddingRepository r) {\n"
         '    r.save(itemRepository.findById("i1").get());\n'
-        "  }\n}\n",
-        encoding="utf-8",
+        "  }\n}\n"
     )
+    (repo / pkg_rel / "Svc.java").write_text(svc_source, encoding="utf-8")
 
     files = [
         {
@@ -298,34 +351,24 @@ def test_inherited_crud_write_ignores_repository_field_right_of_call(tmp_path: P
     ]
     svc_file = f"{pkg_rel}/Svc.java"
     references = [
-        {
-            "symbol_fqname": f"{pkg}.ItemRepository",
-            "file_path": svc_file,
-            "line": 3,
-            "col": 16,
-            "ref_kind": "type",
-        },
-        {
-            "symbol_fqname": "org.springframework.data.repository.CrudRepository.save",
-            "file_path": svc_file,
-            "line": 5,
-            "col": 6,
-            "ref_kind": "call",
-        },
-        {
-            "symbol_fqname": f"{pkg}.Svc.itemRepository",
-            "file_path": svc_file,
-            "line": 5,
-            "col": 15,
-            "ref_kind": "read",
-        },
-        {
-            "symbol_fqname": "org.springframework.data.repository.CrudRepository.findById",
-            "file_path": svc_file,
-            "line": 5,
-            "col": 30,
-            "ref_kind": "call",
-        },
+        _svc_ref(f"{pkg}.ItemRepository", svc_file, svc_source, 3, "ItemRepository", "type"),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.save",
+            svc_file,
+            svc_source,
+            5,
+            "save",
+            "call",
+        ),
+        _svc_ref(f"{pkg}.Svc.itemRepository", svc_file, svc_source, 5, "itemRepository", "read"),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.findById",
+            svc_file,
+            svc_source,
+            5,
+            "findById",
+            "call",
+        ),
     ]
 
     with IndexStore(tmp_path / "index.db") as store:
@@ -363,14 +406,14 @@ def test_kotlin_vector_repository_and_annotated_field_attribution(tmp_path: Path
         "interface EmbeddingRepository : JpaRepository<EmbeddingEntity, UUID>\n",
         encoding="utf-8",
     )
-    (repo / java_rel / "Svc.java").write_text(
+    svc_source = (
         f"package {pkg};\npublic class Svc {{\n"
         "  @Autowired\n"
         "  private final EmbeddingRepository embeddingRepository;\n"
         "  public void save(EmbeddingEntity e) { embeddingRepository.save(e); }\n"
-        "}\n",
-        encoding="utf-8",
+        "}\n"
     )
+    (repo / java_rel / "Svc.java").write_text(svc_source, encoding="utf-8")
 
     files = [
         {
@@ -460,27 +503,21 @@ def test_kotlin_vector_repository_and_annotated_field_attribution(tmp_path: Path
     ]
     svc_file = f"{java_rel}/Svc.java"
     references = [
-        {
-            "symbol_fqname": f"{pkg}.EmbeddingRepository",
-            "file_path": svc_file,
-            "line": 4,
-            "col": 17,
-            "ref_kind": "type",
-        },
-        {
-            "symbol_fqname": f"{pkg}.Svc.embeddingRepository",
-            "file_path": svc_file,
-            "line": 5,
-            "col": 41,
-            "ref_kind": "read",
-        },
-        {
-            "symbol_fqname": "org.springframework.data.repository.CrudRepository.save",
-            "file_path": svc_file,
-            "line": 5,
-            "col": 61,
-            "ref_kind": "call",
-        },
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 4, "EmbeddingRepository", "type"
+        ),
+        _svc_ref(
+            f"{pkg}.Svc.embeddingRepository", svc_file, svc_source, 5, "embeddingRepository", "read"
+        ),
+        _svc_ref(
+            "org.springframework.data.repository.CrudRepository.save",
+            svc_file,
+            svc_source,
+            5,
+            "save",
+            "call",
+            1,
+        ),
     ]
 
     with IndexStore(tmp_path / "index.db") as store:
@@ -496,3 +533,214 @@ def test_kotlin_vector_repository_and_annotated_field_attribution(tmp_path: Path
         e for e in graph["edges"] if e["target"] == "ds:pgvector" and e["kind"] == "writes"
     ]
     assert [e["source"] for e in pgv_writes] == [f"sym:{pkg}.Svc.save"]
+
+
+def test_inherited_crud_write_uses_exact_syntactic_receiver(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = "com.acme.persistence.jpa"
+    pkg_rel = "src/main/java/com/acme/persistence/jpa"
+    (repo / pkg_rel).mkdir(parents=True)
+
+    entity_source = (
+        f"package {pkg};\n"
+        "public class EmbeddingEntity {\n"
+        '  @Column(columnDefinition = "vector(1536)")\n'
+        "  private float[] embedding;\n}\n"
+    )
+    (repo / pkg_rel / "EmbeddingEntity.java").write_text(entity_source, encoding="utf-8")
+    (repo / pkg_rel / "ItemEntity.java").write_text(
+        f"package {pkg};\npublic class ItemEntity {{\n  private String id;\n}}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "ItemRepository.java").write_text(
+        f"package {pkg};\n"
+        "public interface ItemRepository extends JpaRepository<ItemEntity, String> {}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "EmbeddingRepository.java").write_text(
+        f"package {pkg};\n"
+        "public interface EmbeddingRepository extends JpaRepository<EmbeddingEntity, String> {}\n",
+        encoding="utf-8",
+    )
+    (repo / pkg_rel / "RepositoryProvider.java").write_text(
+        f"package {pkg};\n"
+        "public class RepositoryProvider {\n"
+        "  public EmbeddingRepository getRepo() { return null; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    svc_source = (
+        f"package {pkg};\n"
+        "public class Svc {\n"
+        "  private final ItemRepository itemRepository;\n"
+        "  private final EmbeddingRepository embeddingRepository;\n"
+        "  public void lambdaParam(EmbeddingRepository embeddingRepo) {\n"
+        '    itemRepository.findById("i1").ifPresent(e -> embeddingRepo.delete(e));\n'
+        "  }\n"
+        "  public void unknownReceiver(Object unknownRepo) {\n"
+        '    itemRepository.findById("i1").ifPresent(e -> unknownRepo.delete(e));\n'
+        "  }\n"
+        "  public void chainedReceiver(RepositoryProvider provider) {\n"
+        "    provider.getRepo().save(new Object());\n"
+        "  }\n"
+        "  public void multiline(EmbeddingEntity e) {\n"
+        "    embeddingRepository\n"
+        "        .save(e);\n"
+        "  }\n"
+        "  public void thisReceiver(EmbeddingEntity e) {\n"
+        "    this.embeddingRepository.save(e);\n"
+        "  }\n"
+        "}\n"
+    )
+    (repo / pkg_rel / "Svc.java").write_text(svc_source, encoding="utf-8")
+
+    files = [
+        {
+            "path": f"{pkg_rel}/{n}",
+            "language": "java",
+            "sha256": n,
+            "line_count": 21,
+            "module": "com.acme.persistence",
+            "tier": "scip",
+            "ecosystem": "maven",
+        }
+        for n in (
+            "EmbeddingEntity.java",
+            "ItemEntity.java",
+            "ItemRepository.java",
+            "EmbeddingRepository.java",
+            "RepositoryProvider.java",
+            "Svc.java",
+        )
+    ]
+
+    def sym(fq: str, kind: str, fname: str, s: int, e: int) -> dict[str, object]:
+        return {
+            "fqname": fq,
+            "name": fq.rsplit(".", 1)[-1],
+            "kind": kind,
+            "file_path": f"{pkg_rel}/{fname}",
+            "start_line": s,
+            "end_line": e,
+            "body_sha256": fq,
+        }
+
+    symbols = [
+        sym(f"{pkg}.EmbeddingEntity", "class", "EmbeddingEntity.java", 2, 5),
+        sym(f"{pkg}.ItemEntity", "class", "ItemEntity.java", 2, 4),
+        sym(f"{pkg}.ItemRepository", "interface", "ItemRepository.java", 2, 2),
+        sym(f"{pkg}.EmbeddingRepository", "interface", "EmbeddingRepository.java", 2, 2),
+        sym(f"{pkg}.RepositoryProvider", "class", "RepositoryProvider.java", 2, 4),
+        sym(f"{pkg}.RepositoryProvider.getRepo", "method", "RepositoryProvider.java", 3, 3),
+        sym(f"{pkg}.Svc", "class", "Svc.java", 2, 21),
+        sym(f"{pkg}.Svc.itemRepository", "variable", "Svc.java", 3, 3),
+        sym(f"{pkg}.Svc.embeddingRepository", "variable", "Svc.java", 4, 4),
+        sym(f"{pkg}.Svc.lambdaParam", "method", "Svc.java", 5, 7),
+        sym(f"{pkg}.Svc.unknownReceiver", "method", "Svc.java", 8, 10),
+        sym(f"{pkg}.Svc.chainedReceiver", "method", "Svc.java", 11, 13),
+        sym(f"{pkg}.Svc.multiline", "method", "Svc.java", 14, 17),
+        sym(f"{pkg}.Svc.thisReceiver", "method", "Svc.java", 18, 20),
+    ]
+    relations = [
+        {
+            "source_fqname": f"{pkg}.ItemRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{pkg_rel}/ItemRepository.java",
+            "line": 2,
+            "tier": "scip",
+        },
+        {
+            "source_fqname": f"{pkg}.EmbeddingRepository",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+            "file_path": f"{pkg_rel}/EmbeddingRepository.java",
+            "line": 2,
+            "tier": "scip",
+        },
+    ]
+    svc_file = f"{pkg_rel}/Svc.java"
+    crud = "org.springframework.data.repository.CrudRepository"
+    references = [
+        _svc_ref(f"{pkg}.ItemRepository", svc_file, svc_source, 3, "ItemRepository", "type"),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 4, "EmbeddingRepository", "type"
+        ),
+        _svc_ref(
+            f"{pkg}.EmbeddingRepository", svc_file, svc_source, 5, "EmbeddingRepository", "type"
+        ),
+        _svc_ref(f"{pkg}.Svc.itemRepository", svc_file, svc_source, 6, "itemRepository", "read"),
+        _svc_ref(f"{crud}.findById", svc_file, svc_source, 6, "findById", "call"),
+        _svc_ref(f"{crud}.delete", svc_file, svc_source, 6, "delete", "call"),
+        _svc_ref(f"{pkg}.Svc.itemRepository", svc_file, svc_source, 9, "itemRepository", "read"),
+        _svc_ref(f"{crud}.findById", svc_file, svc_source, 9, "findById", "call"),
+        _svc_ref(f"{crud}.delete", svc_file, svc_source, 9, "delete", "call"),
+        _svc_ref(
+            f"{pkg}.RepositoryProvider", svc_file, svc_source, 11, "RepositoryProvider", "type"
+        ),
+        _svc_ref(f"{pkg}.RepositoryProvider.getRepo", svc_file, svc_source, 12, "getRepo", "call"),
+        _svc_ref(f"{crud}.save", svc_file, svc_source, 12, "save", "call"),
+        _svc_ref(
+            f"{pkg}.Svc.embeddingRepository",
+            svc_file,
+            svc_source,
+            15,
+            "embeddingRepository",
+            "read",
+        ),
+        _svc_ref(f"{crud}.save", svc_file, svc_source, 16, "save", "call"),
+        _svc_ref(
+            f"{pkg}.Svc.embeddingRepository",
+            svc_file,
+            svc_source,
+            19,
+            "embeddingRepository",
+            "read",
+        ),
+        _svc_ref(f"{crud}.save", svc_file, svc_source, 19, "save", "call"),
+    ]
+
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            files=files,
+            symbols=symbols,
+            references=references,
+            symbol_relations=relations,
+        )
+        graph = build_graph(store, repo)
+
+    boundary_edges = [
+        e for e in graph["edges"] if e["target"].startswith(("ds:", "ext:", "svc:", "res:"))
+    ]
+    pgv_writes = [
+        e for e in boundary_edges if e["target"] == "ds:pgvector" and e["kind"] == "writes"
+    ]
+    lambda_sym = f"sym:{pkg}.Svc.lambdaParam"
+    unknown_sym = f"sym:{pkg}.Svc.unknownReceiver"
+    chained_sym = f"sym:{pkg}.Svc.chainedReceiver"
+    multiline_sym = f"sym:{pkg}.Svc.multiline"
+    this_sym = f"sym:{pkg}.Svc.thisReceiver"
+
+    lambda_pgv = [e for e in pgv_writes if e["source"] == lambda_sym]
+    assert lambda_pgv and lambda_pgv[0]["line"] == 6
+    assert any(
+        e["source"] == lambda_sym and e["target"] == "ds:jpa" and e["kind"] == "writes"
+        for e in boundary_edges
+    )
+    assert any(
+        e["source"] == lambda_sym and e["target"] == "ds:jpa" and e["kind"] == "reads"
+        for e in boundary_edges
+    )
+
+    assert not [e for e in boundary_edges if e["source"] == unknown_sym and e["kind"] == "writes"]
+    assert any(
+        e["source"] == unknown_sym and e["target"] == "ds:jpa" and e["kind"] == "reads"
+        for e in boundary_edges
+    )
+
+    assert not [e for e in boundary_edges if e["source"] == chained_sym]
+
+    multiline_pgv = [e for e in pgv_writes if e["source"] == multiline_sym]
+    assert multiline_pgv and multiline_pgv[0]["line"] == 16
+
+    assert any(e["source"] == this_sym for e in pgv_writes)
