@@ -46,7 +46,7 @@ review:
         Security review: verify localhost-only binding / safe defaults, path traversal prevention
         on served files, input validation on query parameters and Jaeger proxy/fetch URLs, and no
         secrets or tokens in logs or errors. Report only issues with a concrete source-backed path.
-    - path: "src/arch_indexer/toolchain.py"
+    - path: "src/arch_indexer/core/toolchain.py"
       instructions: |
         Security review: verify pinned versions and SHA-256 checksum verification for downloaded
         tools, safe archive extraction (no zip-slip/path traversal), no unvalidated shell execution,
