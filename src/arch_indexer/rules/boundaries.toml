@@ -417,9 +417,10 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "jpa"
 label = "JPA/Hibernate"
-match = { token = "hibernate" }
+# Hibernate Validator is Bean Validation (``@URL``, ``@Length``), not the ORM.
+match = { token = "hibernate", exclude = ["org.hibernate.validator"] }
 confidence = "exact"
-examples = { positive = ["hibernate.connect"], negative = ["com.unrelated.noop"] }
+examples = { positive = ["hibernate.connect", "org.hibernate.Session.persist"], negative = ["com.unrelated.noop", "org.hibernate.validator.constraints.URL"] }
 
 [[rule]]
 id = "builtin:jakarta.persistence"

@@ -89,6 +89,8 @@ class BoundaryRule:
     confidence: str = "exact"
     source: str = "builtin"
     examples: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Lowercased package prefixes that never match this rule (``match.exclude``).
+    exclude: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -277,6 +279,10 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
     if anchor_val not in _VALID_ANCHORS:
         raise ValueError(f"Rule {rule_id!r}: invalid anchor {anchor_val!r}")
 
+    exclude = match.get("exclude", [])
+    if not isinstance(exclude, list) or not all(isinstance(e, str) and e.strip() for e in exclude):
+        raise ValueError(f"Rule {rule_id!r}: match.exclude must be a list of non-empty strings")
+
     canonical = raw.get("canonical")
     if canonical is None:
         canonical = _slugify(pattern)
@@ -296,6 +302,7 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
         confidence=confidence,
         source=source,
         examples=_parse_examples(raw.get("examples"), rule_id),
+        exclude=tuple(e.strip().lower() for e in exclude),
     )
 
 
@@ -616,11 +623,21 @@ def package_key_matches(token: str, key: str) -> bool:
     return root_head(canon) == key_l
 
 
+def rule_excludes(rule: BoundaryRule, lowered: str) -> bool:
+    """True when lowercased ``lowered`` falls under one of the rule's ``match.exclude`` prefixes."""
+    return any(
+        lowered == ex or lowered.startswith((f"{ex}.", f"{ex}/", f"{ex}:", f"{ex}#"))
+        for ex in rule.exclude
+    )
+
+
 def match_boundary_rule(rule: BoundaryRule, token: str, *, ecosystem: str | None = None) -> bool:
     """Return True if ``token`` matches ``rule`` (respecting ecosystem scoping if set)."""
     if not token:
         return False
     if ecosystem and rule.ecosystems and ecosystem.lower() not in rule.ecosystems:
+        return False
+    if rule_excludes(rule, token.lower()):
         return False
     if rule.match_type == "package":
         if rule.anchor == "root":
