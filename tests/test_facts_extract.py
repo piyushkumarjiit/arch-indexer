@@ -142,3 +142,46 @@ def test_facts_are_sorted_and_deterministic() -> None:
     first = _facts("python", source)
     assert first == _facts("python", source)
     assert [f["line"] for f in first] == sorted(f["line"] for f in first)
+
+
+def test_await_generic_call_records_bare_callee_acp_execute_admin_action() -> None:
+    # ACP frontend/src/api/platformApi.ts:34 (answer key FE-01)
+    source = (
+        "export async function executeAdminAction(actionId: string) {\n"
+        "  let job = await apiRequest<AcpJobExecution>('/api/v1/jobs', {\n"
+        "    method: 'POST',\n"
+        "  });\n"
+        "  return job;\n"
+        "}\n"
+    )
+    calls = [f for f in _facts("typescript", source) if f["kind"] == "call"]
+    call = next(f for f in calls if f["line"] == 2)
+    assert call["name_text"] == "apiRequest"
+    extra = json.loads(call["extra_json"])
+    assert (extra["callee_line"], extra["callee_col"]) == (2, 18)
+    assert extra["http_method"] == "POST"
+    assert json.loads(call["args_json"])[0] == {
+        "kind": "literal",
+        "pos": 0,
+        "text": "'/api/v1/jobs'",
+    }
+
+
+def test_await_generic_member_call_records_receiver_and_property_token() -> None:
+    source = "async function load() {\n  return await client.get<Item[]>('/api/v1/items');\n}\n"
+    call = next(f for f in _facts("typescript", source) if f["kind"] == "call")
+    assert (call["name_text"], call["receiver_text"]) == ("client.get", "client")
+    assert json.loads(call["extra_json"])["callee_col"] == 22
+
+
+def test_await_without_type_arguments_and_then_chain_are_unchanged() -> None:
+    # ACP ConfigurationHistoryDialog.tsx:24 style chain and a plain awaited call
+    source = (
+        "async function f() {\n"
+        "  await apiRequest('/api/a');\n"
+        "  apiRequest<R>('/api/b').then(v => v);\n"
+        "}\n"
+    )
+    names = _names(_facts("typescript", source), "call")
+    assert "apiRequest" in names
+    assert "awaitapiRequest" not in names

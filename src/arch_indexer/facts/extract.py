@@ -96,10 +96,20 @@ _COMPARE_METHOD_OPS = {
 _EQ_OPERATORS = frozenset({"==", "==="})
 
 
+# Wrappers around a call target. tree-sitter-typescript parses ``await f<T>(x)`` as
+# ``call_expression(function: await_expression(f), type_arguments, arguments)``.
+_CALLEE_WRAPPER_TYPES = (
+    "parenthesized_expression",
+    "non_null_expression",
+    "as_expression",
+    "await_expression",
+)
+
+
 def callee_token_node(node: Node) -> Node:
     """Return the identifier token node for a call target expression."""
     cur = node
-    while cur.type in ("parenthesized_expression", "non_null_expression", "as_expression"):
+    while cur.type in _CALLEE_WRAPPER_TYPES:
         inner = cur.child_by_field_name("expression")
         if inner is None:
             named = cur.named_children
@@ -1229,6 +1239,9 @@ class _Extractor:
                 return name, None, False
             receiver = _compact(_text(receiver_node, self.source))
             return (f"{receiver}.{name}" if "(" not in receiver else name), receiver, False
+        if callee.type == "await_expression" and callee.named_children:
+            # tree-sitter-typescript parses await f<T>(x) as call(await(f)); unwrap it.
+            callee = callee.named_children[-1]
         text = _compact(_text(callee, self.source))
         is_new = call.type == "new_expression"
         receiver: str | None = None

@@ -529,3 +529,49 @@ def test_wrapped_fetch_links_without_ext_http_and_identifier_fetch_keeps_ext_htt
         and e["source"].endswith("fetchExternal")
         for e in scip_graph["edges"]
     )
+
+
+def test_awaited_generic_api_request_links_acp_pending_confirmation(tmp_path: Path) -> None:
+    # ACP frontend/src/features/agentic/PendingConfirmationCard.tsx:142 shape (FE-34..40)
+    repo = tmp_path / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "backend").mkdir(parents=True)
+    (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+    (repo / "frontend" / "http.ts").write_text(
+        "export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {\n"
+        "  const r = await fetch(path, init);\n"
+        "  return (await r.json()) as T;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "card.ts").write_text(
+        'import { apiRequest } from "./http";\n'
+        "export async function confirm(id: string) {\n"
+        "  const result = await apiRequest<ConfirmResult>(\n"
+        "    `/api/v1/agentic/confirmations/${id}`,\n"
+        "    {\n"
+        "    method: 'POST',\n"
+        "  });\n"
+        "  return result;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "backend" / "routes.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        '@app.post("/api/v1/agentic/confirmations/{id}")\n'
+        "def confirm(id: str):\n"
+        "    return {'id': id}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+    graph = load_graph(repo / "docs" / "graph.json")
+    edges = [
+        e
+        for e in graph["edges"]
+        if e["kind"] == "http_request"
+        and e["target"] == "ep:POST:/api/v1/agentic/confirmations/{id}"
+    ]
+    assert any(e["source"].startswith("fe:") for e in edges)
