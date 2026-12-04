@@ -27,6 +27,38 @@ def _chromium_available() -> bool:
     )
 
 
+def wait_layout_settled(page) -> None:
+    """Wait until the async layout is applied, measured, and fit to the viewport.
+
+    ``data-layout-ready`` only reports that the ELK result arrived. React Flow keeps
+    each card ``visibility: hidden`` until its ResizeObserver has measured it, and
+    ``fitView`` pans/zooms in a requestAnimationFrame after the layout render. Reading
+    or clicking before both settle yields blank ``inner_text`` or stale coordinates,
+    which is flaky on slow CI runners.
+    """
+    page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
+    page.wait_for_function(
+        """() => new Promise((resolve) => {
+            const wrap = document.querySelector('.arch-canvas-wrap[data-layout-ready="true"]');
+            if (!wrap) return resolve(false);
+            const cards = Array.from(wrap.querySelectorAll('.arch-node-card'));
+            if (cards.length === 0) return resolve(false);
+            const snapshot = () => cards.map((card) => {
+                const rect = card.getBoundingClientRect();
+                return [rect.x, rect.y, rect.width, rect.height];
+            });
+            const before = JSON.stringify(snapshot());
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                const visible = cards.every(
+                    (card) => getComputedStyle(card).visibility === 'visible'
+                );
+                resolve(visible && before === JSON.stringify(snapshot()));
+            }));
+        })""",
+        polling="raf",
+    )
+
+
 def test_file_url_viewer_drilldown_and_zero_console_errors(tmp_path: Path) -> None:
     if not has_viewer_v2_dist():
         pytest.skip("viewer/dist is absent")
@@ -70,12 +102,6 @@ def test_file_url_viewer_drilldown_and_zero_console_errors(tmp_path: Path) -> No
         page.goto(viewer_uri)
         page.wait_for_selector('[data-testid="overview-summary"]')
 
-        # Node positions only settle once the async ELK layout lands. Clicking while the
-        # fallback grid is still on screen moves the card out from under the pointer and
-        # the double-click drill silently misses.
-        def wait_layout_ready() -> None:
-            page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
-
         def double_click(locator) -> None:
             # Human-paced double click: the first click selects the node and re-renders it,
             # so two synthetic clicks with no gap in between never form a dblclick.
@@ -89,23 +115,23 @@ def test_file_url_viewer_drilldown_and_zero_console_errors(tmp_path: Path) -> No
             page.mouse.down(click_count=2)
             page.mouse.up(click_count=2)
 
-        wait_layout_ready()
+        wait_layout_settled(page)
 
         # Drill overview -> part -> group -> file -> symbol and back
         double_click(page.locator(".arch-node-card.kind-service").first)
         page.wait_for_selector('[data-testid="part-bands"]')
-        wait_layout_ready()
+        wait_layout_settled(page)
         double_click(page.locator(".arch-node-card.kind-group").first)
         page.wait_for_selector('[data-testid="view-group:mod:server:all"]')
-        wait_layout_ready()
+        wait_layout_settled(page)
         double_click(page.locator(".arch-node-card.kind-file").first)
         page.wait_for_selector(".arch-node-card")
-        wait_layout_ready()
+        wait_layout_settled(page)
         double_click(page.locator(".arch-node-card.kind-entrypoint").first)
         page.wait_for_selector(".arch-crumb")
         page.locator(".arch-crumb").first.click()
         page.wait_for_selector('[data-testid="overview-summary"]')
-        wait_layout_ready()
+        wait_layout_settled(page)
 
         # Play one flow
         page.locator(".arch-summary-flows .arch-chip").first.click()
@@ -169,7 +195,7 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.goto(viewer_uri)
         page.wait_for_selector('[data-testid="overview-summary"]')
-        page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
+        wait_layout_settled(page)
 
         # Overview fits viewport without page scrollbars and all cards fit inside canvas wrap
         doc_dims = page.evaluate(
@@ -222,7 +248,7 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
         page.mouse.down(click_count=2)
         page.mouse.up(click_count=2)
         page.wait_for_selector('[data-testid="part-bands"]')
-        page.wait_for_selector('.arch-canvas-wrap[data-layout-ready="true"]')
+        wait_layout_settled(page)
 
         part_cards = page.locator(".arch-node-card")
         assert part_cards.count() >= 1

@@ -35,7 +35,7 @@ def _source_from_item(item: Mapping[str, Any], default: str = "rule") -> str:
     tier = item.get("tier")
     if tier in ("scip", "tree-sitter"):
         return str(tier)
-    if confidence == "heuristic":
+    if confidence in ("heuristic", "ambiguous"):
         return "rule"
     return default
 

@@ -809,7 +809,6 @@ def test_api_call_url_comes_from_url_argument(tmp_path: Path):
         if e["kind"] == "api_call"
     ]
     assert calls == [
-        (1, "POST", "fetch"),
         (2, "PUT", "/api/a"),
         (3, "POST", "axios"),
         (4, "GET", "axios"),

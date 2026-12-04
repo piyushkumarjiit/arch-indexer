@@ -348,3 +348,184 @@ def test_http_wrapper_config_object_url_scanner(tmp_path: Path) -> None:
         reference_rows=res.references,
     )
     assert sorted(w["path"] for w in wcalls) == ["/api/call", "/api/short", "/api/tpl"]
+
+
+def test_normalise_route_preserves_segment_with_query_ternary_suffix() -> None:
+    assert normalise_route("/api/v1/jobs${status ? '?status=...' : ''}") == [
+        "api",
+        "v1",
+        "jobs",
+    ]
+    assert normalise_route(
+        "/api/v1/admin/capabilities/runtime${domain ? `?domain=${domain}` : ''}"
+    ) == ["api", "v1", "admin", "capabilities", "runtime"]
+    assert normalise_route("/api/v1/items/${id}?a=1&b=${cond ? 'x' : 'y'}") == [
+        "api",
+        "v1",
+        "items",
+        "*",
+    ]
+
+
+def test_normalise_route_keeps_optional_chaining_and_nullish_params() -> None:
+    assert normalise_route("/api/items/${item?.id}") == ["api", "items", "*"]
+    assert normalise_route("/api/users/${user?.id}/orders") == ["api", "users", "*", "orders"]
+    assert normalise_route("/api/items/${id ?? 0}") == ["api", "items", "*"]
+    assert normalise_route("/api/${admin ? 'a' : 'u'}/list") == ["api", "*", "list"]
+
+
+def test_optional_chaining_path_param_links_parameterised_route() -> None:
+    entries = [
+        {"id": "ep:GET:/api/items", "file": "be/items.py", "method": "GET", "path": "/api/items"},
+        {
+            "id": "ep:GET:/api/items/{id}",
+            "file": "be/items.py",
+            "method": "GET",
+            "path": "/api/items/{id}",
+        },
+    ]
+    calls = [
+        {
+            "source_id": "fe:item",
+            "file": "fe/items.ts",
+            "line": 3,
+            "method": "GET",
+            "path": "/api/items/${item?.id}",
+        }
+    ]
+
+    edges = link_calls(calls, entries)
+
+    assert [(e["target"], e["confidence"]) for e in edges] == [
+        ("ep:GET:/api/items/{id}", "heuristic")
+    ]
+
+
+def test_score_rejects_single_literal_suffix_for_multi_segment_call() -> None:
+    assert score(["actuator", "health"], ["health"]) is None
+    assert score(["orders"], ["api", "store", "orders"]) is not None
+
+
+def test_duplicate_exact_routes_emit_ambiguous_edges_and_wildcard_tie_stays_empty() -> None:
+    entries = [
+        {
+            "id": "ep:GET:/api/v1/auth/session",
+            "file": "be/AuthController.java",
+            "method": "GET",
+            "path": "/api/v1/auth/session",
+        },
+        {
+            "id": "ep:GET:/api/v1/auth/session@be/DisabledAuthController.java:12",
+            "file": "be/DisabledAuthController.java",
+            "method": "GET",
+            "path": "/api/v1/auth/session",
+        },
+        {
+            "id": "ep:GET:/api/v1/sources/a",
+            "file": "be/SourcesController.java",
+            "method": "GET",
+            "path": "/api/v1/sources/a",
+        },
+        {
+            "id": "ep:GET:/api/v1/sources/b",
+            "file": "be/SourcesController.java",
+            "method": "GET",
+            "path": "/api/v1/sources/b",
+        },
+    ]
+    calls = [
+        {
+            "source_id": "fe:session",
+            "file": "fe/platformApi.ts",
+            "line": 10,
+            "method": "GET",
+            "path": "/api/v1/auth/session",
+        },
+        {
+            "source_id": "fe:sources",
+            "file": "fe/platformApi.ts",
+            "line": 20,
+            "method": "GET",
+            "path": "/api/v1/sources/${source}",
+        },
+    ]
+    edges = link_calls(calls, entries)
+    session_edges = [e for e in edges if e["source"] == "fe:session"]
+    assert len(session_edges) == 2
+    assert all(e["confidence"] == "ambiguous" for e in session_edges)
+    assert all(e["metadata"]["tie"] == "duplicate_route" for e in session_edges)
+    assert [e["source"] for e in edges if e["source"] == "fe:sources"] == []
+
+
+def test_wrapped_fetch_links_without_ext_http_and_identifier_fetch_keeps_ext_http(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "backend").mkdir(parents=True)
+    (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+    (repo / "frontend" / "platformApi.ts").write_text(
+        "declare function apiUrl(p: string): string;\n"
+        "declare function withCsrf(o: object): object;\n"
+        "declare const GITHUB: string;\n"
+        "export function streamConversation() {\n"
+        "  return fetch(apiUrl('/api/v1/conversation/stream'), withCsrf({ method: 'POST' }));\n"
+        "}\n"
+        "export function fetchExternal() {\n"
+        "  return fetch(GITHUB);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "backend" / "routes.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        '@app.post("/api/v1/conversation/stream")\n'
+        "def stream():\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(tmp_path / "c")])
+    assert rc in (0, 2)
+    graph = load_graph(repo / "docs" / "graph.json")
+    fe_nodes = [n for n in graph["nodes"] if n["kind"] == "frontend_caller"]
+    assert all(n["id"] != "fe:GET:fetch" for n in fe_nodes)
+    assert any(n["id"] == "fe:POST:/api/v1/conversation/stream" for n in fe_nodes)
+    assert any(
+        e["kind"] == "http_request"
+        and e["source"] == "fe:POST:/api/v1/conversation/stream"
+        and e["target"] == "ep:POST:/api/v1/conversation/stream"
+        for e in graph["edges"]
+    )
+
+    # Simulate Tier-1 SCIP unresolved refs for fetch() at lines 5 and 8:
+    # line 5 (wrapped same-origin api_call) suppresses ext:http, while line 8
+    # (fetch(GITHUB), which emitted no api_call) keeps its outbound ext:http edge.
+    db_files = list((tmp_path / "c").rglob("index.db"))
+    assert len(db_files) == 1
+    with IndexStore(db_files[0]) as store:
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "frontend/platformApi.ts",
+                    "line": ln,
+                    "raw_symbol": "lib.lib.dom.d.ts.fetch",
+                    "language": "typescript",
+                    "ref_kind": "call",
+                }
+                for ln in (5, 8)
+            ]
+        )
+        scip_graph = build_graph(store, repo)
+
+    assert not any(
+        e["target"] == "ext:http" and e["file"] == "frontend/platformApi.ts" and e["line"] == 5
+        for e in scip_graph["edges"]
+    )
+    assert any(
+        e["target"] == "ext:http"
+        and e["kind"] == "http_request"
+        and e["file"] == "frontend/platformApi.ts"
+        and e["line"] == 8
+        and e["source"].endswith("fetchExternal")
+        for e in scip_graph["edges"]
+    )
