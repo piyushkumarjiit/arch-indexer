@@ -770,7 +770,8 @@ _MAX_POS = 1 << 30
 
 
 def _in_spans(spans: list[tuple[int, int, int, int]], line: int, col: int) -> bool:
-    """True when 1-based ``line``/str ``col`` lies inside one of the sorted, disjoint ``spans``."""
+    """True when 1-based ``line`` and 0-based str-index ``col`` lie inside one of the sorted,
+    disjoint ``spans``."""
     idx = bisect.bisect_right(spans, (line, col, _MAX_POS, _MAX_POS)) - 1
     return idx >= 0 and (line, col) < (spans[idx][2], spans[idx][3])
 
