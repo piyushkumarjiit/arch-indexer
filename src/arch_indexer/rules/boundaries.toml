@@ -765,6 +765,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "java.net.http", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["HttpClient.send", "HttpClient.sendAsync"]
 confidence = "exact"
 examples = { positive = ["java.net.http.HttpClient"], negative = ["com.acme.http.Foo"] }
 
@@ -776,6 +777,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "org.springframework.web.client", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["RequestHeadersSpec.retrieve", "RequestHeadersSpec.exchange", "RestTemplate.exchange", "RestTemplate.execute", "RestTemplate.getFor*", "RestTemplate.postFor*", "RestTemplate.put", "RestTemplate.patchForObject", "RestTemplate.delete", "RestTemplate.headForHeaders", "RestTemplate.optionsForAllow"]
 confidence = "exact"
 examples = { positive = ["org.springframework.web.client.RestClient"], negative = ["com.acme.client.Foo"] }
 
@@ -787,6 +789,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "org.springframework.web.reactive.function.client", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["RequestHeadersSpec.retrieve", "RequestHeadersSpec.exchange*"]
 confidence = "exact"
 examples = { positive = ["org.springframework.web.reactive.function.client.Client"], negative = ["com.unrelated.org_springframework_web_reactive_function_client_wrapper"] }
 
@@ -798,6 +801,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "okhttp3", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["Call.execute", "Call.enqueue"]
 confidence = "exact"
 examples = { positive = ["okhttp3.Client"], negative = ["com.unrelated.okhttp3_wrapper"] }
 
@@ -809,6 +813,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "org.apache.hc.client5", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["*HttpClient.execute", "*HttpAsyncClient.execute"]
 confidence = "exact"
 examples = { positive = ["org.apache.hc.client5.Client"], negative = ["com.unrelated.org_apache_hc_client5_wrapper"] }
 
@@ -820,6 +825,7 @@ canonical = "http"
 label = "HTTP API"
 match = { package = "org.apache.http", anchor = "root" }
 ecosystems = ["maven"]
+request_calls = ["*HttpClient.execute"]
 confidence = "exact"
 examples = { positive = ["org.apache.http.Client"], negative = ["com.unrelated.org_apache_http_wrapper"] }
 

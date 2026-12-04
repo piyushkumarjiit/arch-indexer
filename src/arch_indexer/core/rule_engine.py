@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.resources
 import re
 import tomllib
@@ -91,6 +92,9 @@ class BoundaryRule:
     examples: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Lowercased package prefixes that never match this rule (``match.exclude``).
     exclude: tuple[str, ...] = ()
+    # ``Owner.method`` globs naming the calls that actually issue a request or open a
+    # connection (``request_calls``); empty means every matched call counts.
+    request_calls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -289,6 +293,12 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
     if not isinstance(canonical, str) or not canonical.strip():
         raise ValueError(f"Rule {rule_id!r}: 'canonical' must be a non-empty string")
 
+    request_calls = raw.get("request_calls", [])
+    if not isinstance(request_calls, list) or not all(
+        isinstance(c, str) and c.strip() for c in request_calls
+    ):
+        raise ValueError(f"Rule {rule_id!r}: 'request_calls' must be a list of non-empty strings")
+
     return BoundaryRule(
         id=rule_id.strip(),
         kind=kind,
@@ -303,6 +313,7 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
         source=source,
         examples=_parse_examples(raw.get("examples"), rule_id),
         exclude=tuple(e.strip().lower() for e in exclude),
+        request_calls=tuple(c.strip() for c in request_calls),
     )
 
 
@@ -621,6 +632,16 @@ def package_key_matches(token: str, key: str) -> bool:
     ):
         return True
     return root_head(canon) == key_l
+
+
+def is_request_call(rule: BoundaryRule, token: str) -> bool:
+    """True when ``token``'s trailing ``Owner.method`` matches one of ``rule.request_calls``."""
+    parts = token.split(".")
+    for pattern in rule.request_calls:
+        width = pattern.count(".") + 1
+        if len(parts) >= width and fnmatch.fnmatchcase(".".join(parts[-width:]), pattern):
+            return True
+    return False
 
 
 def rule_excludes(rule: BoundaryRule, lowered: str) -> bool:
