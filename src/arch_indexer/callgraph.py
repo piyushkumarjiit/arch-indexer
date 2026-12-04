@@ -22,6 +22,8 @@ from arch_indexer.graph import (
     CALLBACK_METHOD_PATTERNS,
     DEFAULT_DISPATCH_FANOUT_CAP,
     _matches_boot_callee,
+    dispatch_over_cap,
+    dispatch_unit_by_file,
 )
 from arch_indexer.known_symbols import classify_sink
 from arch_indexer.route_link import link_calls
@@ -139,7 +141,8 @@ def build_call_graph(
 
     dispatch_dropped: dict[str, int] = {}
 
-    # Follow polymorphic dispatch targets (implements/overrides) within fan-out cap.
+    # Follow polymorphic dispatch targets (implements/overrides) under the
+    # interface-role fan-out policy (dispatch_over_cap).
     if "symbol_relations" in tables:
         rels = _rows_as_dicts(
             conn.execute(
@@ -154,6 +157,14 @@ def build_call_graph(
             if s["kind"] in ("method", "function") and "." in s["fqname"]:
                 cls_fq = s["fqname"].rsplit(".", 1)[0]
                 methods_by_class.setdefault(cls_fq, {})[s["name"]] = s["fqname"]
+        unit_by_file = dispatch_unit_by_file(
+            _rows_as_dicts(conn.execute("SELECT path, module, unit_id FROM files"))
+        )
+
+        def unit_of(fqname: str) -> str | None:
+            sym = sym_by_fq.get(fqname)
+            return unit_by_file.get(sym["file_path"]) if sym is not None else None
+
         for r in rels:
             if r["kind"] in ("implements", "extends"):
                 impls_of.setdefault(r["target_fqname"], set()).add(r["source_fqname"])
@@ -180,7 +191,9 @@ def build_call_graph(
                             targets.append(m_fq)
                 if not targets:
                     continue
-                if len(targets) > cap:
+                if dispatch_over_cap(
+                    unit_of(owner_fq), (unit_of(t) for t in targets), len(targets), cap
+                ):
                     dispatch_dropped[callee_fq] = len(targets)
                     continue
                 for tgt in targets:
