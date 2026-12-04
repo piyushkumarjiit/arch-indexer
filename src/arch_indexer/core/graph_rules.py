@@ -128,7 +128,10 @@ def _to_rule_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:
 
 
 def _pkg_rule_entry(r: BoundaryRule) -> tuple[BoundaryRule, str, tuple[str, ...]]:
-    return (r, r.pattern.lower(), tuple(f"{r.pattern}{d}" for d in _DELIMITERS))
+    # Tokens are compared lowercased, so class-anchored keys (``java.sql.DriverManager``)
+    # need lowercased delimiter prefixes too.
+    pattern = r.pattern.lower()
+    return (r, pattern, tuple(f"{pattern}{d}" for d in _DELIMITERS))
 
 
 def _sort_pkg_rules(
@@ -218,7 +221,7 @@ class BoundaryRuleIndex:
             if not _rule_matches_ecosystem(rule, ecosystem, lowered):
                 continue
             if rule.anchor == "root":
-                matched = _package_key_matches(rule.pattern, root, lowered, delim_prefixes) or (
+                matched = _package_key_matches(pat_lower, root, lowered, delim_prefixes) or (
                     not root_is_host and package_key_matches(token, rule.pattern)
                 )
             else:

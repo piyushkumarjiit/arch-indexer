@@ -235,6 +235,33 @@ ecosystems = ["maven"]
 confidence = "exact"
 examples = { positive = ["org.springframework.jdbc.core.JdbcTemplate"], negative = ["com.acme.jdbc.Foo"] }
 
+# Raw JDBC is anchored on the two classes that open or prepare a connection, not on the
+# whole ``java.sql`` package: ``ResultSet``/``Timestamp``/``SQLException`` uses are value
+# handling, not datastore access, and must not become check-arch ``ds:jdbc`` evidence.
+[[rule]]
+id = "builtin:java.sql.DriverManager"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "jdbc"
+label = "JDBC database"
+match = { package = "java.sql.DriverManager", anchor = "root" }
+ecosystems = ["maven"]
+request_calls = ["DriverManager.getConnection"]
+confidence = "exact"
+examples = { positive = ["java.sql.DriverManager.getConnection"], negative = ["java.sql.Timestamp.valueOf"] }
+
+[[rule]]
+id = "builtin:java.sql.Connection"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "jdbc"
+label = "JDBC database"
+match = { package = "java.sql.Connection", anchor = "root" }
+ecosystems = ["maven"]
+request_calls = ["Connection.prepareStatement", "Connection.prepareCall", "Connection.createStatement"]
+confidence = "exact"
+examples = { positive = ["java.sql.Connection.prepareStatement"], negative = ["java.sql.ResultSet.getString"] }
+
 [[rule]]
 id = "builtin:typeorm"
 kind = "data_store"
