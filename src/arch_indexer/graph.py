@@ -483,6 +483,8 @@ def _collect_boundaries(
     """Detect data stores/sinks and symbol-to-boundary candidates.
 
     ``type`` and ``import`` references add evidence only and never emit edge candidates.
+    When the matched rule lists ``request_calls``, only those calls emit candidates; other
+    uses of the client (builders, config, response handling) add evidence only.
     Legacy ``unresolved_refs`` with ``ref_kind IS NULL`` at a ``(file_path, line)`` where
     ``references`` has a ``type``/``import`` row are likewise suppressed from edge emission.
     Classification depends only on ``(token, ecosystem)`` for the given rules, so results
@@ -493,6 +495,8 @@ def _collect_boundaries(
     ecos = eco_by_file or {}
     suppressed_http = suppressed_http_sites or set()
     classify = _graph_token_classifier(rules, classifier)
+    active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
+    request_rules = {rule.id: rule for rule in active_rules if rule.request_calls}
     type_import_sites = {
         (row["file_path"], int(row["line"]))
         for row in ref_rows
@@ -533,6 +537,9 @@ def _collect_boundaries(
         if ref_kind in ("type", "import"):
             return
         if ref_kind != "call" and file_path.endswith(_CALL_ONLY_BOUNDARY_SUFFIXES):
+            return
+        request_rule = request_rules.get(rule_id)
+        if request_rule is not None and not is_request_call(request_rule, token):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
