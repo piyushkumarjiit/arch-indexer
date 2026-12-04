@@ -1011,6 +1011,34 @@ def _repository_stores(
     return candidates
 
 
+def dispatch_unit_by_file(file_rows: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Build unit per file (``unit_id``, else the stored ``module``) for the fan-out policy."""
+    return {
+        row["path"]: str(row.get("unit_id") or row.get("module") or "")
+        for row in file_rows
+        if row.get("path")
+    }
+
+
+def dispatch_over_cap(
+    owner_unit: str | None,
+    target_units: Iterable[str | None],
+    target_count: int,
+    fanout_cap: int,
+) -> bool:
+    """Interface-role fan-out policy: True when a dispatch expansion must be dropped.
+
+    An in-repo interface with an implementer in another build unit is an extension point
+    (``ActionExecutor`` in ``acp-jobs`` implemented across solution modules): every
+    expansion is a real cross-unit dependency, so it is never capped. A family whose
+    implementers all share the interface's unit is local polymorphism and keeps
+    ``[graph] dispatch_fanout_cap``.
+    """
+    if target_count <= fanout_cap:
+        return False
+    return all(unit == owner_unit for unit in target_units)
+
+
 def _dispatch_edges(
     call_edges: list[dict[str, Any]],
     symbol_rows: list[dict[str, Any]],
@@ -1018,8 +1046,19 @@ def _dispatch_edges(
     symbol_relations: list[dict[str, Any]],
     *,
     fanout_cap: int = DEFAULT_DISPATCH_FANOUT_CAP,
+    unit_by_file: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
-    """Expand polymorphic ``calls`` to in-repo interface/abstract methods and ``implements``."""
+    """Expand polymorphic ``calls`` to in-repo interface/abstract methods and ``implements``.
+
+    Over-cap expansions are dropped and counted unless the interface is a cross-unit
+    extension point (``dispatch_over_cap``).
+    """
+    units = unit_by_file or {}
+
+    def unit_of(fqname: str) -> str | None:
+        sym = symbols_by_fqname.get(fqname)
+        return units.get(sym["file_path"]) if sym is not None else None
+
     impls_by_base: dict[str, set[str]] = {}
     overrides_by_method: dict[str, set[str]] = {}
     implements_edges: list[dict[str, Any]] = []
@@ -1107,7 +1146,9 @@ def _dispatch_edges(
             )
         if not targets:
             continue
-        if len(targets) > fanout_cap:
+        if dispatch_over_cap(
+            unit_of(owner_fq), (unit_of(t) for t in targets), len(targets), fanout_cap
+        ):
             truncated[callee_fq] = len(targets)
             continue
         confidence = "exact" if len(targets) == 1 else "heuristic"
@@ -2410,6 +2451,7 @@ def build_graph(
         symbols_by_fqname,
         symbol_relations,
         fanout_cap=dispatch_fanout_cap,
+        unit_by_file=dispatch_unit_by_file(all_file_rows),
     )
 
     overriding_classes = {
