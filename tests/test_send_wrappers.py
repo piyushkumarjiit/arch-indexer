@@ -100,9 +100,12 @@ def _build(
     facts: list[dict[str, Any]],
     refs: list[dict[str, Any]],
     unresolved: list[dict[str, Any]],
+    config: str | None = None,
 ) -> dict[str, Any]:
     repo = tmp_path / "repo"
     repo.mkdir()
+    if config is not None:
+        (repo / ".arch-indexer.toml").write_text(config, encoding="utf-8")
     with IndexStore(tmp_path / "s.db") as store:
         store.insert_files([_file(path) for path in files])
         store.insert_symbols(symbols)
@@ -260,6 +263,89 @@ def test_hashicorp_store_call_site_is_attributed_but_field_send_is_not_a_wrapper
         ("store", path, 132),
         ("healthCheck", path, 175),
     }
+
+
+def test_wrapper_hitting_two_request_calls_attributes_every_target_to_its_callers(
+    tmp_path: Path,
+) -> None:
+    path = "src/CompositeClient.java"
+    owner = "com.acme.otds.CompositeClient"
+    caller = "com.acme.otds.OtdsBootstrapTokenService"
+    graph = _build(
+        tmp_path,
+        files=[path],
+        symbols=[
+            _method(f"{owner}.send", path, 10, 20),
+            _method(f"{owner}.sendAcme", path, 22, 28),
+            _method(f"{owner}.post", path, 30, 40),
+            _method(f"{caller}.fetchToken", path, 50, 60),
+        ],
+        facts=[
+            _call_fact(
+                path,
+                15,
+                f"{owner}.send",
+                "java.net.http.HttpClient.send",
+                ["request"],
+                [("ref", "request")],
+            ),
+            _call_fact(
+                path,
+                16,
+                f"{owner}.send",
+                "com.acme.http.AcmeClient.callJson",
+                ["request"],
+                [("ref", "request")],
+            ),
+            _call_fact(
+                path,
+                24,
+                f"{owner}.sendAcme",
+                "com.acme.http.AcmeClient.callJson",
+                ["request"],
+                [("ref", "request")],
+            ),
+            _call_fact(
+                path,
+                35,
+                f"{owner}.post",
+                f"{owner}.send",
+                ["request"],
+                [("ref", "request")],
+            ),
+            _call_fact(
+                path,
+                36,
+                f"{owner}.post",
+                f"{owner}.sendAcme",
+                ["request"],
+                [("ref", "request")],
+            ),
+        ],
+        refs=[_call_ref(f"{owner}.send", path, 55), _call_ref(f"{owner}.post", path, 56)],
+        unresolved=[_http_send_ref(path, 15)],
+        config=(
+            "[[rule]]\n"
+            'id = "repo:acme-http"\n'
+            'kind = "external"\n'
+            'boundary_kind = "http_api"\n'
+            'canonical = "acme"\n'
+            'label = "Acme HTTP"\n'
+            'match = { package = "com.acme.http" }\n'
+            'ecosystems = ["maven"]\n'
+            'request_calls = ["AcmeClient.call*"]\n'
+        ),
+    )
+    caller_edges = {
+        edge["target"]: edge
+        for edge in graph["edges"]
+        if edge["source"].rsplit(".", 1)[-1] == "fetchToken"
+        and edge["target"].startswith(("ext:", "ds:"))
+    }
+    assert set(caller_edges) == {"ext:http", "ext:acme"}
+    for target in ("ext:http", "ext:acme"):
+        assert caller_edges[target]["kind"] == "http_request"
+        assert caller_edges[target]["metadata"]["sites"] == [f"{path}:55", f"{path}:56"]
 
 
 def test_request_builder_helper_forwarding_a_param_is_not_a_send_wrapper(tmp_path: Path) -> None:

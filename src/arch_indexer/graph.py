@@ -582,6 +582,9 @@ def _collect_boundaries(
 # request call plus up to two parameter-forwarding layers above it.
 _SEND_WRAPPER_MAX_DEPTH = 3
 
+# A request-call hit: the classified boundary tuple plus the token that triggered it.
+_SendWrapperHit = tuple[tuple[str, str, str, str, str], str]
+
 
 def _forwards_enclosing_param(fact: dict[str, Any]) -> bool:
     """True when a call fact passes one of its enclosing method's parameters as a bare argument."""
@@ -640,7 +643,7 @@ def _java_send_wrapper_candidates(
         and _forwards_enclosing_param(fact)
     ]
 
-    wrappers: dict[str, tuple[tuple[str, str, str, str, str], str]] = {}
+    wrappers: dict[str, dict[_SendWrapperHit, None]] = {}
     for fact in forwarding_calls:
         token = str(fact["name_fqname"])
         classified = classify(token, ecos.get(fact["file_path"]))
@@ -649,26 +652,29 @@ def _java_send_wrapper_candidates(
         rule = request_rules.get(classified[4])
         if rule is None or not is_request_call(rule, token):
             continue
-        wrappers.setdefault(str(fact["enclosing_fqname"]), (classified, token))
+        hits = wrappers.setdefault(str(fact["enclosing_fqname"]), {})
+        hits.setdefault((classified, token), None)
 
-    frontier = dict(wrappers)
+    frontier = {enclosing: dict(hits) for enclosing, hits in wrappers.items()}
     for _ in range(_SEND_WRAPPER_MAX_DEPTH - 1):
-        layer: dict[str, tuple[tuple[str, str, str, str, str], str]] = {}
+        layer: dict[str, dict[_SendWrapperHit, None]] = {}
         for fact in forwarding_calls:
             enclosing = str(fact["enclosing_fqname"])
-            hit = frontier.get(str(fact["name_fqname"]))
-            if hit is not None and enclosing not in wrappers:
-                layer.setdefault(enclosing, hit)
+            known = wrappers.get(enclosing, {})
+            for hit in frontier.get(str(fact["name_fqname"]), {}):
+                if hit not in known:
+                    layer.setdefault(enclosing, {}).setdefault(hit, None)
         if not layer:
             break
-        wrappers.update(layer)
+        for enclosing, hits in layer.items():
+            wrappers.setdefault(enclosing, {}).update(hits)
         frontier = layer
 
     candidates: list[dict[str, Any]] = []
     for row in ref_rows:
         wrapper = row["symbol_fqname"]
-        hit = wrappers.get(wrapper)
-        if hit is None or row.get("ref_kind") != "call":
+        hits = wrappers.get(wrapper)
+        if not hits or row.get("ref_kind") != "call":
             continue
         file_path = row["file_path"]
         if not file_path.endswith(_JAVA_SOURCE_SUFFIXES):
@@ -677,35 +683,36 @@ def _java_send_wrapper_candidates(
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is None or symbol["fqname"] == wrapper:
             continue
-        (boundary, kind, canonical, label, rule_id), token = hit
-        target_id = _boundary_id(boundary, canonical)
-        if boundaries is not None:
-            rec = boundaries.setdefault(
-                target_id,
+        for hit in hits:
+            (boundary, kind, canonical, label, rule_id), token = hit
+            target_id = _boundary_id(boundary, canonical)
+            if boundaries is not None:
+                rec = boundaries.setdefault(
+                    target_id,
+                    {
+                        "boundary": boundary,
+                        "kind": kind,
+                        "canonical": canonical,
+                        "label": label,
+                        "evidence": set(),
+                        "rule_ids": set(),
+                    },
+                )
+                rec["evidence"].add(f"{file_path}:{line}")
+                rec["rule_ids"].add(rule_id)
+            candidates.append(
                 {
+                    "source_fqname": symbol["fqname"],
+                    "target": target_id,
                     "boundary": boundary,
-                    "kind": kind,
                     "canonical": canonical,
-                    "label": label,
-                    "evidence": set(),
-                    "rule_ids": set(),
-                },
+                    "boundary_kind": kind,
+                    "file": file_path,
+                    "line": line,
+                    "token": token,
+                    "via": wrapper,
+                }
             )
-            rec["evidence"].add(f"{file_path}:{line}")
-            rec["rule_ids"].add(rule_id)
-        candidates.append(
-            {
-                "source_fqname": symbol["fqname"],
-                "target": target_id,
-                "boundary": boundary,
-                "canonical": canonical,
-                "boundary_kind": kind,
-                "file": file_path,
-                "line": line,
-                "token": token,
-                "via": wrapper,
-            }
-        )
     return candidates
 
 
