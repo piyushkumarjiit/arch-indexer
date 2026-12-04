@@ -141,7 +141,8 @@ def build_call_graph(
 
     dispatch_dropped: dict[str, int] = {}
 
-    # Follow polymorphic dispatch targets (implements/overrides) within fan-out cap.
+    # Follow polymorphic dispatch targets (implements/overrides) under the
+    # interface-role fan-out policy (dispatch_over_cap).
     if "symbol_relations" in tables:
         rels = _rows_as_dicts(
             conn.execute(
