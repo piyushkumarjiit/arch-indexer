@@ -530,6 +530,8 @@ def _collect_boundaries(
             return
         if ref_kind in ("type", "import"):
             return
+        if ref_kind != "call" and file_path.endswith(_CALL_ONLY_BOUNDARY_SUFFIXES):
+            return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
         if kind in ("http_api", "llm_api") and _is_exception_type_token(token):
@@ -602,6 +604,10 @@ _JAVA_SOURCE_SUFFIXES = (".java",)
 # SCIP Java reports a declared type occurrence as a plain read; keep accepting the
 # derived ``type`` kind for producers that do set it.
 _DECL_REF_KINDS = ("type", "read")
+# scip-java gives every method/constructor occurrence a ``().`` descriptor, so a Java
+# reference that is not ``call`` (field/param/return type, annotation, qualifier,
+# instanceof) never issues a boundary request and emits evidence only.
+_CALL_ONLY_BOUNDARY_SUFFIXES = (".java",)
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",

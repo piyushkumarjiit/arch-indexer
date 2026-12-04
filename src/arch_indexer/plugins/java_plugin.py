@@ -475,6 +475,28 @@ def _get_modifiers_and_annotations(node: Node, source_bytes: bytes) -> tuple[str
 _JAVA_LANGUAGE = Language(tsjava.language())
 
 
+_ANNOTATION_NODE_TYPES = ("annotation", "marker_annotation")
+
+
+def _annotation_spans(root: Node, columns: LineColumns) -> list[tuple[int, int, int, int]]:
+    """Spans of every outermost annotation (``@Name`` through its argument list).
+
+    Annotation element values are compile-time constants, so no reference inside a span
+    is a runtime call; SCIP ingestion uses these spans to stop labelling them ``call``.
+    """
+    spans: list[tuple[int, int, int, int]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in _ANNOTATION_NODE_TYPES:
+            (sr, sc), (er, ec) = node.start_point, node.end_point
+            spans.append((sr + 1, columns.col(sr, sc), er + 1, columns.col(er, ec)))
+            continue
+        stack.extend(node.children)
+    spans.sort()
+    return spans
+
+
 def _extract_package_from_root(root: Node, source_bytes: bytes) -> str:
     for child in root.children:
         if child.type == "package_declaration":
@@ -1332,6 +1354,7 @@ class JavaPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]] = []
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
+        annotation_spans: dict[str, list[tuple[int, int, int, int]]] = {}
 
         for full_path in unit.files:
             try:
@@ -1346,6 +1369,9 @@ class JavaPlugin(LanguagePlugin):
 
             tree = self.parser.parse(source_bytes)
             pkg_name = self._extract_package(tree.root_node, source_bytes)
+            spans = _annotation_spans(tree.root_node, LineColumns(source_bytes))
+            if spans:
+                annotation_spans[rel_path] = spans
 
             self._analyze_file(
                 tree.root_node,
@@ -1377,6 +1403,7 @@ class JavaPlugin(LanguagePlugin):
             infra_artifacts=[],
             facts=facts,
             symbol_relations=relations_from_inherits_facts(facts),
+            annotation_spans=annotation_spans,
         )
 
     def _collect_non_spring_entrypoints(

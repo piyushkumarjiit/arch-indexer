@@ -11,6 +11,7 @@ from arch_indexer.core.rule_engine import (
     BoundaryRule,
     load_builtin_boundary_rules,
     package_key_matches,
+    rule_excludes,
 )
 
 BUILTIN_BOUNDARY_RULES: tuple[BoundaryRule, ...] = load_builtin_boundary_rules()
@@ -112,7 +113,10 @@ def _package_key_matches(
     return lowered == key or lowered.startswith(prefixes)
 
 
-def _rule_matches_ecosystem(rule: BoundaryRule, ecosystem: str | None) -> bool:
+def _rule_matches_ecosystem(rule: BoundaryRule, ecosystem: str | None, lowered: str = "") -> bool:
+    """Ecosystem scoping plus ``match.exclude`` package prefixes (``lowered`` is the token)."""
+    if lowered and rule.exclude and rule_excludes(rule, lowered):
+        return False
     if not ecosystem or not rule.ecosystems:
         return True
     return ecosystem.lower() in rule.ecosystems
@@ -211,7 +215,7 @@ class BoundaryRuleIndex:
     ) -> tuple[BoundaryRule | None, list[str] | None]:
         root_is_host = is_host_root(root)
         for rule, pat_lower, delim_prefixes in entries:
-            if not _rule_matches_ecosystem(rule, ecosystem):
+            if not _rule_matches_ecosystem(rule, ecosystem, lowered):
                 continue
             if rule.anchor == "root":
                 matched = _package_key_matches(rule.pattern, root, lowered, delim_prefixes) or (
@@ -273,7 +277,7 @@ class BoundaryRuleIndex:
             return _to_rule_tuple(hit)
 
         for r, pat_lower in self._ds_token:
-            if not _rule_matches_ecosystem(r, ecosystem):
+            if not _rule_matches_ecosystem(r, ecosystem, lowered):
                 continue
             if "." in pat_lower:
                 if pat_lower in lowered:
@@ -297,19 +301,19 @@ class BoundaryRuleIndex:
 
         head = root_head(root)
         for r, pat_lower in self._ext_sink_nodot:
-            if not _rule_matches_ecosystem(r, ecosystem):
+            if not _rule_matches_ecosystem(r, ecosystem, lowered):
                 continue
             if head == pat_lower:
                 return _to_rule_tuple(r)
         for r, pat_lower, delim_prefixes in self._ext_sink_dot:
-            if not _rule_matches_ecosystem(r, ecosystem):
+            if not _rule_matches_ecosystem(r, ecosystem, lowered):
                 continue
             if lowered == pat_lower or lowered.startswith(delim_prefixes):
                 return _to_rule_tuple(r)
 
         if self._repo_other_token:
             for r, pat_lower in self._repo_other_token:
-                if not _rule_matches_ecosystem(r, ecosystem):
+                if not _rule_matches_ecosystem(r, ecosystem, lowered):
                     continue
                 if "." in pat_lower:
                     if pat_lower in lowered:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import hashlib
 import os
 import re
@@ -765,6 +766,15 @@ def _local_import_aliases(
     return aliases
 
 
+_MAX_POS = 1 << 30
+
+
+def _in_spans(spans: list[tuple[int, int, int, int]], line: int, col: int) -> bool:
+    """True when 1-based ``line``/str ``col`` lies inside one of the sorted, disjoint ``spans``."""
+    idx = bisect.bisect_right(spans, (line, col, _MAX_POS, _MAX_POS)) - 1
+    return idx >= 0 and (line, col) < (spans[idx][2], spans[idx][3])
+
+
 def derive_ref_kind(
     occ: Occurrence,
     last_suffix: str = "",
@@ -774,13 +784,21 @@ def derive_ref_kind(
     tier2_ref_kind: str | None = None,
     in_python_brace_block: bool = False,
     language: str = "",
+    in_annotation: bool = False,
 ) -> str:
-    """Derive reference kind (call/import/type/read/write) from an occurrence."""
+    """Derive reference kind (call/import/type/read/write) from an occurrence.
+
+    ``in_annotation`` marks an occurrence inside a Java annotation (from the Tier 2
+    syntax tree): the annotation type is a ``type`` reference and its elements and
+    constant arguments are ``read`` references, never calls.
+    """
     roles = occ.symbol_roles
     if roles & SymbolRole.Import or is_import:
         return "import"
     if roles & SymbolRole.WriteAccess:
         return "write"
+    if in_annotation:
+        return "type" if last_suffix == "#" else "read"
 
     syntax = occ.syntax_kind
     if (
@@ -1330,6 +1348,7 @@ def _parse_scip_payload(
     module_by_path = {f["path"]: f["module"] for f in tier2_result.files} if tier2_result else None
     tier2_symbols = tier2_result.symbols if tier2_result else []
     tier2_refs: dict[tuple[str, int, int], list[tuple[str, str]]] = {}
+    annotation_spans = tier2_result.annotation_spans if tier2_result else {}
     for ref in tier2_result.references if tier2_result else []:
         tier2_refs.setdefault((ref["file_path"], ref["line"], ref["col"]), []).append(
             (ref["symbol_fqname"], ref["ref_kind"])
@@ -1617,6 +1636,7 @@ def _parse_scip_payload(
                     tier2_ref_kind=t2_kind,
                     in_python_brace_block=unit.language == "python" and open_braces > 0,
                     language=unit.language,
+                    in_annotation=_in_spans(annotation_spans.get(rel_path, ()), start_line, col),
                 )
                 ref_key = (rel_path, start_line, col, ref_fqname, ref_kind)
                 if ref_key not in seen_refs:
