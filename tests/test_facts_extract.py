@@ -182,6 +182,9 @@ def test_await_without_type_arguments_and_then_chain_are_unchanged() -> None:
         "  apiRequest<R>('/api/b').then(v => v);\n"
         "}\n"
     )
-    names = _names(_facts("typescript", source), "call")
-    assert "apiRequest" in names
-    assert "awaitapiRequest" not in names
+    calls = [f for f in _facts("typescript", source) if f["kind"] == "call"]
+    awaited = next(f for f in calls if f["line"] == 2)
+    assert awaited["name_text"] == "apiRequest"
+    chain = next(f for f in calls if f["name_text"].endswith(".then"))
+    assert chain["name_text"] == "apiRequest<R>('/api/b').then"
+    assert chain["receiver_text"] == "apiRequest<R>('/api/b')"
