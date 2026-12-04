@@ -93,7 +93,7 @@ class BoundaryRule:
     # Lowercased package prefixes that never match this rule (``match.exclude``).
     exclude: tuple[str, ...] = ()
     # ``Owner.method`` globs naming the calls that actually issue a request or open a
-    # connection (``request_calls``); empty means every matched call counts.
+    # connection (``request_calls``); used to recognize in-repo send wrappers.
     request_calls: tuple[str, ...] = ()
 
 

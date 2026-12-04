@@ -612,13 +612,15 @@ def _java_send_wrapper_candidates(
 ) -> list[dict[str, Any]]:
     """Attribute requests issued inside in-repo Java wrappers to the wrappers' callers.
 
-    Applies to any boundary rule defining ``request_calls`` (HTTP clients and raw JDBC).
+    Applies to any boundary rule defining ``request_calls`` (the built-in JVM HTTP client
+    rules).
     A wrapper is an in-repo Java method whose call fact hits one of a rule's
     ``request_calls`` and passes one of the method's own parameters as an argument
     (``OtdsRestClient.send(request, action)`` -> ``HttpClient.send(request, ...)``). Methods
     that forward a parameter into a wrapper are wrappers too, up to
-    ``_SEND_WRAPPER_MAX_DEPTH`` levels. Every in-repo ``call`` reference to a wrapper emits
-    the wrapper's boundary candidate at the call site, so the caller owns the boundary edge.
+    ``_SEND_WRAPPER_MAX_DEPTH`` levels. Every in-repo Java ``call`` reference to a wrapper
+    from another symbol emits the wrapper's boundary candidate at the call site, so the
+    caller owns the boundary edge.
     The candidate token stays the request call so edge kinds match the direct case.
     """
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
