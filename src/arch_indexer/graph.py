@@ -622,8 +622,8 @@ def _java_send_wrapper_candidates(
     (``OtdsRestClient.send(request, action)`` -> ``HttpClient.send(request, ...)``). Methods
     that forward a parameter into a wrapper are wrappers too, up to
     ``_SEND_WRAPPER_MAX_DEPTH`` levels. Every in-repo Java ``call`` reference to a wrapper
-    from another symbol emits the wrapper's boundary candidate at the call site, so the
-    caller owns the boundary edge.
+    from another symbol emits a boundary candidate for each distinct request target the
+    wrapper reaches at the call site, so the caller owns the boundary edge.
     The candidate token stays the request call so edge kinds match the direct case.
     """
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
