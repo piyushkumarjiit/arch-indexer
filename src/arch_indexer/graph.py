@@ -23,6 +23,7 @@ from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_
 from arch_indexer.dependencies import build_dependencies, discover_manifests
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
+    BUILTIN_BOUNDARY_RULES,
     BoundaryRuleIndex,
     classify_image,
     classify_terraform,
@@ -42,6 +43,7 @@ from arch_indexer.route_link import link_calls
 from arch_indexer.rule_engine import (
     BoundaryRule,
     evaluate_entrypoint_rules,
+    is_request_call,
     load_builtin_boundary_rules,
     load_builtin_entrypoint_rules,
     load_rule_overrides,
@@ -574,6 +576,144 @@ def _collect_boundaries(
             allow_edge=True,
         )
     return boundaries, candidates
+
+
+# A send wrapper is at most this many in-repo methods deep: the method that issues the
+# request call plus up to two parameter-forwarding layers above it.
+_SEND_WRAPPER_MAX_DEPTH = 3
+
+# A request-call hit: the classified boundary tuple plus the token that triggered it.
+_SendWrapperHit = tuple[tuple[str, str, str, str, str], str]
+
+
+def _forwards_enclosing_param(fact: dict[str, Any]) -> bool:
+    """True when a call fact passes one of its enclosing method's parameters as a bare argument."""
+    try:
+        extra = json.loads(fact.get("extra_json") or "{}")
+        args = json.loads(fact.get("args_json") or "[]")
+    except (TypeError, ValueError):
+        return False
+    params = set(extra.get("enclosing_params") or ()) if isinstance(extra, dict) else set()
+    if not params or not isinstance(args, list):
+        return False
+    return any(
+        isinstance(arg, dict) and arg.get("kind") == "ref" and arg.get("text") in params
+        for arg in args
+    )
+
+
+def _java_send_wrapper_candidates(
+    fact_rows: list[dict[str, Any]],
+    ref_rows: list[dict[str, Any]],
+    symbols_by_file: dict[str, list[dict[str, Any]]],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+    *,
+    rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    classifier: BoundaryRuleIndex | None = None,
+    eco_by_file: dict[str, str | None] | None = None,
+    boundaries: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Attribute requests issued inside in-repo Java wrappers to the wrappers' callers.
+
+    Applies to any boundary rule defining ``request_calls`` (the built-in JVM HTTP client
+    rules).
+    A wrapper is an in-repo Java method whose call fact hits one of a rule's
+    ``request_calls`` and passes one of the method's own parameters as an argument
+    (``OtdsRestClient.send(request, action)`` -> ``HttpClient.send(request, ...)``). Methods
+    that forward a parameter into a wrapper are wrappers too, up to
+    ``_SEND_WRAPPER_MAX_DEPTH`` levels. Every in-repo Java ``call`` reference to a wrapper
+    from another symbol emits a boundary candidate for each distinct request target the
+    wrapper reaches at the call site, so the caller owns the boundary edge.
+    The candidate token stays the request call so edge kinds match the direct case.
+    """
+    active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
+    request_rules = {rule.id: rule for rule in active_rules if rule.request_calls}
+    if not request_rules:
+        return []
+    classify = _graph_token_classifier(rules, classifier)
+    ecos = eco_by_file or {}
+
+    forwarding_calls: list[dict[str, Any]] = [
+        fact
+        for fact in fact_rows
+        if fact.get("kind") == "call"
+        and str(fact.get("file_path") or "").endswith(_JAVA_SOURCE_SUFFIXES)
+        and fact.get("name_fqname")
+        and fact.get("enclosing_fqname") in symbols_by_fqname
+        and _forwards_enclosing_param(fact)
+    ]
+
+    wrappers: dict[str, dict[_SendWrapperHit, None]] = {}
+    for fact in forwarding_calls:
+        token = str(fact["name_fqname"])
+        classified = classify(token, ecos.get(fact["file_path"]))
+        if classified is None:
+            continue
+        rule = request_rules.get(classified[4])
+        if rule is None or not is_request_call(rule, token):
+            continue
+        hits = wrappers.setdefault(str(fact["enclosing_fqname"]), {})
+        hits.setdefault((classified, token), None)
+
+    frontier = {enclosing: dict(hits) for enclosing, hits in wrappers.items()}
+    for _ in range(_SEND_WRAPPER_MAX_DEPTH - 1):
+        layer: dict[str, dict[_SendWrapperHit, None]] = {}
+        for fact in forwarding_calls:
+            enclosing = str(fact["enclosing_fqname"])
+            known = wrappers.get(enclosing, {})
+            for hit in frontier.get(str(fact["name_fqname"]), {}):
+                if hit not in known:
+                    layer.setdefault(enclosing, {}).setdefault(hit, None)
+        if not layer:
+            break
+        for enclosing, hits in layer.items():
+            wrappers.setdefault(enclosing, {}).update(hits)
+        frontier = layer
+
+    candidates: list[dict[str, Any]] = []
+    for row in ref_rows:
+        wrapper = row["symbol_fqname"]
+        hits = wrappers.get(wrapper)
+        if not hits or row.get("ref_kind") != "call":
+            continue
+        file_path = row["file_path"]
+        if not file_path.endswith(_JAVA_SOURCE_SUFFIXES):
+            continue
+        line = int(row["line"])
+        symbol = _enclosing_symbol(symbols_by_file, file_path, line)
+        if symbol is None or symbol["fqname"] == wrapper:
+            continue
+        for hit in hits:
+            (boundary, kind, canonical, label, rule_id), token = hit
+            target_id = _boundary_id(boundary, canonical)
+            if boundaries is not None:
+                rec = boundaries.setdefault(
+                    target_id,
+                    {
+                        "boundary": boundary,
+                        "kind": kind,
+                        "canonical": canonical,
+                        "label": label,
+                        "evidence": set(),
+                        "rule_ids": set(),
+                    },
+                )
+                rec["evidence"].add(f"{file_path}:{line}")
+                rec["rule_ids"].add(rule_id)
+            candidates.append(
+                {
+                    "source_fqname": symbol["fqname"],
+                    "target": target_id,
+                    "boundary": boundary,
+                    "canonical": canonical,
+                    "boundary_kind": kind,
+                    "file": file_path,
+                    "line": line,
+                    "token": token,
+                    "via": wrapper,
+                }
+            )
+    return candidates
 
 
 _SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
@@ -2375,6 +2515,18 @@ def build_graph(
         boundaries=boundaries,
     )
     boundary_candidates.extend(repo_candidates)
+    boundary_candidates.extend(
+        _java_send_wrapper_candidates(
+            all_fact_rows,
+            ref_rows,
+            symbols_by_file,
+            symbols_by_fqname,
+            rules=active_boundary_rules,
+            classifier=boundary_classifier,
+            eco_by_file=eco_by_file,
+            boundaries=boundaries,
+        )
+    )
 
     root_part_name = repo.name.strip().lower()
     sidecar_part_names = {
