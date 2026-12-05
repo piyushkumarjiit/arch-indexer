@@ -40,6 +40,7 @@ arch-indexer/
 │   │   ├── toolchain.py             # Language detection, pinned tool installation & Maven/Gradle priming
 │   │   ├── maven.py                 # Maven RequireMavenVersion ranges parsed from pom.xml
 │   │   ├── store.py                 # SQLite schema, table registry & incremental record persistence
+│   │   ├── entrypoints.py           # Typed read boundary over the entrypoints table (list, get & count helpers)
 │   │   ├── graph_rules.py           # Deterministic data-store/sink classification rules
 │   │   ├── rule_engine.py           # TOML boundary/entrypoint rules, repo overrides & evaluators
 │   │   ├── packages.py              # Canonical package roots for anchored boundary rules
