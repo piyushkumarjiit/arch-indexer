@@ -124,10 +124,7 @@ _WRITE_VERBS = frozenset(
         "xdel",
         "xtrim",
         "unlink",
-        "restore",
         "renamenx",
-        "move",
-        "copy",
     }
 )
 _COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact"})
