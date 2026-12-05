@@ -34,6 +34,7 @@ arch-indexer/
 │   │   ├── plugin_types.py          # IndexingTier enum, IndexUnit/IndexResult, ecosystem mapping
 │   │   ├── scip_pb2.py              # Generated SCIP protobuf message bindings
 │   │   ├── columns.py               # UTF-8 byte-offset to str-index helper for stored spans
+│   │   ├── ast_roles.py             # Tree-sitter per-occurrence reference-role classifier (RefRole)
 │   │   ├── graph_io.py              # Git HEAD lookup and graph.json read helpers
 │   │   ├── markdown_utils.py        # Markdown line splitting, fenced-code & comment masking
 │   │   ├── masking.py               # Secret masking & descriptions.js serialization
