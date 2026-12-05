@@ -1,0 +1,205 @@
+"""Tests for explicit intra-file receiver-type propagation (core/receiver_types.py)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import tree_sitter_python as tspython
+import tree_sitter_typescript as tstypescript
+from tree_sitter import Language, Parser
+
+from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
+from arch_indexer.core.store import IndexStore
+from arch_indexer.facts import extract_facts
+from arch_indexer.graph import build_graph
+from arch_indexer.graph_rules import edge_kind_for_token
+from arch_indexer.rule_engine import BoundaryRule
+
+_PY_LANG = Language(tspython.language())
+_TS_LANG = Language(tstypescript.language_typescript())
+
+
+def _extract(tmp_path: Path, rel: str, src: str, fqname: str, start: int, end: int):
+    full = tmp_path / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    data = src.encode("utf-8")
+    full.write_bytes(data)
+    lang = "typescript" if rel.endswith(".ts") else "python"
+    tree = Parser(_TS_LANG if lang == "typescript" else _PY_LANG).parse(data)
+    facts = extract_facts(lang, rel, data, tree, "app")
+    sym = {
+        "fqname": fqname,
+        "file_path": rel,
+        "kind": "function",
+        "start_line": start,
+        "end_line": end,
+    }
+    return facts, {rel: [sym]}
+
+
+def test_python_parameter_annotation_emits_sqlalchemy_candidate(tmp_path: Path) -> None:
+    src = (
+        "from sqlalchemy.orm import Session\n\n"
+        "def save_item(session: Session, obj) -> None:\n    session.add(obj)\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/repo.py", src, "app.repo.save_item", 3, 4)
+    boundaries: dict[str, dict[str, Any]] = {}
+    cands = resolve_receiver_boundary_candidates(
+        facts,
+        [],
+        [],
+        syms,
+        repo=tmp_path,
+        eco_by_file={"svc/repo.py": "pypi"},
+        boundaries=boundaries,
+    )
+    assert len(cands) == 1
+    assert cands[0]["target"] == "ds:sqlalchemy"
+    assert cands[0]["token"] == "sqlalchemy.orm.Session.add"
+    assert cands[0]["source_fqname"] == "app.repo.save_item"
+    assert "svc/repo.py:4" in boundaries["ds:sqlalchemy"]["evidence"]
+
+
+def test_python_factory_assignment_emits_redis_read_and_write(tmp_path: Path) -> None:
+    src = (
+        "import redis\n\ndef cache_ops(url: str, k: str, v: str) -> None:\n"
+        "    r = redis.from_url(url)\n    r.get(k)\n    r.setex(k, 60, v)\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/cache.py", src, "app.cache.cache_ops", 3, 6)
+    boundaries: dict[str, dict[str, Any]] = {}
+    cands = resolve_receiver_boundary_candidates(
+        facts,
+        [],
+        [],
+        syms,
+        repo=tmp_path,
+        eco_by_file={"svc/cache.py": "pypi"},
+        boundaries=boundaries,
+    )
+    assert [c["target"] for c in cands] == ["ds:redis", "ds:redis"]
+    assert [c["token"] for c in cands] == ["redis.from_url.get", "redis.from_url.setex"]
+    assert (
+        edge_kind_for_token(cands[0]["token"], boundary_kind=cands[0]["boundary_kind"]) == "reads"
+    )
+
+
+def test_python_with_context_manager_emits_only_for_bound_method_calls(tmp_path: Path) -> None:
+    src = (
+        "from sqlalchemy.orm import Session\n\ndef run_query(engine, stmt) -> None:\n"
+        "    Session(engine)\n    with Session(engine) as s:\n"
+        "        s.execute(stmt)\n        s.commit()\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/db.py", src, "app.db.run_query", 3, 7)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/db.py": "pypi"}, boundaries={}
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in cands] == [
+        (6, "ds:sqlalchemy", "sqlalchemy.orm.Session.execute"),
+        (7, "ds:sqlalchemy", "sqlalchemy.orm.Session.commit"),
+    ]
+
+
+def test_negative_control_untyped_receiver_emits_zero_edges(tmp_path: Path) -> None:
+    src = "def foo(redis_client, session):\n    redis_client.get('k')\n    session.add('x')\n"
+    facts, syms = _extract(tmp_path, "svc/untyped.py", src, "app.untyped.foo", 1, 3)
+    boundaries: dict[str, dict[str, Any]] = {}
+    cands = resolve_receiver_boundary_candidates(
+        facts,
+        [],
+        [],
+        syms,
+        repo=tmp_path,
+        eco_by_file={"svc/untyped.py": "pypi"},
+        boundaries=boundaries,
+    )
+    assert cands == [] and boundaries == {}
+
+
+def test_respects_request_calls_exclude_and_deduplicates(tmp_path: Path) -> None:
+    src = (
+        "import httpx\n\nasync def fetch(url: str) -> None:\n"
+        "    async with httpx.AsyncClient() as client:\n        client.headers\n"
+        "        await client.aclose()\n        await client.get(url)\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/http.py", src, "app.http.fetch", 3, 7)
+    rule = BoundaryRule(
+        id="test:httpx",
+        kind="external",
+        boundary_kind="http_api",
+        canonical="http",
+        label="HTTP API",
+        match_type="sink_token",
+        pattern="httpx",
+        request_calls=("*.get", "*.post"),
+        exclude=("httpx.internal",),
+    )
+    boundaries: dict[str, dict[str, Any]] = {}
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, rules=[rule], boundaries=boundaries
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in cands] == [
+        (7, "ext:http", "httpx.AsyncClient.get")
+    ]
+    assert (
+        resolve_receiver_boundary_candidates(
+            facts, [], [], syms, repo=tmp_path, rules=[rule], boundaries=boundaries
+        )
+        == []
+    )
+
+
+def test_typescript_typed_param_and_new_expression(tmp_path: Path) -> None:
+    src = (
+        'import { createClient, RedisClientType } from "redis";\n\n'
+        "function work(c1: RedisClientType) {\n    c1.get('a');\n"
+        "    const c2 = createClient();\n    c2.set('b', '1');\n}\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/cache.ts", src, "app.cache.work", 3, 7)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cache.ts": "npm"}, boundaries={}
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in cands] == [
+        (4, "ds:redis", "redis.RedisClientType.get"),
+        (6, "ds:redis", "redis.createClient.set"),
+    ]
+
+
+def test_build_graph_integrates_receiver_type_candidates(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = (
+        "import redis\n\ndef read_key(k: str) -> None:\n"
+        "    r = redis.from_url('redis://localhost:6379/0')\n    r.get(k)\n"
+    )
+    facts, _ = _extract(repo, "app/cache.py", src, "app.cache.read_key", 3, 5)
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "app/cache.py",
+                    "language": "python",
+                    "sha256": "0" * 64,
+                    "line_count": 5,
+                    "module": "app.cache",
+                    "tier": "tree-sitter",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "app.cache.read_key",
+                    "name": "read_key",
+                    "kind": "function",
+                    "file_path": "app/cache.py",
+                    "start_line": 3,
+                    "end_line": 5,
+                    "body_sha256": "1" * 64,
+                }
+            ]
+        )
+        store.insert_facts(facts)
+        graph = build_graph(store, repo)
+    assert ("ds:redis", "reads") in {(e["target"], e["kind"]) for e in graph["edges"]}
+    assert any(ds["id"] == "ds:redis" for ds in graph["data_stores"])
