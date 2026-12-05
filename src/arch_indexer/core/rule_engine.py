@@ -740,9 +740,12 @@ def is_write_verb_name(token: str) -> bool:
     if tokens[0] in _WRITE_VERBS:
         return True
     if tokens[0] in _COMPOUND_WRITE_PREFIXES:
-        return any(part in _WRITE_VERBS for part in tokens[1:])
-    if tokens[0] == "find" and "and" in tokens:
-        return any(part in _WRITE_VERBS for part in tokens[tokens.index("and") + 1 :])
+        return len(tokens) > 1 and tokens[1] in _WRITE_VERBS
+    if tokens[0] == "find":
+        if tokens[1:3] == ["one", "and"]:
+            return len(tokens) > 3 and tokens[3] in _WRITE_VERBS
+        if tokens[1:2] == ["and"]:
+            return len(tokens) > 2 and tokens[2] in _WRITE_VERBS
     return False
 
 

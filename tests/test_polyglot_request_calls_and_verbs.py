@@ -28,6 +28,16 @@ def test_httpx_request_calls_allowlist() -> None:
     assert is_request_call(rule, "httpx.send")
 
 
+def test_httpx_scip_resolved_module_functions_allowlisted() -> None:
+    """SCIP resolves ``httpx.get`` to its defining module ``httpx._api``."""
+    rule = _RULES_BY_ID["builtin:httpx"]
+    assert is_request_call(rule, "httpx._api.get")
+    assert is_request_call(rule, "httpx._api.post")
+    assert is_request_call(rule, "httpx._api.request")
+    assert is_request_call(rule, "httpx._api.stream")
+    assert is_request_call(rule, "httpx._client.AsyncClient.get")
+
+
 def test_requests_request_calls_allowlist() -> None:
     rule = _RULES_BY_ID["builtin:requests"]
     assert not is_request_call(rule, "requests.Request")
@@ -85,6 +95,10 @@ def test_go_net_http_builder_rules_removed_and_client_allowlisted() -> None:
         ("dynamodb.transactGetItems", "reads"),
         ("collection.findOneAndCount", "reads"),
         ("UserRepository.findFirstByOrderByCreatedAtAsc", "reads"),
+        ("OrderRepo.findByOrderIdAndStoreId", "reads"),
+        ("UserRepo.findByIdAndDelFlag", "reads"),
+        ("BookRepo.findByTitleAndPublishDate", "reads"),
+        ("mapper.batchSelectByStoreIds", "reads"),
     ],
 )
 def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
@@ -134,6 +148,10 @@ def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
         ("dynamodb.transactGetItems", False),
         ("collection.findOneAndCount", False),
         ("findOneAndGet", False),
+        ("OrderRepo.findByOrderIdAndStoreId", False),
+        ("UserRepo.findByIdAndDelFlag", False),
+        ("BookRepo.findByTitleAndPublishDate", False),
+        ("mapper.batchSelectByStoreIds", False),
     ],
 )
 def test_is_write_verb_name_boundaries(token: str, expected: bool) -> None:

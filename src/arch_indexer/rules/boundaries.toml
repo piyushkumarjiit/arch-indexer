@@ -1098,7 +1098,7 @@ boundary_kind = "http_api"
 canonical = "http"
 label = "HTTP API"
 match = { sink_token = "httpx" }
-request_calls = ["httpx.get", "httpx.post", "httpx.put", "httpx.patch", "httpx.delete", "httpx.head", "httpx.options", "httpx.request", "httpx.send", "httpx.stream", "*Client.get", "*Client.post", "*Client.put", "*Client.patch", "*Client.delete", "*Client.head", "*Client.options", "*Client.request", "*Client.send", "*Client.stream"]
+request_calls = ["httpx.get", "httpx.post", "httpx.put", "httpx.patch", "httpx.delete", "httpx.head", "httpx.options", "httpx.request", "httpx.send", "httpx.stream", "_api.get", "_api.post", "_api.put", "_api.patch", "_api.delete", "_api.head", "_api.options", "_api.request", "_api.stream", "*Client.get", "*Client.post", "*Client.put", "*Client.patch", "*Client.delete", "*Client.head", "*Client.options", "*Client.request", "*Client.send", "*Client.stream"]
 confidence = "exact"
 examples = { positive = ["httpx.send"], negative = ["com.unrelated.noop"] }
 
