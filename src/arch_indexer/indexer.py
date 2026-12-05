@@ -859,6 +859,8 @@ def run_index(
 
     # Phase 2b: Apply purges and upserts serially in deterministic all_units order
     with IndexStore(cache_paths.index_db) as store:
+        store.replace_call_edges([])
+        store.replace_symbol_roles([])
         if needs_clear:
             store.clear_all()
         else:

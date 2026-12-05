@@ -5,6 +5,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
+import arch_indexer.indexer as indexer_mod
 from arch_indexer.callgraph import build_call_graph
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.store import SCHEMA_VERSION, IndexStore
@@ -128,6 +131,60 @@ def test_end_to_end_persisted_call_edges_roles_fast_path_and_graph_signal(tmp_pa
         "BillingService.charge" in e["target"] and e["metadata"]["target_role"] == "service"
         for e in arch_edges
     )
+
+
+def test_interrupted_reindex_leaves_no_stale_call_edges_for_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    pkg = repo / "app"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "billing.py").write_text(
+        "def charge(amount: int) -> bool:\n"
+        "    return amount > 0\n\n"
+        "def refund(amount: int) -> bool:\n"
+        "    return amount > 0\n",
+        encoding="utf-8",
+    )
+    (pkg / "orders.py").write_text(
+        "from app.billing import charge\n\ndef create_order() -> bool:\n    return charge(10)\n",
+        encoding="utf-8",
+    )
+    (pkg / "payments.py").write_text(
+        "from app.billing import charge\n\ndef pay() -> bool:\n    return charge(5)\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    assert run_index(repo, offline=True, cache_dir=cache_dir) in (0, 2)
+
+    (pkg / "orders.py").write_text(
+        "from app.billing import charge, refund\n\n"
+        "def create_order() -> bool:\n"
+        "    return charge(10)\n\n"
+        "def cancel_order() -> bool:\n"
+        "    return refund(10)\n",
+        encoding="utf-8",
+    )
+
+    def _boom(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        raise RuntimeError("interrupted after unit indexing")
+
+    monkeypatch.setattr(indexer_mod, "build_synthetic_symbols", _boom)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run_index(repo, offline=True, cache_dir=cache_dir)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        cg = build_call_graph(store.conn)
+    assert any(caller.endswith("pay") for caller in cg.forward)
+    cancel_callees = {
+        edge.callee
+        for caller, edges in cg.forward.items()
+        if caller.endswith("cancel_order")
+        for edge in edges
+    }
+    assert any(callee.endswith("refund") for callee in cancel_callees)
 
 
 def test_graph_computes_roles_in_memory_when_symbol_roles_empty(tmp_path: Path) -> None:
