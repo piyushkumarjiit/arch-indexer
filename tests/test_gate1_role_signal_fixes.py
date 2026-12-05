@@ -311,9 +311,7 @@ def test_graph_tags_record_entity_and_non_mutating_config_accessors_as_noise(
         graph = build_graph(store, repo, evaluate_rules=False)
 
     call_edges = {
-        e["target"]: e.get("metadata", {})
-        for e in graph["edges"]
-        if e["kind"] == "calls"
+        e["target"]: e.get("metadata", {}) for e in graph["edges"] if e["kind"] == "calls"
     }
     assert call_edges["sym:com.acme.WidgetRecord.displayName"] == {
         "target_role": "dto_record",

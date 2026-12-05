@@ -1764,15 +1764,18 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
         return True
     if kind in {"constructor", "class", "interface", "struct", "record", "enum", "type"}:
         return False
-    short = str((target_sym or {}).get("name") or "").strip() or (
-        target_fqname.rsplit("#", 1)[-1].rsplit(".", 1)[-1]
+    short = (
+        str((target_sym or {}).get("name") or "").strip()
+        or (target_fqname.rsplit("#", 1)[-1].rsplit(".", 1)[-1])
     )
     if not short or short in _CTOR_SHORT_NAMES:
         return False
     parent = (
         target_fqname.rsplit("#", 1)[0]
         if "#" in target_fqname
-        else target_fqname.rsplit(".", 1)[0] if "." in target_fqname else ""
+        else target_fqname.rsplit(".", 1)[0]
+        if "." in target_fqname
+        else ""
     )
     container = parent.rsplit(".", 1)[-1]
     if container and short == container:
