@@ -99,9 +99,11 @@ def test_python_kwarg_env_does_not_leak_to_sibling(tmp_path: Path) -> None:
 
 
 def test_java_value_inline_and_stacked_annotations_multi_class(tmp_path: Path) -> None:
-    src = 'class ClassA {\n  @Value("${svc.url}") @Nullable private String svcUrl;\n  private final RestTemplate rest;\n  ClassA(@Value("${svc.url}") @NonNull String svcUrl,\n    RestTemplate rest) {}\n  void callA() { http.send(svcUrl); }\n}\nclass ClassB {\n  void callB(RestTemplate rest) { http.send(rest); }\n}\n'  # noqa: E501
-    pairs = _http(tmp_path, {"Multi.java": ("java", src)}, [("ClassA", "class", "Multi.java", 1, 7), ("ClassA.callA", "method", "Multi.java", 6, 6), ("ClassB", "class", "Multi.java", 8, 10), ("ClassB.callB", "method", "Multi.java", 9, 9)], [("Multi.java", 6, "java.net.http.HttpClient.send", "java"), ("Multi.java", 9, "java.net.http.HttpClient.send", "java")], bindings=[("svc.url", "svc.internal")])  # noqa: E501
+    src = 'class ClassA {\n  @Value("${svc.url}") @Nullable private String svcUrl;\n  private final RestTemplate rest;\n  ClassA(@Value("${svc.url}") @NonNull String svcUrl,\n    RestTemplate rest) {}\n  void callA() { http.send(svcUrl); }\n  void ping() { http.send(rest); }\n}\nclass ClassB {\n  void callB(RestTemplate rest) { http.send(rest); }\n}\n'  # noqa: E501
+    pairs = _http(tmp_path, {"Multi.java": ("java", src)}, [("ClassA", "class", "Multi.java", 1, 8), ("ClassA.callA", "method", "Multi.java", 6, 6), ("ClassA.ping", "method", "Multi.java", 7, 7), ("ClassB", "class", "Multi.java", 9, 11), ("ClassB.callB", "method", "Multi.java", 10, 10)], [("Multi.java", 6, "java.net.http.HttpClient.send", "java"), ("Multi.java", 7, "java.net.http.HttpClient.send", "java"), ("Multi.java", 10, "java.net.http.HttpClient.send", "java")], bindings=[("svc.url", "svc.internal")])  # noqa: E501
     assert ("sym:ClassA.callA", "ext:host:svc.internal") in pairs
+    assert ("sym:ClassA.ping", "ext:http") in pairs
+    assert ("sym:ClassA.ping", "ext:host:svc.internal") not in pairs
     assert ("sym:ClassB.callB", "ext:http") in pairs
     assert ("sym:ClassB.callB", "ext:host:svc.internal") not in pairs
 
