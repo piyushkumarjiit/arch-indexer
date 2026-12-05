@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -13,7 +13,13 @@ import tree_sitter_python as tspython
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
-from arch_indexer.core.boundaries import _is_suppressed_call_edge, _is_suppressed_http_site
+from arch_indexer.core.boundaries import (
+    _boundary_candidate,
+    _boundary_id,
+    _is_suppressed_call_edge,
+    _is_suppressed_http_site,
+    _record_boundary_evidence,
+)
 from arch_indexer.enclosing import resolve_enclosing_symbol
 from arch_indexer.graph_rules import BUILTIN_BOUNDARY_RULES, BoundaryRuleIndex
 from arch_indexer.rule_engine import BoundaryRule
@@ -224,6 +230,7 @@ class _Scope:
     parent: int | None
     kind: Literal["module", "function", "class", "comprehension", "except", "block"]
     bindings: dict[str, list[tuple[int, str]]]
+    nested_functions: list[int] = field(default_factory=list)
 
 
 class _ScopeBindings:
@@ -232,6 +239,7 @@ class _ScopeBindings:
     def __init__(self) -> None:
         self.imports: dict[str, str] = {}
         self.scopes: list[_Scope] = []
+        self._scopes_by_line: dict[int, list[int]] | None = None
 
     def open_scope(
         self,
@@ -242,6 +250,12 @@ class _ScopeBindings:
     ) -> int:
         idx = len(self.scopes)
         self.scopes.append(_Scope(start, end, parent, kind, {}))
+        if kind == "function":
+            cur = parent
+            while cur is not None:
+                if self.scopes[cur].kind == "class":
+                    self.scopes[cur].nested_functions.append(idx)
+                cur = self.scopes[cur].parent
         return idx
 
     def add(self, scope_idx: int, name: str, resolved_type: str | None, line: int) -> None:
@@ -263,20 +277,22 @@ class _ScopeBindings:
         return fallback_idx
 
     def lookup(self, name: str, line: int) -> str | None:
+        if self._scopes_by_line is None:
+            self._scopes_by_line = {}
+            for idx, sc in enumerate(self.scopes):
+                for ln in range(sc.start_line, sc.end_line + 1):
+                    self._scopes_by_line.setdefault(ln, []).append(idx)
         matches = [
-            (idx, sc)
-            for idx, sc in enumerate(self.scopes)
-            if sc.start_line <= line <= sc.end_line and name in sc.bindings
+            (idx, self.scopes[idx])
+            for idx in self._scopes_by_line.get(line, ())
+            if name in self.scopes[idx].bindings
         ]
         for _, sc in sorted(
             matches, key=lambda item: (item[1].end_line - item[1].start_line, -item[0])
         ):
             if sc.kind == "class" and any(
-                fn.kind == "function"
-                and fn.start_line <= line <= fn.end_line
-                and sc.start_line <= fn.start_line
-                and fn.end_line <= sc.end_line
-                for fn in self.scopes
+                self.scopes[fn].start_line <= line <= self.scopes[fn].end_line
+                for fn in sc.nested_functions
             ):
                 continue
             prior = [typ for bline, typ in sc.bindings[name] if bline <= line]
@@ -556,8 +572,6 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
 
 def resolve_receiver_boundary_candidates(
     fact_rows: list[dict[str, Any]],
-    ref_rows: list[dict[str, Any]],
-    unresolved_rows: list[dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
     *,
     repo: Path | None,
@@ -625,8 +639,8 @@ def resolve_receiver_boundary_candidates(
         classified = active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
         if classified is None:
             continue
-        boundary, kind, canonical, label, rule_id = classified
-        target_id = ("ds:" if boundary == "datastore" else "ext:") + canonical
+        boundary, kind, canonical, _label, rule_id = classified
+        target_id = _boundary_id(boundary, canonical)
         if _is_suppressed_http_site(target_id, file_path, line, suppressed_http) or (
             _is_suppressed_call_edge(token, kind, rule_id, request_rules)
         ):
@@ -640,29 +654,6 @@ def resolve_receiver_boundary_candidates(
         if symbol is None:
             continue
         seen.add((file_path, line, target_id))
-        rec = boundaries.setdefault(
-            target_id,
-            {
-                "boundary": boundary,
-                "kind": kind,
-                "canonical": canonical,
-                "label": label,
-                "evidence": set(),
-                "rule_ids": set(),
-            },
-        )
-        rec["evidence"].add(f"{file_path}:{line}")
-        rec["rule_ids"].add(rule_id)
-        candidates.append(
-            {
-                "source_fqname": symbol["fqname"],
-                "target": target_id,
-                "boundary": boundary,
-                "canonical": canonical,
-                "boundary_kind": kind,
-                "file": file_path,
-                "line": line,
-                "token": token,
-            }
-        )
+        _record_boundary_evidence(boundaries, classified, file_path, line)
+        candidates.append(_boundary_candidate(symbol["fqname"], classified, file_path, line, token))
     return candidates

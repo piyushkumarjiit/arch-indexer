@@ -51,7 +51,7 @@ def test_python_comprehension_targets_do_not_shadow_after_the_comprehension(
     )
     facts, syms = _extract(tmp_path, "svc/comp.py", src, "app.comp.read", 3, 7)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/comp.py": "pypi"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/comp.py": "pypi"}, boundaries={}
     )
     assert [(c["line"], c["token"]) for c in cands] == [(7, "redis.Redis.get")]
 
@@ -76,7 +76,7 @@ def test_typescript_block_scoped_bindings_do_not_leak_past_their_block(tmp_path:
     )
     facts, syms = _extract(tmp_path, "svc/blocks.ts", src, "app.blocks.work", 5, 17)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/blocks.ts": "npm"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/blocks.ts": "npm"}, boundaries={}
     )
     assert [(c["line"], c["token"]) for c in cands] == [(16, "redis.createClient.get")]
 
@@ -102,7 +102,7 @@ def test_typescript_callback_generator_and_destructured_params_shadow_outer_bind
     )
     facts, syms = _extract(tmp_path, "svc/cb.ts", src, "app.cb", 1, 16)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cb.ts": "npm"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/cb.ts": "npm"}, boundaries={}
     )
     assert cands == []
 
@@ -116,8 +116,6 @@ def test_python_parameter_annotation_emits_sqlalchemy_candidate(tmp_path: Path) 
     boundaries: dict[str, dict[str, Any]] = {}
     cands = resolve_receiver_boundary_candidates(
         facts,
-        [],
-        [],
         syms,
         repo=tmp_path,
         eco_by_file={"svc/repo.py": "pypi"},
@@ -139,8 +137,6 @@ def test_python_factory_assignment_emits_redis_read_and_write(tmp_path: Path) ->
     boundaries: dict[str, dict[str, Any]] = {}
     cands = resolve_receiver_boundary_candidates(
         facts,
-        [],
-        [],
         syms,
         repo=tmp_path,
         eco_by_file={"svc/cache.py": "pypi"},
@@ -161,7 +157,7 @@ def test_python_with_context_manager_emits_only_for_bound_method_calls(tmp_path:
     )
     facts, syms = _extract(tmp_path, "svc/db.py", src, "app.db.run_query", 3, 7)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/db.py": "pypi"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/db.py": "pypi"}, boundaries={}
     )
     assert [(c["line"], c["target"], c["token"]) for c in cands] == [
         (6, "ds:sqlalchemy", "sqlalchemy.orm.Session.execute"),
@@ -175,8 +171,6 @@ def test_negative_control_untyped_receiver_emits_zero_edges(tmp_path: Path) -> N
     boundaries: dict[str, dict[str, Any]] = {}
     cands = resolve_receiver_boundary_candidates(
         facts,
-        [],
-        [],
         syms,
         repo=tmp_path,
         eco_by_file={"svc/untyped.py": "pypi"},
@@ -205,14 +199,14 @@ def test_respects_request_calls_exclude_and_deduplicates(tmp_path: Path) -> None
     )
     boundaries: dict[str, dict[str, Any]] = {}
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, rules=[rule], boundaries=boundaries
+        facts, syms, repo=tmp_path, rules=[rule], boundaries=boundaries
     )
     assert [(c["line"], c["target"], c["token"]) for c in cands] == [
         (7, "ext:http", "httpx.AsyncClient.get")
     ]
     assert (
         resolve_receiver_boundary_candidates(
-            facts, [], [], syms, repo=tmp_path, rules=[rule], boundaries=boundaries
+            facts, syms, repo=tmp_path, rules=[rule], boundaries=boundaries
         )
         == []
     )
@@ -226,7 +220,7 @@ def test_typescript_typed_param_and_new_expression(tmp_path: Path) -> None:
     )
     facts, syms = _extract(tmp_path, "svc/cache.ts", src, "app.cache.work", 3, 7)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cache.ts": "npm"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/cache.ts": "npm"}, boundaries={}
     )
     assert [(c["line"], c["target"], c["token"]) for c in cands] == [
         (4, "ds:redis", "redis.RedisClientType.get"),
@@ -262,8 +256,6 @@ def test_untyped_rebinding_and_parameter_hide_outer_typed_binding(tmp_path: Path
     boundaries: dict[str, dict[str, Any]] = {}
     cands = resolve_receiver_boundary_candidates(
         facts,
-        [],
-        [],
         syms,
         repo=tmp_path,
         eco_by_file={"svc/stale.py": "pypi"},
@@ -302,8 +294,6 @@ def test_typescript_untyped_param_and_reassignment_hide_outer_typed_binding(
     ]
     cands = resolve_receiver_boundary_candidates(
         facts,
-        [],
-        [],
         syms,
         repo=tmp_path,
         eco_by_file={"svc/stale.ts": "npm"},
@@ -440,8 +430,6 @@ def test_call_return_values_do_not_become_typed_receivers(tmp_path: Path) -> Non
     py_facts, py_syms = _extract(tmp_path, "svc/ret.py", py_src, "app.ret.work", 5, 15)
     py_cands = resolve_receiver_boundary_candidates(
         py_facts,
-        [],
-        [],
         py_syms,
         repo=tmp_path,
         eco_by_file={"svc/ret.py": "pypi"},
@@ -467,8 +455,6 @@ def test_call_return_values_do_not_become_typed_receivers(tmp_path: Path) -> Non
     ts_facts, ts_syms = _extract(tmp_path, "svc/ret.ts", ts_src, "app.ret.run", 4, 11)
     ts_cands = resolve_receiver_boundary_candidates(
         ts_facts,
-        [],
-        [],
         ts_syms,
         repo=tmp_path,
         eco_by_file={"svc/ret.ts": "npm"},
@@ -516,8 +502,6 @@ def test_block_reassignments_and_walrus_bind_to_declaring_scope(tmp_path: Path) 
     ]
     ts_cands = resolve_receiver_boundary_candidates(
         ts_facts,
-        [],
-        [],
         ts_syms,
         repo=tmp_path,
         eco_by_file={"svc/reassign.ts": "npm"},
@@ -538,8 +522,6 @@ def test_block_reassignments_and_walrus_bind_to_declaring_scope(tmp_path: Path) 
     py_facts, py_syms = _extract(tmp_path, "svc/walrus.py", py_src, "app.walrus.walrus_case", 3, 5)
     py_cands = resolve_receiver_boundary_candidates(
         py_facts,
-        [],
-        [],
         py_syms,
         repo=tmp_path,
         eco_by_file={"svc/walrus.py": "pypi"},
@@ -568,7 +550,7 @@ def test_python_class_body_bindings_are_invisible_to_methods_and_module_function
     )
     facts, syms = _extract(tmp_path, "svc/cls.py", src, "app.cls.Settings.method", 5, 14)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cls.py": "pypi"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/cls.py": "pypi"}, boundaries={}
     )
     assert [(c["line"], c["target"], c["token"]) for c in cands] == [
         (11, "ds:redis", "redis.Redis.get")
@@ -589,6 +571,6 @@ def test_unreadable_source_file_is_skipped_without_raising(
 
     monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
     cands = resolve_receiver_boundary_candidates(
-        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/locked.py": "pypi"}, boundaries={}
+        facts, syms, repo=tmp_path, eco_by_file={"svc/locked.py": "pypi"}, boundaries={}
     )
     assert cands == []

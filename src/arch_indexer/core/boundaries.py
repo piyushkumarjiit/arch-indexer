@@ -75,6 +75,50 @@ def _boundary_id(boundary: str, canonical: str) -> str:
     return ("ds:" if boundary == "datastore" else "ext:") + canonical
 
 
+def _record_boundary_evidence(
+    boundaries: dict[str, dict[str, Any]],
+    classified: tuple[str, str, str, str, str],
+    file_path: str,
+    line: int,
+) -> str:
+    boundary, kind, canonical, label, rule_id = classified
+    target_id = _boundary_id(boundary, canonical)
+    record = boundaries.setdefault(
+        target_id,
+        {
+            "boundary": boundary,
+            "kind": kind,
+            "canonical": canonical,
+            "label": label,
+            "evidence": set(),
+            "rule_ids": set(),
+        },
+    )
+    record["evidence"].add(f"{file_path}:{line}")
+    record["rule_ids"].add(rule_id)
+    return target_id
+
+
+def _boundary_candidate(
+    source_fqname: str,
+    classified: tuple[str, str, str, str, str],
+    file_path: str,
+    line: int,
+    token: str,
+) -> dict[str, Any]:
+    boundary, kind, canonical, _label, _rule_id = classified
+    return {
+        "source_fqname": source_fqname,
+        "target": _boundary_id(boundary, canonical),
+        "boundary": boundary,
+        "canonical": canonical,
+        "boundary_kind": kind,
+        "file": file_path,
+        "line": line,
+        "token": token,
+    }
+
+
 def _external_root(symbol: str) -> str:
     """Package prefix that identifies a symbol as coming from an external import."""
     parts = [part for part in re.split(r"[./@]", symbol) if part]
@@ -155,23 +199,11 @@ def _collect_boundaries(
         classified = classify(token, ecos.get(file_path))
         if classified is None:
             return
-        boundary, kind, canonical, label, rule_id = classified
+        boundary, kind, canonical, _label, rule_id = classified
         target_id = _boundary_id(boundary, canonical)
         if _is_suppressed_http_site(target_id, file_path, line, suppressed_http):
             return
-        record = boundaries.setdefault(
-            target_id,
-            {
-                "boundary": boundary,
-                "kind": kind,
-                "canonical": canonical,
-                "label": label,
-                "evidence": set(),
-                "rule_ids": set(),
-            },
-        )
-        record["evidence"].add(f"{file_path}:{line}")
-        record["rule_ids"].add(rule_id)
+        _record_boundary_evidence(boundaries, classified, file_path, line)
 
         if not allow_edge:
             return
@@ -187,16 +219,7 @@ def _collect_boundaries(
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
             candidates.append(
-                {
-                    "source_fqname": symbol["fqname"],
-                    "target": target_id,
-                    "boundary": boundary,
-                    "canonical": canonical,
-                    "boundary_kind": kind,
-                    "file": file_path,
-                    "line": line,
-                    "token": token,
-                }
+                _boundary_candidate(symbol["fqname"], classified, file_path, line, token)
             )
 
     external_roots = {_external_root(row["raw_symbol"]) for row in unresolved_rows}

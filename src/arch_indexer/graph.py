@@ -1989,8 +1989,6 @@ def build_graph(
     boundary_candidates.extend(
         resolve_receiver_boundary_candidates(
             all_fact_rows,
-            ref_rows,
-            unresolved_rows,
             symbols_by_file,
             repo=repo,
             rules=active_boundary_rules,
