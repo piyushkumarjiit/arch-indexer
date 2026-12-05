@@ -41,6 +41,7 @@ arch-indexer/
 │   │   ├── maven.py                 # Maven RequireMavenVersion ranges parsed from pom.xml
 │   │   ├── store.py                 # SQLite schema, table registry & incremental record persistence
 │   │   ├── graph_rules.py           # Deterministic data-store/sink classification rules
+│   │   ├── symbol_roles.py          # Deterministic SymbolRole classifier (controller, service, repository, ...)
 │   │   ├── rule_engine.py           # TOML boundary/entrypoint rules, repo overrides & evaluators
 │   │   ├── packages.py              # Canonical package roots for anchored boundary rules
 │   │   ├── module_identity.py       # Module naming, budget-driven subpackage split & overrides
