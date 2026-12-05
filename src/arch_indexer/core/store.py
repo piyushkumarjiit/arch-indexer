@@ -524,7 +524,10 @@ CREATE INDEX IF NOT EXISTS idx_infra_artifacts_file_path ON infra_artifacts(file
 CREATE INDEX IF NOT EXISTS idx_unresolved_refs_file_path ON unresolved_refs(file_path);
 CREATE INDEX IF NOT EXISTS idx_facts_file_path ON facts(file_path);
 CREATE INDEX IF NOT EXISTS idx_facts_kind_name ON facts(kind, name_fqname);
+CREATE INDEX IF NOT EXISTS idx_facts_register
+    ON facts(file_path, line, args_json) WHERE kind = 'register';
 CREATE INDEX IF NOT EXISTS idx_synthetic_symbols_file_path ON synthetic_symbols(file_path);
+CREATE INDEX IF NOT EXISTS idx_symbol_relations_source ON symbol_relations(source_fqname);
 CREATE INDEX IF NOT EXISTS idx_symbol_relations_target ON symbol_relations(target_fqname);
 CREATE INDEX IF NOT EXISTS idx_symbol_relations_file_path ON symbol_relations(file_path);
 CREATE INDEX IF NOT EXISTS idx_resources_id ON resources(id);
