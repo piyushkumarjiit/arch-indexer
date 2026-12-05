@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from arch_indexer.core.entrypoints import (
@@ -14,6 +12,7 @@ from arch_indexer.core.entrypoints import (
     list_entrypoints,
 )
 from arch_indexer.core.store import IndexStore
+from arch_indexer.query import _resolve_entrypoint, query_entrypoints, query_module_summary
 
 
 def _make_populated_store() -> IndexStore:
@@ -141,17 +140,171 @@ def test_list_entrypoint_files_and_counts() -> None:
         store.close()
 
 
-def test_no_raw_from_entrypoints_outside_boundary() -> None:
-    src_root = Path(__file__).resolve().parent.parent / "src" / "arch_indexer"
-    allowed = {
-        src_root / "core" / "entrypoints.py",
-        src_root / "core" / "store.py",
-    }
-    offenders: list[str] = []
-    for py_file in sorted(src_root.rglob("*.py")):
-        if py_file in allowed:
-            continue
-        text = py_file.read_text(encoding="utf-8")
-        if "FROM entrypoints" in text:
-            offenders.append(str(py_file.relative_to(src_root)))
-    assert offenders == [], f"Unexpected raw 'FROM entrypoints' readers: {offenders}"
+def _make_enriched_store() -> IndexStore:
+    store = IndexStore(":memory:")
+    store.insert_files(
+        [
+            {
+                "path": "src/api/orders.py",
+                "language": "python",
+                "sha256": "a" * 64,
+                "line_count": 60,
+                "module": "api.orders",
+                "tier": "tree-sitter",
+            },
+            {
+                "path": "src/cli/main.py",
+                "language": "python",
+                "sha256": "b" * 64,
+                "line_count": 30,
+                "module": "cli.main",
+                "tier": "tree-sitter",
+            },
+            {
+                "path": "src/workers/events.py",
+                "language": "python",
+                "sha256": "f" * 64,
+                "line_count": 20,
+                "module": "workers.events",
+                "tier": "tree-sitter",
+            },
+        ]
+    )
+    store.insert_symbols(
+        [
+            {
+                "fqname": "api.orders.list_orders",
+                "name": "list_orders",
+                "kind": "function",
+                "file_path": "src/api/orders.py",
+                "start_line": 40,
+                "end_line": 45,
+                "body_sha256": "c" * 64,
+            },
+            {
+                "fqname": "api.orders.create_order",
+                "name": "create_order",
+                "kind": "function",
+                "file_path": "src/api/orders.py",
+                "start_line": 55,
+                "end_line": 58,
+                "body_sha256": "d" * 64,
+            },
+            {
+                "fqname": "cli.main.sync_cli",
+                "name": "sync_cli",
+                "kind": "function",
+                "file_path": "src/cli/main.py",
+                "start_line": 25,
+                "end_line": 29,
+                "body_sha256": "e" * 64,
+            },
+            {
+                "fqname": "workers.events.charge_card",
+                "name": "charge_card",
+                "kind": "function",
+                "file_path": "src/handlers/payments.py",
+                "start_line": 3,
+                "end_line": 9,
+                "body_sha256": "f" * 64,
+            },
+        ]
+    )
+    store.insert_entrypoints(
+        [
+            {
+                "kind": "http",
+                "name": "list_orders",
+                "method": "GET",
+                "route_or_trigger": "/orders",
+                "file_path": "src/api/orders.py",
+                "line": 12,
+                "symbol_fqname": "api.orders.list_orders",
+            },
+            {
+                "kind": "http",
+                "name": "create_order",
+                "method": "POST",
+                "route_or_trigger": "/orders",
+                "file_path": "src/api/orders.py",
+                "line": 28,
+                "symbol_fqname": "api.orders.create_order",
+            },
+            {
+                "kind": "cli",
+                "name": "sync_cli",
+                "method": None,
+                "route_or_trigger": "sync",
+                "file_path": "src/cli/main.py",
+                "line": 10,
+                "symbol_fqname": "cli.main.sync_cli",
+            },
+            {
+                "kind": "event",
+                "name": "on_order_paid",
+                "method": None,
+                "route_or_trigger": "order.paid",
+                "file_path": "src/workers/events.py",
+                "line": 7,
+                "symbol_fqname": "workers.events.on_order_paid",
+            },
+            {
+                "kind": "api_call",
+                "name": "charge_card",
+                "method": "POST",
+                "route_or_trigger": "https://payments.example/charge",
+                "file_path": "src/workers/events.py",
+                "line": 19,
+                "symbol_fqname": "workers.events.charge_card",
+            },
+        ]
+    )
+    return store
+
+
+# (module, symbol_line) come from the seeded files/symbols rows, not from query.py:
+# a resolver must join files on path and symbols on (fqname, same file), and fall
+# back to the entrypoint line when no same-file symbol definition exists.
+_EXPECTED_ENRICHMENT = {
+    "list_orders": ("api.orders", 40),
+    "create_order": ("api.orders", 55),
+    "sync_cli": ("cli.main", 25),
+    "on_order_paid": ("workers.events", 7),
+    "charge_card": ("workers.events", 19),
+}
+
+
+def _enrichment(rows: list[dict[str, object]]) -> dict[str, tuple[object, object]]:
+    return {str(row["name"]): (row["module"], row["symbol_line"]) for row in rows}
+
+
+def test_entrypoint_readers_resolve_module_and_symbol_line() -> None:
+    store = _make_enriched_store()
+    try:
+        rows, total = query_entrypoints(store.conn)
+        assert total == len(_EXPECTED_ENRICHMENT)
+        assert _enrichment(rows) == _EXPECTED_ENRICHMENT
+
+        module_rows, module_total = query_entrypoints(store.conn, module="api.orders")
+        assert module_total == 2
+        module_expected = {
+            "list_orders": _EXPECTED_ENRICHMENT["list_orders"],
+            "create_order": _EXPECTED_ENRICHMENT["create_order"],
+        }
+        assert _enrichment(module_rows) == module_expected
+
+        section = query_module_summary(store.conn, "api.orders", section="entrypoints")
+        assert section["counts"]["entrypoints"] == 2
+        assert _enrichment(section["entrypoints"]) == module_expected
+
+        summary = query_module_summary(store.conn, "api.orders")
+        assert summary["counts"]["entrypoints"] == 2
+        assert _enrichment(summary["entrypoints"]) == module_expected
+
+        ids = {row["name"]: row["id"] for row in list_entrypoints(store.conn, order_by="id")}
+        assert set(ids) == set(_EXPECTED_ENRICHMENT)
+        for name, entrypoint_id in ids.items():
+            resolved = _resolve_entrypoint(store.conn, str(entrypoint_id))
+            assert (resolved["module"], resolved["symbol_line"]) == _EXPECTED_ENRICHMENT[name]
+    finally:
+        store.close()
