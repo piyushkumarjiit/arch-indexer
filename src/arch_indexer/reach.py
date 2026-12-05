@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections import deque
 from collections.abc import Iterable, Sequence
@@ -37,7 +36,6 @@ from arch_indexer.route_link import link_calls
 from arch_indexer.source_scope import in_scope
 
 _SQL_CHUNK = 500
-_REF_FQNAME_RE = re.compile(r'"ref_fqname"\s*:\s*"([^"]+)"')
 
 _TYPE_KINDS = frozenset({"class", "interface", "enum"})
 
@@ -254,9 +252,18 @@ class _LazyFactReverseIndex:
                 "SELECT file_path, line, args_json FROM facts "
                 "WHERE kind = 'register' AND args_json LIKE '%ref_fqname%' ORDER BY file_path, line"
             )
-            for fp, ln, args in self.conn.execute(q).fetchall():
-                for ref_fq in _REF_FQNAME_RE.findall(args):
-                    by_ref.setdefault(ref_fq, []).append((fp, ln, args))
+            for fp, ln, raw in self.conn.execute(q).fetchall():
+                try:
+                    args = json.loads(raw or "[]")
+                except json.JSONDecodeError:
+                    continue
+                refs = {
+                    a["ref_fqname"]
+                    for a in (args if isinstance(args, list) else ())
+                    if isinstance(a, dict) and isinstance(a.get("ref_fqname"), str)
+                }
+                for ref_fq in sorted(refs):
+                    by_ref.setdefault(ref_fq, []).append((fp, ln, raw))
             self._reg_by_ref = by_ref
         if not self._reg_by_ref:
             return {}
@@ -449,10 +456,9 @@ class _SqlDispatchIndex:
         include_tests: bool,
         cap: int,
         tables: set[str],
-        fact_idx: _LazyFactReverseIndex,
     ) -> None:
         self.conn, self.include_tests, self.cap = conn, include_tests, cap
-        self.has_relations, self.fact_idx = "symbol_relations" in tables, fact_idx
+        self.has_relations = "symbol_relations" in tables
         self._sym_cache: dict[str, tuple[str, str, str] | None] = {}
         self._unit_by_file: dict[str, str | None] = {}
         self._dispatch_cache: dict[str, tuple[tuple[str, ...], int | None]] = {}
@@ -565,7 +571,7 @@ class _SqlDispatchIndex:
         ).fetchall():
             if caller_fq and caller_fq != callee_fq and in_scope(fp, self.include_tests):
                 return True
-        return bool(self.fact_idx.edges_for_frontier([callee_fq]).get(callee_fq))
+        return False
 
 
 def _sql_backward_bfs(
@@ -582,9 +588,7 @@ def _sql_backward_bfs(
     """Run shortest-first backward BFS in SQL over ``call_edges`` and ``symbol_relations``."""
     cap = fanout_cap if fanout_cap is not None else load_dispatch_fanout_cap(repo)
     fact_idx = _LazyFactReverseIndex(conn, include_tests=include_tests, tables=tables)
-    dispatch_idx = _SqlDispatchIndex(
-        conn, include_tests=include_tests, cap=cap, tables=tables, fact_idx=fact_idx
-    )
+    dispatch_idx = _SqlDispatchIndex(conn, include_tests=include_tests, cap=cap, tables=tables)
     parent: dict[str, Edge | None] = {}
     frontier: list[str] = []
     for seed in all_seeds:
@@ -606,7 +610,7 @@ def _sql_backward_bfs(
                 )
         if active := dispatch_idx.candidate_sources_for_frontier(frontier):
             for rowid, caller_fq, src_fq, fp, ln, _ in _in_query(conn, edge_sql, sorted(active)):
-                if caller_fq and in_scope(fp, include_tests):
+                if caller_fq and caller_fq != src_fq and in_scope(fp, include_tests):
                     for tgt in active[src_fq]:
                         if caller_fq != tgt:
                             by_callee.setdefault(tgt, []).append(

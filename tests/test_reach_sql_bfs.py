@@ -12,7 +12,15 @@ from arch_indexer.core.store import IndexStore
 from arch_indexer.reach import query_reach
 
 
-def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
+def _build_synthetic_db(
+    tmp_path: Path,
+    *,
+    extra_paths: tuple[str, ...] = (),
+    extra_syms: tuple[tuple[str, str, str, int, int], ...] = (),
+    extra_edges: tuple[tuple[str, str, str, int], ...] = (),
+    extra_rels: tuple[tuple[str, str, str, str, int, str], ...] = (),
+    extra_facts: tuple[dict[str, object], ...] = (),
+) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     repo.mkdir()
     db_path = tmp_path / "index.db"
@@ -25,6 +33,7 @@ def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
         "src/ImplB.java",
         "src/Leaf.java",
         "tests/Spec.java",
+        *extra_paths,
     ]
     fcols = ("path", "language", "sha256", "line_count", "module", "tier", "unit_id")
     files = [
@@ -62,6 +71,7 @@ def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
         ("ex.Leaf.cb", "method", "src/Leaf.java", 12, 18),
         ("tests.Spec", "class", "tests/Spec.java", 1, 20),
         ("tests.Spec.t", "method", "tests/Spec.java", 3, 10),
+        *extra_syms,
     ]
     symbols = [
         dict(
@@ -81,6 +91,7 @@ def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
         ("ex.ImplA.exec", "ex.Leaf.save", "src/ImplA.java", 8),
         ("ex.Job.run", "ex.Leaf.save", "src/Job.java", 5),
         ("tests.Spec.t", "ex.Leaf.save", "tests/Spec.java", 5),
+        *extra_edges,
     ]
     rcols = ("symbol_fqname", "file_path", "line", "col", "language", "ref_kind")
     refs = [dict(zip(rcols, (c, fp, ln, 4, "java", "call"), strict=True)) for _, c, fp, ln in edges]
@@ -94,6 +105,7 @@ def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
             ("ex.ImplB", "ex.If", "implements", "src/ImplB.java", 1, "scip"),
             ("ex.ImplA.exec", "ex.If.exec", "overrides", "src/ImplA.java", 3, "scip"),
             ("ex.ImplB.exec", "ex.If.exec", "overrides", "src/ImplB.java", 3, "scip"),
+            *extra_rels,
         ]
     ]
     ep_cols = ("kind", "name", "method", "route_or_trigger", "file_path", "line", "symbol_fqname")
@@ -113,7 +125,8 @@ def _build_synthetic_db(tmp_path: Path) -> tuple[Path, Path]:
             "name_text": "s.reg",
             "name_fqname": None,
             "args_json": json.dumps([{"kind": "ref", "pos": 0, "ref_fqname": "ex.Leaf.cb"}]),
-        }
+        },
+        *extra_facts,
     ]
     with IndexStore(db_path) as store:
         store.insert_unit_data(
@@ -168,3 +181,82 @@ def test_query_reach_does_not_build_full_call_graph(tmp_path: Path, monkeypatch)
         "ex.Job.run",
         "ex.Api.post",
     ]
+
+
+def _register_fact(line: int, ref_fqname: str) -> dict[str, object]:
+    args = [{"kind": "ref", "pos": 0, "ref_fqname": ref_fqname}]
+    return {
+        "file_path": "src/Job.java",
+        "line": line,
+        "kind": "register",
+        "name_text": "s.reg",
+        "name_fqname": None,
+        "args_json": json.dumps(args, sort_keys=True),
+    }
+
+
+def _sql_and_callgraph_reach(conn, sym: str, repo: Path, monkeypatch, **kw):
+    sql_res = query_reach(conn, sym, repo=repo, **kw)
+    monkeypatch.setattr(reach, "_has_persisted_call_edges", lambda _c, _t: False)
+    old_res = query_reach(conn, sym, repo=repo, **kw)
+    monkeypatch.undo()
+    return sql_res, old_res
+
+
+def test_sql_reach_follows_register_of_non_ascii_fqname(tmp_path: Path, monkeypatch) -> None:
+    repo, db_path = _build_synthetic_db(
+        tmp_path,
+        extra_paths=("src/Cafe.java",),
+        extra_syms=(
+            ("ex.Caf\u00e9", "class", "src/Cafe.java", 1, 20),
+            ("ex.Caf\u00e9.run", "method", "src/Cafe.java", 3, 10),
+        ),
+        extra_facts=(_register_fact(9, "ex.Caf\u00e9.run"),),
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        sql_res, old_res = _sql_and_callgraph_reach(conn, "ex.Caf\u00e9.run", repo, monkeypatch)
+    finally:
+        conn.close()
+    assert sql_res == old_res
+    assert [c["entrypoint"]["symbol_fqname"] for c in sql_res["chains"]] == ["ex.Job.run"]
+
+
+def test_sql_reach_dispatch_matches_callgraph_for_self_call_and_fact_only_callee(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo, db_path = _build_synthetic_db(
+        tmp_path,
+        extra_paths=("src/H.java", "src/HA.java", "src/HB.java"),
+        extra_syms=(
+            ("ex.H", "interface", "src/H.java", 1, 20),
+            ("ex.H.handle", "method", "src/H.java", 3, 10),
+            ("ex.HA", "class", "src/HA.java", 1, 20),
+            ("ex.HA.handle", "method", "src/HA.java", 3, 10),
+            ("ex.HB", "class", "src/HB.java", 1, 20),
+            ("ex.HB.handle", "method", "src/HB.java", 3, 10),
+        ),
+        extra_edges=(
+            ("ex.H.handle", "ex.H.handle", "src/H.java", 5),
+            ("ex.HA.handle", "ex.Leaf.save", "src/HA.java", 5),
+        ),
+        extra_rels=(
+            ("ex.HA", "ex.H", "implements", "src/HA.java", 1, "scip"),
+            ("ex.HB", "ex.H", "implements", "src/HB.java", 1, "scip"),
+            ("ex.HA.handle", "ex.H.handle", "overrides", "src/HA.java", 3, "scip"),
+            ("ex.HB.handle", "ex.H.handle", "overrides", "src/HB.java", 3, "scip"),
+        ),
+        extra_facts=(_register_fact(11, "ex.H.handle"),),
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        for kw in ({"fanout_cap": 5}, {"fanout_cap": 1}):
+            sql_res, old_res = _sql_and_callgraph_reach(
+                conn, "ex.HA.handle", repo, monkeypatch, **kw
+            )
+            assert sql_res == old_res, f"Mismatch for {kw}"
+    finally:
+        conn.close()
+    assert sql_res["dispatch_dropped"] == []
