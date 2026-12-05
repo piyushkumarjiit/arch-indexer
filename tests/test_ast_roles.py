@@ -197,6 +197,22 @@ def test_go_collection_literal_element_types() -> None:
     ])
 
 
+def test_go_generic_struct_literals() -> None:
+    src = (
+        'package main\nimport "example/pkg"\ntype Box[T any] struct{}\n'
+        'var a = Box[int]{}\nvar b = pkg.Box[Item]{}\nvar c = []Box[int]{}\n'
+    )
+    _assert_roles(src, "go", [
+        (_pos(src, "Box", 0), RefRole.TYPE_REF),
+        (_pos(src, "Box", 1), RefRole.STRUCT_LITERAL),
+        (_pos(src, "int", 0), RefRole.TYPE_REF),
+        (_pos(src, "pkg", 1), RefRole.PACKAGE_QUALIFIER),
+        (_pos(src, "Box", 2), RefRole.STRUCT_LITERAL),
+        (_pos(src, "Item"), RefRole.TYPE_REF),
+        (_pos(src, "Box", 3), RefRole.TYPE_REF),
+    ])
+
+
 def test_ts_tsx_and_utf8_columns() -> None:
     src = (
         'import { Client } from "pkg";\n@Component()\nclass Svc {\n'

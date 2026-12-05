@@ -129,6 +129,9 @@ def _go_imports(root: Node, source: bytes) -> frozenset[str]:
     return frozenset(pkgs)
 
 
+_GO_TYPE_NAME_WRAPPERS = frozenset({"qualified_type", "generic_type"})
+
+
 def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> RefRole:
     ancs, parent = _ancestors(node), node.parent
     if _has_anc(ancs, frozenset({"import_spec", "import_declaration"})):
@@ -151,10 +154,10 @@ def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> Re
         for a in ancs:
             if a.type == "composite_literal":
                 lit = a.child_by_field_name("type")
-                if lit is not None and (
-                    lit == node
-                    or (parent is not None and lit == parent and parent.type == "qualified_type")
-                ):
+                expr = node
+                while expr.parent is not None and expr.parent.type in _GO_TYPE_NAME_WRAPPERS:
+                    expr = expr.parent
+                if lit is not None and expr == lit:
                     return RefRole.STRUCT_LITERAL
                 break
         return RefRole.TYPE_REF
