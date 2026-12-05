@@ -36,21 +36,6 @@ for _rule in BUILTIN_BOUNDARY_RULES:
     elif _rule.match_type == "terraform":
         TERRAFORM_RULES[_rule.pattern] = _val
 
-_WRITE_VERBS = (
-    "create",
-    "delete",
-    "insert",
-    "merge",
-    "publish",
-    "produce",
-    "put",
-    "save",
-    "send",
-    "store",
-    "update",
-    "upsert",
-    "write",
-)
 _VECTOR_WRITE_VERBS = (
     "save_local",
     "add_documents",

@@ -53,15 +53,20 @@ _WRITE_VERBS = frozenset(
         "persist",
         "remove",
         "merge",
+        "modify",
+        "replace",
         "publish",
         "produce",
         "send",
         "exec",
-        "execcontext",
         "execute",
         "setex",
         "hset",
+        "hmset",
+        "setnx",
+        "psetex",
         "mset",
+        "msetnx",
         "del",
         "lpush",
         "rpush",
@@ -69,6 +74,7 @@ _WRITE_VERBS = frozenset(
         "zadd",
     }
 )
+_COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact"})
 _IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
 
 SERVER_LISTENER_CALLEES = frozenset(
@@ -725,11 +731,19 @@ def classify_with_rules(
 
 
 def is_write_verb_name(token: str) -> bool:
-    """True when the leading camelCase/snake_case verb of ``token``'s tail is a write verb."""
+    """True when ``token``'s tail names a write operation."""
     cleaned = token.rstrip("().")
     raw_tail = cleaned.rsplit(".", 1)[-1].rsplit("#", 1)[-1].rsplit("/", 1)[-1]
     tokens = [part.lower() for part in _IDENT_TOKEN_RE.findall(raw_tail)]
-    return bool(tokens and tokens[0] in _WRITE_VERBS)
+    if not tokens:
+        return False
+    if tokens[0] in _WRITE_VERBS:
+        return True
+    if tokens[0] in _COMPOUND_WRITE_PREFIXES:
+        return any(part in _WRITE_VERBS for part in tokens[1:])
+    if tokens[0] == "find" and "and" in tokens:
+        return any(part in _WRITE_VERBS for part in tokens[tokens.index("and") + 1 :])
+    return False
 
 
 def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
