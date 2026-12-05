@@ -1,0 +1,83 @@
+"""Behavioral tests for deterministic SymbolRole classification."""
+
+from __future__ import annotations
+
+import json
+
+from arch_indexer.core.symbol_roles import NOISE_SIGNAL_ROLES, SymbolRole, classify_symbol_roles
+
+
+def _sym(fq: str, kind: str, *, decs: list[str] | None = None, path: str = "") -> dict:
+    return {
+        "fqname": fq,
+        "name": fq.rsplit("#", 1)[-1].rsplit(".", 1)[-1],
+        "kind": kind,
+        "decorators_json": json.dumps(decs or []),
+        "file_path": path,
+    }
+
+
+def _rel(src: str, tgt: str) -> dict:
+    return {"source_fqname": src, "target_fqname": tgt, "kind": "extends"}
+
+
+def test_noise_signal_roles_contract() -> None:
+    assert frozenset({SymbolRole.DTO_RECORD, SymbolRole.EXCEPTION}) == NOISE_SIGNAL_ROLES
+    assert len(SymbolRole) == 9
+
+
+def test_java_roles_and_container_inheritance() -> None:
+    cases = [
+        ("com.acme.OrderController", "class", ["@RestController"], SymbolRole.CONTROLLER),
+        ("com.acme.OrderController.create", "method", [], SymbolRole.CONTROLLER),
+        ("com.acme.OrderService", "class", ["@Service"], SymbolRole.SERVICE),
+        ("com.acme.OrderRepo", "interface", [], SymbolRole.REPOSITORY),
+        ("com.acme.OrderEntity", "class", ["@Entity", "@Table"], SymbolRole.ENTITY),
+        ("com.acme.OrderRecord", "record", [], SymbolRole.DTO_RECORD),
+        ("com.acme.OrderRecord.id", "method", [], SymbolRole.DTO_RECORD),
+        ("com.acme.OrderBean", "class", [], SymbolRole.DTO_RECORD),
+        ("com.acme.OrderBean.getId", "method", [], SymbolRole.DTO_RECORD),
+        ("com.acme.OrderBean.setId", "method", [], SymbolRole.DTO_RECORD),
+        ("com.acme.OrderNotFoundException", "class", [], SymbolRole.EXCEPTION),
+        ("com.acme.OrderNotFoundException.<init>", "constructor", [], SymbolRole.EXCEPTION),
+        ("com.acme.AppConfig", "class", ["@Configuration"], SymbolRole.CONFIG),
+        ("com.acme.PayClient", "interface", ['@FeignClient("pay")'], SymbolRole.HTTP_CLIENT),
+        ("com.acme.MathUtil", "class", [], SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, k, decs=d) for fq, k, d, _ in cases]
+    rels = [
+        _rel("com.acme.OrderRepo", "org.springframework.data.JpaRepository"),
+        _rel("com.acme.OrderNotFoundException", "java.lang.RuntimeException"),
+    ]
+    roles = classify_symbol_roles(symbols, rels)
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: r for fq, _, _, r in cases}
+    assert roles["com.acme.OrderRecord.id"][0] in NOISE_SIGNAL_ROLES
+    assert roles["com.acme.OrderNotFoundException.<init>"][0] in NOISE_SIGNAL_ROLES
+
+
+def test_python_go_ts_roles_and_entrypoints() -> None:
+    cases = [
+        ("app.models.User", "class", [], "", SymbolRole.ENTITY),
+        ("app.schemas.UserPayload", "class", [], "", SymbolRole.DTO_RECORD),
+        ("app.schemas.UserPayload.__init__", "method", [], "", SymbolRole.DTO_RECORD),
+        ("app.schemas.ItemDC", "class", ["@dataclass(frozen=True)"], "", SymbolRole.DTO_RECORD),
+        ("app.errors.BillingError", "class", [], "", SymbolRole.EXCEPTION),
+        ("app.services.charge", "function", [], "app/services/billing.py", SymbolRole.SERVICE),
+        ("app.clients.BillingHttpClient", "class", [], "", SymbolRole.HTTP_CLIENT),
+        ("orders.OrderHandler", "struct", [], "", SymbolRole.OTHER),
+        ("orders.(*OrderHandler).GetOrder", "method", [], "", SymbolRole.CONTROLLER),
+        ("orders.OrderService", "struct", [], "", SymbolRole.SERVICE),
+        ("orders.(*OrderService).Process", "method", [], "", SymbolRole.SERVICE),
+        ("web.CreateOrderRequest", "interface", [], "", SymbolRole.DTO_RECORD),
+        ("web.OrderDto", "type", [], "", SymbolRole.DTO_RECORD),
+    ]
+    symbols = [_sym(fq, k, decs=d, path=p) for fq, k, d, p, _ in cases]
+    rels = [
+        _rel("app.models.User", "sqlalchemy.orm.DeclarativeBase"),
+        _rel("app.schemas.UserPayload", "pydantic.BaseModel"),
+        _rel("app.errors.BillingError", "Exception"),
+    ]
+    entrypoints = [{"kind": "http", "symbol_fqname": "orders.(*OrderHandler).GetOrder"}]
+    roles = classify_symbol_roles(symbols, rels, entrypoints=entrypoints)
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: r for fq, _, _, _, r in cases}
+    assert classify_symbol_roles(symbols, rels, entrypoints=entrypoints) == roles
