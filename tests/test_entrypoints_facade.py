@@ -124,17 +124,12 @@ def test_list_entrypoint_files_and_counts() -> None:
             "src/cli/main.py": 1,
             "src/workers/events.py": 2,
         }
-        assert count_entrypoints_by_file(
-            store.conn, ["src/api/orders.py", "src/missing.py"]
-        ) == {"src/api/orders.py": 2}
+        assert count_entrypoints_by_file(store.conn, ["src/api/orders.py", "src/missing.py"]) == {
+            "src/api/orders.py": 2
+        }
         assert count_entrypoints_by_file(store.conn, []) == {}
 
-        assert (
-            count_entrypoints_in_files(
-                store.conn, ["src/api/orders.py", "src/cli/main.py"]
-            )
-            == 3
-        )
+        assert count_entrypoints_in_files(store.conn, ["src/api/orders.py", "src/cli/main.py"]) == 3
         assert count_entrypoints_in_files(store.conn, []) == 0
     finally:
         store.close()
