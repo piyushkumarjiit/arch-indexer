@@ -705,7 +705,24 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
-match = { token = "sqlalchemy", exclude = ["sqlalchemy.schema", "sqlalchemy.sql.schema"] }
+match = { token = "sqlalchemy", exclude = [
+  "sqlalchemy.schema.Column",
+  "sqlalchemy.schema.ForeignKey",
+  "sqlalchemy.schema.Index",
+  "sqlalchemy.schema.Constraint",
+  "sqlalchemy.schema.PrimaryKeyConstraint",
+  "sqlalchemy.schema.UniqueConstraint",
+  "sqlalchemy.schema.ForeignKeyConstraint",
+  "sqlalchemy.schema.CheckConstraint",
+  "sqlalchemy.sql.schema.Column",
+  "sqlalchemy.sql.schema.ForeignKey",
+  "sqlalchemy.sql.schema.Index",
+  "sqlalchemy.sql.schema.Constraint",
+  "sqlalchemy.sql.schema.PrimaryKeyConstraint",
+  "sqlalchemy.sql.schema.UniqueConstraint",
+  "sqlalchemy.sql.schema.ForeignKeyConstraint",
+  "sqlalchemy.sql.schema.CheckConstraint",
+] }
 confidence = "exact"
 examples = { positive = ["sqlalchemy.connect"], negative = ["com.unrelated.noop"] }
 

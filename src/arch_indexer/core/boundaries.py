@@ -15,19 +15,6 @@ from arch_indexer.core.module_identity import REVERSE_DOMAIN_TLDS
 from arch_indexer.core.rule_engine import BoundaryRule, is_request_call
 from arch_indexer.enclosing import resolve_enclosing_symbol
 
-_NON_BOUNDARY_REF_ROLES = frozenset(
-    {
-        RefRole.CONSTRUCTOR_CALL,
-        RefRole.STRUCT_LITERAL,
-        RefRole.PACKAGE_QUALIFIER,
-        RefRole.TYPE_REF,
-        RefRole.ANNOTATION,
-        RefRole.DECORATOR,
-        RefRole.IMPORT,
-        RefRole.FIELD_READ,
-    }
-)
-
 _REVERSE_DOMAIN_TLDS = REVERSE_DOMAIN_TLDS
 _enclosing_symbol = resolve_enclosing_symbol
 
@@ -222,10 +209,8 @@ def _collect_boundaries(
 
         if not allow_edge:
             return
-        if ".<init>" in token:
-            return
         if ref_role is not None and ref_role != RefRole.UNKNOWN:
-            if ref_role in _NON_BOUNDARY_REF_ROLES:
+            if ref_role != RefRole.METHOD_CALL:
                 return
         else:
             if ref_kind in ("type", "import"):
