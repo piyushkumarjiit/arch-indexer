@@ -129,13 +129,6 @@ def _go_imports(root: Node, source: bytes) -> frozenset[str]:
     return frozenset(pkgs)
 
 
-_GO_TYPES = frozenset({
-    "type_spec", "field_declaration", "parameter_declaration", "variadic_parameter_declaration",
-    "pointer_type", "slice_type", "array_type", "map_type", "channel_type",
-    "type_assertion_expression", "type_conversion_expression", "type_arguments",
-})
-
-
 def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> RefRole:
     ancs, parent = _ancestors(node), node.parent
     if _has_anc(ancs, frozenset({"import_spec", "import_declaration"})):
@@ -161,8 +154,6 @@ def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> Re
                 if lit is not None and lit in (node, parent):
                     return RefRole.STRUCT_LITERAL
                 break
-        if _has_anc(ancs, _GO_TYPES) or _is_field(parent, "function_declaration", "result", node):
-            return RefRole.TYPE_REF
         return RefRole.TYPE_REF
     if _is_lhs(node, frozenset({"assignment_statement", "short_var_declaration"})):
         return RefRole.WRITE
@@ -170,12 +161,6 @@ def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> Re
 
 
 _JAVA_ANN = frozenset({"annotation", "marker_annotation"})
-_JAVA_TYPES = frozenset({
-    "formal_parameter", "spread_parameter", "field_declaration", "local_variable_declaration",
-    "method_declaration", "superclass", "super_interfaces", "extends_interfaces", "type_arguments",
-    "cast_expression", "instanceof_expression", "throws", "catch_formal_parameter", "type_bound",
-    "generic_type", "array_type",
-})
 
 
 def _classify_java(node: Node) -> RefRole:
@@ -198,8 +183,7 @@ def _classify_java(node: Node) -> RefRole:
                     if obj is not None and obj.start_byte <= node.start_byte <= obj.end_byte:
                         return RefRole.CONSTRUCTOR_CALL
                     break
-        if _has_anc(ancs, _JAVA_TYPES) or parent is not None:
-            return RefRole.TYPE_REF
+        return RefRole.TYPE_REF
     if _is_field(parent, "field_access", "field", node):
         if _is_lhs(parent, frozenset({"assignment_expression"})):
             return RefRole.WRITE
@@ -207,6 +191,15 @@ def _classify_java(node: Node) -> RefRole:
     if _is_lhs(node, frozenset({"assignment_expression"})):
         return RefRole.WRITE
     return RefRole.UNKNOWN
+
+
+_PY_TYPE_CONTEXT = frozenset({"type"})
+
+
+def _in_python_type_position(ancs: Sequence[Node]) -> bool:
+    if _has_anc(ancs, _PY_TYPE_CONTEXT):
+        return True
+    return any(_is_field(a.parent, "class_definition", "superclasses", a) for a in ancs)
 
 
 def _classify_python(node: Node, source: bytes) -> RefRole:
@@ -224,10 +217,10 @@ def _classify_python(node: Node, source: bytes) -> RefRole:
             return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
         if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
             return RefRole.WRITE
+        if _in_python_type_position(ancs):
+            return RefRole.TYPE_REF
         return RefRole.FIELD_READ
-    if _has_anc(ancs, frozenset({"type"})) or (
-        parent is not None and _is_field(parent.parent, "class_definition", "superclasses", parent)
-    ):
+    if _in_python_type_position(ancs):
         return RefRole.TYPE_REF
     if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
         return RefRole.WRITE
@@ -257,6 +250,8 @@ def _classify_ts(node: Node) -> RefRole:
             return RefRole.METHOD_CALL
         if _is_lhs(parent, _TS_ASSIGN):
             return RefRole.WRITE
+        if _has_anc(ancs, _TS_TYPES):
+            return RefRole.TYPE_REF
         return RefRole.FIELD_READ
     if _is_field(parent, "call_expression", "function", node):
         return RefRole.METHOD_CALL

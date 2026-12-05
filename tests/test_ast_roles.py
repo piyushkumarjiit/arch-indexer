@@ -106,6 +106,40 @@ def test_python_ast_roles() -> None:
     ])
 
 
+def test_python_qualified_type_refs() -> None:
+    src = (
+        'class User(db.Model):\n  pass\n'
+        'class Child(Base, orm.Mixin):\n  pass\n'
+        'def f(x: sa.Session) -> orm.Result:\n'
+        '  self.attr = 1\n    return x.name\n'
+    )
+    _assert_roles(src, "python", [
+        (_pos(src, "Model"), RefRole.TYPE_REF),
+        (_pos(src, "Base"), RefRole.TYPE_REF),
+        (_pos(src, "Mixin"), RefRole.TYPE_REF),
+        (_pos(src, "Session"), RefRole.TYPE_REF),
+        (_pos(src, "Result"), RefRole.TYPE_REF),
+        (_pos(src, "attr"), RefRole.WRITE),
+        (_pos(src, "name"), RefRole.FIELD_READ),
+    ])
+
+
+def test_ts_qualified_type_refs() -> None:
+    src = (
+        'class A extends React.Component implements I.Foo {\n'
+        '  item: api.Types.Thing;\n'
+        '  run(u: mod.Kind) { const v = row.value; return v; }\n'
+        '}\n'
+    )
+    _assert_roles(src, "typescript", [
+        (_pos(src, "Component"), RefRole.TYPE_REF),
+        (_pos(src, "Foo"), RefRole.TYPE_REF),
+        (_pos(src, "Thing"), RefRole.TYPE_REF),
+        (_pos(src, "Kind"), RefRole.TYPE_REF),
+        (_pos(src, "value"), RefRole.FIELD_READ),
+    ])
+
+
 def test_ts_tsx_and_utf8_columns() -> None:
     src = (
         'import { Client } from "pkg";\n@Component()\nclass Svc {\n'
