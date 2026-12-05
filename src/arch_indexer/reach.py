@@ -295,7 +295,8 @@ class _LazyFactReverseIndex:
             ref_fqs.update(a["ref_fqname"] for a in dicts if a.get("ref_fqname"))
         sym_sql = (
             "SELECT fqname, name, kind FROM symbols "
-            "WHERE fqname IN (SELECT value FROM json_each(?))"
+            "WHERE fqname IN (SELECT value FROM json_each(?)) "
+            "ORDER BY file_path, start_line, end_line, fqname"
         )
         sym_by_fq = {fq: (nm, k) for fq, nm, k in _in_query(self.conn, sym_sql, sorted(ref_fqs))}
         langs = dict(
@@ -469,7 +470,8 @@ class _SqlDispatchIndex:
         if missing:
             sql = (
                 "SELECT fqname, name, kind, file_path FROM symbols "
-                "WHERE fqname IN (SELECT value FROM json_each(?))"
+                "WHERE fqname IN (SELECT value FROM json_each(?)) "
+                "ORDER BY file_path, start_line, end_line, fqname"
             )
             found = {fq: (nm, k, fp) for fq, nm, k, fp in _in_query(self.conn, sql, missing)}
             for fq in missing:

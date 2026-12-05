@@ -21,6 +21,8 @@ def _build_synthetic_db(
     extra_rels: tuple[tuple[str, str, str, str, int, str], ...] = (),
     extra_facts: tuple[dict[str, object], ...] = (),
     languages: dict[str, str] | None = None,
+    units: dict[str, str] | None = None,
+    extra_entrypoints: tuple[tuple[str, str, str | None, str, str, int, str | None], ...] = (),
 ) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -41,7 +43,15 @@ def _build_synthetic_db(
         dict(
             zip(
                 fcols,
-                (p, (languages or {}).get(p, "java"), "0" * 64, 30, "m", "scip", "u1"),
+                (
+                    p,
+                    (languages or {}).get(p, "java"),
+                    "0" * 64,
+                    30,
+                    "m",
+                    "scip",
+                    (units or {}).get(p, "u1"),
+                ),
                 strict=True,
             )
         )
@@ -123,6 +133,7 @@ def _build_synthetic_db(
             ("http", "post", "POST", "/items", "src/Api.java", 2, "ex.Api.post"),
             ("job", "run", None, "DailyJob", "src/Job.java", 2, "ex.Job.run"),
             ("job", "t", None, "TestJob", "tests/Spec.java", 2, "tests.Spec.t"),
+            *extra_entrypoints,
         ]
     ]
     facts = [
@@ -298,3 +309,98 @@ def test_sql_reach_register_tie_break_follows_fact_line_order(tmp_path: Path, mo
     assert sql_res == old_res
     edges = sql_res["chains"][0]["edges"]
     assert [(e["kind"], e["line"]) for e in edges] == [("call", 6), ("registers", 5)]
+
+
+def test_sql_reach_duplicate_fqname_uses_callgraph_symbol_row(tmp_path: Path, monkeypatch) -> None:
+    repo, db_path = _build_synthetic_db(
+        tmp_path,
+        extra_paths=("src/z/H.java", "src/a/H.java", "src/HA.java", "src/HB.java"),
+        units={"src/a/H.java": "u2"},
+        extra_syms=(
+            ("ex.H", "interface", "src/z/H.java", 1, 20),
+            ("ex.H.handle", "method", "src/z/H.java", 3, 10),
+            ("ex.HA", "class", "src/HA.java", 1, 20),
+            ("ex.HA.handle", "method", "src/HA.java", 3, 10),
+            ("ex.HB", "class", "src/HB.java", 1, 20),
+            ("ex.HB.handle", "method", "src/HB.java", 3, 10),
+        ),
+        extra_edges=(
+            ("ex.Svc.step", "ex.H.handle", "src/Service.java", 10),
+            ("ex.HA.handle", "ex.Leaf.save", "src/HA.java", 5),
+        ),
+        extra_rels=(
+            ("ex.HA", "ex.H", "implements", "src/HA.java", 1, "scip"),
+            ("ex.HB", "ex.H", "implements", "src/HB.java", 1, "scip"),
+            ("ex.HA.handle", "ex.H.handle", "overrides", "src/HA.java", 3, "scip"),
+            ("ex.HB.handle", "ex.H.handle", "overrides", "src/HB.java", 3, "scip"),
+        ),
+    )
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, start_col, "
+        "end_col, visibility, body_sha256) "
+        "VALUES ('ex.H', 'H', 'interface', 'src/a/H.java', 1, 20, 0, 10, 'public', ?)",
+        ("0" * 64,),
+    )
+    conn.commit()
+    conn.row_factory = sqlite3.Row
+    try:
+        sql_res, old_res = _sql_and_callgraph_reach(
+            conn, "ex.Leaf.save", repo, monkeypatch, fanout_cap=1
+        )
+    finally:
+        conn.close()
+    assert sql_res == old_res
+    assert {"symbol": "ex.H.handle", "implementations": 2} in sql_res["dispatch_dropped"]
+
+
+def test_sql_reach_matches_callgraph_for_boot_http_and_class_callbacks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo, db_path = _build_synthetic_db(
+        tmp_path,
+        extra_paths=("src/App.java", "src/Sched.java", "src/ui.ts", "src/cb.ts"),
+        languages={"src/ui.ts": "typescript", "src/cb.ts": "typescript"},
+        extra_syms=(
+            ("ex.App", "class", "src/App.java", 1, 20),
+            ("ex.App.main", "method", "src/App.java", 3, 10),
+            ("ex.Sched", "class", "src/Sched.java", 1, 20),
+            ("ex.Sched.tick", "method", "src/Sched.java", 3, 10),
+            ("ex.Ui", "class", "src/ui.ts", 1, 20),
+            ("ex.Ui.submit", "method", "src/ui.ts", 3, 10),
+            ("ex.Cb", "class", "src/cb.ts", 1, 20),
+            ("ex.Cb.handleEvent", "method", "src/cb.ts", 3, 10),
+        ),
+        extra_edges=(
+            ("ex.Sched.tick", "ex.Leaf.save", "src/Sched.java", 5),
+            ("ex.Cb.handleEvent", "ex.Leaf.save", "src/cb.ts", 5),
+        ),
+        extra_entrypoints=(
+            ("main", "main", None, "main(String[])", "src/App.java", 3, "ex.App.main"),
+            ("scheduled", "tick", None, "0 * * * *", "src/Sched.java", 3, "ex.Sched.tick"),
+            ("api_call", "submit", "POST", "/items", "src/ui.ts", 4, None),
+            ("job", "submit", None, "UiJob", "src/ui.ts", 3, "ex.Ui.submit"),
+        ),
+        extra_facts=(
+            {
+                "file_path": "src/App.java",
+                "line": 5,
+                "kind": "call",
+                "name_text": "SpringApplication.run",
+                "name_fqname": "org.springframework.boot.SpringApplication.run",
+                "args_json": "[]",
+            },
+            _register_fact(6, "ex.Cb", "src/ui.ts"),
+        ),
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    kinds: set[str] = set()
+    try:
+        for sym in ("ex.Leaf.save", "ex.Api.post"):
+            sql_res, old_res = _sql_and_callgraph_reach(conn, sym, repo, monkeypatch)
+            assert sql_res == old_res, f"Mismatch for {sym}"
+            kinds |= {e["kind"] for c in sql_res["chains"] for e in c["edges"]}
+    finally:
+        conn.close()
+    assert {"boots", "http_request", "registers"} <= kinds
