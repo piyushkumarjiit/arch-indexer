@@ -91,11 +91,24 @@ def test_declarative_model_column_without_ref_role_emits_no_edge(tmp_path: Path)
             ("sqlalchemy.types.Integer", 14, "call", None),
             ("sqlalchemy.sql.sqltypes.String", 14, "call", None),
             ("sqlalchemy.orm.relationship", 15, "call", None),
+            ("sqlalchemy.TIMESTAMP", 15, "call", None),
+            ("sqlalchemy.VARCHAR", 15, "call", None),
+            ("sqlalchemy.Double", 15, "call", None),
+            ("sqlalchemy.PickleType", 15, "call", None),
+            ("sqlalchemy.ARRAY", 16, "call", None),
+            ("sqlalchemy.Table", 16, "call", None),
+            ("sqlalchemy.MetaData", 16, "call", None),
+            ("sqlalchemy.Sequence", 16, "call", None),
+            ("sqlalchemy.schema.Identity", 16, "call", None),
+            ("sqlalchemy.types.Text", 16, "call", None),
             ("sqlalchemy.select", 21, "call", None),
+            # Raw SQL via text() is a real query and must keep its edge
+            ("sqlalchemy.text", 30, "call", None),
         ],
     )
 
     ds_edges = [e for e in graph["edges"] if e["target"] == "ds:sqlalchemy"]
     assert {(e["source"], e["kind"], e["line"]) for e in ds_edges} == {
         ("sym:app.catalog.load_item", "reads", 21),
+        ("sym:app.catalog.save_item", "reads", 30),
     }
