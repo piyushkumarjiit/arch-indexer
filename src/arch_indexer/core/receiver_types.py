@@ -222,7 +222,7 @@ class _Scope:
     start_line: int
     end_line: int
     parent: int | None
-    kind: Literal["module", "function", "comprehension", "except", "block"]
+    kind: Literal["module", "function", "class", "comprehension", "except", "block"]
     bindings: dict[str, list[tuple[int, str]]]
 
 
@@ -238,7 +238,7 @@ class _ScopeBindings:
         start: int,
         end: int,
         parent: int | None,
-        kind: Literal["module", "function", "comprehension", "except", "block"],
+        kind: Literal["module", "function", "class", "comprehension", "except", "block"],
     ) -> int:
         idx = len(self.scopes)
         self.scopes.append(_Scope(start, end, parent, kind, {}))
@@ -271,6 +271,14 @@ class _ScopeBindings:
         for _, sc in sorted(
             matches, key=lambda item: (item[1].end_line - item[1].start_line, -item[0])
         ):
+            if sc.kind == "class" and any(
+                fn.kind == "function"
+                and fn.start_line <= line <= fn.end_line
+                and sc.start_line <= fn.start_line
+                and fn.end_line <= sc.end_line
+                for fn in self.scopes
+            ):
+                continue
             prior = [typ for bline, typ in sc.bindings[name] if bline <= line]
             if prior:
                 return prior[-1] or None
@@ -314,6 +322,8 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                         n, a = child.child_by_field_name("name"), child.child_by_field_name("alias")
                         if n is not None and a is not None:
                             sb.imports[_text(a, source)] = f"{mod}.{_text(n, source)}"
+        elif node.type == "class_definition":
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "class")
         elif node.type in ("function_definition", "lambda"):
             scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "function")
             if (params := node.child_by_field_name("parameters")) is not None:
@@ -351,7 +361,7 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                         )
                     elif right is not None and right.type == "call":
                         bound = resolve_factory_call(right)
-                target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
+                target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in names:
                     sb.add(target_scope, name, bound, line)
         elif node.type == "named_expression":
@@ -359,11 +369,11 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
             bound = (
                 resolve_factory_call(value) if value is not None and value.type == "call" else None
             )
-            target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
+            target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
             for name in _python_target_names(node.child_by_field_name("name"), source):
                 sb.add(target_scope, name, bound, line)
         elif node.type == "for_statement":
-            target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
+            target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
             for name in _python_target_names(node.child_by_field_name("left"), source):
                 sb.add(target_scope, name, None, line)
         elif node.type == "for_in_clause":
@@ -392,7 +402,7 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                 bound = (
                     resolve_factory_call(expr) if expr is not None and expr.type == "call" else None
                 )
-                target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
+                target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in _python_target_names(target_n, source):
                     sb.add(target_scope, name, bound, line)
         for child in node.named_children:
@@ -598,12 +608,16 @@ def resolve_receiver_boundary_candidates(
             if lang is None or not full_path.is_file():
                 bindings_cache[file_path] = None
             else:
-                src = full_path.read_bytes()
-                bindings_cache[file_path] = (
-                    _parse_python_bindings(src)
-                    if lang == "python"
-                    else _parse_ts_bindings(src, lang)
-                )
+                try:
+                    src = full_path.read_bytes()
+                except OSError:
+                    bindings_cache[file_path] = None
+                else:
+                    bindings_cache[file_path] = (
+                        _parse_python_bindings(src)
+                        if lang == "python"
+                        else _parse_ts_bindings(src, lang)
+                    )
         bindings = bindings_cache[file_path]
         if bindings is None or not (receiver_type := bindings.lookup(receiver, line)):
             continue

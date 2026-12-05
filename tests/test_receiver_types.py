@@ -548,3 +548,47 @@ def test_block_reassignments_and_walrus_bind_to_declaring_scope(tmp_path: Path) 
     assert [(c["line"], c["target"], c["token"]) for c in py_cands] == [
         (5, "ds:redis", "redis.Redis.get")
     ]
+
+
+def test_python_class_body_bindings_are_invisible_to_methods_and_module_functions(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "import redis\n"
+        "from app.state import cache\n"
+        "store = redis.Redis()\n\n"
+        "class Settings:\n"
+        "    cache: redis.Redis\n"
+        "    store = None\n\n"
+        "    def method(self, k):\n"
+        "        cache.get(k)\n"
+        "        store.get(k)\n\n"
+        "def handler(k):\n"
+        "    cache.get(k)\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/cls.py", src, "app.cls.Settings.method", 5, 14)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cls.py": "pypi"}, boundaries={}
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in cands] == [
+        (11, "ds:redis", "redis.Redis.get")
+    ]
+
+
+def test_unreadable_source_file_is_skipped_without_raising(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    src = "import redis\n\ndef read():\n    r = redis.Redis()\n    r.get('k')\n"
+    facts, syms = _extract(tmp_path, "svc/locked.py", src, "app.locked.read", 3, 5)
+    real_read_bytes = Path.read_bytes
+
+    def fake_read_bytes(self: Path) -> bytes:
+        if self.name == "locked.py":
+            raise PermissionError("denied")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/locked.py": "pypi"}, boundaries={}
+    )
+    assert cands == []
