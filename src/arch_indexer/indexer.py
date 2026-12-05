@@ -21,6 +21,8 @@ from arch_indexer.config import (
     RepoCachePaths,
 )
 from arch_indexer.core.entrypoints import list_entrypoint_files
+from arch_indexer.core.symbol_roles import classify_symbol_roles
+from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import build_graph, export_graph_artifacts, git_head
 from arch_indexer.module_identity import load_module_options
 from arch_indexer.planner import build_master_index
@@ -629,6 +631,54 @@ def _execute_tier1_plans(
     return results
 
 
+def _populate_call_edges_and_roles(
+    store: IndexStore,
+    symbol_recs: list[dict[str, Any]],
+    rel_recs: list[dict[str, Any]],
+    entrypoints: list[dict[str, Any]],
+    ref_recs: list[dict[str, Any]],
+    synth_rows: list[dict[str, Any]],
+) -> None:
+    """Persist resolved call_edges and symbol_roles after unit indexing."""
+    roles = classify_symbol_roles(symbol_recs, rel_recs, entrypoints=entrypoints)
+    store.replace_symbol_roles(
+        [
+            {"fqname": fqname, "role": role.value, "reason": reason}
+            for fqname, (role, reason) in roles.items()
+        ]
+    )
+
+    caller_symbols = [
+        dict(r)
+        for r in store.conn.execute(
+            "SELECT fqname, name, kind, file_path, start_line, end_line, "
+            "start_col, end_col, visibility "
+            "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
+        ).fetchall()
+    ]
+    callers_by_file = build_caller_index(caller_symbols, synth_rows, include_variables=True)
+    call_edge_rows: list[dict[str, Any]] = []
+    for ref in ref_recs:
+        if ref.get("ref_kind") != "call":
+            continue
+        callee = ref["symbol_fqname"]
+        caller = resolve_enclosing_caller(
+            callers_by_file, ref["file_path"], ref["line"], ref.get("col")
+        )
+        if not caller or caller == callee:
+            continue
+        call_edge_rows.append(
+            {
+                "caller_fqname": caller,
+                "callee_fqname": callee,
+                "file_path": ref["file_path"],
+                "line": ref["line"],
+                "edge_kind": "call",
+            }
+        )
+    store.replace_call_edges(call_edge_rows)
+
+
 def run_index(
     repo_path: str | Path,
     *,
@@ -812,6 +862,8 @@ def run_index(
         if needs_clear:
             store.clear_all()
         else:
+            store.replace_call_edges([])
+            store.replace_symbol_roles([])
             current_unit_ids = {plan.unit.unit_id for plan in unit_plans}
             removed_unit_ids = sorted(set(prev_units) - current_unit_ids)
             for removed_uid in removed_unit_ids:
@@ -944,7 +996,7 @@ def run_index(
             dict(r)
             for r in store.conn.execute(
                 "SELECT symbol_fqname, file_path, line, col, ref_kind "
-                'FROM "references" ORDER BY file_path, line, col'
+                'FROM "references" ORDER BY file_path, line, col, symbol_fqname'
             ).fetchall()
         ]
         # Exclude api_call frontend_callers from rule-based HTTP entry discovery;
@@ -981,7 +1033,11 @@ def run_index(
             )
             existing_eps = store.get_entrypoint_records()
 
-        store.replace_synthetic_symbols(build_synthetic_symbols(file_recs, existing_eps))
+        synth_rows = build_synthetic_symbols(file_recs, existing_eps)
+        store.replace_synthetic_symbols(synth_rows)
+        _populate_call_edges_and_roles(
+            store, symbol_recs, rel_recs, existing_eps, ref_recs, synth_rows
+        )
 
         # Spec 6.1/6.3/7.1: deterministic graph.json plus the self-contained viewer.
         graph = build_graph(

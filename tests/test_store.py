@@ -30,6 +30,8 @@ def test_schema_creation_and_column_names(tmp_path: Path):
         "symbol_relations",
         "resources",
         "dataflow_edges",
+        "call_edges",
+        "symbol_roles",
     }
 
     # Verify meta table and user_version
@@ -188,6 +190,20 @@ def test_schema_creation_and_column_names(tmp_path: Path):
         "path_json",
         "payload_hint",
         "sarif_fingerprint",
+    ]
+    c.execute("PRAGMA table_info('call_edges')")
+    assert [r[1] for r in c.fetchall()] == [
+        "caller_fqname",
+        "callee_fqname",
+        "file_path",
+        "line",
+        "edge_kind",
+    ]
+    c.execute("PRAGMA table_info('symbol_roles')")
+    assert [r[1] for r in c.fetchall()] == [
+        "fqname",
+        "role",
+        "reason",
     ]
     c.execute("SELECT value FROM meta WHERE key = 'schema_version'")
     assert c.fetchone()[0] == "2.2"

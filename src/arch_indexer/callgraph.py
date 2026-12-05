@@ -134,11 +134,32 @@ def build_call_graph(
             )
         )
 
-    for row in _rows_as_dicts(conn.execute(_CALL_EDGE_SQL)):
-        caller = resolve_enclosing_caller(
-            callers_by_file, row["ref_file"], row["ref_line"], row.get("ref_col")
+    use_persisted_edges = False
+    if "call_edges" in tables:
+        use_persisted_edges = (
+            conn.execute("SELECT 1 FROM call_edges LIMIT 1").fetchone() is not None
         )
-        add_edge(caller, row["callee"], row["ref_file"], row["ref_line"], "call")
+
+    if use_persisted_edges:
+        for row in _rows_as_dicts(
+            conn.execute(
+                "SELECT caller_fqname, callee_fqname, file_path, line, edge_kind "
+                "FROM call_edges ORDER BY rowid"
+            )
+        ):
+            add_edge(
+                row["caller_fqname"],
+                row["callee_fqname"],
+                row["file_path"],
+                row["line"],
+                row["edge_kind"] or "call",
+            )
+    else:
+        for row in _rows_as_dicts(conn.execute(_CALL_EDGE_SQL)):
+            caller = resolve_enclosing_caller(
+                callers_by_file, row["ref_file"], row["ref_line"], row.get("ref_col")
+            )
+            add_edge(caller, row["callee"], row["ref_file"], row["ref_line"], "call")
 
     dispatch_dropped: dict[str, int] = {}
 

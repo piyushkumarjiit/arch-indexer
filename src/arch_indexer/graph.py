@@ -31,6 +31,11 @@ from arch_indexer.core.js_url import (
     _url_param_indices,
 )
 from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
+from arch_indexer.core.symbol_roles import (
+    NOISE_SIGNAL_ROLES,
+    SymbolRole,
+    classify_symbol_roles,
+)
 from arch_indexer.dependencies import build_dependencies, discover_manifests
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
@@ -1722,6 +1727,27 @@ def _boots_edges(
     return edges
 
 
+def _load_symbol_roles(
+    store: IndexStore,
+    symbol_rows: list[dict[str, Any]],
+    symbol_relations: list[dict[str, Any]],
+    entrypoint_rows: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Read persisted symbol_roles when non-empty, else compute via classify_symbol_roles."""
+    has_table = (
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbol_roles'"
+        ).fetchone()
+        is not None
+    )
+    if has_table:
+        rows = store.conn.execute("SELECT fqname, role FROM symbol_roles").fetchall()
+        if rows:
+            return {str(row[0]): str(row[1]) for row in rows}
+    computed = classify_symbol_roles(symbol_rows, symbol_relations, entrypoints=entrypoint_rows)
+    return {fqname: role.value for fqname, (role, _) in computed.items()}
+
+
 def build_graph(
     store: IndexStore,
     repo_path: str | Path,
@@ -2263,10 +2289,21 @@ def build_graph(
         key = (edge["source"], edge["target"], edge["kind"], edge.get("file"), edge.get("line"))
         edge_map.setdefault(key, edge)
 
+    role_by_fqname = _load_symbol_roles(store, symbol_rows, symbol_relations, entrypoint_rows)
+    noise_roles = {r.value for r in NOISE_SIGNAL_ROLES}
+
+    def _call_role_meta(target_fqname: str) -> dict[str, str]:
+        role = role_by_fqname.get(target_fqname, SymbolRole.OTHER.value)
+        return {
+            "target_role": role,
+            "signal": "noise" if role in noise_roles else "arch",
+        }
+
     for call in call_edges:
         sources = node_ids_for(call["source_fqname"])
         targets = node_ids_for(call["target_fqname"])
         tier = tier_by_file.get(call["file"], "tree-sitter")
+        role_meta = _call_role_meta(call["target_fqname"])
         for source in sources:
             for target in targets:
                 if source == target:
@@ -2279,11 +2316,13 @@ def build_graph(
                         "file": call["file"],
                         "line": call["line"],
                         "tier": tier,
+                        "metadata": dict(role_meta),
                     }
                 )
 
     for pcall in poly_edges:
         tier = tier_by_file.get(pcall["file"], "tree-sitter")
+        role_meta = _call_role_meta(pcall["target_fqname"])
         for source in node_ids_for(pcall["source_fqname"]):
             for target in node_ids_for(pcall["target_fqname"]):
                 if source == target:
@@ -2297,7 +2336,7 @@ def build_graph(
                         "line": pcall["line"],
                         "tier": tier,
                         "confidence": pcall["confidence"],
-                        "metadata": pcall["metadata"],
+                        "metadata": {**pcall["metadata"], **role_meta},
                     }
                 )
 
@@ -2347,6 +2386,7 @@ def build_graph(
 
     for wc_edge in wrapper_caller_edges:
         tier = tier_by_file.get(wc_edge["file"], "tree-sitter")
+        role_meta = _call_role_meta(wc_edge["fe_id"])
         for source in node_ids_for(wc_edge["caller_fqname"]):
             add_edge(
                 {
@@ -2357,6 +2397,7 @@ def build_graph(
                     "line": wc_edge["line"],
                     "tier": tier,
                     "confidence": "heuristic",
+                    "metadata": dict(role_meta),
                 }
             )
 
