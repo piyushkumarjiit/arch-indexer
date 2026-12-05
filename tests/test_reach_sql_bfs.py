@@ -20,6 +20,7 @@ def _build_synthetic_db(
     extra_edges: tuple[tuple[str, str, str, int], ...] = (),
     extra_rels: tuple[tuple[str, str, str, str, int, str], ...] = (),
     extra_facts: tuple[dict[str, object], ...] = (),
+    languages: dict[str, str] | None = None,
 ) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -37,7 +38,14 @@ def _build_synthetic_db(
     ]
     fcols = ("path", "language", "sha256", "line_count", "module", "tier", "unit_id")
     files = [
-        dict(zip(fcols, (p, "java", "0" * 64, 30, "m", "scip", "u1"), strict=True)) for p in paths
+        dict(
+            zip(
+                fcols,
+                (p, (languages or {}).get(p, "java"), "0" * 64, 30, "m", "scip", "u1"),
+                strict=True,
+            )
+        )
+        for p in paths
     ]
     scols = (
         "fqname",
@@ -183,10 +191,12 @@ def test_query_reach_does_not_build_full_call_graph(tmp_path: Path, monkeypatch)
     ]
 
 
-def _register_fact(line: int, ref_fqname: str) -> dict[str, object]:
+def _register_fact(
+    line: int, ref_fqname: str, file_path: str = "src/Job.java"
+) -> dict[str, object]:
     args = [{"kind": "ref", "pos": 0, "ref_fqname": ref_fqname}]
     return {
-        "file_path": "src/Job.java",
+        "file_path": file_path,
         "line": line,
         "kind": "register",
         "name_text": "s.reg",
@@ -260,3 +270,31 @@ def test_sql_reach_dispatch_matches_callgraph_for_self_call_and_fact_only_callee
     finally:
         conn.close()
     assert sql_res["dispatch_dropped"] == []
+
+
+def test_sql_reach_register_tie_break_follows_fact_line_order(tmp_path: Path, monkeypatch) -> None:
+    repo, db_path = _build_synthetic_db(
+        tmp_path,
+        extra_paths=("src/boot.py", "src/cb.py"),
+        languages={"src/boot.py": "python", "src/cb.py": "python"},
+        extra_syms=(
+            ("ex.Boot", "class", "src/boot.py", 1, 30),
+            ("ex.Boot.main", "method", "src/boot.py", 2, 20),
+            ("ex.Cb", "class", "src/cb.py", 1, 20),
+            ("ex.Cb.run", "method", "src/cb.py", 3, 10),
+        ),
+        extra_edges=(("ex.Job.run", "ex.Boot.main", "src/Job.java", 6),),
+        extra_facts=(
+            _register_fact(5, "ex.Cb", "src/boot.py"),
+            _register_fact(8, "ex.Cb.run", "src/boot.py"),
+        ),
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        sql_res, old_res = _sql_and_callgraph_reach(conn, "ex.Cb.run", repo, monkeypatch)
+    finally:
+        conn.close()
+    assert sql_res == old_res
+    edges = sql_res["chains"][0]["edges"]
+    assert [(e["kind"], e["line"]) for e in edges] == [("call", 6), ("registers", 5)]

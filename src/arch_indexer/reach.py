@@ -205,7 +205,7 @@ class _LazyFactReverseIndex:
         self.conn, self.include_tests = conn, include_tests
         self.has_facts, self.has_synth = "facts" in tables, "synthetic_symbols" in tables
         self._callers: dict[str, Any] = {}
-        self._reg_by_ref: dict[str, list[tuple[str, int, str]]] | None = None
+        self._reg_by_ref: dict[str, list[tuple[int, str, int, str]]] | None = None
         self._http_rev: dict[str, list[Edge]] | None = None
         self._trigs: dict[str, list[dict[str, Any]]] = {}
         self._api_eps, self._http_eps, self._http_fqs = [], [], set()
@@ -247,12 +247,12 @@ class _LazyFactReverseIndex:
 
     def _register_edges_for(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
         if self._reg_by_ref is None:
-            by_ref: dict[str, list[tuple[str, int, str]]] = {}
+            by_ref: dict[str, list[tuple[int, str, int, str]]] = {}
             q = (
                 "SELECT file_path, line, args_json FROM facts "
                 "WHERE kind = 'register' AND args_json LIKE '%ref_fqname%' ORDER BY file_path, line"
             )
-            for fp, ln, raw in self.conn.execute(q).fetchall():
+            for seq, (fp, ln, raw) in enumerate(self.conn.execute(q).fetchall()):
                 try:
                     args = json.loads(raw or "[]")
                 except json.JSONDecodeError:
@@ -263,7 +263,7 @@ class _LazyFactReverseIndex:
                     if isinstance(a, dict) and isinstance(a.get("ref_fqname"), str)
                 }
                 for ref_fq in sorted(refs):
-                    by_ref.setdefault(ref_fq, []).append((fp, ln, raw))
+                    by_ref.setdefault(ref_fq, []).append((seq, fp, ln, raw))
             self._reg_by_ref = by_ref
         if not self._reg_by_ref:
             return {}
@@ -273,18 +273,19 @@ class _LazyFactReverseIndex:
             for fq in fset
             if "." in fq and CALLBACK_METHOD_PATTERNS.match(fq.rsplit(".", 1)[1])
         ]
-        seen: set[tuple[str, int, str]] = set()
-        matched = [
-            r
-            for n in needles
-            for r in self._reg_by_ref.get(n, ())
-            if r not in seen and not seen.add(r) and in_scope(r[0], self.include_tests)  # type: ignore[func-returns-value]
-        ]
+        matched = sorted(
+            {
+                r
+                for n in needles
+                for r in self._reg_by_ref.get(n, ())
+                if in_scope(r[1], self.include_tests)
+            }
+        )
         if not matched:
             return {}
-        self._ensure_callers(fp for fp, _, _ in matched)
+        self._ensure_callers(fp for _, fp, _, _ in matched)
         parsed, ref_fqs = [], set()
-        for fp, ln, raw in matched:
+        for _, fp, ln, raw in matched:
             try:
                 args = json.loads(raw or "[]")
             except json.JSONDecodeError:
