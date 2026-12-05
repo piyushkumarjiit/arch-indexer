@@ -790,6 +790,13 @@ _TSX_EXTS = (".tsx", ".jsx", ".js", ".mjs", ".cjs")
 
 
 def _ast_role_language(unit_language: str, rel_path: str) -> str:
+    """Pick the Tree-sitter grammar used to classify AST roles for a JS/TS file.
+
+    Every JS extension is parsed as TSX, because JSX inside a `.js`/`.jsx` file
+    is otherwise misread (a component in JSX comes back as a type reference and
+    a call in JSX children as unknown). Only `.ts`/`.mts`/`.cts` keeps the plain
+    TypeScript grammar, where `<T>value` casts make TSX unsafe.
+    """
     if unit_language in ("typescript", "javascript") and rel_path.lower().endswith(_TSX_EXTS):
         return "tsx"
     return unit_language
@@ -812,6 +819,12 @@ def derive_ref_kind(
     ``in_annotation`` marks an occurrence inside a Java annotation (from the Tier 2
     syntax tree): the annotation type is a ``type`` reference and its elements and
     constant arguments are ``read`` references, never calls.
+
+    ``ast_role`` is the Tree-sitter role from ``arch_indexer.core.ast_roles``: an
+    unambiguous type, call or import role outranks the SCIP syntax heuristics
+    below, but the call signals still outrank ``DECORATOR``, so a call target or
+    argument inside a decorator keeps its ``call`` kind and only the remaining
+    decorator references become ``type``.
     """
     roles = occ.symbol_roles
     if roles & SymbolRole.Import or is_import:
