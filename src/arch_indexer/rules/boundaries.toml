@@ -280,7 +280,13 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
-match = { package = "sqlalchemy.orm", anchor = "root" }
+match = { package = "sqlalchemy.orm", anchor = "root", exclude = [
+  "sqlalchemy.orm.mapped_column",
+  "sqlalchemy.orm.relationship",
+  "sqlalchemy.orm.backref",
+  "sqlalchemy.orm._orm_constructors",
+  "sqlalchemy.orm.relationships",
+] }
 ecosystems = ["pypi"]
 confidence = "exact"
 examples = { positive = ["sqlalchemy.orm.Session"], negative = ["acme.sqlalchemy.Foo"] }
@@ -714,6 +720,30 @@ match = { token = "sqlalchemy", exclude = [
   "sqlalchemy.UniqueConstraint",
   "sqlalchemy.ForeignKeyConstraint",
   "sqlalchemy.CheckConstraint",
+  "sqlalchemy.String",
+  "sqlalchemy.Unicode",
+  "sqlalchemy.UnicodeText",
+  "sqlalchemy.Integer",
+  "sqlalchemy.BigInteger",
+  "sqlalchemy.SmallInteger",
+  "sqlalchemy.Boolean",
+  "sqlalchemy.Float",
+  "sqlalchemy.Numeric",
+  "sqlalchemy.DateTime",
+  "sqlalchemy.Date",
+  "sqlalchemy.Time",
+  "sqlalchemy.Interval",
+  "sqlalchemy.LargeBinary",
+  "sqlalchemy.JSON",
+  "sqlalchemy.Enum",
+  "sqlalchemy.Uuid",
+  "sqlalchemy.types",
+  "sqlalchemy.sql.sqltypes",
+  "sqlalchemy.orm.mapped_column",
+  "sqlalchemy.orm.relationship",
+  "sqlalchemy.orm.backref",
+  "sqlalchemy.orm._orm_constructors",
+  "sqlalchemy.orm.relationships",
   "sqlalchemy.schema.Column",
   "sqlalchemy.schema.ForeignKey",
   "sqlalchemy.schema.Index",

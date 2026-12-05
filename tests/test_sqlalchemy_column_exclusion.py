@@ -56,6 +56,11 @@ def test_declarative_model_column_emits_no_edge_while_session_queries_still_do(
             ("sqlalchemy.sql.schema.Column", 12, "call", RefRole.CONSTRUCTOR_CALL),
             ("sqlalchemy.String", 12, "call", RefRole.CONSTRUCTOR_CALL),
             ("sqlalchemy.ForeignKey", 13, "call", RefRole.CONSTRUCTOR_CALL),
+            # SQLAlchemy 2.0 declarative: lowercase constructors classify as METHOD_CALL
+            ("sqlalchemy.orm.mapped_column", 14, "call", RefRole.METHOD_CALL),
+            ("sqlalchemy.orm._orm_constructors.mapped_column", 14, "call", RefRole.METHOD_CALL),
+            ("sqlalchemy.orm.relationship", 15, "call", RefRole.METHOD_CALL),
+            ("sqlalchemy.orm._orm_constructors.relationship", 15, "call", RefRole.METHOD_CALL),
             # Real queries in the same file
             ("sqlalchemy.orm.Session.execute", 21, "call", RefRole.METHOD_CALL),
             ("sqlalchemy.orm.Session.add", 29, "call", RefRole.METHOD_CALL),
@@ -80,7 +85,12 @@ def test_declarative_model_column_without_ref_role_emits_no_edge(tmp_path: Path)
             ("sqlalchemy.Column", 11, "call", None),
             ("sqlalchemy.Integer", 11, "read", None),
             ("sqlalchemy.sql.schema.Column", 12, "call", None),
+            ("sqlalchemy.String", 12, "call", None),
             ("sqlalchemy.ForeignKey", 13, "call", None),
+            ("sqlalchemy.orm.mapped_column", 14, "call", None),
+            ("sqlalchemy.types.Integer", 14, "call", None),
+            ("sqlalchemy.sql.sqltypes.String", 14, "call", None),
+            ("sqlalchemy.orm.relationship", 15, "call", None),
             ("sqlalchemy.select", 21, "call", None),
         ],
     )
