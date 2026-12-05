@@ -96,8 +96,6 @@ def test_declarative_model_column_without_ref_role_emits_no_edge(tmp_path: Path)
             ("sqlalchemy.Double", 15, "call", None),
             ("sqlalchemy.PickleType", 15, "call", None),
             ("sqlalchemy.ARRAY", 16, "call", None),
-            ("sqlalchemy.Table", 16, "call", None),
-            ("sqlalchemy.MetaData", 16, "call", None),
             ("sqlalchemy.Sequence", 16, "call", None),
             ("sqlalchemy.schema.Identity", 16, "call", None),
             ("sqlalchemy.types.Text", 16, "call", None),
@@ -111,4 +109,37 @@ def test_declarative_model_column_without_ref_role_emits_no_edge(tmp_path: Path)
     assert {(e["source"], e["kind"], e["line"]) for e in ds_edges} == {
         ("sym:app.catalog.load_item", "reads", 21),
         ("sym:app.catalog.save_item", "reads", 30),
+    }
+
+
+def test_resolved_schema_and_type_forms_emit_no_edge_while_raw_sql_text_does(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    graph = _seed_python_model_and_query(
+        tmp_path / "resolved.db",
+        repo,
+        [
+            ("sqlalchemy.sql.schema.Sequence", 10, "call", None),
+            ("sqlalchemy.sql.schema.Identity", 10, "call", None),
+            ("sqlalchemy.sql.schema.Computed", 10, "call", None),
+            ("sqlalchemy.sql.sqltypes.Text", 11, "call", None),
+            ("sqlalchemy.sql.sqltypes.TEXT", 11, "call", None),
+            ("sqlalchemy.types.TIMESTAMP", 12, "call", None),
+            ("sqlalchemy.types.ARRAY", 12, "call", None),
+            ("sqlalchemy.types.Double", 12, "call", None),
+            ("sqlalchemy.types.PickleType", 12, "call", None),
+            ("sqlalchemy.types.VARCHAR", 12, "call", None),
+            ("sqlalchemy.text", 21, "call", None),
+            ("sqlalchemy.sql.expression.text", 30, "call", None),
+            ("sqlalchemy.MetaData.create_all", 31, "call", None),
+        ],
+    )
+
+    ds_edges = [e for e in graph["edges"] if e["target"] == "ds:sqlalchemy"]
+    assert {(e["source"], e["kind"], e["line"]) for e in ds_edges} == {
+        ("sym:app.catalog.load_item", "reads", 21),
+        ("sym:app.catalog.save_item", "reads", 30),
+        ("sym:app.catalog.save_item", "writes", 31),
     }
