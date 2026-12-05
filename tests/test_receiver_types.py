@@ -418,3 +418,133 @@ def test_build_graph_integrates_receiver_type_candidates(tmp_path: Path) -> None
         graph = build_graph(store, repo)
     assert ("ds:redis", "reads") in {(e["target"], e["kind"]) for e in graph["edges"]}
     assert any(ds["id"] == "ds:redis" for ds in graph["data_stores"])
+
+
+def test_call_return_values_do_not_become_typed_receivers(tmp_path: Path) -> None:
+    py_src = (
+        "import redis\n"
+        "import requests\n"
+        "from sqlalchemy import select\n\n"
+        "def work(k, extra, u, User, x):\n"
+        "    r = redis.Redis()\n"
+        "    data = r.hgetall(k)\n"
+        "    data.update(extra)\n"
+        "    resp = requests.get(u)\n"
+        "    body = resp.json()\n"
+        "    body.get('id')\n"
+        "    stmt = select(User)\n"
+        "    stmt.where(x)\n"
+        "    r2 = redis.from_url(u)\n"
+        "    r2.get(k)\n"
+    )
+    py_facts, py_syms = _extract(tmp_path, "svc/ret.py", py_src, "app.ret.work", 5, 15)
+    py_cands = resolve_receiver_boundary_candidates(
+        py_facts,
+        [],
+        [],
+        py_syms,
+        repo=tmp_path,
+        eco_by_file={"svc/ret.py": "pypi"},
+        boundaries={},
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in py_cands] == [
+        (7, "ds:redis", "redis.Redis.hgetall"),
+        (15, "ds:redis", "redis.from_url.get"),
+    ]
+
+    ts_src = (
+        'import axios from "axios";\n'
+        'import { createClient } from "redis";\n\n'
+        "async function run() {\n"
+        '  const resp = await axios.get("/x");\n'
+        "  resp.toString();\n"
+        "  const api = axios.create();\n"
+        '  api.post("https://example.com");\n'
+        "  const c = createClient();\n"
+        '  c.get("k");\n'
+        "}\n"
+    )
+    ts_facts, ts_syms = _extract(tmp_path, "svc/ret.ts", ts_src, "app.ret.run", 4, 11)
+    ts_cands = resolve_receiver_boundary_candidates(
+        ts_facts,
+        [],
+        [],
+        ts_syms,
+        repo=tmp_path,
+        eco_by_file={"svc/ret.ts": "npm"},
+        boundaries={},
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in ts_cands] == [
+        (8, "ext:http", "axios.create.post"),
+        (10, "ds:redis", "redis.createClient.get"),
+    ]
+
+
+def test_block_reassignments_and_walrus_bind_to_declaring_scope(tmp_path: Path) -> None:
+    ts_src = (
+        'import { createClient } from "redis";\n\n'
+        "let client;\n"
+        "function initAndRead() {\n"
+        "  if (!client) { client = createClient(); }\n"
+        '  client.get("k");\n'
+        "  let c;\n"
+        "  try { c = createClient(); } catch (e) {}\n"
+        '  c.get("k2");\n'
+        "}\n\n"
+        "const outer = createClient();\n"
+        "function shadow() {\n"
+        "  { let outer; outer = other(); }\n"
+        '  outer.get("k3");\n'
+        "}\n"
+    )
+    ts_facts, ts_syms = _extract(tmp_path, "svc/reassign.ts", ts_src, "app.reassign", 1, 16)
+    ts_syms["svc/reassign.ts"] = [
+        {
+            "fqname": "app.reassign.initAndRead",
+            "file_path": "svc/reassign.ts",
+            "kind": "function",
+            "start_line": 4,
+            "end_line": 10,
+        },
+        {
+            "fqname": "app.reassign.shadow",
+            "file_path": "svc/reassign.ts",
+            "kind": "function",
+            "start_line": 13,
+            "end_line": 16,
+        },
+    ]
+    ts_cands = resolve_receiver_boundary_candidates(
+        ts_facts,
+        [],
+        [],
+        ts_syms,
+        repo=tmp_path,
+        eco_by_file={"svc/reassign.ts": "npm"},
+        boundaries={},
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in ts_cands] == [
+        (6, "ds:redis", "redis.createClient.get"),
+        (9, "ds:redis", "redis.createClient.get"),
+        (15, "ds:redis", "redis.createClient.get"),
+    ]
+
+    py_src = (
+        "import redis\n\n"
+        "def walrus_case(rows):\n"
+        "    [(r := redis.Redis()) for x in rows]\n"
+        '    r.get("k")\n'
+    )
+    py_facts, py_syms = _extract(tmp_path, "svc/walrus.py", py_src, "app.walrus.walrus_case", 3, 5)
+    py_cands = resolve_receiver_boundary_candidates(
+        py_facts,
+        [],
+        [],
+        py_syms,
+        repo=tmp_path,
+        eco_by_file={"svc/walrus.py": "pypi"},
+        boundaries={},
+    )
+    assert [(c["line"], c["target"], c["token"]) for c in py_cands] == [
+        (5, "ds:redis", "redis.Redis.get")
+    ]

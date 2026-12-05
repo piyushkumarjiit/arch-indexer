@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import tree_sitter_python as tspython
 import tree_sitter_typescript as tstypescript
@@ -163,21 +165,113 @@ def _ts_target_names(node: Node | None, source: bytes) -> list[str]:
     return []
 
 
+_FACTORY_EXACT_NAMES = frozenset(
+    {
+        "connect",
+        "open",
+        "create",
+        "client",
+        "resource",
+        "session",
+        "sessionmaker",
+        "engine",
+        "pool",
+        "connection",
+        "cursor",
+        "database",
+        "db",
+        "channel",
+        "producer",
+        "consumer",
+    }
+)
+_FACTORY_PREFIXES = frozenset({"from", "create", "new", "make", "build", "open", "connect", "init"})
+_FACTORY_GET_SUFFIXES = frozenset(
+    {
+        "client",
+        "session",
+        "connection",
+        "pool",
+        "db",
+        "database",
+        "engine",
+        "cursor",
+        "resource",
+        "channel",
+    }
+)
+_IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
+
+
+def _is_client_factory_callee(resolved_callee: str) -> bool:
+    leaf = resolved_callee.rsplit(".", 1)[-1]
+    if not leaf:
+        return False
+    if leaf[0].isupper():
+        return True
+    if leaf.lower() in _FACTORY_EXACT_NAMES:
+        return True
+    tokens = [t.lower() for t in _IDENT_TOKEN_RE.findall(leaf)]
+    if len(tokens) >= 2 and tokens[0] in _FACTORY_PREFIXES:
+        return True
+    return len(tokens) >= 2 and tokens[0] == "get" and tokens[-1] in _FACTORY_GET_SUFFIXES
+
+
+@dataclass
+class _Scope:
+    start_line: int
+    end_line: int
+    parent: int | None
+    kind: Literal["module", "function", "comprehension", "except", "block"]
+    bindings: dict[str, list[tuple[int, str]]]
+
+
 class _ScopeBindings:
-    """Intra-file explicit type bindings organized by lexical scope."""
+    """Intra-file explicit type bindings organized by parent-linked lexical scope."""
 
     def __init__(self) -> None:
         self.imports: dict[str, str] = {}
-        self.scopes: list[tuple[int, int, dict[str, list[tuple[int, str]]]]] = []
+        self.scopes: list[_Scope] = []
+
+    def open_scope(
+        self,
+        start: int,
+        end: int,
+        parent: int | None,
+        kind: Literal["module", "function", "comprehension", "except", "block"],
+    ) -> int:
+        idx = len(self.scopes)
+        self.scopes.append(_Scope(start, end, parent, kind, {}))
+        return idx
 
     def add(self, scope_idx: int, name: str, resolved_type: str | None, line: int) -> None:
         if name:
-            self.scopes[scope_idx][2].setdefault(name, []).append((line, resolved_type or ""))
+            self.scopes[scope_idx].bindings.setdefault(name, []).append((line, resolved_type or ""))
+
+    def nearest_scope(self, scope_idx: int, kinds: tuple[str, ...]) -> int:
+        cur = scope_idx
+        while self.scopes[cur].kind not in kinds and self.scopes[cur].parent is not None:
+            cur = self.scopes[cur].parent
+        return cur
+
+    def find_declaring_scope(self, scope_idx: int, name: str, fallback_idx: int) -> int:
+        cur: int | None = scope_idx
+        while cur is not None:
+            if name in self.scopes[cur].bindings:
+                return cur
+            cur = self.scopes[cur].parent
+        return fallback_idx
 
     def lookup(self, name: str, line: int) -> str | None:
-        matches = [(e - s, b) for s, e, b in self.scopes if s <= line <= e and name in b]
-        for _, bindings in sorted(matches, key=lambda x: x[0]):
-            prior = [typ for bline, typ in bindings[name] if bline <= line]
+        matches = [
+            (idx, sc)
+            for idx, sc in enumerate(self.scopes)
+            if sc.start_line <= line <= sc.end_line and name in sc.bindings
+        ]
+        for _, sc in sorted(
+            matches, key=lambda item: (item[1].end_line - item[1].start_line, -item[0])
+        ):
+            prior = [typ for bline, typ in sc.bindings[name] if bline <= line]
             if prior:
                 return prior[-1] or None
         return None
@@ -186,19 +280,14 @@ class _ScopeBindings:
 def _parse_python_bindings(source: bytes) -> _ScopeBindings:
     root = _parser_for_lang("python").parse(source).root_node
     sb = _ScopeBindings()
-    sb.scopes.append((1, root.end_point[0] + 1, {}))
+    sb.open_scope(1, root.end_point[0] + 1, None, "module")
 
-    def resolve_call(call_node: Node, line: int) -> str | None:
+    def resolve_factory_call(call_node: Node) -> str | None:
         callee = _dotted(call_node.child_by_field_name("function"), source)
         if not callee:
             return None
-        if (resolved := _resolve_through_imports(callee, sb.imports)) is not None:
-            return resolved
-        if "." in callee:
-            recv, method = callee.rsplit(".", 1)
-            if recv_type := sb.lookup(recv, line):
-                return f"{recv_type}.{method}"
-        return None
+        resolved = _resolve_through_imports(callee, sb.imports)
+        return resolved if resolved and _is_client_factory_callee(resolved) else None
 
     def walk(node: Node, scope_idx: int) -> None:
         line = node.start_point[0] + 1
@@ -226,8 +315,7 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                         if n is not None and a is not None:
                             sb.imports[_text(a, source)] = f"{mod}.{_text(n, source)}"
         elif node.type in ("function_definition", "lambda"):
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "function")
             if (params := node.child_by_field_name("parameters")) is not None:
                 for p in params.named_children:
                     type_n = (
@@ -255,25 +343,30 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
             )
             names = _python_target_names(left, source)
             if names:
-                bound = (
-                    _resolve_through_imports(_unwrap_python_type(type_n, source) or "", sb.imports)
-                    if type_n is not None
-                    else None
-                )
-                if bound is None and right is not None and right.type == "call":
-                    bound = resolve_call(right, line)
-                if left is not None and left.type not in ("identifier", "attribute"):
-                    bound = None
+                bound: str | None = None
+                if left is not None and left.type in ("identifier", "attribute"):
+                    if type_n is not None:
+                        bound = _resolve_through_imports(
+                            _unwrap_python_type(type_n, source) or "", sb.imports
+                        )
+                    elif right is not None and right.type == "call":
+                        bound = resolve_factory_call(right)
+                target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
                 for name in names:
-                    sb.add(scope_idx, name, bound, line)
+                    sb.add(target_scope, name, bound, line)
         elif node.type == "named_expression":
             value = _unwrap_await(node.child_by_field_name("value"))
             bound = (
-                resolve_call(value, line) if value is not None and value.type == "call" else None
+                resolve_factory_call(value) if value is not None and value.type == "call" else None
             )
+            target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
             for name in _python_target_names(node.child_by_field_name("name"), source):
-                sb.add(scope_idx, name, bound, line)
-        elif node.type in ("for_statement", "for_in_clause"):
+                sb.add(target_scope, name, bound, line)
+        elif node.type == "for_statement":
+            target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
+            for name in _python_target_names(node.child_by_field_name("left"), source):
+                sb.add(target_scope, name, None, line)
+        elif node.type == "for_in_clause":
             for name in _python_target_names(node.child_by_field_name("left"), source):
                 sb.add(scope_idx, name, None, line)
         elif node.type in (
@@ -282,9 +375,9 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
             "dictionary_comprehension",
             "generator_expression",
         ):
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "comprehension")
         elif node.type == "except_clause":
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "except")
             value = node.child_by_field_name("value")
             if value is not None and value.type == "as_pattern":
                 for name in _python_target_names(value.child_by_field_name("alias"), source):
@@ -297,10 +390,11 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                     (c for c in val.named_children if c.type == "as_pattern_target"), None
                 )
                 bound = (
-                    resolve_call(expr, line) if expr is not None and expr.type == "call" else None
+                    resolve_factory_call(expr) if expr is not None and expr.type == "call" else None
                 )
+                target_scope = sb.nearest_scope(scope_idx, ("module", "function"))
                 for name in _python_target_names(target_n, source):
-                    sb.add(scope_idx, name, bound, line)
+                    sb.add(target_scope, name, bound, line)
         for child in node.named_children:
             walk(child, scope_idx)
 
@@ -311,7 +405,21 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
 def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
     root = _parser_for_lang(lang).parse(source).root_node
     sb = _ScopeBindings()
-    sb.scopes.append((1, root.end_point[0] + 1, {}))
+    sb.open_scope(1, root.end_point[0] + 1, None, "module")
+
+    def resolve_ts_rhs(val_n: Node | None) -> str | None:
+        if val_n is None:
+            return None
+        if val_n.type == "new_expression":
+            return _resolve_through_imports(
+                _dotted(val_n.child_by_field_name("constructor"), source) or "", sb.imports
+            )
+        if val_n.type == "call_expression":
+            resolved = _resolve_through_imports(
+                _dotted(val_n.child_by_field_name("function"), source) or "", sb.imports
+            )
+            return resolved if resolved and _is_client_factory_callee(resolved) else None
+        return None
 
     def walk(node: Node, scope_idx: int, var_scope_idx: int) -> None:
         line = node.start_point[0] + 1
@@ -323,7 +431,7 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                 for child in clause.named_children:
                     if child.type == "identifier":
                         name = _text(child, source)
-                        sb.imports[name] = f"{pkg}.{name}"
+                        sb.imports[name] = pkg if name == pkg else f"{pkg}.{name}"
                     elif child.type == "namespace_import":
                         if id_n := next(
                             (c for c in child.named_children if c.type == "identifier"), None
@@ -340,8 +448,7 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                                     _text(a, source) if a is not None else _text(n, source)
                                 ] = f"{pkg}.{_text(n, source)}"
         elif node.type in _TS_FUNCTION_TYPES:
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "function")
             var_scope_idx = scope_idx
             params = node.child_by_field_name("parameters")
             if params is not None and params.type == "formal_parameters":
@@ -374,65 +481,50 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
             )
             names = _ts_target_names(name_n, source)
             if names:
-                bound = None
+                bound: str | None = None
                 if name_n is not None and name_n.type == "identifier":
                     if type_n is not None:
                         bound = _resolve_through_imports(
                             _unwrap_ts_type(type_n, source) or "", sb.imports
                         )
-                    elif val_n is not None:
-                        field = (
-                            "function"
-                            if val_n.type == "call_expression"
-                            else "constructor"
-                            if val_n.type == "new_expression"
-                            else None
-                        )
-                        if field is not None:
-                            bound = _resolve_through_imports(
-                                _dotted(val_n.child_by_field_name(field), source) or "",
-                                sb.imports,
-                            )
+                    else:
+                        bound = resolve_ts_rhs(val_n)
+                parent = node.parent
+                target_scope = (
+                    var_scope_idx
+                    if parent is not None and parent.type == "variable_declaration"
+                    else scope_idx
+                )
                 for name in names:
-                    parent = node.parent
-                    target_scope = (
-                        var_scope_idx
-                        if parent is not None and parent.type == "variable_declaration"
-                        else scope_idx
-                    )
                     sb.add(target_scope, name, bound, line)
         elif node.type == "assignment_expression":
             left_n, right_n = (
                 node.child_by_field_name("left"),
                 _unwrap_await(node.child_by_field_name("right")),
             )
-            bound = None
-            if (
-                left_n is not None
-                and left_n.type == "identifier"
-                and right_n is not None
-                and right_n.type in ("call_expression", "new_expression")
-            ):
-                field = "function" if right_n.type == "call_expression" else "constructor"
-                bound = _resolve_through_imports(
-                    _dotted(right_n.child_by_field_name(field), source) or "", sb.imports
-                )
-            for name in _ts_target_names(left_n, source):
-                sb.add(scope_idx, name, bound, line)
-        elif node.type == "for_in_statement":
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
-            kind_n = node.child_by_field_name("kind")
-            target_scope = (
-                var_scope_idx
-                if kind_n is not None and _text(kind_n, source) == "var"
-                else scope_idx
+            bound = (
+                resolve_ts_rhs(right_n)
+                if left_n is not None and left_n.type == "identifier"
+                else None
             )
+            for name in _ts_target_names(left_n, source):
+                target_scope = sb.find_declaring_scope(scope_idx, name, var_scope_idx)
+                sb.add(target_scope, name, bound, line)
+        elif node.type == "for_in_statement":
+            parent_scope = scope_idx
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, parent_scope, "block")
+            kind_n = node.child_by_field_name("kind")
+            kind_txt = _text(kind_n, source) if kind_n is not None else ""
             for name in _ts_target_names(node.child_by_field_name("left"), source):
+                if kind_txt in ("let", "const"):
+                    target_scope = scope_idx
+                elif kind_txt == "var":
+                    target_scope = var_scope_idx
+                else:
+                    target_scope = sb.find_declaring_scope(parent_scope, name, var_scope_idx)
                 sb.add(target_scope, name, None, line)
         elif node.type == "catch_clause":
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "block")
             param_n = next(
                 (
                     c
@@ -444,8 +536,7 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
             for name in _ts_target_names(param_n, source):
                 sb.add(scope_idx, name, None, line)
         elif node.type in _TS_BLOCK_TYPES:
-            scope_idx = len(sb.scopes)
-            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "block")
         for child in node.named_children:
             walk(child, scope_idx, var_scope_idx)
 
