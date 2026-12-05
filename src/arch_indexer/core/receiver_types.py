@@ -300,9 +300,9 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                         if val_n.type == "call_expression"
                         else "constructor"
                         if val_n.type == "new_expression"
-                        else ""
+                        else None
                     )
-                    if field:
+                    if field is not None:
                         bound = _resolve_through_imports(
                             _dotted(val_n.child_by_field_name(field), source) or "", sb.imports
                         )
