@@ -146,8 +146,8 @@ def _classify_direct(
             if name.endswith(suffixes):
                 return role, f"{role.value} name {name}"
     if allow_svc:
-        fp = str(sym.get("file_path") or "").replace("\\", "/").lower()
-        fq = fqname.lower()
+        fp = "/" + str(sym.get("file_path") or "").replace("\\", "/").lower().strip("/")
+        fq = "." + fqname.lower().lstrip(".")
         if "/service/" in fp or "/services/" in fp or ".service." in fq or ".services." in fq:
             return SymbolRole.SERVICE, "service layer"
     if all_acc:

@@ -143,3 +143,19 @@ def test_typescript_constructor_counts_as_boilerplate() -> None:
     symbols = [_sym(fq, kind) for fq, kind, _ in cases]
     roles = classify_symbol_roles(symbols, [])
     assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
+
+
+def test_service_layer_detection_is_path_depth_independent() -> None:
+    cases = [
+        ("services.billing.charge", "function", "services/billing.py", SymbolRole.SERVICE),
+        ("services.billing.Ledger", "class", "services/billing.py", SymbolRole.SERVICE),
+        ("service.core.run", "function", "service/core.py", SymbolRole.SERVICE),
+        ("services\\billing.reconcile", "function", "services\\billing.py", SymbolRole.SERVICE),
+        ("app.services.util.reconcile", "function", "app/services/util.py", SymbolRole.SERVICE),
+        ("app.domain.charge", "function", "app/domain/charge.py", SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, kind, path=path) for fq, kind, path, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, role in cases}
+    assert roles["services.billing.charge"][1] == "service layer"
+    assert roles["app.services.util.reconcile"][1] == roles["services.billing.charge"][1]
