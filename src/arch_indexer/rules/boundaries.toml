@@ -1098,6 +1098,7 @@ boundary_kind = "http_api"
 canonical = "http"
 label = "HTTP API"
 match = { sink_token = "httpx" }
+request_calls = ["httpx.get", "httpx.post", "httpx.put", "httpx.patch", "httpx.delete", "httpx.head", "httpx.options", "httpx.request", "httpx.send", "httpx.stream", "*Client.get", "*Client.post", "*Client.put", "*Client.patch", "*Client.delete", "*Client.head", "*Client.options", "*Client.request", "*Client.send", "*Client.stream"]
 confidence = "exact"
 examples = { positive = ["httpx.send"], negative = ["com.unrelated.noop"] }
 
@@ -1160,6 +1161,7 @@ boundary_kind = "http_api"
 canonical = "http"
 label = "HTTP API"
 match = { sink_token = "requests" }
+request_calls = ["requests.get", "requests.post", "requests.put", "requests.patch", "requests.delete", "requests.head", "requests.options", "requests.request", "api.get", "api.post", "api.put", "api.patch", "api.delete", "api.head", "api.options", "api.request", "Session.get", "Session.post", "Session.put", "Session.patch", "Session.delete", "Session.head", "Session.options", "Session.request", "Session.send"]
 confidence = "exact"
 examples = { positive = ["requests.post"], negative = ["com.acme.requests.Foo"] }
 
@@ -1545,34 +1547,13 @@ confidence = "exact"
 examples = { positive = ["net/http.Head"], negative = ["net/http.HandleFunc"] }
 
 [[rule]]
-id = "builtin:go.net.http.newrequest"
-kind = "external"
-boundary_kind = "http_api"
-canonical = "http"
-label = "HTTP API"
-match = { sink_token = "net/http.newrequest" }
-ecosystems = ["go"]
-confidence = "exact"
-examples = { positive = ["net/http.NewRequest"], negative = ["net/http.HandleFunc"] }
-
-[[rule]]
-id = "builtin:go.net.http.newrequestwithcontext"
-kind = "external"
-boundary_kind = "http_api"
-canonical = "http"
-label = "HTTP API"
-match = { sink_token = "net/http.newrequestwithcontext" }
-ecosystems = ["go"]
-confidence = "exact"
-examples = { positive = ["net/http.NewRequestWithContext"], negative = ["net/http.HandleFunc"] }
-
-[[rule]]
 id = "builtin:go.net.http.client"
 kind = "external"
 boundary_kind = "http_api"
 canonical = "http"
 label = "HTTP API"
 match = { sink_token = "net/http.client" }
+request_calls = ["Client.Do", "Client.Get", "Client.Post", "Client.PostForm", "Client.Head", "DefaultClient.Do", "DefaultClient.Get", "DefaultClient.Post", "DefaultClient.PostForm", "DefaultClient.Head"]
 ecosystems = ["go"]
 confidence = "exact"
 examples = { positive = ["net/http.Client.Do"], negative = ["net/http.ListenAndServe"] }
@@ -1584,6 +1565,7 @@ boundary_kind = "http_api"
 canonical = "http"
 label = "HTTP API"
 match = { sink_token = "net/http.defaultclient" }
+request_calls = ["Client.Do", "Client.Get", "Client.Post", "Client.PostForm", "Client.Head", "DefaultClient.Do", "DefaultClient.Get", "DefaultClient.Post", "DefaultClient.PostForm", "DefaultClient.Head"]
 ecosystems = ["go"]
 confidence = "exact"
 examples = { positive = ["net/http.DefaultClient.Do"], negative = ["net/http.ListenAndServe"] }

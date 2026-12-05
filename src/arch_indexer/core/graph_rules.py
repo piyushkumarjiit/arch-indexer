@@ -9,6 +9,7 @@ from operator import attrgetter
 from arch_indexer.core.packages import canonical_root, is_host_root, root_head
 from arch_indexer.core.rule_engine import (
     BoundaryRule,
+    is_write_verb_name,
     load_builtin_boundary_rules,
     package_key_matches,
     rule_excludes,
@@ -429,12 +430,15 @@ def edge_kind_for_token(token: str, *, boundary_kind: str) -> str:
     if boundary_kind == "vector_store":
         # Match against the member/method tail only, never the package prefix.
         tail = token.rsplit(".", 1)[-1].rsplit("#", 1)[-1].lower()
-        if any(verb in tail for verb in _VECTOR_WRITE_VERBS) or tail.startswith(_WRITE_VERBS):
+        if any(verb in tail for verb in _VECTOR_WRITE_VERBS) or is_write_verb_name(token):
             return "writes"
         return "reads"
     if boundary_kind == "queue":
         return "publishes"
-    lowered = token.lower()
-    if any(verb in lowered for verb in _WRITE_VERBS):
+    if is_write_verb_name(token):
+        return "writes"
+    cleaned = token.rstrip("().")
+    parts = cleaned.rsplit(".", 1)
+    if len(parts) == 2 and parts[1].lower() == "builder" and is_write_verb_name(parts[0]):
         return "writes"
     return "reads"

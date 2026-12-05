@@ -35,23 +35,41 @@ ALLOWED_EDITOR_URL_SCHEMES = frozenset(
         "file",
     }
 )
-_WRITE_VERBS = (
-    "insert",
-    "update",
-    "delete",
-    "save",
-    "write",
-    "put",
-    "set",
-    "upsert",
-    "create",
-    "drop",
-    "store",
-    "add",
-    "commit",
-    "persist",
-    "remove",
+_WRITE_VERBS = frozenset(
+    {
+        "insert",
+        "update",
+        "delete",
+        "save",
+        "write",
+        "put",
+        "set",
+        "upsert",
+        "create",
+        "drop",
+        "store",
+        "add",
+        "commit",
+        "persist",
+        "remove",
+        "merge",
+        "publish",
+        "produce",
+        "send",
+        "exec",
+        "execcontext",
+        "execute",
+        "setex",
+        "hset",
+        "mset",
+        "del",
+        "lpush",
+        "rpush",
+        "sadd",
+        "zadd",
+    }
 )
+_IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
 
 SERVER_LISTENER_CALLEES = frozenset(
     {
@@ -706,6 +724,14 @@ def classify_with_rules(
     return None
 
 
+def is_write_verb_name(token: str) -> bool:
+    """True when the leading camelCase/snake_case verb of ``token``'s tail is a write verb."""
+    cleaned = token.rstrip("().")
+    raw_tail = cleaned.rsplit(".", 1)[-1].rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+    tokens = [part.lower() for part in _IDENT_TOKEN_RE.findall(raw_tail)]
+    return bool(tokens and tokens[0] in _WRITE_VERBS)
+
+
 def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
     """Return ``reads``, ``writes``, or ``publishes`` from a boundary rule and callee token."""
     if rule.boundary_kind == "queue":
@@ -714,9 +740,7 @@ def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
         return "writes"
     if rule.boundary_kind == "vector_store":
         return "reads"
-    lowered = token.lower()
-    tail = lowered.split(".")[-1].split("#")[-1].split("/")[-1]
-    if any(verb in tail for verb in _WRITE_VERBS):
+    if is_write_verb_name(token):
         return "writes"
     return "reads"
 
