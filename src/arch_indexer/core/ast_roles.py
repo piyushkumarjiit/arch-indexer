@@ -151,7 +151,10 @@ def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> Re
         for a in ancs:
             if a.type == "composite_literal":
                 lit = a.child_by_field_name("type")
-                if lit is not None and lit in (node, parent):
+                if lit is not None and (
+                    lit == node
+                    or (parent is not None and lit == parent and parent.type == "qualified_type")
+                ):
                     return RefRole.STRUCT_LITERAL
                 break
         return RefRole.TYPE_REF
@@ -194,17 +197,24 @@ def _classify_java(node: Node) -> RefRole:
 
 
 _PY_TYPE_CONTEXT = frozenset({"type"})
-_PY_SUPERCLASS_WRAPPERS = frozenset(
-    {"attribute", "subscript", "parenthesized_expression", "keyword_argument"}
-)
+_PY_SUPERCLASS_WRAPPERS = frozenset({"attribute", "subscript", "parenthesized_expression"})
 
 
-def _in_python_type_position(node: Node, ancs: Sequence[Node]) -> bool:
+def _in_python_type_position(node: Node, ancs: Sequence[Node], source: bytes) -> bool:
     if _has_anc(ancs, _PY_TYPE_CONTEXT):
         return True
     expr = node
-    while expr.parent is not None and expr.parent.type in _PY_SUPERCLASS_WRAPPERS:
-        expr = expr.parent
+    while expr.parent is not None:
+        parent = expr.parent
+        is_type = parent.type in _PY_SUPERCLASS_WRAPPERS or (
+            parent.type == "keyword_argument"
+            and parent.child_by_field_name("value") == expr
+            and (name := parent.child_by_field_name("name")) is not None
+            and _text(name, source) == "metaclass"
+        )
+        if not is_type:
+            break
+        expr = parent
     if expr.parent is None:
         return False
     return _is_field(expr.parent.parent, "class_definition", "superclasses", expr.parent)
@@ -225,10 +235,10 @@ def _classify_python(node: Node, source: bytes) -> RefRole:
             return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
         if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
             return RefRole.WRITE
-        if _in_python_type_position(node, ancs):
+        if _in_python_type_position(node, ancs, source):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
-    if _in_python_type_position(node, ancs):
+    if _in_python_type_position(node, ancs, source):
         return RefRole.TYPE_REF
     if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
         return RefRole.WRITE
@@ -237,9 +247,22 @@ def _classify_python(node: Node, source: bytes) -> RefRole:
 
 _TS_TYPES = frozenset({
     "type_annotation", "type_arguments", "type_alias_declaration",
-    "interface_declaration", "extends_clause", "implements_clause", "type_parameter",
+    "interface_declaration", "type_parameter",
+})
+_TS_HERITAGE = frozenset({"extends_clause", "implements_clause"})
+_TS_HERITAGE_WRAPPERS = frozenset({
+    "member_expression", "nested_type_identifier", "parenthesized_expression",
 })
 _TS_ASSIGN = frozenset({"assignment_expression", "augmented_assignment_expression"})
+
+
+def _in_ts_type_position(node: Node, ancs: Sequence[Node]) -> bool:
+    if _has_anc(ancs, _TS_TYPES):
+        return True
+    expr = node
+    while expr.parent is not None and expr.parent.type in _TS_HERITAGE_WRAPPERS:
+        expr = expr.parent
+    return expr.parent is not None and expr.parent.type in _TS_HERITAGE
 
 
 def _classify_ts(node: Node) -> RefRole:
@@ -258,12 +281,12 @@ def _classify_ts(node: Node) -> RefRole:
             return RefRole.METHOD_CALL
         if _is_lhs(parent, _TS_ASSIGN):
             return RefRole.WRITE
-        if _has_anc(ancs, _TS_TYPES):
+        if _in_ts_type_position(node, ancs):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
     if _is_field(parent, "call_expression", "function", node):
         return RefRole.METHOD_CALL
-    if node.type == "type_identifier" or _has_anc(ancs, _TS_TYPES):
+    if node.type == "type_identifier" or _in_ts_type_position(node, ancs):
         return RefRole.TYPE_REF
     if _is_lhs(node, _TS_ASSIGN):
         return RefRole.WRITE

@@ -154,6 +154,49 @@ def test_ts_qualified_type_refs() -> None:
     ])
 
 
+def test_python_superclass_keyword_scope() -> None:
+    src = (
+        'class A(Base, metaclass=Meta):\n  pass\n'
+        'class B(Base, registry=settings.registry):\n  pass\n'
+    )
+    _assert_roles(src, "python", [
+        (_pos(src, "Base", 0), RefRole.TYPE_REF),
+        (_pos(src, "Meta"), RefRole.TYPE_REF),
+        (_pos(src, "metaclass"), RefRole.UNKNOWN),
+        (_pos(src, "registry", 0), RefRole.UNKNOWN),
+        (_pos(src, "settings"), RefRole.UNKNOWN),
+        (_pos(src, "registry", 1), RefRole.FIELD_READ),
+    ])
+
+
+def test_ts_heritage_value_scope() -> None:
+    src = (
+        'class A extends mixin(cfg.flag) {}\n'
+        'class B extends React.Component implements Types.IFace {}\n'
+    )
+    _assert_roles(src, "typescript", [
+        (_pos(src, "mixin"), RefRole.METHOD_CALL),
+        (_pos(src, "flag"), RefRole.FIELD_READ),
+        (_pos(src, "cfg"), RefRole.UNKNOWN),
+        (_pos(src, "Component"), RefRole.TYPE_REF),
+        (_pos(src, "Types"), RefRole.TYPE_REF),
+        (_pos(src, "IFace"), RefRole.TYPE_REF),
+    ])
+
+
+def test_go_collection_literal_element_types() -> None:
+    src = (
+        'package main\ntype Foo struct{}\n'
+        'var a = []Foo{}\nvar b = map[string]Foo{}\nvar c = &Foo{}\n'
+    )
+    _assert_roles(src, "go", [
+        (_pos(src, "Foo", 0), RefRole.TYPE_REF),
+        (_pos(src, "Foo", 1), RefRole.TYPE_REF),
+        (_pos(src, "Foo", 2), RefRole.TYPE_REF),
+        (_pos(src, "Foo", 3), RefRole.STRUCT_LITERAL),
+    ])
+
+
 def test_ts_tsx_and_utf8_columns() -> None:
     src = (
         'import { Client } from "pkg";\n@Component()\nclass Svc {\n'
