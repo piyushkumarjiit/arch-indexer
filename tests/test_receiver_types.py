@@ -165,6 +165,152 @@ def test_typescript_typed_param_and_new_expression(tmp_path: Path) -> None:
     ]
 
 
+def test_untyped_rebinding_and_parameter_hide_outer_typed_binding(tmp_path: Path) -> None:
+    src = (
+        "import httpx\nimport redis\n\nclient = httpx.Client()\n\n"
+        "def with_param(client, url):\n    client.get(url)\n\n"
+        "def rebound(value):\n"
+        "    r = redis.from_url('redis://localhost')\n"
+        "    r = parse(value)\n"
+        "    r.get('k')\n"
+        "    for r in value:\n"
+        "        r.set('k', 'v')\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/stale.py", src, "app.stale", 1, 14)
+    syms["svc/stale.py"] = [
+        {
+            "fqname": name,
+            "file_path": "svc/stale.py",
+            "kind": "function",
+            "start_line": start,
+            "end_line": end,
+        }
+        for name, start, end in (
+            ("app.stale.with_param", 6, 7),
+            ("app.stale.rebound", 9, 14),
+        )
+    ]
+    boundaries: dict[str, dict[str, Any]] = {}
+    cands = resolve_receiver_boundary_candidates(
+        facts,
+        [],
+        [],
+        syms,
+        repo=tmp_path,
+        eco_by_file={"svc/stale.py": "pypi"},
+        boundaries=boundaries,
+    )
+    assert cands == [] and boundaries == {}
+
+
+def test_typescript_untyped_param_and_reassignment_hide_outer_typed_binding(
+    tmp_path: Path,
+) -> None:
+    src = (
+        'import { createClient } from "redis";\n\n'
+        "const c = createClient();\n\n"
+        "function withParam(c) {\n    c.get('a');\n}\n\n"
+        "function rebound(value) {\n"
+        "    let r = createClient();\n"
+        "    r = parse(value);\n"
+        "    r.set('k', 'v');\n"
+        "    for (const r of value) {\n        r.get('b');\n    }\n"
+        "}\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/stale.ts", src, "app.stale", 1, 14)
+    syms["svc/stale.ts"] = [
+        {
+            "fqname": name,
+            "file_path": "svc/stale.ts",
+            "kind": "function",
+            "start_line": start,
+            "end_line": end,
+        }
+        for name, start, end in (
+            ("app.stale.withParam", 5, 7),
+            ("app.stale.rebound", 9, 14),
+        )
+    ]
+    cands = resolve_receiver_boundary_candidates(
+        facts,
+        [],
+        [],
+        syms,
+        repo=tmp_path,
+        eco_by_file={"svc/stale.ts": "npm"},
+        boundaries={},
+    )
+    assert cands == []
+
+
+def test_build_graph_suppresses_resolved_relative_http_calls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = (
+        "import httpx\n\ndef fetch_users():\n"
+        "    client = httpx.Client()\n"
+        "    client.get('/users')\n"
+    )
+    facts, _ = _extract(repo, "app/http.py", src, "app.http.fetch_users", 3, 5)
+    other_facts, _ = _extract(repo, "app/other.py", src, "app.other.fetch_users", 3, 5)
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": path,
+                    "language": "python",
+                    "sha256": "0" * 64,
+                    "line_count": 5,
+                    "module": path.removesuffix(".py").replace("/", "."),
+                    "tier": "tree-sitter",
+                }
+                for path in ("app/http.py", "app/other.py")
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": fqname,
+                    "name": "fetch_users",
+                    "kind": "function",
+                    "file_path": path,
+                    "start_line": 3,
+                    "end_line": 5,
+                    "body_sha256": "1" * 64,
+                }
+                for path, fqname in (
+                    ("app/http.py", "app.http.fetch_users"),
+                    ("app/other.py", "app.other.fetch_users"),
+                )
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "name": "get",
+                    "method": "GET",
+                    "route_or_trigger": "/users",
+                    "file_path": "app/http.py",
+                    "line": 5,
+                    "symbol_fqname": None,
+                    "auth_symbols_json": "[]",
+                }
+            ]
+        )
+        store.insert_facts([*facts, *other_facts])
+        graph = build_graph(store, repo)
+    http_edges = [(e["file"], e["line"]) for e in graph["edges"] if e["target"] == "ext:http"]
+    assert http_edges == [("app/other.py", 5)]
+    sink_evidence = {
+        site
+        for record in graph.get("external_sinks", [])
+        if record["id"] == "ext:http"
+        for site in record["evidence"]
+    }
+    assert sink_evidence == {"app/other.py:5"}
+
+
 def test_build_graph_integrates_receiver_type_candidates(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

@@ -1996,6 +1996,7 @@ def build_graph(
             rules=active_boundary_rules,
             classifier=boundary_classifier,
             eco_by_file=eco_by_file,
+            suppressed_http_sites=suppressed_http_sites,
             boundaries=boundaries,
         )
     )

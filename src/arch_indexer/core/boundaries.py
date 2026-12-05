@@ -93,6 +93,23 @@ def _is_exception_type_token(token: str) -> bool:
     return bool(leaf) and leaf[0].isupper() and leaf.endswith(("Exception", "Error", "Throwable"))
 
 
+def _is_suppressed_http_site(
+    target_id: str, file_path: str, line: int, suppressed_http_sites: set[tuple[str, int]]
+) -> bool:
+    """Return True when a relative-URL ``api_call`` entrypoint already owns the site."""
+    return target_id == "ext:http" and (file_path, int(line)) in suppressed_http_sites
+
+
+def _is_suppressed_call_edge(
+    token: str, kind: str, rule_id: str, request_rules: dict[str, BoundaryRule]
+) -> bool:
+    """Return True when a classified call token must not emit a boundary edge."""
+    request_rule = request_rules.get(rule_id)
+    if request_rule is not None and not is_request_call(request_rule, token):
+        return True
+    return kind in ("http_api", "llm_api") and _is_exception_type_token(token)
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -140,7 +157,7 @@ def _collect_boundaries(
             return
         boundary, kind, canonical, label, rule_id = classified
         target_id = _boundary_id(boundary, canonical)
-        if target_id == "ext:http" and (file_path, int(line)) in suppressed_http:
+        if _is_suppressed_http_site(target_id, file_path, line, suppressed_http):
             return
         record = boundaries.setdefault(
             target_id,
@@ -162,12 +179,9 @@ def _collect_boundaries(
             return
         if ref_kind != "call" and file_path.endswith(_CALL_ONLY_BOUNDARY_SUFFIXES):
             return
-        request_rule = request_rules.get(rule_id)
-        if request_rule is not None and not is_request_call(request_rule, token):
+        if _is_suppressed_call_edge(token, kind, rule_id, request_rules):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
-            return
-        if kind in ("http_api", "llm_api") and _is_exception_type_token(token):
             return
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
