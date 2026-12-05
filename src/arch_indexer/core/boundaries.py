@@ -75,6 +75,50 @@ def _boundary_id(boundary: str, canonical: str) -> str:
     return ("ds:" if boundary == "datastore" else "ext:") + canonical
 
 
+def _record_boundary_evidence(
+    boundaries: dict[str, dict[str, Any]],
+    classified: tuple[str, str, str, str, str],
+    file_path: str,
+    line: int,
+) -> str:
+    boundary, kind, canonical, label, rule_id = classified
+    target_id = _boundary_id(boundary, canonical)
+    record = boundaries.setdefault(
+        target_id,
+        {
+            "boundary": boundary,
+            "kind": kind,
+            "canonical": canonical,
+            "label": label,
+            "evidence": set(),
+            "rule_ids": set(),
+        },
+    )
+    record["evidence"].add(f"{file_path}:{line}")
+    record["rule_ids"].add(rule_id)
+    return target_id
+
+
+def _boundary_candidate(
+    source_fqname: str,
+    classified: tuple[str, str, str, str, str],
+    file_path: str,
+    line: int,
+    token: str,
+) -> dict[str, Any]:
+    boundary, kind, canonical, _label, _rule_id = classified
+    return {
+        "source_fqname": source_fqname,
+        "target": _boundary_id(boundary, canonical),
+        "boundary": boundary,
+        "canonical": canonical,
+        "boundary_kind": kind,
+        "file": file_path,
+        "line": line,
+        "token": token,
+    }
+
+
 def _external_root(symbol: str) -> str:
     """Package prefix that identifies a symbol as coming from an external import."""
     parts = [part for part in re.split(r"[./@]", symbol) if part]
@@ -91,6 +135,23 @@ def _is_exception_type_token(token: str) -> bool:
     base = token.split("#", 1)[0].split("(", 1)[0].rstrip(".")
     leaf = base.rsplit(".", 1)[-1].rsplit("/", 1)[-1]
     return bool(leaf) and leaf[0].isupper() and leaf.endswith(("Exception", "Error", "Throwable"))
+
+
+def _is_suppressed_http_site(
+    target_id: str, file_path: str, line: int, suppressed_http_sites: set[tuple[str, int]]
+) -> bool:
+    """Return True when a relative-URL ``api_call`` entrypoint already owns the site."""
+    return target_id == "ext:http" and (file_path, int(line)) in suppressed_http_sites
+
+
+def _is_suppressed_call_edge(
+    token: str, kind: str, rule_id: str, request_rules: dict[str, BoundaryRule]
+) -> bool:
+    """Return True when a classified call token must not emit a boundary edge."""
+    request_rule = request_rules.get(rule_id)
+    if request_rule is not None and not is_request_call(request_rule, token):
+        return True
+    return kind in ("http_api", "llm_api") and _is_exception_type_token(token)
 
 
 def _collect_boundaries(
@@ -138,23 +199,11 @@ def _collect_boundaries(
         classified = classify(token, ecos.get(file_path))
         if classified is None:
             return
-        boundary, kind, canonical, label, rule_id = classified
+        boundary, kind, canonical, _label, rule_id = classified
         target_id = _boundary_id(boundary, canonical)
-        if target_id == "ext:http" and (file_path, int(line)) in suppressed_http:
+        if _is_suppressed_http_site(target_id, file_path, line, suppressed_http):
             return
-        record = boundaries.setdefault(
-            target_id,
-            {
-                "boundary": boundary,
-                "kind": kind,
-                "canonical": canonical,
-                "label": label,
-                "evidence": set(),
-                "rule_ids": set(),
-            },
-        )
-        record["evidence"].add(f"{file_path}:{line}")
-        record["rule_ids"].add(rule_id)
+        _record_boundary_evidence(boundaries, classified, file_path, line)
 
         if not allow_edge:
             return
@@ -162,27 +211,15 @@ def _collect_boundaries(
             return
         if ref_kind != "call" and file_path.endswith(_CALL_ONLY_BOUNDARY_SUFFIXES):
             return
-        request_rule = request_rules.get(rule_id)
-        if request_rule is not None and not is_request_call(request_rule, token):
+        if _is_suppressed_call_edge(token, kind, rule_id, request_rules):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
-            return
-        if kind in ("http_api", "llm_api") and _is_exception_type_token(token):
             return
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
             candidates.append(
-                {
-                    "source_fqname": symbol["fqname"],
-                    "target": target_id,
-                    "boundary": boundary,
-                    "canonical": canonical,
-                    "boundary_kind": kind,
-                    "file": file_path,
-                    "line": line,
-                    "token": token,
-                }
+                _boundary_candidate(symbol["fqname"], classified, file_path, line, token)
             )
 
     external_roots = {_external_root(row["raw_symbol"]) for row in unresolved_rows}

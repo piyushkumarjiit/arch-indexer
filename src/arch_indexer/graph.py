@@ -30,6 +30,7 @@ from arch_indexer.core.js_url import (
     _is_valid_http_url_or_route,
     _url_param_indices,
 )
+from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
 from arch_indexer.core.symbol_roles import (
     NOISE_SIGNAL_ROLES,
@@ -1982,6 +1983,18 @@ def build_graph(
             rules=active_boundary_rules,
             classifier=boundary_classifier,
             eco_by_file=eco_by_file,
+            boundaries=boundaries,
+        )
+    )
+    boundary_candidates.extend(
+        resolve_receiver_boundary_candidates(
+            all_fact_rows,
+            symbols_by_file,
+            repo=repo,
+            rules=active_boundary_rules,
+            classifier=boundary_classifier,
+            eco_by_file=eco_by_file,
+            suppressed_http_sites=suppressed_http_sites,
             boundaries=boundaries,
         )
     )
