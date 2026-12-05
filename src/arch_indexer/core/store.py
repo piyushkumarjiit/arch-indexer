@@ -138,7 +138,7 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
     "references": TableSpec(
         name="references",
         file_column="file_path",
-        columns=("symbol_fqname", "file_path", "line", "col", "ref_kind"),
+        columns=("symbol_fqname", "file_path", "line", "col", "ref_kind", "ref_role"),
         required_columns=frozenset({"symbol_fqname", "file_path", "line", "col", "ref_kind"}),
         upsert_mode="insert",
         sort_key=lambda r: (
@@ -181,7 +181,7 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
     "unresolved_refs": TableSpec(
         name="unresolved_refs",
         file_column="file_path",
-        columns=("file_path", "line", "raw_symbol", "language", "ref_kind"),
+        columns=("file_path", "line", "raw_symbol", "language", "ref_kind", "ref_role"),
         required_columns=frozenset({"file_path", "line", "raw_symbol", "language"}),
         upsert_mode="insert",
         sort_key=lambda u: (
@@ -371,7 +371,8 @@ CREATE TABLE IF NOT EXISTS "references" (
     file_path TEXT NOT NULL,
     line INTEGER NOT NULL,
     col INTEGER NOT NULL,
-    ref_kind TEXT NOT NULL
+    ref_kind TEXT NOT NULL,
+    ref_role TEXT
 );
 
 CREATE TABLE IF NOT EXISTS entrypoints (
@@ -404,7 +405,8 @@ CREATE TABLE IF NOT EXISTS unresolved_refs (
     line INTEGER NOT NULL,
     raw_symbol TEXT NOT NULL,
     language TEXT NOT NULL,
-    ref_kind TEXT
+    ref_kind TEXT,
+    ref_role TEXT
 );
 
 CREATE TABLE IF NOT EXISTS symbol_relations (
@@ -608,7 +610,8 @@ class IndexStore:
         """Add additive MINOR v2 columns when opening an older v2 index.db."""
         additions = {
             "files": [("ecosystem", "TEXT")],
-            "unresolved_refs": [("ref_kind", "TEXT")],
+            "references": [("ref_role", "TEXT")],
+            "unresolved_refs": [("ref_kind", "TEXT"), ("ref_role", "TEXT")],
         }
         for table, cols in additions.items():
             present = {

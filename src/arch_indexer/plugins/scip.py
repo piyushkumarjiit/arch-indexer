@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
+from arch_indexer.core.ast_roles import RefRole, classify_ast_roles
 from arch_indexer.core.columns import _utf8_column_index
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.plugin_types import (
@@ -776,6 +777,31 @@ def _in_spans(spans: list[tuple[int, int, int, int]], line: int, col: int) -> bo
     return idx >= 0 and (line, col) < (spans[idx][2], spans[idx][3])
 
 
+_TYPE_AST_ROLES = frozenset(
+    {
+        RefRole.PACKAGE_QUALIFIER,
+        RefRole.STRUCT_LITERAL,
+        RefRole.TYPE_REF,
+        RefRole.ANNOTATION,
+    }
+)
+_CALL_AST_ROLES = frozenset({RefRole.METHOD_CALL, RefRole.CONSTRUCTOR_CALL})
+_TSX_EXTS = (".tsx", ".jsx", ".js", ".mjs", ".cjs")
+
+
+def _ast_role_language(unit_language: str, rel_path: str) -> str:
+    """Pick the Tree-sitter grammar used to classify AST roles for a JS/TS file.
+
+    Every JS extension is parsed as TSX, because JSX inside a `.js`/`.jsx` file
+    is otherwise misread (a component in JSX comes back as a type reference and
+    a call in JSX children as unknown). Only `.ts`/`.mts`/`.cts` keeps the plain
+    TypeScript grammar, where `<T>value` casts make TSX unsafe.
+    """
+    if unit_language in ("typescript", "javascript") and rel_path.lower().endswith(_TSX_EXTS):
+        return "tsx"
+    return unit_language
+
+
 def derive_ref_kind(
     occ: Occurrence,
     last_suffix: str = "",
@@ -786,12 +812,19 @@ def derive_ref_kind(
     in_python_brace_block: bool = False,
     language: str = "",
     in_annotation: bool = False,
+    ast_role: RefRole | None = None,
 ) -> str:
     """Derive reference kind (call/import/type/read/write) from an occurrence.
 
     ``in_annotation`` marks an occurrence inside a Java annotation (from the Tier 2
     syntax tree): the annotation type is a ``type`` reference and its elements and
     constant arguments are ``read`` references, never calls.
+
+    ``ast_role`` is the Tree-sitter role from ``arch_indexer.core.ast_roles``: an
+    unambiguous type, call or import role outranks the SCIP syntax heuristics
+    below, but the call signals still outrank ``DECORATOR``, so a call target or
+    argument inside a decorator keeps its ``call`` kind and only the remaining
+    decorator references become ``type``.
     """
     roles = occ.symbol_roles
     if roles & SymbolRole.Import or is_import:
@@ -800,6 +833,13 @@ def derive_ref_kind(
         return "write"
     if in_annotation:
         return "type" if last_suffix == "#" else "read"
+    if ast_role is not None:
+        if ast_role == RefRole.IMPORT:
+            return "import"
+        if ast_role in _TYPE_AST_ROLES:
+            return "type"
+        if ast_role in _CALL_AST_ROLES:
+            return "call"
 
     syntax = occ.syntax_kind
     if (
@@ -860,6 +900,9 @@ def derive_ref_kind(
             return "type"
         if language == "go" and last_suffix == "#" and not after_text.startswith(("{", "(")):
             return "type"
+
+    if ast_role == RefRole.DECORATOR:
+        return "type"
 
     return "read"
 
@@ -1426,6 +1469,14 @@ def _parse_scip_payload(
         _normalize_occurrence_columns(
             doc, file_lines, _document_position_encoding(doc, metadata_encoding)
         )
+        ast_language = _ast_role_language(unit.language, rel_path)
+        ast_roles: dict[tuple[int, int], RefRole] = {}
+        if content_bytes is not None:
+            ref_positions = list(
+                dict.fromkeys(_get_occ_range(occ)[:2] for occ in doc.occurrences if occ.symbol)
+            )
+            if ref_positions:
+                ast_roles = classify_ast_roles(content_bytes, ast_language, ref_positions)
         masked_lines = _masked_source_lines(file_lines, unit.language)
         brace_depth_at_line: list[int] = []
         depth = 0
@@ -1629,6 +1680,7 @@ def _parse_scip_payload(
                     )
                 else:
                     open_braces = 0
+                ast_role = ast_roles.get((start_line, col))
                 ref_kind = derive_ref_kind(
                     occ,
                     last_suffix,
@@ -1638,7 +1690,9 @@ def _parse_scip_payload(
                     in_python_brace_block=unit.language == "python" and open_braces > 0,
                     language=unit.language,
                     in_annotation=_in_spans(annotation_spans.get(rel_path, ()), start_line, col),
+                    ast_role=ast_role,
                 )
+                ref_role_value = ast_role.value if ast_role else None
                 ref_key = (rel_path, start_line, col, ref_fqname, ref_kind)
                 if ref_key not in seen_refs:
                     seen_refs.add(ref_key)
@@ -1649,6 +1703,7 @@ def _parse_scip_payload(
                             "line": start_line,
                             "col": col,
                             "ref_kind": ref_kind,
+                            "ref_role": ref_role_value,
                         }
                     )
 
@@ -1671,6 +1726,7 @@ def _parse_scip_payload(
                                 "raw_symbol": raw_symbol,
                                 "language": unit.language,
                                 "ref_kind": ref_kind,
+                                "ref_role": ref_role_value,
                             }
                         )
 
@@ -1688,6 +1744,7 @@ def _parse_scip_payload(
                             "raw_symbol": module_specifier,
                             "language": unit.language,
                             "ref_kind": "import",
+                            "ref_role": RefRole.IMPORT.value,
                         }
                     )
 
