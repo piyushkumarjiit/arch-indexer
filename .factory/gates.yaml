@@ -25,7 +25,7 @@ components:
       - "viewer-app/**/*.test.tsx"
       - "viewer-app/**/*.test.js"
       - "viewer-app/**/*.test.jsx"
-    lint: "npx tsc --noEmit"
+    lint: "npm ci --prefer-offline --no-audit --no-fund && npx --no-install tsc --noEmit"
 
 requirements:
   dir: requirements
