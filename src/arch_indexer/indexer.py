@@ -859,11 +859,11 @@ def run_index(
 
     # Phase 2b: Apply purges and upserts serially in deterministic all_units order
     with IndexStore(cache_paths.index_db) as store:
-        store.replace_call_edges([])
-        store.replace_symbol_roles([])
         if needs_clear:
             store.clear_all()
         else:
+            store.replace_call_edges([])
+            store.replace_symbol_roles([])
             current_unit_ids = {plan.unit.unit_id for plan in unit_plans}
             removed_unit_ids = sorted(set(prev_units) - current_unit_ids)
             for removed_uid in removed_unit_ids:
