@@ -706,6 +706,14 @@ boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
 match = { token = "sqlalchemy", exclude = [
+  "sqlalchemy.Column",
+  "sqlalchemy.ForeignKey",
+  "sqlalchemy.Index",
+  "sqlalchemy.Constraint",
+  "sqlalchemy.PrimaryKeyConstraint",
+  "sqlalchemy.UniqueConstraint",
+  "sqlalchemy.ForeignKeyConstraint",
+  "sqlalchemy.CheckConstraint",
   "sqlalchemy.schema.Column",
   "sqlalchemy.schema.ForeignKey",
   "sqlalchemy.schema.Index",

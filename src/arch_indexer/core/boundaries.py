@@ -217,6 +217,8 @@ def _collect_boundaries(
                 return
             if ref_kind != "call" and file_path.endswith(_CALL_ONLY_BOUNDARY_SUFFIXES):
                 return
+            if ref_kind is not None and ref_kind != "call" and file_path.endswith(".py"):
+                return
         if _is_suppressed_call_edge(token, kind, rule_id, request_rules):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
