@@ -1621,6 +1621,8 @@ def _parse_scip_payload(
                 tier2_kind = (tier2_meta or {}).get("kind")
                 if kind == "variable" and tier2_kind in ("function", "method"):
                     kind = tier2_kind
+                elif kind == "class" and tier2_kind == "record":
+                    kind = "record"
                 # Tier 2 span columns only describe this symbol when both agree on the lines.
                 span_start_col: int | None = None
                 span_end_col: int | None = None

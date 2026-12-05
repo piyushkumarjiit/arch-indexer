@@ -33,6 +33,9 @@ _ACCESSOR_EXACT = frozenset(
 ) | frozenset({"__repr__", "__str__", "__eq__", "__hash__"})
 _ACCESSOR_EVIDENCE = frozenset({"builder", "build"})
 _ACCESSOR_PREFIX_RE = re.compile(r"^(?:get|set|is|with)[A-Z]")
+_RECORD_SIG_RE = re.compile(
+    r"^(?:(?:public|protected|private|static|final|sealed|non-sealed)\s+)*record\s+[A-Z]\w*\s*(?:<[^>]+>)?\s*\("
+)
 _GO_PTR_RECEIVER_RE = re.compile(r"\(\*([^)]+)\)")
 _CTRL_DECS = frozenset({"RestController", "Controller", "RestControllerAdvice", "ControllerAdvice"})
 _CFG_DECS = frozenset({"Configuration", "ConfigurationProperties"})
@@ -135,6 +138,14 @@ def _classify_direct(
                 return role, f"inherits {full}"
     if kind == "record":
         return SymbolRole.DTO_RECORD, "record kind"
+    for full, _ in base_pairs:
+        if full.replace("/", ".").rstrip("#") == "java.lang.Record":
+            return SymbolRole.DTO_RECORD, f"inherits {full}"
+    if is_container and any(
+        isinstance(val, str) and _RECORD_SIG_RE.match(val.strip())
+        for val in (sym.get("signature"), sym.get("docstring"))
+    ):
+        return SymbolRole.DTO_RECORD, "record signature"
     if kind in {"interface", "type"} and name.endswith(_DTO_SUFFIXES):
         return SymbolRole.DTO_RECORD, f"dto {kind} {name}"
     if is_container:
