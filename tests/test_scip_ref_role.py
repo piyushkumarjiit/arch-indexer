@@ -318,6 +318,7 @@ def test_scip_ingest_java_python_ts_ref_roles(tmp_path: Path) -> None:
         ("Panel.js", "typescript"),
         ("Panel.mjs", "javascript"),
         ("Panel.cjs", "javascript"),
+        ("Panel.TSX", "typescript"),
     ],
 )
 def test_scip_ingest_jsx_file_uses_tsx_grammar(
@@ -352,3 +353,108 @@ def test_scip_ingest_jsx_file_uses_tsx_grammar(
     assert by_line_col[(2, 2)]["ref_role"] == "method_call"
     assert by_line_col[(3, 10)]["ref_kind"] == "read"
     assert by_line_col[(3, 10)]["ref_role"] == "unknown"
+
+
+def test_scip_ingest_ts_file_keeps_typescript_grammar(tmp_path: Path) -> None:
+    source = "const x = <MyType>val;\nexport const y = doThing(x);\n"
+    res = _ingest_single_file(
+        tmp_path,
+        name="ts_cast_repo",
+        rel_path="cast.ts",
+        language="typescript",
+        scip_language="TypeScript",
+        source=source,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`types.ts`/MyType#",
+                range=[0, 11, 17],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`util.ts`/doThing().",
+                range=[1, 17, 24],
+            ),
+        ],
+    )
+    by_line_col = {(r["line"], r["col"]): r for r in res.references}
+    assert by_line_col[(1, 11)]["ref_kind"] == "type"
+    assert by_line_col[(1, 11)]["ref_role"] == "type_ref"
+    assert by_line_col[(2, 17)]["ref_kind"] == "call"
+    assert by_line_col[(2, 17)]["ref_role"] == "method_call"
+
+
+def test_derive_ref_kind_decorator_preserves_call_signals() -> None:
+    occ = scip_pb2.Occurrence()
+    line = "@router.get('/x', dependencies=[Depends(get_db)])\n"
+    depends_col = line.index("Depends")
+    depends = scip_pb2.Occurrence(range=[0, depends_col, depends_col + len("Depends")])
+    assert derive_ref_kind(occ, ").", ast_role=RefRole.DECORATOR) == "call"
+    function_occ = scip_pb2.Occurrence(syntax_kind=scip_pb2.SyntaxKind.IdentifierFunction)
+    assert derive_ref_kind(function_occ, ".", ast_role=RefRole.DECORATOR) == "call"
+    assert derive_ref_kind(occ, ".", tier2_ref_kind="call", ast_role=RefRole.DECORATOR) == "call"
+    assert derive_ref_kind(depends, "#", line_text=line, ast_role=RefRole.DECORATOR) == "call"
+    assert derive_ref_kind(occ, ".", ast_role=RefRole.DECORATOR) == "type"
+    assert derive_ref_kind(occ, "#", ast_role=RefRole.DECORATOR) == "type"
+
+
+def test_scip_ingest_decorator_calls_keep_call_kind(tmp_path: Path) -> None:
+    py_src = '@router.get("/x", dependencies=[Depends(get_db)])\ndef ep():\n    pass\n'
+    py_res = _ingest_single_file(
+        tmp_path,
+        name="py_decorator_repo",
+        rel_path="app.py",
+        language="python",
+        scip_language="Python",
+        source=py_src,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi fastapi 0.1.0 fastapi/routing.py/APIRouter.",
+                range=[0, 1, 7],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi fastapi 0.1.0 fastapi/routing.py/APIRouter#get().",
+                range=[0, 8, 11],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi fastapi 0.1.0 fastapi/params.py/Depends#",
+                range=[0, 32, 39],
+            ),
+        ],
+    )
+    py_by_line_col = {(r["line"], r["col"]): r for r in py_res.references}
+    assert py_by_line_col[(1, 1)]["ref_kind"] == "type"
+    assert py_by_line_col[(1, 1)]["ref_role"] == "decorator"
+    assert py_by_line_col[(1, 8)]["ref_kind"] == "call"
+    assert py_by_line_col[(1, 8)]["ref_role"] == "decorator"
+    assert py_by_line_col[(1, 32)]["ref_kind"] == "call"
+    assert py_by_line_col[(1, 32)]["ref_role"] == "decorator"
+
+    ts_src = "@Inject(forwardRef(() => Svc))\nclass C {}\n"
+    ts_res = _ingest_single_file(
+        tmp_path,
+        name="ts_decorator_repo",
+        rel_path="client.ts",
+        language="typescript",
+        scip_language="TypeScript",
+        source=ts_src,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`inject.ts`/Inject().",
+                range=[0, 1, 7],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`inject.ts`/forwardRef().",
+                range=[0, 8, 18],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`svc.ts`/Service#",
+                range=[0, 25, 28],
+            ),
+        ],
+    )
+    ts_by_line_col = {(r["line"], r["col"]): r for r in ts_res.references}
+    assert ts_by_line_col[(1, 1)]["ref_kind"] == "call"
+    assert ts_by_line_col[(1, 1)]["ref_role"] == "decorator"
+    assert ts_by_line_col[(1, 8)]["ref_kind"] == "call"
+    assert ts_by_line_col[(1, 8)]["ref_role"] == "decorator"
+    assert ts_by_line_col[(1, 25)]["ref_kind"] == "type"
+    assert ts_by_line_col[(1, 25)]["ref_role"] == "decorator"

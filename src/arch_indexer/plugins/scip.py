@@ -783,10 +783,16 @@ _TYPE_AST_ROLES = frozenset(
         RefRole.STRUCT_LITERAL,
         RefRole.TYPE_REF,
         RefRole.ANNOTATION,
-        RefRole.DECORATOR,
     }
 )
 _CALL_AST_ROLES = frozenset({RefRole.METHOD_CALL, RefRole.CONSTRUCTOR_CALL})
+_TSX_EXTS = (".tsx", ".jsx", ".js", ".mjs", ".cjs")
+
+
+def _ast_role_language(unit_language: str, rel_path: str) -> str:
+    if unit_language in ("typescript", "javascript") and rel_path.lower().endswith(_TSX_EXTS):
+        return "tsx"
+    return unit_language
 
 
 def derive_ref_kind(
@@ -881,6 +887,9 @@ def derive_ref_kind(
             return "type"
         if language == "go" and last_suffix == "#" and not after_text.startswith(("{", "(")):
             return "type"
+
+    if ast_role == RefRole.DECORATOR:
+        return "type"
 
     return "read"
 
@@ -1447,11 +1456,7 @@ def _parse_scip_payload(
         _normalize_occurrence_columns(
             doc, file_lines, _document_position_encoding(doc, metadata_encoding)
         )
-        ast_language = unit.language
-        if ast_language in ("typescript", "javascript") and rel_path.endswith(
-            (".tsx", ".jsx", ".js", ".mjs", ".cjs")
-        ):
-            ast_language = "tsx"
+        ast_language = _ast_role_language(unit.language, rel_path)
         ast_roles: dict[tuple[int, int], RefRole] = {}
         if content_bytes is not None:
             ref_positions = list(
