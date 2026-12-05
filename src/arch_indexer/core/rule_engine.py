@@ -172,7 +172,8 @@ class BoundaryRule:
     # Lowercased package prefixes that never match this rule (``match.exclude``).
     exclude: tuple[str, ...] = ()
     # ``Owner.method`` globs naming the calls that actually issue a request or open a
-    # connection (``request_calls``); used to recognize in-repo send wrappers.
+    # connection (``request_calls``); they gate direct boundary edges and, for Java,
+    # recognize in-repo send wrappers.
     request_calls: tuple[str, ...] = ()
 
 

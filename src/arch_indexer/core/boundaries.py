@@ -246,8 +246,9 @@ def _java_send_wrapper_candidates(
 ) -> list[dict[str, Any]]:
     """Attribute requests issued inside in-repo Java wrappers to the wrappers' callers.
 
-    Applies to any boundary rule defining ``request_calls`` (the built-in JVM HTTP client
-    rules).
+    Applies to any boundary rule defining ``request_calls``; only Java call facts
+    participate, so the allowlists on the Python and Go client rules gate direct edges
+    only.
     A wrapper is an in-repo Java method whose call fact hits one of a rule's
     ``request_calls`` and passes one of the method's own parameters as an argument
     (``OtdsRestClient.send(request, action)`` -> ``HttpClient.send(request, ...)``). Methods
