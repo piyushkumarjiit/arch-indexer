@@ -127,7 +127,7 @@ _WRITE_VERBS = frozenset(
         "renamenx",
     }
 )
-_COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact"})
+_COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact", "soft", "multi"})
 _EXEC_READ_SUFFIXES = frozenset({"query", "reader", "scalar"})
 _EXECUTE_WRITE_SUFFIXES = frozenset({"update", "batch", "nonquery", "many", "script"})
 _IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")

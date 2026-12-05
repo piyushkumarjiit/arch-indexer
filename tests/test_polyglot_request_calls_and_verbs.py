@@ -125,6 +125,11 @@ def test_go_net_http_builder_rules_removed_and_client_allowlisted() -> None:
         ("rdb.MSet", "writes"),
         ("rdb.GetSet", "writes"),
         ("rdb.HIncrBy", "writes"),
+        ("repository.softDelete", "writes"),
+        ("repository.softRemove", "writes"),
+        ("ValueOperations.multiSet", "writes"),
+        ("client.multiDelete", "writes"),
+        ("client.multiGet", "reads"),
     ],
 )
 def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
@@ -216,6 +221,11 @@ def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
         ("rdb.MSet", True),
         ("rdb.GetSet", True),
         ("rdb.HIncrBy", True),
+        ("repository.softDelete", True),
+        ("repository.softRemove", True),
+        ("ValueOperations.multiSet", True),
+        ("client.multiDelete", True),
+        ("client.multiGet", False),
     ],
 )
 def test_is_write_verb_name_boundaries(token: str, expected: bool) -> None:
