@@ -296,11 +296,9 @@ def test_build_graph_selects_ref_role_and_handles_legacy_schema(tmp_path: Path) 
     assert ds_edges[0]["line"] == 15
     assert ds_edges[0]["kind"] == "reads"
 
-    # Simulate an older fixture DB lacking the ref_role column.
+    # Simulate rows where ref_role is NULL (legacy/unclassified rows).
     legacy_db = tmp_path / "legacy.db"
     with IndexStore(legacy_db) as legacy_store:
-        legacy_store.conn.execute('ALTER TABLE "references" DROP COLUMN ref_role')
-        legacy_store.conn.execute("ALTER TABLE unresolved_refs DROP COLUMN ref_role")
         legacy_store.conn.execute(
             "INSERT INTO files(path, sha256, language, module, tier, line_count, unit_id, "
             "ecosystem) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

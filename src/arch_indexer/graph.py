@@ -171,14 +171,6 @@ def _row_dicts(store: IndexStore, query: str) -> list[dict[str, Any]]:
         return []
 
 
-def _table_has_column(store: IndexStore, table: str, column: str) -> bool:
-    try:
-        rows = store.conn.execute(f'PRAGMA table_info("{table}")').fetchall()
-        return any(row[1] == column for row in rows)
-    except Exception:
-        return False
-
-
 def _parse_json_list(raw: str | None) -> list[Any]:
     if not raw:
         return []
@@ -1921,26 +1913,18 @@ def build_graph(
     language_by_file = {row["path"]: row["language"] for row in all_file_rows}
     file_info = {row["path"]: row for row in all_file_rows}
 
-    ref_role_col = (
-        "ref_role" if _table_has_column(store, "references", "ref_role") else "NULL AS ref_role"
-    )
     ref_rows = filter_rows(
         _row_dicts(
             store,
-            f"SELECT symbol_fqname, file_path, line, col, ref_kind, {ref_role_col} "
+            "SELECT symbol_fqname, file_path, line, col, ref_kind, ref_role "
             'FROM "references" ORDER BY file_path, line, col, symbol_fqname, ref_kind',
         ),
         include_tests,
     )
-    unresolved_role_col = (
-        "ref_role"
-        if _table_has_column(store, "unresolved_refs", "ref_role")
-        else "NULL AS ref_role"
-    )
     unresolved_rows = filter_rows(
         _row_dicts(
             store,
-            f"SELECT file_path, line, raw_symbol, language, ref_kind, {unresolved_role_col} "
+            "SELECT file_path, line, raw_symbol, language, ref_kind, ref_role "
             "FROM unresolved_refs ORDER BY file_path, line, raw_symbol",
         ),
         include_tests,
