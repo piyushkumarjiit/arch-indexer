@@ -1749,6 +1749,37 @@ def _load_symbol_roles(
     return {fqname: role.value for fqname, (role, _) in computed.items()}
 
 
+_CTOR_SHORT_NAMES = frozenset({"<init>", "__init__", "__new__", "constructor"})
+_MUTATING_CONFIG_METHOD_RE = re.compile(
+    r"^(?:set|add|put|remove|delete|update|clear|reset|reload|refresh|register|"
+    r"unregister|configure|apply|enable|disable|bind|save|write|init|initialize|"
+    r"mutate|modify|append|insert|pop|push|merge|assign|override)(?:[A-Z_]|$)"
+)
+
+
+def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, Any] | None) -> bool:
+    """Return True when a config-role call targets a non-mutating accessor/field."""
+    kind = str((target_sym or {}).get("kind") or "").lower()
+    if kind in {"field", "property"}:
+        return True
+    if kind in {"constructor", "class", "interface", "struct", "record", "enum", "type"}:
+        return False
+    short = str((target_sym or {}).get("name") or "").strip() or (
+        target_fqname.rsplit("#", 1)[-1].rsplit(".", 1)[-1]
+    )
+    if not short or short in _CTOR_SHORT_NAMES:
+        return False
+    parent = (
+        target_fqname.rsplit("#", 1)[0]
+        if "#" in target_fqname
+        else target_fqname.rsplit(".", 1)[0] if "." in target_fqname else ""
+    )
+    container = parent.rsplit(".", 1)[-1]
+    if container and short == container:
+        return False
+    return not _MUTATING_CONFIG_METHOD_RE.match(short)
+
+
 def build_graph(
     store: IndexStore,
     repo_path: str | Path,
@@ -2303,13 +2334,19 @@ def build_graph(
         edge_map.setdefault(key, edge)
 
     role_by_fqname = _load_symbol_roles(store, symbol_rows, symbol_relations, entrypoint_rows)
-    noise_roles = {r.value for r in NOISE_SIGNAL_ROLES}
+    noise_roles = {r.value for r in NOISE_SIGNAL_ROLES} | {SymbolRole.ENTITY.value}
 
     def _call_role_meta(target_fqname: str) -> dict[str, str]:
         role = role_by_fqname.get(target_fqname, SymbolRole.OTHER.value)
+        is_noise = role in noise_roles or (
+            role == SymbolRole.CONFIG.value
+            and _is_non_mutating_config_accessor(
+                target_fqname, symbols_by_fqname.get(target_fqname)
+            )
+        )
         return {
             "target_role": role,
-            "signal": "noise" if role in noise_roles else "arch",
+            "signal": "noise" if is_noise else "arch",
         }
 
     for call in call_edges:
