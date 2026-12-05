@@ -20,6 +20,7 @@ from arch_indexer.config import (
     DEFAULT_MAX_PARALLEL_UNITS,
     RepoCachePaths,
 )
+from arch_indexer.core.entrypoints import list_entrypoint_files
 from arch_indexer.graph import build_graph, export_graph_artifacts, git_head
 from arch_indexer.module_identity import load_module_options
 from arch_indexer.planner import build_master_index
@@ -496,10 +497,7 @@ def _query_impacted_files(
                 ).fetchall()
                 impacted.update(row[0] for row in rows)
         if python_router_mount_changed:
-            rows = store.conn.execute(
-                "SELECT DISTINCT file_path FROM entrypoints WHERE kind = 'http'"
-            ).fetchall()
-            impacted.update(row[0] for row in rows)
+            impacted.update(list_entrypoint_files(store.conn, kind="http"))
     return impacted
 
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.enclosing import (
     CALLER_SYMBOL_KINDS,
     build_caller_index,
@@ -242,12 +243,7 @@ def build_call_graph(
                             add_edge(caller, m["fqname"], r["file_path"], r["line"], "registers")
 
         # Boot facts -> trigger entrypoints
-        ep_rows = _rows_as_dicts(
-            conn.execute(
-                "SELECT id, kind, name, method, route_or_trigger, file_path, line, symbol_fqname "
-                "FROM entrypoints ORDER BY file_path, line"
-            )
-        )
+        ep_rows = list_entrypoints(conn, order_by="file_path, line")
         triggers = [
             ep
             for ep in ep_rows

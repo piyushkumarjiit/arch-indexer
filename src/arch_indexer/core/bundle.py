@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.parts import derive_parts
 from arch_indexer.core.rule_engine import load_rule_overrides
 from arch_indexer.core.source_scope import filter_rows
@@ -920,12 +921,7 @@ def export_bundle(
             include_tests,
         )
         entry_rows = filter_rows(
-            [
-                dict(r)
-                for r in store.conn.execute(
-                    "SELECT kind, name, method, route_or_trigger, file_path, line FROM entrypoints"
-                ).fetchall()
-            ],
+            list_entrypoints(store.conn),
             include_tests,
         )
 

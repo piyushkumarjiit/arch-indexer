@@ -19,6 +19,7 @@ from arch_indexer.config import (
     DEFAULT_MAX_SYMBOLS_PER_WORKER,
     RepoCachePaths,
 )
+from arch_indexer.core.entrypoints import count_entrypoints_by_file
 from arch_indexer.graph import (
     _REVERSE_DOMAIN_TLDS,
     _SOURCE_ROOTS,
@@ -172,9 +173,10 @@ def build_master_index(
         file_rows, load_module_options(target_repo, module_depth), symbols_by_file
     )
 
-    cursor.execute("SELECT file_path, COUNT(*) FROM entrypoints GROUP BY file_path")
     entrypoints_by_file = {
-        row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)
+        fp: cnt
+        for fp, cnt in count_entrypoints_by_file(store.conn).items()
+        if in_scope(fp, include_tests)
     }
 
     cursor.execute('SELECT file_path, COUNT(*) FROM "references" GROUP BY file_path')
