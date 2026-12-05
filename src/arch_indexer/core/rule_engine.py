@@ -35,23 +35,102 @@ ALLOWED_EDITOR_URL_SCHEMES = frozenset(
         "file",
     }
 )
-_WRITE_VERBS = (
-    "insert",
-    "update",
-    "delete",
-    "save",
-    "write",
-    "put",
-    "set",
-    "upsert",
-    "create",
-    "drop",
-    "store",
-    "add",
-    "commit",
-    "persist",
-    "remove",
+_WRITE_VERBS = frozenset(
+    {
+        "insert",
+        "update",
+        "delete",
+        "save",
+        "write",
+        "put",
+        "set",
+        "upsert",
+        "create",
+        "drop",
+        "store",
+        "add",
+        "commit",
+        "persist",
+        "remove",
+        "merge",
+        "modify",
+        "replace",
+        "publish",
+        "produce",
+        "send",
+        "append",
+        "rename",
+        "expire",
+        "execcontext",
+        "executemany",
+        "executescript",
+        "del",
+        "setex",
+        "psetex",
+        "setnx",
+        "mset",
+        "msetnx",
+        "hset",
+        "hmset",
+        "hdel",
+        "getset",
+        "getdel",
+        "lpush",
+        "rpush",
+        "lpop",
+        "rpop",
+        "lrem",
+        "sadd",
+        "srem",
+        "zadd",
+        "zrem",
+        "incr",
+        "incrby",
+        "hincrby",
+        "decr",
+        "decrby",
+        "zincrby",
+        "incrbyfloat",
+        "hincrbyfloat",
+        "hsetnx",
+        "lset",
+        "ltrim",
+        "lpushx",
+        "rpushx",
+        "linsert",
+        "rpoplpush",
+        "lmove",
+        "blpop",
+        "brpop",
+        "spop",
+        "smove",
+        "setrange",
+        "sinterstore",
+        "sunionstore",
+        "sdiffstore",
+        "zunionstore",
+        "zinterstore",
+        "pexpire",
+        "expireat",
+        "pexpireat",
+        "flushdb",
+        "flushall",
+        "pfadd",
+        "zpopmin",
+        "zpopmax",
+        "zremrangebyscore",
+        "zremrangebyrank",
+        "xadd",
+        "xdel",
+        "xtrim",
+        "unlink",
+        "renamenx",
+    }
 )
+_COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact", "soft", "multi"})
+_EXEC_READ_SUFFIXES = frozenset({"query", "reader", "scalar"})
+_EXECUTE_WRITE_SUFFIXES = frozenset({"update", "batch", "nonquery", "many", "script"})
+_IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
 
 SERVER_LISTENER_CALLEES = frozenset(
     {
@@ -93,7 +172,8 @@ class BoundaryRule:
     # Lowercased package prefixes that never match this rule (``match.exclude``).
     exclude: tuple[str, ...] = ()
     # ``Owner.method`` globs naming the calls that actually issue a request or open a
-    # connection (``request_calls``); used to recognize in-repo send wrappers.
+    # connection (``request_calls``); they gate direct boundary edges and, for Java,
+    # recognize in-repo send wrappers.
     request_calls: tuple[str, ...] = ()
 
 
@@ -706,6 +786,35 @@ def classify_with_rules(
     return None
 
 
+def is_write_verb_name(token: str) -> bool:
+    """True when ``token``'s tail names a write operation."""
+    cleaned = token.rstrip("().")
+    raw_tail = cleaned.rsplit(".", 1)[-1].rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+    if raw_tail.lower() in _WRITE_VERBS:
+        return True
+    tokens = [part.lower() for part in _IDENT_TOKEN_RE.findall(raw_tail)]
+    if not tokens:
+        return False
+    if tokens[0] == "exec":
+        return not (len(tokens) >= 2 and tokens[1] in _EXEC_READ_SUFFIXES)
+    if tokens[0] == "execute":
+        if len(tokens) >= 2 and tokens[1] in _EXECUTE_WRITE_SUFFIXES:
+            return True
+        return tokens[1:3] in (["large", "update"], ["non", "query"])
+    if tokens[0] in _WRITE_VERBS:
+        return True
+    if tokens[0] in _COMPOUND_WRITE_PREFIXES:
+        return len(tokens) >= 2 and tokens[1] in _WRITE_VERBS
+    if tokens[0] == "find":
+        if tokens[1:3] == ["one", "and"]:
+            return len(tokens) >= 4 and tokens[3] in _WRITE_VERBS
+        if tokens[1:2] == ["and"]:
+            return len(tokens) >= 3 and tokens[2] in _WRITE_VERBS
+    if tokens[0] == "get":
+        return len(tokens) >= 3 and tokens[1] in ("and", "or") and tokens[2] in _WRITE_VERBS
+    return False
+
+
 def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
     """Return ``reads``, ``writes``, or ``publishes`` from a boundary rule and callee token."""
     if rule.boundary_kind == "queue":
@@ -714,9 +823,7 @@ def edge_kind_for_boundary_rule(token: str, rule: BoundaryRule) -> str:
         return "writes"
     if rule.boundary_kind == "vector_store":
         return "reads"
-    lowered = token.lower()
-    tail = lowered.split(".")[-1].split("#")[-1].split("/")[-1]
-    if any(verb in tail for verb in _WRITE_VERBS):
+    if is_write_verb_name(token):
         return "writes"
     return "reads"
 
