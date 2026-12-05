@@ -253,14 +253,23 @@ def _classify_python(node: Node, source: bytes) -> RefRole:
     return RefRole.UNKNOWN
 
 
-_TS_TYPES = frozenset({
-    "type_annotation", "type_arguments", "type_alias_declaration",
-    "interface_declaration", "type_parameter",
-})
+_TS_TYPES = frozenset(
+    {
+        "type_annotation",
+        "type_arguments",
+        "type_alias_declaration",
+        "interface_declaration",
+        "type_parameter",
+    }
+)
 _TS_HERITAGE = frozenset({"extends_clause", "implements_clause"})
-_TS_HERITAGE_WRAPPERS = frozenset({
-    "member_expression", "nested_type_identifier", "parenthesized_expression",
-})
+_TS_HERITAGE_WRAPPERS = frozenset(
+    {
+        "member_expression",
+        "nested_type_identifier",
+        "parenthesized_expression",
+    }
+)
 _TS_ASSIGN = frozenset({"assignment_expression", "augmented_assignment_expression"})
 
 
