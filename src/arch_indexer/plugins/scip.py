@@ -1448,7 +1448,9 @@ def _parse_scip_payload(
             doc, file_lines, _document_position_encoding(doc, metadata_encoding)
         )
         ast_language = unit.language
-        if ast_language in ("typescript", "javascript") and rel_path.endswith((".tsx", ".jsx")):
+        if ast_language in ("typescript", "javascript") and rel_path.endswith(
+            (".tsx", ".jsx", ".js", ".mjs", ".cjs")
+        ):
             ast_language = "tsx"
         ast_roles: dict[tuple[int, int], RefRole] = {}
         if content_bytes is not None:

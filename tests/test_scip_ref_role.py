@@ -311,7 +311,14 @@ def test_scip_ingest_java_python_ts_ref_roles(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("rel_path", "language"),
-    [("Panel.tsx", "typescript"), ("Panel.jsx", "javascript")],
+    [
+        ("Panel.tsx", "typescript"),
+        ("Panel.jsx", "javascript"),
+        ("Panel.js", "javascript"),
+        ("Panel.js", "typescript"),
+        ("Panel.mjs", "javascript"),
+        ("Panel.cjs", "javascript"),
+    ],
 )
 def test_scip_ingest_jsx_file_uses_tsx_grammar(
     tmp_path: Path, rel_path: str, language: str
@@ -324,7 +331,7 @@ def test_scip_ingest_jsx_file_uses_tsx_grammar(
     )
     res = _ingest_single_file(
         tmp_path,
-        name=f"jsx_repo_{language}",
+        name=f"jsx_repo_{rel_path}_{language}",
         rel_path=rel_path,
         language=language,
         scip_language="TypeScript",
