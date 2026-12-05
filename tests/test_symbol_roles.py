@@ -114,3 +114,32 @@ def test_accessor_heuristic_applies_only_to_class_members() -> None:
     symbols = [_sym(fq, kind) for fq, kind, _ in cases]
     roles = classify_symbol_roles(symbols, [])
     assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
+
+
+def test_accessor_heuristic_requires_a_property_accessor() -> None:
+    cases = [
+        ("app.cache.RedisCache", "class", SymbolRole.OTHER),
+        ("app.cache.RedisCache.__init__", "method", SymbolRole.OTHER),
+        ("app.cache.RedisCache.get", "method", SymbolRole.OTHER),
+        ("app.cache.RedisCache.set", "method", SymbolRole.OTHER),
+        ("com.a.LocalCache", "class", SymbolRole.OTHER),
+        ("com.a.LocalCache.get", "method", SymbolRole.OTHER),
+        ("com.a.LocalCache.set", "method", SymbolRole.OTHER),
+        ("app.Thing", "class", SymbolRole.OTHER),
+        ("app.Thing.__init__", "method", SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, kind) for fq, kind, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
+
+
+def test_typescript_constructor_counts_as_boilerplate() -> None:
+    cases = [
+        ("src.order.Order", "class", SymbolRole.DTO_RECORD),
+        ("src.order.Order.constructor", "method", SymbolRole.DTO_RECORD),
+        ("src.order.Order.getId", "method", SymbolRole.DTO_RECORD),
+        ("src.order.Order.setId", "method", SymbolRole.DTO_RECORD),
+    ]
+    symbols = [_sym(fq, kind) for fq, kind, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}

@@ -27,10 +27,12 @@ _MEMBER_KINDS = frozenset({"method", "constructor", "field", "property"})
 _INHERIT_REL_KINDS = frozenset({"extends", "implements", "inherits"})
 _DTO_A = ("DTO", "Dto", "Request", "Response", "Payload")
 _DTO_SUFFIXES = (*_DTO_A, "Params", "Props", "Options", "Input", "Output")
+_CTOR_EXACT = frozenset({"__init__", "__new__", "<init>", "constructor"})
 _ACCESSOR_EXACT = frozenset(
     {"builder", "build", "equals", "hashcode", "tostring", "canequal"}
-) | frozenset({"__init__", "__repr__", "__str__", "__eq__", "__hash__", "<init>"})
-_ACCESSOR_PREFIX_RE = re.compile(r"^(?:get|set|is|with)(?:[A-Z]|$)")
+) | frozenset({"__repr__", "__str__", "__eq__", "__hash__"})
+_ACCESSOR_EVIDENCE = frozenset({"builder", "build"})
+_ACCESSOR_PREFIX_RE = re.compile(r"^(?:get|set|is|with)[A-Z]")
 _GO_PTR_RECEIVER_RE = re.compile(r"\(\*([^)]+)\)")
 _CTRL_DECS = frozenset({"RestController", "Controller", "RestControllerAdvice", "ControllerAdvice"})
 _CFG_DECS = frozenset({"Configuration", "ConfigurationProperties"})
@@ -84,6 +86,20 @@ def _find_container(fqname: str, container_fqnames: set[str]) -> str | None:
         if "." in probe and (cand := probe.rsplit(".", 1)[0]) in container_fqnames:
             return cand
     return None
+
+
+def _is_accessor_member(name: str) -> bool:
+    return name.lower() in _ACCESSOR_EVIDENCE or bool(_ACCESSOR_PREFIX_RE.match(name))
+
+
+def _is_boilerplate_member(name: str, container_short: str) -> bool:
+    lowered = name.lower()
+    return (
+        name == container_short
+        or lowered in _CTOR_EXACT
+        or lowered in _ACCESSOR_EXACT
+        or bool(_ACCESSOR_PREFIX_RE.match(name))
+    )
 
 
 def _classify_direct(
@@ -177,12 +193,8 @@ def classify_symbol_roles(
             all_acc = (
                 str(s.get("kind") or "").lower() == "class"
                 and bool(m_names)
-                and all(
-                    m == short
-                    or m.lower() in _ACCESSOR_EXACT
-                    or bool(_ACCESSOR_PREFIX_RE.match(m))
-                    for m in m_names
-                )
+                and all(_is_boilerplate_member(m, short) for m in m_names)
+                and any(_is_accessor_member(m) for m in m_names)
             )
             results[fq] = _classify_direct(
                 s, bases_by_source.get(fq, ()), http_targets, all_acc, True
