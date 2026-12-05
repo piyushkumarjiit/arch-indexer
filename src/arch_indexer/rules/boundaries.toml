@@ -208,7 +208,7 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "jpa"
 label = "JPA/Hibernate"
-match = { package = "org.springframework.data.jpa", anchor = "root" }
+match = { package = "org.springframework.data.jpa", anchor = "root", exclude = ["org.springframework.data.jpa.domain.support"] }
 ecosystems = ["maven"]
 confidence = "exact"
 examples = { positive = ["org.springframework.data.jpa.repository.JpaRepository"], negative = ["com.acme.jpa.Foo"] }
@@ -455,7 +455,7 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "jpa"
 label = "JPA/Hibernate"
-match = { token = "jakarta.persistence" }
+match = { token = "jakarta.persistence", exclude = ["jakarta.persistence.criteria", "javax.persistence.criteria"] }
 confidence = "exact"
 examples = { positive = ["jakarta.persistence.connect"], negative = ["com.unrelated.noop"] }
 
@@ -465,7 +465,7 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "jpa"
 label = "JPA/Hibernate"
-match = { token = "javax.persistence" }
+match = { token = "javax.persistence", exclude = ["jakarta.persistence.criteria", "javax.persistence.criteria"] }
 confidence = "exact"
 examples = { positive = ["javax.persistence.connect"], negative = ["com.unrelated.noop"] }
 
@@ -705,7 +705,7 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
-match = { token = "sqlalchemy" }
+match = { token = "sqlalchemy", exclude = ["sqlalchemy.schema", "sqlalchemy.sql.schema"] }
 confidence = "exact"
 examples = { positive = ["sqlalchemy.connect"], negative = ["com.unrelated.noop"] }
 
