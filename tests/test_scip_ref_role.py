@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.core import scip_pb2
 from arch_indexer.core.ast_roles import RefRole
 from arch_indexer.core.plugin_types import IndexUnit
@@ -305,3 +307,41 @@ def test_scip_ingest_java_python_ts_ref_roles(tmp_path: Path) -> None:
     assert len(ts_imports) == 1
     assert ts_imports[0]["ref_kind"] == "import"
     assert ts_imports[0]["ref_role"] == "import"
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "language"),
+    [("Panel.tsx", "typescript"), ("Panel.jsx", "javascript")],
+)
+def test_scip_ingest_jsx_file_uses_tsx_grammar(
+    tmp_path: Path, rel_path: str, language: str
+) -> None:
+    source = (
+        "export function Panel({ x }) {\n"
+        "  useThing(x);\n"
+        "  return <Button onClick={handle}>{label}</Button>;\n"
+        "}\n"
+    )
+    res = _ingest_single_file(
+        tmp_path,
+        name=f"jsx_repo_{language}",
+        rel_path=rel_path,
+        language=language,
+        scip_language="TypeScript",
+        source=source,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`hooks.ts`/useThing().",
+                range=[1, 2, 10],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-typescript npm app 1.0.0 src/`ui.tsx`/Button#",
+                range=[2, 10, 16],
+            ),
+        ],
+    )
+    by_line_col = {(r["line"], r["col"]): r for r in res.references}
+    assert by_line_col[(2, 2)]["ref_kind"] == "call"
+    assert by_line_col[(2, 2)]["ref_role"] == "method_call"
+    assert by_line_col[(3, 10)]["ref_kind"] == "read"
+    assert by_line_col[(3, 10)]["ref_role"] == "unknown"

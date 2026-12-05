@@ -1447,13 +1447,16 @@ def _parse_scip_payload(
         _normalize_occurrence_columns(
             doc, file_lines, _document_position_encoding(doc, metadata_encoding)
         )
+        ast_language = unit.language
+        if ast_language in ("typescript", "javascript") and rel_path.endswith((".tsx", ".jsx")):
+            ast_language = "tsx"
         ast_roles: dict[tuple[int, int], RefRole] = {}
         if content_bytes is not None:
             ref_positions = list(
                 dict.fromkeys(_get_occ_range(occ)[:2] for occ in doc.occurrences if occ.symbol)
             )
             if ref_positions:
-                ast_roles = classify_ast_roles(content_bytes, unit.language, ref_positions)
+                ast_roles = classify_ast_roles(content_bytes, ast_language, ref_positions)
         masked_lines = _masked_source_lines(file_lines, unit.language)
         brace_depth_at_line: list[int] = []
         depth = 0
