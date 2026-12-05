@@ -30,7 +30,7 @@ _DTO_SUFFIXES = (*_DTO_A, "Params", "Props", "Options", "Input", "Output")
 _ACCESSOR_EXACT = frozenset(
     {"builder", "build", "equals", "hashcode", "tostring", "canequal"}
 ) | frozenset({"__init__", "__repr__", "__str__", "__eq__", "__hash__", "<init>"})
-_ACCESSOR_PREFIX_RE = re.compile(r"^(?:get|set|is|with)(?:[A-Z_]|$)")
+_ACCESSOR_PREFIX_RE = re.compile(r"^(?:get|set|is|with)(?:[A-Z]|$)")
 _GO_PTR_RECEIVER_RE = re.compile(r"\(\*([^)]+)\)")
 _CTRL_DECS = frozenset({"RestController", "Controller", "RestControllerAdvice", "ControllerAdvice"})
 _CFG_DECS = frozenset({"Configuration", "ConfigurationProperties"})
@@ -121,8 +121,6 @@ def _classify_direct(
         return SymbolRole.DTO_RECORD, "record kind"
     if kind in {"interface", "type"} and name.endswith(_DTO_SUFFIXES):
         return SymbolRole.DTO_RECORD, f"dto {kind} {name}"
-    if all_acc:
-        return SymbolRole.DTO_RECORD, "pure accessor/builder class"
     if is_container:
         for suffixes, role in (
             (("HttpClient", "ApiClient", "FeignClient"), SymbolRole.HTTP_CLIENT),
@@ -136,6 +134,8 @@ def _classify_direct(
         fq = fqname.lower()
         if "/service/" in fp or "/services/" in fp or ".service." in fq or ".services." in fq:
             return SymbolRole.SERVICE, "service layer"
+    if all_acc:
+        return SymbolRole.DTO_RECORD, "pure accessor/builder class"
     return None
 
 
@@ -173,8 +173,16 @@ def classify_symbol_roles(
         fq = str(s.get("fqname") or "")
         if fq and fq in containers:
             m_names = methods_by_container.get(fq, [])
-            all_acc = bool(m_names) and all(
-                m.lower() in _ACCESSOR_EXACT or bool(_ACCESSOR_PREFIX_RE.match(m)) for m in m_names
+            short = _short_name(s)
+            all_acc = (
+                str(s.get("kind") or "").lower() == "class"
+                and bool(m_names)
+                and all(
+                    m == short
+                    or m.lower() in _ACCESSOR_EXACT
+                    or bool(_ACCESSOR_PREFIX_RE.match(m))
+                    for m in m_names
+                )
             )
             results[fq] = _classify_direct(
                 s, bases_by_source.get(fq, ()), http_targets, all_acc, True

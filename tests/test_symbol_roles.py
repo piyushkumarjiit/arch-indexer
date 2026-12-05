@@ -81,3 +81,36 @@ def test_python_go_ts_roles_and_entrypoints() -> None:
     roles = classify_symbol_roles(symbols, rels, entrypoints=entrypoints)
     assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: r for fq, _, _, _, r in cases}
     assert classify_symbol_roles(symbols, rels, entrypoints=entrypoints) == roles
+
+
+def test_accessor_heuristic_does_not_override_naming_or_service_layer() -> None:
+    cases = [
+        ("app.UserService", "class", "", SymbolRole.SERVICE),
+        ("app.UserService.__init__", "method", "", SymbolRole.SERVICE),
+        ("app.UserService.get_user", "method", "", SymbolRole.SERVICE),
+        ("app.PayHttpClient", "class", "", SymbolRole.HTTP_CLIENT),
+        ("app.PayHttpClient.get_payment", "method", "", SymbolRole.HTTP_CLIENT),
+        ("com.a.UserService", "interface", "", SymbolRole.SERVICE),
+        ("com.a.UserService.getUser", "method", "", SymbolRole.SERVICE),
+        ("app.services.Thing", "class", "app/services/thing.py", SymbolRole.SERVICE),
+        ("app.services.Thing.get", "method", "app/services/thing.py", SymbolRole.SERVICE),
+    ]
+    symbols = [_sym(fq, kind, path=path) for fq, kind, path, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, role in cases}
+
+
+def test_accessor_heuristic_applies_only_to_class_members() -> None:
+    cases = [
+        ("com.a.OrderBean", "class", SymbolRole.DTO_RECORD),
+        ("com.a.OrderBean.OrderBean", "method", SymbolRole.DTO_RECORD),
+        ("com.a.OrderBean.getId", "method", SymbolRole.DTO_RECORD),
+        ("com.a.OrderBean.setId", "method", SymbolRole.DTO_RECORD),
+        ("app.Ledger", "class", SymbolRole.OTHER),
+        ("app.Ledger.get_balance", "method", SymbolRole.OTHER),
+        ("com.a.Reader", "interface", SymbolRole.OTHER),
+        ("com.a.Reader.getValue", "method", SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, kind) for fq, kind, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
