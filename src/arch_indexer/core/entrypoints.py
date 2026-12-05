@@ -6,50 +6,33 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-_ENTRYPOINT_COLUMNS: tuple[str, ...] = (
-    "id",
-    "kind",
-    "name",
-    "method",
-    "route_or_trigger",
-    "file_path",
-    "line",
-    "symbol_fqname",
-    "auth_symbols_json",
-    "col",
-    "block_end_line",
-    "confidence",
-    "rule_id",
-)
-_ENTRYPOINT_SELECT_COLS = ", ".join(_ENTRYPOINT_COLUMNS)
+_DEFAULT_ORDER_BY = "file_path, line, kind, name"
 
-_ALLOWED_ORDER_BY: frozenset[str] = frozenset(
-    {
-        "file_path, line, kind, name",
-        "file_path, line, kind, name, method, route_or_trigger",
-        "file_path, line, kind, name, id",
-        "file_path, line, name",
-        "file_path, line",
-        "id",
-    }
-)
+# Every statement returned to a caller is a fixed string: filters are applied in
+# Python so no SQL text is composed at runtime.
+_ORDER_BY_SQL: dict[str, str] = {
+    "file_path, line, kind, name": (
+        "SELECT * FROM entrypoints ORDER BY file_path, line, kind, name"
+    ),
+    "file_path, line, kind, name, method, route_or_trigger": (
+        "SELECT * FROM entrypoints ORDER BY file_path, line, kind, name, method, route_or_trigger"
+    ),
+    "file_path, line, kind, name, id": (
+        "SELECT * FROM entrypoints ORDER BY file_path, line, kind, name, id"
+    ),
+    "file_path, line, name": "SELECT * FROM entrypoints ORDER BY file_path, line, name",
+    "file_path, line": "SELECT * FROM entrypoints ORDER BY file_path, line",
+    "id": "SELECT * FROM entrypoints ORDER BY id",
+}
 
-_SQLITE_IN_BATCH = 500
+_SELECT_BY_ID = "SELECT * FROM entrypoints WHERE id = ?"
+_COUNT_BY_FILE = "SELECT file_path, COUNT(*) FROM entrypoints GROUP BY file_path"
 
 
-def _select_columns(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Return the subset of ``_ENTRYPOINT_COLUMNS`` present on ``entrypoints``."""
-    info = conn.execute("PRAGMA table_info(entrypoints)").fetchall()
-    if not info:
-        # Table does not exist; let the caller's SELECT raise OperationalError.
-        return _ENTRYPOINT_COLUMNS
-    present = {str(row[1]) for row in info}
-    selected = tuple(col for col in _ENTRYPOINT_COLUMNS if col in present)
-    return selected or _ENTRYPOINT_COLUMNS
-
-
-def _row_to_dict(row: Sequence[Any], columns: tuple[str, ...]) -> dict[str, Any]:
-    return dict(zip(columns, row, strict=True))
+def _fetch_rows(cursor: sqlite3.Cursor) -> list[dict[str, Any]]:
+    """Return all cursor rows as dicts keyed by the projected column names."""
+    columns = tuple(str(desc[0]) for desc in cursor.description or ())
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
 
 def list_entrypoints(
@@ -57,52 +40,26 @@ def list_entrypoints(
     *,
     kind: str | None = None,
     file_paths: Iterable[str] | None = None,
-    order_by: str = "file_path, line, kind, name",
+    order_by: str = _DEFAULT_ORDER_BY,
 ) -> list[dict[str, Any]]:
     """Return entrypoint rows matching optional filters in deterministic order."""
-    if order_by not in _ALLOWED_ORDER_BY:
+    sql = _ORDER_BY_SQL.get(order_by)
+    if sql is None:
         raise ValueError(f"Unsupported order_by clause: {order_by!r}")
 
-    path_list: list[str] | None = None
-    if file_paths is not None:
-        path_list = list(file_paths)
-        if not path_list:
-            return []
-
-    clauses: list[str] = []
-    params: list[Any] = []
+    rows = _fetch_rows(conn.execute(sql))
     if kind is not None:
-        clauses.append("kind = ?")
-        params.append(kind)
-
-    filter_in_python = False
-    if path_list is not None:
-        if len(path_list) <= _SQLITE_IN_BATCH:
-            placeholders = ", ".join("?" for _ in path_list)
-            clauses.append(f"file_path IN ({placeholders})")
-            params.extend(path_list)
-        else:
-            filter_in_python = True
-
-    cols = _select_columns(conn)
-    select_cols = ", ".join(cols)
-    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-    sql = f"SELECT {select_cols} FROM entrypoints {where}ORDER BY {order_by}"
-    rows = [_row_to_dict(row, cols) for row in conn.execute(sql, params).fetchall()]
-    if filter_in_python and path_list is not None:
-        allowed = set(path_list)
+        rows = [row for row in rows if row["kind"] == kind]
+    if file_paths is not None:
+        allowed = set(file_paths)
         rows = [row for row in rows if row["file_path"] in allowed]
     return rows
 
 
 def get_entrypoint(conn: sqlite3.Connection, entrypoint_id: int) -> dict[str, Any] | None:
     """Return a single entrypoint row by primary key, or ``None`` if absent."""
-    cols = _select_columns(conn)
-    row = conn.execute(
-        f"SELECT {', '.join(cols)} FROM entrypoints WHERE id = ?",
-        (entrypoint_id,),
-    ).fetchone()
-    return _row_to_dict(row, cols) if row is not None else None
+    rows = _fetch_rows(conn.execute(_SELECT_BY_ID, (entrypoint_id,)))
+    return rows[0] if rows else None
 
 
 def list_entrypoint_files(
@@ -128,27 +85,13 @@ def count_entrypoints_by_file(
     file_paths: Iterable[str] | None = None,
 ) -> dict[str, int]:
     """Return ``{file_path: count}`` for files with at least one entrypoint."""
-    if file_paths is None:
-        rows = conn.execute(
-            "SELECT file_path, COUNT(*) FROM entrypoints GROUP BY file_path"
-        ).fetchall()
-        return {str(row[0]): int(row[1]) for row in rows}
-
-    path_list = list(dict.fromkeys(file_paths))
-    if not path_list:
-        return {}
-
+    wanted = None if file_paths is None else {str(path) for path in file_paths}
     counts: dict[str, int] = {}
-    for start in range(0, len(path_list), _SQLITE_IN_BATCH):
-        batch = path_list[start : start + _SQLITE_IN_BATCH]
-        placeholders = ", ".join("?" for _ in batch)
-        rows = conn.execute(
-            f"SELECT file_path, COUNT(*) FROM entrypoints "
-            f"WHERE file_path IN ({placeholders}) GROUP BY file_path",
-            batch,
-        ).fetchall()
-        for row in rows:
-            counts[str(row[0])] = int(row[1])
+    for file_path, count in conn.execute(_COUNT_BY_FILE).fetchall():
+        key = str(file_path)
+        if wanted is not None and key not in wanted:
+            continue
+        counts[key] = int(count)
     return counts
 
 
@@ -157,18 +100,12 @@ def count_entrypoints_in_files(
     file_paths: Sequence[str],
 ) -> int:
     """Return total entrypoint count across ``file_paths``."""
-    unique_paths = list(dict.fromkeys(file_paths))
-    if not unique_paths:
+    wanted = {str(path) for path in file_paths}
+    if not wanted:
         return 0
 
     total = 0
-    for start in range(0, len(unique_paths), _SQLITE_IN_BATCH):
-        batch = unique_paths[start : start + _SQLITE_IN_BATCH]
-        placeholders = ", ".join("?" for _ in batch)
-        row = conn.execute(
-            f"SELECT COUNT(*) FROM entrypoints WHERE file_path IN ({placeholders})",
-            batch,
-        ).fetchone()
-        if row is not None:
-            total += int(row[0])
+    for file_path, count in conn.execute(_COUNT_BY_FILE).fetchall():
+        if str(file_path) in wanted:
+            total += int(count)
     return total

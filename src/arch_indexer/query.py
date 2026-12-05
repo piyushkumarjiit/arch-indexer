@@ -276,22 +276,17 @@ def _enrich_entrypoint_rows(
 ) -> list[dict[str, Any]]:
     if not rows:
         return []
-    file_paths = list(dict.fromkeys(r["file_path"] for r in rows))
     modules_by_file: dict[str, str | None] = {}
     sym_lines: dict[tuple[str, str], int] = {}
-    for start in range(0, len(file_paths), 500):
-        batch = file_paths[start : start + 500]
-        placeholders = ", ".join("?" for _ in batch)
-        for frow in conn.execute(
-            f"SELECT path, module FROM files WHERE path IN ({placeholders})", batch
+    for file_path in dict.fromkeys(r["file_path"] for r in rows):
+        file_row = conn.execute("SELECT module FROM files WHERE path = ?", (file_path,)).fetchone()
+        modules_by_file[file_path] = file_row["module"] if file_row is not None else None
+        for sym_row in conn.execute(
+            "SELECT fqname, MIN(start_line) AS min_line FROM symbols "
+            "WHERE file_path = ? GROUP BY fqname",
+            (file_path,),
         ).fetchall():
-            modules_by_file[frow["path"]] = frow["module"]
-        for srow in conn.execute(
-            f"SELECT fqname, file_path, MIN(start_line) AS min_line FROM symbols "
-            f"WHERE file_path IN ({placeholders}) GROUP BY fqname, file_path",
-            batch,
-        ).fetchall():
-            sym_lines[(srow["fqname"], srow["file_path"])] = srow["min_line"]
+            sym_lines[(sym_row["fqname"], file_path)] = sym_row["min_line"]
     return [
         _entrypoint_dict(
             row,
