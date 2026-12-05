@@ -194,12 +194,20 @@ def _classify_java(node: Node) -> RefRole:
 
 
 _PY_TYPE_CONTEXT = frozenset({"type"})
+_PY_SUPERCLASS_WRAPPERS = frozenset(
+    {"attribute", "subscript", "parenthesized_expression", "keyword_argument"}
+)
 
 
-def _in_python_type_position(ancs: Sequence[Node]) -> bool:
+def _in_python_type_position(node: Node, ancs: Sequence[Node]) -> bool:
     if _has_anc(ancs, _PY_TYPE_CONTEXT):
         return True
-    return any(_is_field(a.parent, "class_definition", "superclasses", a) for a in ancs)
+    expr = node
+    while expr.parent is not None and expr.parent.type in _PY_SUPERCLASS_WRAPPERS:
+        expr = expr.parent
+    if expr.parent is None:
+        return False
+    return _is_field(expr.parent.parent, "class_definition", "superclasses", expr.parent)
 
 
 def _classify_python(node: Node, source: bytes) -> RefRole:
@@ -217,10 +225,10 @@ def _classify_python(node: Node, source: bytes) -> RefRole:
             return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
         if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
             return RefRole.WRITE
-        if _in_python_type_position(ancs):
+        if _in_python_type_position(node, ancs):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
-    if _in_python_type_position(ancs):
+    if _in_python_type_position(node, ancs):
         return RefRole.TYPE_REF
     if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
         return RefRole.WRITE

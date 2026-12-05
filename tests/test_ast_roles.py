@@ -124,6 +124,20 @@ def test_python_qualified_type_refs() -> None:
     ])
 
 
+def test_python_superclass_type_scope() -> None:
+    src = (
+        'class Generic(orm.Model[T]):\n  pass\n'
+        'class Factory(make(cfg.flag)):\n  pass\n'
+    )
+    _assert_roles(src, "python", [
+        (_pos(src, "Model"), RefRole.TYPE_REF),
+        (_pos(src, "T]"), RefRole.TYPE_REF),
+        (_pos(src, "make"), RefRole.METHOD_CALL),
+        (_pos(src, "flag"), RefRole.FIELD_READ),
+        (_pos(src, "cfg"), RefRole.UNKNOWN),
+    ])
+
+
 def test_ts_qualified_type_refs() -> None:
     src = (
         'class A extends React.Component implements I.Foo {\n'
