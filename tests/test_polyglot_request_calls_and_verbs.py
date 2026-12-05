@@ -119,6 +119,12 @@ def test_go_net_http_builder_rules_removed_and_client_allowlisted() -> None:
         ("ValueOperations.getAndSet", "writes"),
         ("cache.getAndPut", "writes"),
         ("Model.objects.get_or_create", "writes"),
+        ("rdb.HSet", "writes"),
+        ("rdb.LPush", "writes"),
+        ("rdb.SAdd", "writes"),
+        ("rdb.MSet", "writes"),
+        ("rdb.GetSet", "writes"),
+        ("rdb.HIncrBy", "writes"),
     ],
 )
 def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
@@ -204,6 +210,12 @@ def test_write_verb_tokenization_edge_kinds(token: str, expected: str) -> None:
         ("redis.expire", True),
         ("redis.append", True),
         ("redis.rename", True),
+        ("rdb.HSet", True),
+        ("rdb.LPush", True),
+        ("rdb.SAdd", True),
+        ("rdb.MSet", True),
+        ("rdb.GetSet", True),
+        ("rdb.HIncrBy", True),
     ],
 )
 def test_is_write_verb_name_boundaries(token: str, expected: bool) -> None:
@@ -237,3 +249,9 @@ def test_redis_mutating_commands_classified_as_writes(token: str) -> None:
     redis_rule = _RULES_BY_ID["builtin:redis"]
     assert edge_kind_for_token(token, boundary_kind="cache") == "writes"
     assert edge_kind_for_boundary_rule(token, redis_rule) == "writes"
+
+
+def test_go_redis_camelcase_hset_is_a_write() -> None:
+    token = "github.com/redis/go-redis/v9.Client.HSet"
+    assert edge_kind_for_token(token, boundary_kind="cache") == "writes"
+    assert edge_kind_for_boundary_rule(token, _RULES_BY_ID["builtin:redis"]) == "writes"

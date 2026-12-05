@@ -753,6 +753,8 @@ def is_write_verb_name(token: str) -> bool:
     """True when ``token``'s tail names a write operation."""
     cleaned = token.rstrip("().")
     raw_tail = cleaned.rsplit(".", 1)[-1].rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+    if raw_tail.lower() in _WRITE_VERBS:
+        return True
     tokens = [part.lower() for part in _IDENT_TOKEN_RE.findall(raw_tail)]
     if not tokens:
         return False
