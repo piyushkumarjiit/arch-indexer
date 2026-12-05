@@ -67,7 +67,10 @@ def is_test_path(path: str) -> bool:
     parts = PurePosixPath(str(path).replace("\\", "/")).parts
     if not parts:
         return False
-    if any(part.lower() in TEST_DIR_NAMES for part in parts[:-1]):
+    lowered = [part.lower() for part in parts[:-1]]
+    if any(part in TEST_DIR_NAMES for part in lowered):
+        return True
+    if any(lowered[i] == "src" and lowered[i + 1] == "it" for i in range(len(lowered) - 1)):
         return True
     return any(pattern.match(parts[-1]) for pattern in TEST_FILE_PATTERNS)
 

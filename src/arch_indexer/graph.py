@@ -900,6 +900,66 @@ def _sidecar_label(name: str, image: str | None) -> str:
     return name
 
 
+_ENV_STMT_KEYWORDS = frozenset(
+    {"return", "yield", "raise", "throw", "if", "elif", "while", "for",
+     "assert", "del", "import", "from", "def", "class", "function"}
+)
+_ENV_DECL_KEYWORDS = frozenset(
+    {"export", "const", "let", "var", "public", "private", "protected",
+     "static", "final", "readonly", "type"}
+)
+_SPRING_DECL_MODIFIERS = frozenset(
+    {"public", "private", "protected", "static", "final", "volatile", "transient",
+     "synchronized", "native", "abstract", "class", "interface", "record", "enum",
+     "void", "return", "new", "this", "super", "val", "var", "lateinit", "override", "open"}
+)
+
+
+def _extract_env_lhs_ident(line: str, env_start: int, file_path: str) -> str | None:
+    """Extract the assigned identifier on the LHS of a module/class-level env read."""
+    m = re.search(r"(?<![=!<>]):?=(?![=>])", line[:env_start])
+    if not m:
+        return None
+    lhs = line[: m.start()].strip()
+    if m.group(0) == "=" and ":" in lhs:
+        lhs = lhs.split(":", 1)[0].strip()
+    if not lhs or any(ch in lhs for ch in "()[]{},;\"'`"):
+        return None
+    if lhs.split()[0] in _ENV_STMT_KEYWORDS:
+        return None
+    if "." in lhs:
+        dm = re.fullmatch(r"(?:self|this)\.([A-Za-z_][A-Za-z0-9_]*)", lhs)
+        return dm.group(1) if dm else None
+    if file_path.endswith(".go"):
+        lhs = re.sub(r"^(?:var|const)\s+", "", lhs)
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", lhs)
+    tok = tokens[0] if (file_path.endswith(".go") and tokens) else (tokens[-1] if tokens else None)
+    return tok if tok and tok not in _ENV_DECL_KEYWORDS else None
+
+
+def _extract_spring_value_ident(lines: list[str], line_idx: int, match_end: int) -> str | None:
+    """Extract the field or parameter name bound by a ``@Value`` annotation."""
+    cands = [lines[line_idx - 1][match_end:]] + lines[line_idx : line_idx + 2]
+    for raw in cands:
+        stripped = re.sub(r"//.*$", "", raw)
+        cleaned = re.sub(r"^(?:\s*@[A-Za-z_][\w.]*(?:\([^()]*\))?)+", "", stripped).strip()
+        if not cleaned:
+            continue
+        if cleaned.startswith("@"):
+            return None
+        m_end = re.search(r"[=;,){]", cleaned)
+        if m_end and m_end.group(0) == "(":
+            return None
+        decl = (cleaned[: m_end.start()] if m_end else cleaned).split(":", 1)[0]
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", decl)
+        return (
+            tokens[-1]
+            if len(tokens) >= 2 and tokens[-1] not in _SPRING_DECL_MODIFIERS
+            else None
+        )
+    return None
+
+
 def _collect_infra_boundaries(
     infra_rows: list[dict[str, Any]],
     file_rows: list[dict[str, Any]],
@@ -1122,6 +1182,8 @@ def _collect_infra_boundaries(
     file_host_bindings: dict[
         str, list[tuple[str, str, int, str]]
     ] = {}  # file -> [(host, key_or_lit, line, evidence_path)]
+    file_host_idents: dict[tuple[str, int, str], set[str]] = {}
+    file_lines_by_path: dict[str, list[str]] = {}
     symbol_host_bindings: dict[str, list[tuple[str, dict[str, Any]]]] = {}
 
     for fact in fact_rows:
@@ -1133,14 +1195,15 @@ def _collect_infra_boundaries(
                 if m:
                     parsed = urlparse(m.group(0))
                     if parsed.hostname:
-                        file_host_bindings.setdefault(fact["file_path"], []).append(
-                            (
-                                parsed.hostname.lower(),
-                                m.group(0),
-                                int(fact["line"]),
-                                fact["file_path"],
-                            )
+                        host = parsed.hostname.lower()
+                        line_no = int(fact["line"])
+                        fp = fact["file_path"]
+                        file_host_bindings.setdefault(fp, []).append(
+                            (host, m.group(0), line_no, fp)
                         )
+                        ident = str(fact.get("name_text") or "").strip()
+                        if ident:
+                            file_host_idents.setdefault((fp, line_no, host), set()).add(ident)
         elif fkind == "call":
             if _is_non_host_url_call(
                 str(fact.get("name_text") or ""),
@@ -1176,6 +1239,7 @@ def _collect_infra_boundaries(
             lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        file_lines_by_path[rel] = lines
 
         cfg_prefixes: list[str] = []
         for idx, line in enumerate(lines, start=1):
@@ -1188,6 +1252,9 @@ def _collect_infra_boundaries(
                     file_host_bindings.setdefault(rel, []).append(
                         (bound["host"], vm.group(1), idx, bound["evidence"]["path"])
                     )
+                    ident = _extract_spring_value_ident(lines, idx, vm.end())
+                    if ident:
+                        file_host_idents.setdefault((rel, idx, bound["host"]), set()).add(ident)
                     enc = _enclosing_symbol(symbols_by_file, rel, idx)
                     if enc:
                         symbol_host_bindings.setdefault(enc["fqname"], []).append(
@@ -1200,6 +1267,10 @@ def _collect_infra_boundaries(
                         (bound["host"], em.group(1), idx, bound["evidence"]["path"])
                     )
                     enc = _enclosing_symbol(symbols_by_file, rel, idx)
+                    if enc is None or enc["kind"] == "class":
+                        ident = _extract_env_lhs_ident(line, em.start(), rel)
+                        if ident:
+                            file_host_idents.setdefault((rel, idx, bound["host"]), set()).add(ident)
                     if enc:
                         symbol_host_bindings.setdefault(enc["fqname"], []).append(
                             (bound["host"], bound["evidence"])
@@ -1240,17 +1311,83 @@ def _collect_infra_boundaries(
     remaining_candidates: list[dict[str, Any]] = []
     sidecar_edges: list[dict[str, Any]] = []
 
+    top_classes_cache: dict[str, list[dict[str, Any]]] = {}
+    single_client_cache: dict[str, bool] = {}
+    body_cache: dict[str, tuple[str, set[str]]] = {}
+
+    def _top_classes(fp: str) -> list[dict[str, Any]]:
+        if fp not in top_classes_cache:
+            cls = [
+                s for s in symbols_by_file.get(fp, ())
+                if s["kind"] == "class" and s.get("start_line") and s.get("end_line")
+            ]
+            top_classes_cache[fp] = [
+                c for c in cls if not any(
+                    o is not c
+                    and o["start_line"] <= c["start_line"] <= c["end_line"] <= o["end_line"]
+                    and (o["start_line"], o["end_line"]) != (c["start_line"], c["end_line"])
+                    for o in cls
+                )
+            ]
+        return top_classes_cache[fp]
+
+    def _is_single_client_file(fp: str) -> bool:
+        if fp not in single_client_cache:
+            callables = [
+                s for s in symbols_by_file.get(fp, ()) if s["kind"] in ("function", "method")
+            ]
+            top = _top_classes(fp)
+            c0 = top[0] if len(top) == 1 else None
+            single_client_cache[fp] = len(callables) <= 1 or (
+                c0 is not None
+                and all(
+                    s.get("start_line") and s.get("end_line")
+                    and c0["start_line"] <= s["start_line"] <= s["end_line"] <= c0["end_line"]
+                    for s in callables
+                )
+            )
+        return single_client_cache[fp]
+
+    def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
+        if _is_single_client_file(fp):
+            return True
+        host, key_or_lit, line_no, _ = hit
+        sym = symbols_by_fqname.get(source_fq)
+        s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)
+        if s_start and s_end and s_start <= line_no <= s_end:
+            return True
+        for c in _top_classes(fp):
+            if c["start_line"] <= line_no <= c["end_line"]:
+                if not (s_start and s_end and c["start_line"] <= s_start <= s_end <= c["end_line"]):
+                    return False
+                break
+        if source_fq not in body_cache:
+            lines = file_lines_by_path.get(fp, ())
+            body = (
+                "\n".join(lines[max(0, int(s_start) - 1) : int(s_end)])
+                if s_start and s_end and lines
+                else ""
+            )
+            body_cache[source_fq] = (body, set(re.findall(r"\w+", body)))
+        body, tokens = body_cache[source_fq]
+        if ("://" in key_or_lit or "." in key_or_lit) and key_or_lit in body:
+            return True
+        idents = set(file_host_idents.get((fp, line_no, host), ()))
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_or_lit):
+            idents.add(key_or_lit)
+        return bool(idents & tokens)
+
     def best_host_for(source_fq: str, file_path: str) -> tuple[str, dict[str, Any]] | None:
         sym_hits = symbol_host_bindings.get(source_fq)
         if sym_hits:
             return sym_hits[0]
         f_hits = file_host_bindings.get(file_path)
         if f_hits:
-            # Prefer a sidecar host over non-sidecar if both exist in the file.
-            for host, _k, line_no, ev_path in f_hits:
+            eligible = [h for h in f_hits if _hit_eligible(source_fq, file_path, h)]
+            for host, _k, line_no, ev_path in eligible:
                 if host in sidecars_by_host:
                     return host, {"path": ev_path, "line": line_no}
-            for host, _k, line_no, ev_path in f_hits:
+            for host, _k, line_no, ev_path in eligible:
                 if host not in _LOCAL_HOSTS:
                     return host, {"path": ev_path, "line": line_no}
         return None
@@ -1833,7 +1970,10 @@ def build_graph(
         if row["ref_kind"] != "call":
             continue
         callee = symbols_by_fqname.get(row["symbol_fqname"])
-        if callee is None or callee["kind"] not in CALLABLE_KINDS:
+        if callee is None or (
+            callee["kind"] not in CALLABLE_KINDS
+            and not (row["file_path"].endswith(".java") and callee["kind"] == "variable")
+        ):
             continue
         caller = _enclosing_symbol(callers_by_file, row["file_path"], row["line"], row["col"])
         if caller is None or caller["fqname"] == callee["fqname"]:
