@@ -58,23 +58,42 @@ _WRITE_VERBS = frozenset(
         "publish",
         "produce",
         "send",
-        "exec",
-        "execute",
+        "append",
+        "rename",
+        "expire",
+        "execcontext",
+        "executemany",
+        "executescript",
+        "del",
         "setex",
-        "hset",
-        "hmset",
-        "setnx",
         "psetex",
+        "setnx",
         "mset",
         "msetnx",
-        "del",
+        "hset",
+        "hmset",
+        "hdel",
+        "getset",
+        "getdel",
         "lpush",
         "rpush",
+        "lpop",
+        "rpop",
+        "lrem",
         "sadd",
+        "srem",
         "zadd",
+        "zrem",
+        "incr",
+        "incrby",
+        "hincrby",
+        "decr",
+        "decrby",
     }
 )
 _COMPOUND_WRITE_PREFIXES = frozenset({"batch", "bulk", "transact"})
+_EXEC_READ_SUFFIXES = frozenset({"query", "reader", "scalar"})
+_EXECUTE_WRITE_SUFFIXES = frozenset({"update", "batch", "nonquery", "many", "script"})
 _IDENT_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
 
 SERVER_LISTENER_CALLEES = frozenset(
@@ -737,15 +756,23 @@ def is_write_verb_name(token: str) -> bool:
     tokens = [part.lower() for part in _IDENT_TOKEN_RE.findall(raw_tail)]
     if not tokens:
         return False
+    if tokens[0] == "exec":
+        return not (len(tokens) >= 2 and tokens[1] in _EXEC_READ_SUFFIXES)
+    if tokens[0] == "execute":
+        if len(tokens) >= 2 and tokens[1] in _EXECUTE_WRITE_SUFFIXES:
+            return True
+        return tokens[1:3] in (["large", "update"], ["non", "query"])
     if tokens[0] in _WRITE_VERBS:
         return True
     if tokens[0] in _COMPOUND_WRITE_PREFIXES:
-        return len(tokens) > 1 and tokens[1] in _WRITE_VERBS
+        return len(tokens) >= 2 and tokens[1] in _WRITE_VERBS
     if tokens[0] == "find":
         if tokens[1:3] == ["one", "and"]:
-            return len(tokens) > 3 and tokens[3] in _WRITE_VERBS
+            return len(tokens) >= 4 and tokens[3] in _WRITE_VERBS
         if tokens[1:2] == ["and"]:
-            return len(tokens) > 2 and tokens[2] in _WRITE_VERBS
+            return len(tokens) >= 3 and tokens[2] in _WRITE_VERBS
+    if tokens[0] == "get":
+        return len(tokens) >= 3 and tokens[1] in ("and", "or") and tokens[2] in _WRITE_VERBS
     return False
 
 
