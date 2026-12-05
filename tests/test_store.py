@@ -92,7 +92,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
     # Verify column names for quoted "references"
     c.execute('PRAGMA table_info("references")')
     cols = [r[1] for r in c.fetchall()]
-    assert cols == ["id", "symbol_fqname", "file_path", "line", "col", "ref_kind"]
+    assert cols == ["id", "symbol_fqname", "file_path", "line", "col", "ref_kind", "ref_role"]
 
     # Verify column names for entrypoints
     c.execute("PRAGMA table_info('entrypoints')")
@@ -121,7 +121,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
     # Verify column names for unresolved_refs
     c.execute("PRAGMA table_info('unresolved_refs')")
     cols = [r[1] for r in c.fetchall()]
-    assert cols == ["id", "file_path", "line", "raw_symbol", "language", "ref_kind"]
+    assert cols == ["id", "file_path", "line", "raw_symbol", "language", "ref_kind", "ref_role"]
 
     # Index tables (spec §4.5)
     c.execute("PRAGMA table_info('meta')")
