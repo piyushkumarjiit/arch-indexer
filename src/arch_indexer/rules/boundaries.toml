@@ -280,7 +280,13 @@ kind = "data_store"
 boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
-match = { package = "sqlalchemy.orm", anchor = "root" }
+match = { package = "sqlalchemy.orm", anchor = "root", exclude = [
+  "sqlalchemy.orm.mapped_column",
+  "sqlalchemy.orm.relationship",
+  "sqlalchemy.orm.backref",
+  "sqlalchemy.orm._orm_constructors",
+  "sqlalchemy.orm.relationships",
+] }
 ecosystems = ["pypi"]
 confidence = "exact"
 examples = { positive = ["sqlalchemy.orm.Session"], negative = ["acme.sqlalchemy.Foo"] }
@@ -706,6 +712,53 @@ boundary_kind = "sql"
 canonical = "sqlalchemy"
 label = "SQL database (SQLAlchemy)"
 match = { token = "sqlalchemy", exclude = [
+  "sqlalchemy.Column",
+  "sqlalchemy.ForeignKey",
+  "sqlalchemy.Index",
+  "sqlalchemy.Constraint",
+  "sqlalchemy.PrimaryKeyConstraint",
+  "sqlalchemy.UniqueConstraint",
+  "sqlalchemy.ForeignKeyConstraint",
+  "sqlalchemy.CheckConstraint",
+  "sqlalchemy.String",
+  "sqlalchemy.Unicode",
+  "sqlalchemy.UnicodeText",
+  "sqlalchemy.Integer",
+  "sqlalchemy.BigInteger",
+  "sqlalchemy.SmallInteger",
+  "sqlalchemy.Boolean",
+  "sqlalchemy.Float",
+  "sqlalchemy.Numeric",
+  "sqlalchemy.DateTime",
+  "sqlalchemy.Date",
+  "sqlalchemy.Time",
+  "sqlalchemy.Interval",
+  "sqlalchemy.LargeBinary",
+  "sqlalchemy.JSON",
+  "sqlalchemy.Enum",
+  "sqlalchemy.Uuid",
+  "sqlalchemy.ARRAY",
+  "sqlalchemy.BIGINT",
+  "sqlalchemy.BINARY",
+  "sqlalchemy.BLOB",
+  "sqlalchemy.CHAR",
+  "sqlalchemy.CLOB",
+  "sqlalchemy.DECIMAL",
+  "sqlalchemy.Double",
+  "sqlalchemy.DOUBLE_PRECISION",
+  "sqlalchemy.INT",
+  "sqlalchemy.NCHAR",
+  "sqlalchemy.NVARCHAR",
+  "sqlalchemy.PickleType",
+  "sqlalchemy.REAL",
+  "sqlalchemy.SMALLINT",
+  "sqlalchemy.TIMESTAMP",
+  "sqlalchemy.TypeDecorator",
+  "sqlalchemy.VARBINARY",
+  "sqlalchemy.VARCHAR",
+  "sqlalchemy.Sequence",
+  "sqlalchemy.Identity",
+  "sqlalchemy.Computed",
   "sqlalchemy.schema.Column",
   "sqlalchemy.schema.ForeignKey",
   "sqlalchemy.schema.Index",
@@ -714,6 +767,9 @@ match = { token = "sqlalchemy", exclude = [
   "sqlalchemy.schema.UniqueConstraint",
   "sqlalchemy.schema.ForeignKeyConstraint",
   "sqlalchemy.schema.CheckConstraint",
+  "sqlalchemy.schema.Sequence",
+  "sqlalchemy.schema.Identity",
+  "sqlalchemy.schema.Computed",
   "sqlalchemy.sql.schema.Column",
   "sqlalchemy.sql.schema.ForeignKey",
   "sqlalchemy.sql.schema.Index",
@@ -722,6 +778,16 @@ match = { token = "sqlalchemy", exclude = [
   "sqlalchemy.sql.schema.UniqueConstraint",
   "sqlalchemy.sql.schema.ForeignKeyConstraint",
   "sqlalchemy.sql.schema.CheckConstraint",
+  "sqlalchemy.sql.schema.Sequence",
+  "sqlalchemy.sql.schema.Identity",
+  "sqlalchemy.sql.schema.Computed",
+  "sqlalchemy.types",
+  "sqlalchemy.sql.sqltypes",
+  "sqlalchemy.orm.mapped_column",
+  "sqlalchemy.orm.relationship",
+  "sqlalchemy.orm.backref",
+  "sqlalchemy.orm._orm_constructors",
+  "sqlalchemy.orm.relationships",
 ] }
 confidence = "exact"
 examples = { positive = ["sqlalchemy.connect"], negative = ["com.unrelated.noop"] }
