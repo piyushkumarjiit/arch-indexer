@@ -1777,7 +1777,7 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
     container = parent.rsplit(".", 1)[-1]
     if container and short == container:
         return False
-    return not _MUTATING_CONFIG_METHOD_RE.match(short)
+    return not _MUTATING_CONFIG_METHOD_RE.match(short[:1].lower() + short[1:])
 
 
 def build_graph(

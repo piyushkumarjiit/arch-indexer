@@ -204,6 +204,24 @@ def test_graph_tags_record_entity_and_non_mutating_config_accessors_as_noise(
                     "body_sha256": "9" * 64,
                 },
                 {
+                    "fqname": "com.acme.AppConfiguration.SetRetries",
+                    "name": "SetRetries",
+                    "kind": "method",
+                    "file_path": "src/main/java/com/acme/AppConfiguration.java",
+                    "start_line": 12,
+                    "end_line": 14,
+                    "body_sha256": "c1" * 32,
+                },
+                {
+                    "fqname": "com.acme.AppConfiguration.Settings",
+                    "name": "Settings",
+                    "kind": "method",
+                    "file_path": "src/main/java/com/acme/AppConfiguration.java",
+                    "start_line": 15,
+                    "end_line": 17,
+                    "body_sha256": "d1" * 32,
+                },
+                {
                     "fqname": "com.acme.BillingService",
                     "name": "BillingService",
                     "kind": "class",
@@ -267,6 +285,20 @@ def test_graph_tags_record_entity_and_non_mutating_config_accessors_as_noise(
                     "ref_kind": "call",
                 },
                 {
+                    "symbol_fqname": "com.acme.AppConfiguration.SetRetries",
+                    "file_path": "src/main/java/com/acme/CallerService.java",
+                    "line": 15,
+                    "col": 10,
+                    "ref_kind": "call",
+                },
+                {
+                    "symbol_fqname": "com.acme.AppConfiguration.Settings",
+                    "file_path": "src/main/java/com/acme/CallerService.java",
+                    "line": 17,
+                    "col": 10,
+                    "ref_kind": "call",
+                },
+                {
                     "symbol_fqname": "com.acme.BillingService.charge",
                     "file_path": "src/main/java/com/acme/CallerService.java",
                     "line": 13,
@@ -298,6 +330,14 @@ def test_graph_tags_record_entity_and_non_mutating_config_accessors_as_noise(
     assert call_edges["sym:com.acme.AppConfiguration.setTimeout"] == {
         "target_role": "config",
         "signal": "arch",
+    }
+    assert call_edges["sym:com.acme.AppConfiguration.SetRetries"] == {
+        "target_role": "config",
+        "signal": "arch",
+    }
+    assert call_edges["sym:com.acme.AppConfiguration.Settings"] == {
+        "target_role": "config",
+        "signal": "noise",
     }
     assert call_edges["sym:com.acme.BillingService.charge"] == {
         "target_role": "service",
