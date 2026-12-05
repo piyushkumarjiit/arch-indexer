@@ -44,6 +44,7 @@ arch-indexer/
 │   │   ├── rule_engine.py           # TOML boundary/entrypoint rules, repo overrides & evaluators
 │   │   ├── packages.py              # Canonical package roots for anchored boundary rules
 │   │   ├── module_identity.py       # Module naming, budget-driven subpackage split & overrides
+│   │   ├── boundaries.py            # Data-store/sink collection, repository-store inference & Java send-wrapper attribution
 │   │   ├── parts.py                 # Deployable parts (part:<slug>) from modules, manifests, entries & infra
 │   │   ├── bundle.py                # Summary-plus-detail bundle: overview.json, chunks/*.js, search & vendor
 │   │   ├── mermaid_gen.py           # Deterministic Mermaid diagram generator
@@ -64,6 +65,7 @@ arch-indexer/
 │   ├── storage/
 │   │   └── state.py                 # Snapshot hashes, symbol signatures, delta & section impact mapping
 │   ├── graph.py                     # Deterministic graph.json builder
+│   ├── enclosing.py                 # Innermost enclosing caller resolution shared by graph, callgraph & query
 │   ├── serve.py                     # Optional read-only localhost viewer server with live overlay polling
 │   ├── rules/                       # Built-in boundary & entrypoint rules (package data)
 │   ├── rules/dataflow/              # Original taint sources/sanitizers/sinks per language (package data)
@@ -127,7 +129,7 @@ arch-indexer/
     ├── test_claims_gate.py
     └── test_mermaid_parts.py
 ```
-`src/arch_indexer/core/` is the shared leaf layer that keeps the package free of import cycles: no `core` module imports another package module except the stdlib-only `arch_indexer.viewer.renderer`, and the other non-`core` names it mentions are `importlib.resources` package-data lookups (`toolchain.toml`, `arch_indexer.rules`, `arch_indexer.viewer.dist`). Every module that moved there keeps a few-line back-compat shim at its former top-level path (`config.py`, `toolchain.py`, `store.py`, `bundle.py`, `parts.py`, and so on) that re-registers the `core` module in `sys.modules`, so `import arch_indexer.toolchain` still resolves to `arch_indexer.core.toolchain`; new code imports from `arch_indexer.core.*`. `arch_indexer/scip.py` is the same kind of shim for `arch_indexer/plugins/scip.py`.
+`src/arch_indexer/core/` is the shared leaf layer that keeps the package free of import cycles: no `core` module imports another package module except the two stdlib-only leaf modules `arch_indexer.viewer.renderer` (`bundle`, `masking`) and `arch_indexer.enclosing` (`boundaries`), and the other non-`core` names it mentions are `importlib.resources` package-data lookups (`toolchain.toml`, `arch_indexer.rules`, `arch_indexer.viewer.dist`). Every module that moved there keeps a few-line back-compat shim at its former top-level path (`config.py`, `toolchain.py`, `store.py`, `bundle.py`, `parts.py`, and so on) that re-registers the `core` module in `sys.modules`, so `import arch_indexer.toolchain` still resolves to `arch_indexer.core.toolchain`; new code imports from `arch_indexer.core.*`. Functions extracted out of a module that stays top-level are re-exported there instead (`graph.py` re-exports the boundary helpers it now imports from `arch_indexer.core.boundaries`), so existing call sites keep working. `arch_indexer/scip.py` is the same kind of shim for `arch_indexer/plugins/scip.py`.
 
 ### 2.2 External Tool-Local Cache Layout
 Default root: `${XDG_CACHE_HOME:-~/.cache}/arch-indexer` (overridable via `ARCH_INDEXER_CACHE` or `--cache-dir`).
