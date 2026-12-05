@@ -180,11 +180,11 @@ def _collect_dispatch_dropped(
 def _in_query(
     conn: sqlite3.Connection, sql: str, items: Sequence[str], *, as_dicts: bool = False
 ) -> list[Any]:
-    """Execute ``sql.format(ph=...)`` in ``_SQL_CHUNK``-sized ``IN`` batches."""
+    """Execute ``sql`` once per ``_SQL_CHUNK``-sized batch bound as one JSON array parameter."""
     rows: list[Any] = []
     for i in range(0, len(items), _SQL_CHUNK):
         chunk = items[i : i + _SQL_CHUNK]
-        cur = conn.execute(sql.format(ph=",".join("?" for _ in chunk)), tuple(chunk))
+        cur = conn.execute(sql, (json.dumps(list(chunk)),))
         if as_dicts:
             cols = [d[0] for d in cur.description or ()]
             rows.extend(dict(zip(cols, r, strict=True)) for r in cur.fetchall())
@@ -232,11 +232,13 @@ class _LazyFactReverseIndex:
             return
         sym_sql = (
             "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, "
-            "visibility FROM symbols WHERE file_path IN ({ph}) ORDER BY file_path, start_line"
+            "visibility FROM symbols WHERE file_path IN (SELECT value FROM json_each(?)) "
+            "ORDER BY file_path, start_line"
         )
         syn_sql = (
             "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
-            "start_col, end_col FROM synthetic_symbols WHERE file_path IN ({ph}) "
+            "start_col, end_col FROM synthetic_symbols "
+            "WHERE file_path IN (SELECT value FROM json_each(?)) "
             "ORDER BY file_path, start_line"
         )
         syms = _in_query(self.conn, sym_sql, missing, as_dicts=True)
@@ -283,12 +285,15 @@ class _LazyFactReverseIndex:
             dicts = [a for a in (args if isinstance(args, list) else ()) if isinstance(a, dict)]
             parsed.append((fp, ln, dicts))
             ref_fqs.update(a["ref_fqname"] for a in dicts if a.get("ref_fqname"))
-        sym_sql = "SELECT fqname, name, kind FROM symbols WHERE fqname IN ({ph})"
+        sym_sql = (
+            "SELECT fqname, name, kind FROM symbols "
+            "WHERE fqname IN (SELECT value FROM json_each(?))"
+        )
         sym_by_fq = {fq: (nm, k) for fq, nm, k in _in_query(self.conn, sym_sql, sorted(ref_fqs))}
         langs = dict(
             _in_query(
                 self.conn,
-                "SELECT path, language FROM files WHERE path IN ({ph})",
+                "SELECT path, language FROM files WHERE path IN (SELECT value FROM json_each(?))",
                 sorted({fp for fp, _, _ in parsed}),
             )
         )
@@ -324,14 +329,19 @@ class _LazyFactReverseIndex:
             return {}
         t_files = sorted({t["file_path"] for t in hit_trigs})
         u_by_f = dict(
-            _in_query(self.conn, "SELECT path, unit_id FROM files WHERE path IN ({ph})", t_files)
+            _in_query(
+                self.conn,
+                "SELECT path, unit_id FROM files WHERE path IN (SELECT value FROM json_each(?))",
+                t_files,
+            )
         )
         cand_files: dict[str, str | None] = {}
         for uid in {u_by_f.get(fp) for fp in t_files}:
-            sql = "SELECT path FROM files WHERE " + (
-                "unit_id IS NULL" if uid is None else "unit_id = ?"
-            )
-            for (path,) in self.conn.execute(sql, () if uid is None else (uid,)).fetchall():
+            if uid is None:
+                cur = self.conn.execute("SELECT path FROM files WHERE unit_id IS NULL")
+            else:
+                cur = self.conn.execute("SELECT path FROM files WHERE unit_id = ?", (uid,))
+            for (path,) in cur.fetchall():
                 b_dir = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
                 if any(
                     u_by_f.get(t["file_path"]) == uid and t["file_path"].startswith(b_dir)
@@ -347,7 +357,8 @@ class _LazyFactReverseIndex:
         )
         b_sql = (
             f"SELECT file_path, line, name_text, name_fqname FROM facts "
-            f"WHERE file_path IN ({{ph}}) AND +kind = 'call' AND ({clauses}) "
+            f"WHERE file_path IN (SELECT value FROM json_each(?)) "
+            f"AND +kind = 'call' AND ({clauses}) "
             f"ORDER BY file_path, line"
         )
         b_rows = [
@@ -449,7 +460,10 @@ class _SqlDispatchIndex:
     def _get_symbols(self, fqnames: Iterable[str]) -> dict[str, tuple[str, str, str]]:
         missing = sorted({fq for fq in fqnames if fq not in self._sym_cache})
         if missing:
-            sql = "SELECT fqname, name, kind, file_path FROM symbols WHERE fqname IN ({ph})"
+            sql = (
+                "SELECT fqname, name, kind, file_path FROM symbols "
+                "WHERE fqname IN (SELECT value FROM json_each(?))"
+            )
             found = {fq: (nm, k, fp) for fq, nm, k, fp in _in_query(self.conn, sql, missing)}
             for fq in missing:
                 self._sym_cache[fq] = found.get(fq)
@@ -495,7 +509,10 @@ class _SqlDispatchIndex:
         tgt_syms = self._get_symbols((owner_fq, *targets))
         missing_fps = sorted({s[2] for s in tgt_syms.values() if s[2] not in self._unit_by_file})
         if missing_fps:
-            f_sql = "SELECT path, module, unit_id FROM files WHERE path IN ({ph})"
+            f_sql = (
+                "SELECT path, module, unit_id FROM files "
+                "WHERE path IN (SELECT value FROM json_each(?))"
+            )
             rows = _in_query(self.conn, f_sql, missing_fps, as_dicts=True)
             self._unit_by_file.update(dispatch_unit_by_file(rows))
             for fp in missing_fps:
@@ -516,7 +533,7 @@ class _SqlDispatchIndex:
         cands: dict[str, set[str]] = {}
         ovr_sql = (
             "SELECT source_fqname, target_fqname FROM symbol_relations "
-            "WHERE source_fqname IN ({ph}) AND kind = 'overrides'"
+            "WHERE source_fqname IN (SELECT value FROM json_each(?)) AND kind = 'overrides'"
         )
         for src, tgt in _in_query(self.conn, ovr_sql, list(frontier)):
             cands.setdefault(tgt, set()).add(src)
@@ -529,7 +546,8 @@ class _SqlDispatchIndex:
         if owner_to_tgts:
             inh_sql = (
                 "SELECT source_fqname, target_fqname FROM symbol_relations "
-                "WHERE source_fqname IN ({ph}) AND kind IN ('implements', 'extends')"
+                "WHERE source_fqname IN (SELECT value FROM json_each(?)) "
+                "AND kind IN ('implements', 'extends')"
             )
             for impl_fq, super_fq in _in_query(self.conn, inh_sql, sorted(owner_to_tgts)):
                 for tgt, mname in owner_to_tgts[impl_fq]:
@@ -575,7 +593,7 @@ def _sql_backward_bfs(
             frontier.append(seed)
     edge_sql = (
         "SELECT rowid, caller_fqname, callee_fqname, file_path, line, edge_kind "
-        "FROM call_edges WHERE callee_fqname IN ({ph})"
+        "FROM call_edges WHERE callee_fqname IN (SELECT value FROM json_each(?))"
     )
     for _depth in range(max_depth):
         if not frontier:
