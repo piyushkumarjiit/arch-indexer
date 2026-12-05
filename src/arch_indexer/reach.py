@@ -3,14 +3,25 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.callgraph import Edge, build_call_graph
+from arch_indexer.callgraph import Edge, build_call_graph, load_dispatch_fanout_cap
 from arch_indexer.core.entrypoints import list_entrypoints
+from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
+from arch_indexer.graph import (
+    _BOOTED_KINDS,
+    _CALLBACK_LANGUAGES,
+    BOOT_CALLEES,
+    CALLBACK_METHOD_PATTERNS,
+    _matches_boot_callee,
+    dispatch_over_cap,
+    dispatch_unit_by_file,
+)
 from arch_indexer.query import (
     DEFAULT_REACH_MAX_CHAINS,
     DEFAULT_REACH_MAX_DEPTH,
@@ -21,7 +32,10 @@ from arch_indexer.query import (
     resolve_symbol,
     staleness_warning,
 )
+from arch_indexer.route_link import link_calls
 from arch_indexer.source_scope import in_scope
+
+_SQL_CHUNK = 500
 
 _TYPE_KINDS = frozenset({"class", "interface", "enum"})
 
@@ -161,6 +175,476 @@ def _collect_dispatch_dropped(
     return [{"symbol": fq, "implementations": dropped[fq]} for fq in sorted(dropped)]
 
 
+def _in_query(
+    conn: sqlite3.Connection, sql: str, items: Sequence[str], *, as_dicts: bool = False
+) -> list[Any]:
+    """Execute ``sql`` once per ``_SQL_CHUNK``-sized batch bound as one JSON array parameter."""
+    rows: list[Any] = []
+    for i in range(0, len(items), _SQL_CHUNK):
+        chunk = items[i : i + _SQL_CHUNK]
+        cur = conn.execute(sql, (json.dumps(list(chunk)),))
+        if as_dicts:
+            cols = [d[0] for d in cur.description or ()]
+            rows.extend(dict(zip(cols, r, strict=True)) for r in cur.fetchall())
+        else:
+            rows.extend(cur.fetchall())
+    return rows
+
+
+def _has_persisted_call_edges(conn: sqlite3.Connection, tables: set[str]) -> bool:
+    return (
+        "call_edges" in tables
+        and conn.execute("SELECT 1 FROM call_edges LIMIT 1").fetchone() is not None
+    )
+
+
+class _LazyFactReverseIndex:
+    """Lazy reverse-edge lookup for ``registers``, ``boots``, and ``http_request``."""
+
+    def __init__(self, conn: sqlite3.Connection, *, include_tests: bool, tables: set[str]) -> None:
+        self.conn, self.include_tests = conn, include_tests
+        self.has_facts, self.has_synth = "facts" in tables, "synthetic_symbols" in tables
+        self._callers: dict[str, Any] = {}
+        self._reg_by_ref: dict[str, list[tuple[int, str, int, str]]] | None = None
+        self._http_rev: dict[str, list[Edge]] | None = None
+        self._trigs: dict[str, list[dict[str, Any]]] = {}
+        self._api_eps, self._http_eps, self._http_fqs = [], [], set()
+        if not self.has_facts:
+            return
+        for ep in list_entrypoints(conn, order_by="file_path, line"):
+            fq = ep.get("symbol_fqname")
+            if ep["kind"] == "api_call" and ep.get("route_or_trigger"):
+                self._api_eps.append(ep)
+            elif ep["kind"] == "http" and fq:
+                self._http_eps.append(ep)
+                self._http_fqs.add(fq)
+            if fq and (
+                ep["kind"] in _BOOTED_KINDS
+                or (ep["kind"] == "process" and "main(" not in (ep["route_or_trigger"] or ""))
+            ):
+                self._trigs.setdefault(fq, []).append(ep)
+
+    def _ensure_callers(self, file_paths: Iterable[str]) -> None:
+        missing = sorted({fp for fp in file_paths if fp not in self._callers})
+        if not missing:
+            return
+        sym_sql = (
+            "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, "
+            "visibility FROM symbols WHERE file_path IN (SELECT value FROM json_each(?)) "
+            "ORDER BY file_path, start_line"
+        )
+        syn_sql = (
+            "SELECT fqname, fqname AS name, kind, file_path, start_line, end_line, "
+            "start_col, end_col FROM synthetic_symbols "
+            "WHERE file_path IN (SELECT value FROM json_each(?)) "
+            "ORDER BY file_path, start_line"
+        )
+        syms = _in_query(self.conn, sym_sql, missing, as_dicts=True)
+        synths = _in_query(self.conn, syn_sql, missing, as_dicts=True) if self.has_synth else []
+        built = build_caller_index(syms, synths, include_variables=True)
+        for fp in missing:
+            self._callers[fp] = built.get(fp, [])
+
+    def _register_edges_for(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
+        if self._reg_by_ref is None:
+            by_ref: dict[str, list[tuple[int, str, int, str]]] = {}
+            q = (
+                "SELECT file_path, line, args_json FROM facts "
+                "WHERE kind = 'register' AND args_json LIKE '%ref_fqname%' ORDER BY file_path, line"
+            )
+            for seq, (fp, ln, raw) in enumerate(self.conn.execute(q).fetchall()):
+                try:
+                    args = json.loads(raw or "[]")
+                except json.JSONDecodeError:
+                    continue
+                refs = {
+                    a["ref_fqname"]
+                    for a in (args if isinstance(args, list) else ())
+                    if isinstance(a, dict) and isinstance(a.get("ref_fqname"), str)
+                }
+                for ref_fq in sorted(refs):
+                    by_ref.setdefault(ref_fq, []).append((seq, fp, ln, raw))
+            self._reg_by_ref = by_ref
+        if not self._reg_by_ref:
+            return {}
+        fset = set(frontier)
+        needles = list(fset) + [
+            fq.rsplit(".", 1)[0]
+            for fq in fset
+            if "." in fq and CALLBACK_METHOD_PATTERNS.match(fq.rsplit(".", 1)[1])
+        ]
+        matched = sorted(
+            {
+                r
+                for n in needles
+                for r in self._reg_by_ref.get(n, ())
+                if in_scope(r[1], self.include_tests)
+            }
+        )
+        if not matched:
+            return {}
+        self._ensure_callers(fp for _, fp, _, _ in matched)
+        parsed, ref_fqs = [], set()
+        for _, fp, ln, raw in matched:
+            try:
+                args = json.loads(raw or "[]")
+            except json.JSONDecodeError:
+                args = []
+            dicts = [a for a in (args if isinstance(args, list) else ()) if isinstance(a, dict)]
+            parsed.append((fp, ln, dicts))
+            ref_fqs.update(a["ref_fqname"] for a in dicts if a.get("ref_fqname"))
+        sym_sql = (
+            "SELECT fqname, name, kind FROM symbols "
+            "WHERE fqname IN (SELECT value FROM json_each(?)) "
+            "ORDER BY file_path, start_line, end_line, fqname"
+        )
+        sym_by_fq = {fq: (nm, k) for fq, nm, k in _in_query(self.conn, sym_sql, sorted(ref_fqs))}
+        langs = dict(
+            _in_query(
+                self.conn,
+                "SELECT path, language FROM files WHERE path IN (SELECT value FROM json_each(?))",
+                sorted({fp for fp, _, _ in parsed}),
+            )
+        )
+        out: dict[str, list[Edge]] = {}
+        for fp, ln, dicts in parsed:
+            if not (caller := resolve_enclosing_caller(self._callers, fp, ln)):
+                continue
+            for arg in dicts:
+                rfq = arg.get("ref_fqname") or ""
+                if (tgt := sym_by_fq.get(rfq)) is None:
+                    continue
+                if tgt[1] in ("function", "method") and not arg.get("alias"):
+                    if rfq in fset and caller != rfq:
+                        out.setdefault(rfq, []).append(Edge(caller, rfq, fp, ln, "registers"))
+                elif tgt[1] == "class" and langs.get(fp) in _CALLBACK_LANGUAGES:
+                    m_sql = (
+                        "SELECT fqname, name FROM symbols "
+                        "WHERE fqname >= ? AND fqname < ? AND kind = 'method' ORDER BY fqname"
+                    )
+                    for m_fq, m_nm in self.conn.execute(m_sql, (f"{rfq}.", f"{rfq}/")).fetchall():
+                        if (
+                            m_fq in fset
+                            and caller != m_fq
+                            and m_fq.rsplit(".", 1)[0] == rfq
+                            and CALLBACK_METHOD_PATTERNS.match(m_nm)
+                        ):
+                            out.setdefault(m_fq, []).append(Edge(caller, m_fq, fp, ln, "registers"))
+        return out
+
+    def _boot_edges_for(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
+        hit_trigs = [t for fq in frontier for t in self._trigs.get(fq, ())]
+        if not hit_trigs:
+            return {}
+        t_files = sorted({t["file_path"] for t in hit_trigs})
+        u_by_f = dict(
+            _in_query(
+                self.conn,
+                "SELECT path, unit_id FROM files WHERE path IN (SELECT value FROM json_each(?))",
+                t_files,
+            )
+        )
+        cand_files: dict[str, str | None] = {}
+        for uid in {u_by_f.get(fp) for fp in t_files}:
+            if uid is None:
+                cur = self.conn.execute("SELECT path FROM files WHERE unit_id IS NULL")
+            else:
+                cur = self.conn.execute("SELECT path FROM files WHERE unit_id = ?", (uid,))
+            for (path,) in cur.fetchall():
+                b_dir = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
+                if any(
+                    u_by_f.get(t["file_path"]) == uid and t["file_path"].startswith(b_dir)
+                    for t in hit_trigs
+                ):
+                    cand_files[path] = uid
+        if not cand_files:
+            return {}
+        clauses = " OR ".join(
+            f"name_text LIKE '%{'.'.join(c.split('.')[-2:])}' "
+            f"OR name_fqname LIKE '%{'.'.join(c.split('.')[-2:])}'"
+            for c in BOOT_CALLEES
+        )
+        b_sql = (
+            f"SELECT file_path, line, name_text, name_fqname FROM facts "
+            f"WHERE file_path IN (SELECT value FROM json_each(?)) "
+            f"AND +kind = 'call' AND ({clauses}) "
+            f"ORDER BY file_path, line"
+        )
+        b_rows = [
+            br
+            for br in _in_query(self.conn, b_sql, sorted(cand_files), as_dicts=True)
+            if _matches_boot_callee(br) and in_scope(br["file_path"], self.include_tests)
+        ]
+        if not b_rows:
+            return {}
+        self._ensure_callers(br["file_path"] for br in b_rows)
+        out: dict[str, list[Edge]] = {}
+        for br in b_rows:
+            if not (caller := resolve_enclosing_caller(self._callers, br["file_path"], br["line"])):
+                continue
+            b_dir = br["file_path"].rsplit("/", 1)[0] + "/" if "/" in br["file_path"] else ""
+            b_uid = cand_files.get(br["file_path"])
+            for trig in hit_trigs:
+                tgt = trig.get("symbol_fqname")
+                if (
+                    tgt
+                    and caller != tgt
+                    and trig["file_path"].startswith(b_dir)
+                    and u_by_f.get(trig["file_path"]) == b_uid
+                ):
+                    out.setdefault(tgt, []).append(
+                        Edge(caller, tgt, br["file_path"], br["line"], "boots")
+                    )
+        return out
+
+    def _http_edges_for(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
+        if not (self._api_eps and self._http_eps):
+            return {}
+        if self._http_rev is None:
+            if not (set(frontier) & self._http_fqs):
+                return {}
+            self._ensure_callers(
+                e["file_path"] for e in self._api_eps if not e.get("symbol_fqname")
+            )
+            api_calls = [
+                {
+                    "id": f"fe:{ep['file_path']}:{ep['line']}",
+                    "source_id": ep.get("symbol_fqname")
+                    or resolve_enclosing_caller(self._callers, ep["file_path"], ep["line"]),
+                    "file": ep["file_path"],
+                    "line": ep["line"],
+                    "method": ep.get("method"),
+                    "path": ep.get("route_or_trigger"),
+                }
+                for ep in self._api_eps
+            ]
+            http_entries = [
+                {
+                    "id": ep["symbol_fqname"],
+                    "kind": "http",
+                    "file": ep["file_path"],
+                    "line": ep["line"],
+                    "method": ep.get("method"),
+                    "path": ep.get("route_or_trigger"),
+                }
+                for ep in self._http_eps
+            ]
+            rev: dict[str, list[Edge]] = {}
+            for lk in link_calls(api_calls, http_entries):
+                src, tgt = lk["source"], lk["target"]
+                fp, ln = lk["metadata"]["file_path"], lk["metadata"]["line"]
+                if src and src != tgt and in_scope(fp, self.include_tests):
+                    rev.setdefault(tgt, []).append(Edge(src, tgt, fp, ln, "http_request"))
+            self._http_rev = rev
+        return {fq: self._http_rev[fq] for fq in frontier if fq in self._http_rev}
+
+    def edges_for_frontier(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
+        if not self.has_facts or not frontier:
+            return {}
+        out: dict[str, list[Edge]] = {}
+        for fn in (self._register_edges_for, self._boot_edges_for, self._http_edges_for):
+            for fq, edges in fn(frontier).items():
+                out.setdefault(fq, []).extend(edges)
+        return out
+
+
+class _SqlDispatchIndex:
+    """Lazy, indexed lookup of polymorphic dispatch edges over ``symbol_relations``."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        include_tests: bool,
+        cap: int,
+        tables: set[str],
+    ) -> None:
+        self.conn, self.include_tests, self.cap = conn, include_tests, cap
+        self.has_relations = "symbol_relations" in tables
+        self._sym_cache: dict[str, tuple[str, str, str] | None] = {}
+        self._unit_by_file: dict[str, str | None] = {}
+        self._dispatch_cache: dict[str, tuple[tuple[str, ...], int | None]] = {}
+
+    def _get_symbols(self, fqnames: Iterable[str]) -> dict[str, tuple[str, str, str]]:
+        missing = sorted({fq for fq in fqnames if fq not in self._sym_cache})
+        if missing:
+            sql = (
+                "SELECT fqname, name, kind, file_path FROM symbols "
+                "WHERE fqname IN (SELECT value FROM json_each(?)) "
+                "ORDER BY file_path, start_line, end_line, fqname"
+            )
+            found = {fq: (nm, k, fp) for fq, nm, k, fp in _in_query(self.conn, sql, missing)}
+            for fq in missing:
+                self._sym_cache[fq] = found.get(fq)
+        return {fq: s for fq in fqnames if (s := self._sym_cache.get(fq)) is not None}
+
+    def resolve_dispatch(self, callee_fq: str) -> tuple[tuple[str, ...], int | None]:
+        """Return ``(targets, dropped_count)`` for ``callee_fq`` matching ``build_call_graph``."""
+        if callee_fq in self._dispatch_cache:
+            return self._dispatch_cache[callee_fq]
+        if not self.has_relations or "." not in callee_fq:
+            return self._dispatch_cache.setdefault(callee_fq, ((), None))
+        owner_fq = callee_fq.rsplit(".", 1)[0]
+        syms = self._get_symbols((callee_fq, owner_fq))
+        callee_sym, owner_sym = syms.get(callee_fq), syms.get(owner_fq)
+        if callee_sym is None or owner_sym is None:
+            return self._dispatch_cache.setdefault(callee_fq, ((), None))
+        impl_sql = (
+            "SELECT DISTINCT source_fqname FROM symbol_relations "
+            "WHERE target_fqname = ? AND kind IN ('implements', 'extends') ORDER BY source_fqname"
+        )
+        impls = [r[0] for r in self.conn.execute(impl_sql, (owner_fq,)).fetchall()]
+        if owner_sym[1] != "interface" and not impls:
+            return self._dispatch_cache.setdefault(callee_fq, ((), None))
+        ovr_sql = (
+            "SELECT DISTINCT source_fqname FROM symbol_relations "
+            "WHERE target_fqname = ? AND kind = 'overrides' ORDER BY source_fqname"
+        )
+        targets = [r[0] for r in self.conn.execute(ovr_sql, (callee_fq,)).fetchall()]
+        if not targets and impls:
+            m_sql = (
+                "SELECT fqname FROM symbols WHERE fqname >= ? AND fqname < ? "
+                "AND name = ? AND kind IN ('method', 'function') ORDER BY fqname"
+            )
+            for impl_fq in impls:
+                for (m_fq,) in self.conn.execute(
+                    m_sql, (f"{impl_fq}.", f"{impl_fq}/", callee_sym[0])
+                ).fetchall():
+                    if m_fq.rsplit(".", 1)[0] == impl_fq:
+                        targets.append(m_fq)
+                        break
+        if not targets:
+            return self._dispatch_cache.setdefault(callee_fq, ((), None))
+        tgt_syms = self._get_symbols((owner_fq, *targets))
+        missing_fps = sorted({s[2] for s in tgt_syms.values() if s[2] not in self._unit_by_file})
+        if missing_fps:
+            f_sql = (
+                "SELECT path, module, unit_id FROM files "
+                "WHERE path IN (SELECT value FROM json_each(?))"
+            )
+            rows = _in_query(self.conn, f_sql, missing_fps, as_dicts=True)
+            self._unit_by_file.update(dispatch_unit_by_file(rows))
+            for fp in missing_fps:
+                self._unit_by_file.setdefault(fp, None)
+        owner_u = self._unit_by_file.get(tgt_syms[owner_fq][2]) if owner_fq in tgt_syms else None
+        tgt_us = (
+            self._unit_by_file.get(tgt_syms[t][2]) if t in tgt_syms else None for t in targets
+        )
+        over = dispatch_over_cap(owner_u, tgt_us, len(targets), self.cap)
+        return self._dispatch_cache.setdefault(
+            callee_fq, ((), len(targets)) if over else (tuple(targets), None)
+        )
+
+    def candidate_sources_for_frontier(self, frontier: Sequence[str]) -> dict[str, list[str]]:
+        if not self.has_relations or not frontier:
+            return {}
+        fset = set(frontier)
+        cands: dict[str, set[str]] = {}
+        ovr_sql = (
+            "SELECT source_fqname, target_fqname FROM symbol_relations "
+            "WHERE source_fqname IN (SELECT value FROM json_each(?)) AND kind = 'overrides'"
+        )
+        for src, tgt in _in_query(self.conn, ovr_sql, list(frontier)):
+            cands.setdefault(tgt, set()).add(src)
+        owner_to_tgts: dict[str, list[tuple[str, str]]] = {}
+        for tgt in frontier:
+            if "." in tgt:
+                owner_to_tgts.setdefault(tgt.rsplit(".", 1)[0], []).append(
+                    (tgt, tgt.rsplit(".", 1)[1])
+                )
+        if owner_to_tgts:
+            inh_sql = (
+                "SELECT source_fqname, target_fqname FROM symbol_relations "
+                "WHERE source_fqname IN (SELECT value FROM json_each(?)) "
+                "AND kind IN ('implements', 'extends')"
+            )
+            for impl_fq, super_fq in _in_query(self.conn, inh_sql, sorted(owner_to_tgts)):
+                for tgt, mname in owner_to_tgts[impl_fq]:
+                    cands.setdefault(f"{super_fq}.{mname}", set()).add(tgt)
+        active: dict[str, list[str]] = {}
+        for src_fq in sorted(cands):
+            targets, dropped = self.resolve_dispatch(src_fq)
+            if dropped is None and targets and (matched := [t for t in targets if t in fset]):
+                active[src_fq] = matched
+        return active
+
+    def has_incoming_edge(self, callee_fq: str) -> bool:
+        for caller_fq, fp in self.conn.execute(
+            "SELECT caller_fqname, file_path FROM call_edges WHERE callee_fqname = ?", (callee_fq,)
+        ).fetchall():
+            if caller_fq and caller_fq != callee_fq and in_scope(fp, self.include_tests):
+                return True
+        return False
+
+
+def _sql_backward_bfs(
+    conn: sqlite3.Connection,
+    all_seeds: Sequence[str],
+    *,
+    max_depth: int,
+    include_tests: bool,
+    fanout_cap: int | None,
+    repo: str | Path | None,
+    tables: set[str],
+    all_entrypoint_fqnames: frozenset[str],
+) -> tuple[dict[str, Edge | None], list[dict[str, Any]]]:
+    """Run shortest-first backward BFS in SQL over ``call_edges`` and ``symbol_relations``."""
+    cap = fanout_cap if fanout_cap is not None else load_dispatch_fanout_cap(repo)
+    fact_idx = _LazyFactReverseIndex(conn, include_tests=include_tests, tables=tables)
+    dispatch_idx = _SqlDispatchIndex(conn, include_tests=include_tests, cap=cap, tables=tables)
+    parent: dict[str, Edge | None] = {}
+    frontier: list[str] = []
+    for seed in all_seeds:
+        if seed not in parent:
+            parent[seed] = None
+            frontier.append(seed)
+    edge_sql = (
+        "SELECT rowid, caller_fqname, callee_fqname, file_path, line, edge_kind "
+        "FROM call_edges WHERE callee_fqname IN (SELECT value FROM json_each(?))"
+    )
+    for _depth in range(max_depth):
+        if not frontier:
+            break
+        by_callee: dict[str, list[tuple[str, int, int, Edge]]] = {}
+        for rowid, caller_fq, callee_fq, fp, ln, kind in _in_query(conn, edge_sql, frontier):
+            if caller_fq and caller_fq != callee_fq and in_scope(fp, include_tests):
+                by_callee.setdefault(callee_fq, []).append(
+                    (caller_fq, 0, rowid, Edge(caller_fq, callee_fq, fp, ln, kind or "call"))
+                )
+        if active := dispatch_idx.candidate_sources_for_frontier(frontier):
+            for rowid, caller_fq, src_fq, fp, ln, _ in _in_query(conn, edge_sql, sorted(active)):
+                if caller_fq and caller_fq != src_fq and in_scope(fp, include_tests):
+                    for tgt in active[src_fq]:
+                        if caller_fq != tgt:
+                            by_callee.setdefault(tgt, []).append(
+                                (caller_fq, 1, rowid, Edge(caller_fq, tgt, fp, ln, "dispatch"))
+                            )
+        for current, edges in fact_idx.edges_for_frontier(frontier).items():
+            for idx, edge in enumerate(edges):
+                by_callee.setdefault(current, []).append((edge.caller, 2, idx, edge))
+        next_frontier: list[str] = []
+        for current in frontier:
+            if cands := by_callee.get(current):
+                cands.sort(key=lambda item: (item[0], item[1], item[2]))
+                for _, _, _, edge in cands:
+                    if edge.caller not in parent:
+                        parent[edge.caller] = edge
+                        next_frontier.append(edge.caller)
+        frontier = next_frontier
+    visited = set(parent)
+    check_fqs = set(visited)
+    if "symbol_relations" in tables:
+        for fq in sorted(v for v in visited if v not in all_entrypoint_fqnames):
+            check_fqs.update(_find_overridden_methods(conn, [fq], tables=tables))
+    dropped = {
+        fq: cnt
+        for fq in sorted(check_fqs)
+        if (cnt := dispatch_idx.resolve_dispatch(fq)[1]) is not None
+        and dispatch_idx.has_incoming_edge(fq)
+    }
+    return parent, [{"symbol": fq, "implementations": dropped[fq]} for fq in sorted(dropped)]
+
+
 def query_reach(
     conn: sqlite3.Connection,
     symbol: str,
@@ -202,13 +686,6 @@ def query_reach(
         tables=tables,
     )
 
-    cg = build_call_graph(
-        conn,
-        include_tests=include_tests,
-        fanout_cap=fanout_cap,
-        repo=repo,
-    )
-
     ep_rows = list_entrypoints(conn, order_by="id")
     entrypoints_by_fq: dict[str, list[dict[str, Any]]] = {}
     for row in ep_rows:
@@ -229,25 +706,51 @@ def query_reach(
         )
     all_entrypoint_fqnames = frozenset(entrypoints_by_fq)
 
-    parent: dict[str, Edge | None] = {}
-    depth_of: dict[str, int] = {}
-    queue: deque[str] = deque()
-    for seed in all_seeds:
-        if seed not in parent:
-            parent[seed] = None
-            depth_of[seed] = 0
-            queue.append(seed)
+    if _has_persisted_call_edges(conn, tables):
+        parent, dispatch_dropped = _sql_backward_bfs(
+            conn,
+            all_seeds,
+            max_depth=max_depth,
+            include_tests=include_tests,
+            fanout_cap=fanout_cap,
+            repo=repo,
+            tables=tables,
+            all_entrypoint_fqnames=all_entrypoint_fqnames,
+        )
+    else:
+        cg = build_call_graph(
+            conn,
+            include_tests=include_tests,
+            fanout_cap=fanout_cap,
+            repo=repo,
+        )
+        parent = {}
+        depth_of: dict[str, int] = {}
+        queue: deque[str] = deque()
+        for seed in all_seeds:
+            if seed not in parent:
+                parent[seed] = None
+                depth_of[seed] = 0
+                queue.append(seed)
 
-    while queue:
-        current = queue.popleft()
-        cur_depth = depth_of[current]
-        if cur_depth >= max_depth:
-            continue
-        for edge in cg.reverse.get(current, ()):
-            if edge.caller not in parent:
-                parent[edge.caller] = edge
-                depth_of[edge.caller] = cur_depth + 1
-                queue.append(edge.caller)
+        while queue:
+            current = queue.popleft()
+            cur_depth = depth_of[current]
+            if cur_depth >= max_depth:
+                continue
+            for edge in cg.reverse.get(current, ()):
+                if edge.caller not in parent:
+                    parent[edge.caller] = edge
+                    depth_of[edge.caller] = cur_depth + 1
+                    queue.append(edge.caller)
+
+        dispatch_dropped = _collect_dispatch_dropped(
+            conn,
+            set(parent),
+            cg.dispatch_dropped,
+            all_entrypoint_fqnames,
+            tables=tables,
+        )
 
     chains: list[dict[str, Any]] = []
     for fq, eps in entrypoints_by_fq.items():
@@ -292,14 +795,6 @@ def query_reach(
     total = len(chains)
     returned_chains = chains[:max_chains]
     truncated = total > len(returned_chains)
-
-    dispatch_dropped = _collect_dispatch_dropped(
-        conn,
-        set(parent),
-        cg.dispatch_dropped,
-        all_entrypoint_fqnames,
-        tables=tables,
-    )
 
     stale = staleness_warning(conn, Path(repo) if repo is not None else None)
     payload: dict[str, Any] = {
