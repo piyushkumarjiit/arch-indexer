@@ -2394,12 +2394,12 @@ def build_graph(
     symbols_by_file = _symbol_index(symbol_rows)
     callers_by_file = _symbol_index(symbol_rows, synthetic_rows)
 
+    from arch_indexer.core.entrypoints import list_entrypoints
+
     entrypoint_rows = filter_rows(
-        _row_dicts(
-            store,
-            "SELECT kind, name, method, route_or_trigger, file_path, line, col, "
-            "symbol_fqname, auth_symbols_json, confidence, rule_id FROM entrypoints "
-            "ORDER BY file_path, line, kind, name, method, route_or_trigger",
+        list_entrypoints(
+            store.conn,
+            order_by="file_path, line, kind, name, method, route_or_trigger",
         ),
         include_tests,
     )

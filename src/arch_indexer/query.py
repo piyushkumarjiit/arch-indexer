@@ -28,6 +28,11 @@ from arch_indexer.callgraph import (
     resolve_enclosing_symbol,
 )
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
+from arch_indexer.core.entrypoints import (
+    count_entrypoints_in_files,
+    get_entrypoint,
+    list_entrypoints,
+)
 from arch_indexer.graph import _build_modules, git_head
 from arch_indexer.source_scope import filter_rows, in_scope
 
@@ -51,21 +56,6 @@ _MODULE_SCOPE_ENTRYPOINT_KINDS = frozenset({"cli", "main"})
 _SYMBOL_COLUMNS = "fqname, name, kind, file_path, start_line, end_line, visibility"
 _SYMBOL_SELECT = f"SELECT {_SYMBOL_COLUMNS} FROM symbols"
 _SYMBOL_ORDER = " ORDER BY file_path, start_line, end_line, fqname"
-
-_ENTRYPOINT_SELECT = """
-SELECT e.id, e.kind, e.name, e.method, e.route_or_trigger, e.file_path, e.line,
-       e.symbol_fqname, e.auth_symbols_json, f.module AS module,
-       (
-           SELECT s.start_line
-           FROM symbols s
-           WHERE s.fqname = e.symbol_fqname
-             AND s.file_path = e.file_path
-           ORDER BY s.start_line ASC, s.end_line ASC
-           LIMIT 1
-       ) AS symbol_line
-FROM entrypoints e
-LEFT JOIN files f ON f.path = e.file_path
-"""
 
 
 class QueryError(RuntimeError):
@@ -260,7 +250,12 @@ def _json_list(raw: str | None) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _entrypoint_dict(row: sqlite3.Row) -> dict[str, Any]:
+def _entrypoint_dict(
+    row: dict[str, Any],
+    *,
+    module: str | None = None,
+    symbol_line: int | None = None,
+) -> dict[str, Any]:
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -269,11 +264,46 @@ def _entrypoint_dict(row: sqlite3.Row) -> dict[str, Any]:
         "route_or_trigger": row["route_or_trigger"],
         "file_path": row["file_path"],
         "line": row["line"],
-        "symbol_line": row["symbol_line"] if row["symbol_line"] is not None else row["line"],
+        "symbol_line": symbol_line if symbol_line is not None else row["line"],
         "symbol_fqname": row["symbol_fqname"],
         "auth_symbols": _json_list(row["auth_symbols_json"]),
-        "module": row["module"],
+        "module": module,
     }
+
+
+def _enrich_entrypoint_rows(
+    conn: sqlite3.Connection, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    file_paths = list(dict.fromkeys(r["file_path"] for r in rows))
+    modules_by_file: dict[str, str | None] = {}
+    sym_lines: dict[tuple[str, str], int] = {}
+    for start in range(0, len(file_paths), 500):
+        batch = file_paths[start : start + 500]
+        placeholders = ", ".join("?" for _ in batch)
+        for frow in conn.execute(
+            f"SELECT path, module FROM files WHERE path IN ({placeholders})", batch
+        ).fetchall():
+            modules_by_file[frow["path"]] = frow["module"]
+        for srow in conn.execute(
+            f"SELECT fqname, file_path, MIN(start_line) AS min_line FROM symbols "
+            f"WHERE file_path IN ({placeholders}) GROUP BY fqname, file_path",
+            batch,
+        ).fetchall():
+            sym_lines[(srow["fqname"], srow["file_path"])] = srow["min_line"]
+    return [
+        _entrypoint_dict(
+            row,
+            module=modules_by_file.get(row["file_path"]),
+            symbol_line=(
+                sym_lines.get((row["symbol_fqname"], row["file_path"]))
+                if row["symbol_fqname"]
+                else None
+            ),
+        )
+        for row in rows
+    ]
 
 
 _FILE_LINE_RE = re.compile(r"^(.+):(\d+)$")
@@ -969,26 +999,21 @@ def query_entrypoints(
     kinds = _parse_kinds(kind)
     needle = grep.lower() if grep is not None else None
 
-    where = ""
-    params: list[Any] = []
+    paths: list[str] | None = None
     if module is not None:
         paths = _resolve_module_paths(conn, module, include_tests)
         if not paths:
             raise QueryError(f"module not found: {module} (no indexed files in that module)")
-        placeholders = ", ".join("?" for _ in paths)
-        where = f"WHERE e.file_path IN ({placeholders})"
-        params = list(paths)
 
-    rows = conn.execute(
-        f"{_ENTRYPOINT_SELECT} {where} ORDER BY e.file_path, e.line, e.kind, e.name, e.id",
-        params,
+    rows = list_entrypoints(
+        conn,
+        file_paths=paths,
+        order_by="file_path, line, kind, name, id",
     )
+    in_scope_rows = [r for r in rows if in_scope(r["file_path"], include_tests)]
     results: list[dict[str, Any]] = []
     total = 0
-    for row in rows:
-        if not in_scope(row["file_path"], include_tests):
-            continue
-        entry = _entrypoint_dict(row)
+    for entry in _enrich_entrypoint_rows(conn, in_scope_rows):
         if kinds is not None and (entry["kind"] or "").lower() not in kinds:
             continue
         if needle is not None and not _entrypoint_matches_grep(entry, needle):
@@ -1036,10 +1061,7 @@ def query_module_summary(
         f"SELECT COUNT(*) FROM symbols WHERE file_path IN ({placeholders})",
         paths,
     ).fetchone()[0]
-    entrypoints_count = conn.execute(
-        f"SELECT COUNT(*) FROM entrypoints WHERE file_path IN ({placeholders})",
-        paths,
-    ).fetchone()[0]
+    entrypoints_count = count_entrypoints_in_files(conn, paths)
     counts = {
         "files": len(paths),
         "symbols": symbols_count,
@@ -1066,14 +1088,12 @@ def query_module_summary(
         ]
 
     def fetch_entrypoints(row_limit: int) -> list[dict[str, Any]]:
-        return [
-            _entrypoint_dict(row)
-            for row in conn.execute(
-                f"{_ENTRYPOINT_SELECT} WHERE e.file_path IN ({placeholders}) "
-                "ORDER BY e.file_path, e.line, e.kind, e.name, e.id LIMIT ?",
-                [*paths, row_limit],
-            ).fetchall()
-        ]
+        rows = list_entrypoints(
+            conn,
+            file_paths=paths,
+            order_by="file_path, line, kind, name, id",
+        )[:row_limit]
+        return _enrich_entrypoint_rows(conn, rows)
 
     if section is None:
         symbols_by_kind = {
@@ -1139,12 +1159,12 @@ def _resolve_entrypoint(
     conn: sqlite3.Connection, entrypoint_id: str, *, include_tests: bool = False
 ) -> dict[str, Any]:
     ep_id = _normalize_entrypoint_id(entrypoint_id)
-    row = conn.execute(f"{_ENTRYPOINT_SELECT} WHERE e.id = ?", (ep_id,)).fetchone()
+    row = get_entrypoint(conn, ep_id)
     if row is None or not in_scope(row["file_path"], include_tests):
         raise QueryError(
             f"entrypoint not found: {entrypoint_id} (see 'arch-indexer query <repo> entrypoints')"
         )
-    return _entrypoint_dict(row)
+    return _enrich_entrypoint_rows(conn, [row])[0]
 
 
 def _resolve_root_symbol(

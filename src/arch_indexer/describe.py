@@ -39,6 +39,7 @@ from typing import Any, TextIO
 from arch_indexer.bundle import build_flows
 from arch_indexer.checks.citations import _split_lines
 from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.masking import (
     _REDACTED as _REDACTED,
 )
@@ -503,11 +504,8 @@ def plan_descriptions(
         except sqlite3.Error:
             pass
         try:
-            for row in store.conn.execute(
-                "SELECT kind, name, method, route_or_trigger, file_path, line "
-                "FROM entrypoints ORDER BY file_path, line, name"
-            ).fetchall():
-                entries_by_file.setdefault(row[4], []).append(dict(row))
+            for row in list_entrypoints(store.conn, order_by="file_path, line, name"):
+                entries_by_file.setdefault(row["file_path"], []).append(row)
         except sqlite3.Error:
             pass
 

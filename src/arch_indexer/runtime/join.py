@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.route_link import normalise_route
 from arch_indexer.runtime.otlp import Span
 from arch_indexer.viewer.renderer import safe_json_embed
@@ -504,10 +505,7 @@ class _BundleIndex:
             pass
 
         try:
-            for row in conn.execute(
-                "SELECT kind, name, method, route_or_trigger, file_path, line, symbol_fqname "
-                "FROM entrypoints ORDER BY file_path, line, kind, name"
-            ).fetchall():
+            for row in list_entrypoints(conn):
                 fq = row["symbol_fqname"]
                 if not fq:
                     continue
@@ -548,10 +546,7 @@ class _BundleIndex:
 
     def _load_http_entries_from_store(self, store: Any, seen_ep_ids: set[str]) -> None:
         try:
-            for row in store.conn.execute(
-                "SELECT kind, name, method, route_or_trigger, file_path, line FROM entrypoints "
-                "WHERE kind = 'http' ORDER BY file_path, line, name"
-            ).fetchall():
+            for row in list_entrypoints(store.conn, kind="http", order_by="file_path, line, name"):
                 route = str(row["route_or_trigger"] or "")
                 if not route:
                     continue

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.callgraph import Edge, build_call_graph
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.query import (
     DEFAULT_REACH_MAX_CHAINS,
     DEFAULT_REACH_MAX_DEPTH,
@@ -208,25 +209,22 @@ def query_reach(
         repo=repo,
     )
 
-    ep_rows = conn.execute(
-        "SELECT id, kind, method, route_or_trigger, symbol_fqname, file_path, line "
-        "FROM entrypoints ORDER BY id"
-    ).fetchall()
+    ep_rows = list_entrypoints(conn, order_by="id")
     entrypoints_by_fq: dict[str, list[dict[str, Any]]] = {}
     for row in ep_rows:
-        fq = row[4]
-        file_path = row[5]
+        fq = row["symbol_fqname"]
+        file_path = row["file_path"]
         if not fq or not in_scope(file_path, include_tests):
             continue
         entrypoints_by_fq.setdefault(fq, []).append(
             {
-                "id": row[0],
-                "kind": row[1],
-                "method": row[2],
-                "route_or_trigger": row[3],
+                "id": row["id"],
+                "kind": row["kind"],
+                "method": row["method"],
+                "route_or_trigger": row["route_or_trigger"],
                 "symbol_fqname": fq,
                 "file_path": file_path,
-                "line": row[6],
+                "line": row["line"],
             }
         )
     all_entrypoint_fqnames = frozenset(entrypoints_by_fq)
