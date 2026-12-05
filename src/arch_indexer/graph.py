@@ -1916,16 +1916,16 @@ def build_graph(
     ref_rows = filter_rows(
         _row_dicts(
             store,
-            'SELECT symbol_fqname, file_path, line, col, ref_kind FROM "references" '
-            "ORDER BY file_path, line, col, symbol_fqname, ref_kind",
+            "SELECT symbol_fqname, file_path, line, col, ref_kind, ref_role "
+            'FROM "references" ORDER BY file_path, line, col, symbol_fqname, ref_kind',
         ),
         include_tests,
     )
     unresolved_rows = filter_rows(
         _row_dicts(
             store,
-            "SELECT file_path, line, raw_symbol, language, ref_kind FROM unresolved_refs "
-            "ORDER BY file_path, line, raw_symbol",
+            "SELECT file_path, line, raw_symbol, language, ref_kind, ref_role "
+            "FROM unresolved_refs ORDER BY file_path, line, raw_symbol",
         ),
         include_tests,
     )
