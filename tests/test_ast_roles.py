@@ -58,6 +58,19 @@ def test_go_ast_roles() -> None:
     ])
 
 
+def test_go_versioned_import_paths() -> None:
+    src = (
+        'package main\nimport (\n  "github.com/jackc/pgx/v5"\n  "gopkg.in/yaml.v3"\n)\n'
+        'func f() {\n  _ = pgx.Connect(1)\n  _ = yaml.Unmarshal(1)\n}\n'
+    )
+    _assert_roles(src, "go", [
+        (_pos(src, "pgx.Connect"), RefRole.PACKAGE_QUALIFIER),
+        (_pos(src, "Connect"), RefRole.METHOD_CALL),
+        (_pos(src, "yaml.Unmarshal"), RefRole.PACKAGE_QUALIFIER),
+        (_pos(src, "Unmarshal"), RefRole.METHOD_CALL),
+    ])
+
+
 def test_java_ast_roles() -> None:
     src = (
         'import java.net.http.HttpClient;\n'
@@ -111,7 +124,7 @@ def test_python_qualified_type_refs() -> None:
         'class User(db.Model):\n  pass\n'
         'class Child(Base, orm.Mixin):\n  pass\n'
         'def f(x: sa.Session) -> orm.Result:\n'
-        '  self.attr = 1\n    return x.name\n'
+        '  self.attr = 1\n  return x.name\n'
     )
     _assert_roles(src, "python", [
         (_pos(src, "Model"), RefRole.TYPE_REF),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from enum import StrEnum
 from functools import cache
@@ -123,7 +124,11 @@ def _go_imports(root: Node, source: bytes) -> frozenset[str]:
             elif (path_node := n.child_by_field_name("path")) is not None and (
                 raw := _text(path_node, source).strip('"`')
             ):
-                pkgs.add(raw.rsplit("/", 1)[-1])
+                segments = raw.split("/")
+                name = segments[-1]
+                if re.fullmatch(r"v[0-9]+", name) and len(segments) > 1:
+                    name = segments[-2]
+                pkgs.add(re.sub(r"\.v[0-9]+$", "", name))
         else:
             stack.extend(n.children)
     return frozenset(pkgs)
