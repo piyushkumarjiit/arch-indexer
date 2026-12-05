@@ -255,3 +255,45 @@ def test_go_redis_camelcase_hset_is_a_write() -> None:
     token = "github.com/redis/go-redis/v9.Client.HSet"
     assert edge_kind_for_token(token, boundary_kind="cache") == "writes"
     assert edge_kind_for_boundary_rule(token, _RULES_BY_ID["builtin:redis"]) == "writes"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "r.zincrby",
+        "r.hsetnx",
+        "r.unlink",
+        "r.xadd",
+        "r.lset",
+        "r.ltrim",
+        "r.spop",
+        "r.smove",
+        "r.rpoplpush",
+        "r.lmove",
+        "r.blpop",
+        "r.brpop",
+        "r.pexpire",
+        "r.expireat",
+        "r.flushdb",
+        "r.flushall",
+        "r.pfadd",
+        "r.zpopmin",
+        "r.zremrangebyscore",
+        "r.lpushx",
+        "r.rpushx",
+        "r.linsert",
+        "r.hincrbyfloat",
+        "rdb.HSetNX",
+        "rdb.ZIncrBy",
+        "rdb.LSet",
+        "rdb.LTrim",
+        "rdb.SPop",
+        "rdb.XAdd",
+        "rdb.PExpire",
+        "rdb.Unlink",
+    ],
+)
+def test_additional_redis_mutating_commands_classified_as_writes(token: str) -> None:
+    redis_rule = _RULES_BY_ID["builtin:redis"]
+    assert edge_kind_for_token(token, boundary_kind="cache") == "writes"
+    assert edge_kind_for_boundary_rule(token, redis_rule) == "writes"
