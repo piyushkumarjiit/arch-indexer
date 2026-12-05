@@ -901,17 +901,66 @@ def _sidecar_label(name: str, image: str | None) -> str:
 
 
 _ENV_STMT_KEYWORDS = frozenset(
-    {"return", "yield", "raise", "throw", "if", "elif", "while", "for",
-     "assert", "del", "import", "from", "def", "class", "function"}
+    {
+        "return",
+        "yield",
+        "raise",
+        "throw",
+        "if",
+        "elif",
+        "while",
+        "for",
+        "assert",
+        "del",
+        "import",
+        "from",
+        "def",
+        "class",
+        "function",
+    }
 )
 _ENV_DECL_KEYWORDS = frozenset(
-    {"export", "const", "let", "var", "public", "private", "protected",
-     "static", "final", "readonly", "type"}
+    {
+        "export",
+        "const",
+        "let",
+        "var",
+        "public",
+        "private",
+        "protected",
+        "static",
+        "final",
+        "readonly",
+        "type",
+    }
 )
 _SPRING_DECL_MODIFIERS = frozenset(
-    {"public", "private", "protected", "static", "final", "volatile", "transient",
-     "synchronized", "native", "abstract", "class", "interface", "record", "enum",
-     "void", "return", "new", "this", "super", "val", "var", "lateinit", "override", "open"}
+    {
+        "public",
+        "private",
+        "protected",
+        "static",
+        "final",
+        "volatile",
+        "transient",
+        "synchronized",
+        "native",
+        "abstract",
+        "class",
+        "interface",
+        "record",
+        "enum",
+        "void",
+        "return",
+        "new",
+        "this",
+        "super",
+        "val",
+        "var",
+        "lateinit",
+        "override",
+        "open",
+    }
 )
 
 
@@ -952,11 +1001,7 @@ def _extract_spring_value_ident(lines: list[str], line_idx: int, match_end: int)
             return None
         decl = (cleaned[: m_end.start()] if m_end else cleaned).split(":", 1)[0]
         tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", decl)
-        return (
-            tokens[-1]
-            if len(tokens) >= 2 and tokens[-1] not in _SPRING_DECL_MODIFIERS
-            else None
-        )
+        return tokens[-1] if len(tokens) >= 2 and tokens[-1] not in _SPRING_DECL_MODIFIERS else None
     return None
 
 
@@ -1318,11 +1363,14 @@ def _collect_infra_boundaries(
     def _top_classes(fp: str) -> list[dict[str, Any]]:
         if fp not in top_classes_cache:
             cls = [
-                s for s in symbols_by_file.get(fp, ())
+                s
+                for s in symbols_by_file.get(fp, ())
                 if s["kind"] == "class" and s.get("start_line") and s.get("end_line")
             ]
             top_classes_cache[fp] = [
-                c for c in cls if not any(
+                c
+                for c in cls
+                if not any(
                     o is not c
                     and o["start_line"] <= c["start_line"] <= c["end_line"] <= o["end_line"]
                     and (o["start_line"], o["end_line"]) != (c["start_line"], c["end_line"])
@@ -1341,7 +1389,8 @@ def _collect_infra_boundaries(
             single_client_cache[fp] = len(callables) <= 1 or (
                 c0 is not None
                 and all(
-                    s.get("start_line") and s.get("end_line")
+                    s.get("start_line")
+                    and s.get("end_line")
                     and c0["start_line"] <= s["start_line"] <= s["end_line"] <= c0["end_line"]
                     for s in callables
                 )
