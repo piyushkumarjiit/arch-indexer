@@ -1,0 +1,308 @@
+"""Language-general Tree-sitter AST node-role classifier for symbol references."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from enum import StrEnum
+from functools import cache
+
+import tree_sitter_go as tsgo
+import tree_sitter_java as tsjava
+import tree_sitter_python as tspython
+import tree_sitter_typescript as tstypescript
+from tree_sitter import Language, Node, Parser
+
+
+class RefRole(StrEnum):
+    """Semantic AST role of a symbol reference occurrence."""
+
+    METHOD_CALL = "method_call"
+    CONSTRUCTOR_CALL = "constructor_call"
+    TYPE_REF = "type_ref"
+    ANNOTATION = "annotation"
+    DECORATOR = "decorator"
+    PACKAGE_QUALIFIER = "package_qualifier"
+    STRUCT_LITERAL = "struct_literal"
+    IMPORT = "import"
+    FIELD_READ = "field_read"
+    WRITE = "write"
+    UNKNOWN = "unknown"
+
+
+_LEGACY_ROLE_MAP: dict[RefRole, str] = {
+    RefRole.METHOD_CALL: "call",
+    RefRole.CONSTRUCTOR_CALL: "call",
+    RefRole.IMPORT: "import",
+    RefRole.WRITE: "write",
+    RefRole.TYPE_REF: "type",
+    RefRole.ANNOTATION: "type",
+    RefRole.PACKAGE_QUALIFIER: "type",
+    RefRole.STRUCT_LITERAL: "type",
+    RefRole.DECORATOR: "type",
+    RefRole.FIELD_READ: "read",
+}
+
+
+def ref_role_to_legacy_kind(role: RefRole, *, fallback: str = "read") -> str:
+    """Map RefRole to legacy ref_kind while preserving backward compatibility."""
+    return _LEGACY_ROLE_MAP.get(role, fallback)
+
+
+@cache
+def _get_language(lang_key: str) -> Language | None:
+    if lang_key == "go":
+        return Language(tsgo.language())
+    if lang_key == "java":
+        return Language(tsjava.language())
+    if lang_key == "python":
+        return Language(tspython.language())
+    if lang_key in ("typescript", "javascript"):
+        return Language(tstypescript.language_typescript())
+    if lang_key == "tsx":
+        return Language(tstypescript.language_tsx())
+    return None
+
+
+def _str_col_to_byte_col(line_bytes: bytes, str_col: int) -> int | None:
+    if str_col < 0:
+        return None
+    if line_bytes.isascii():
+        return str_col if str_col <= len(line_bytes) else None
+    line_str = line_bytes.decode("utf-8", errors="replace")
+    if str_col > len(line_str):
+        return None
+    return len(line_str[:str_col].encode("utf-8", errors="surrogatepass"))
+
+
+def _ancestors(node: Node) -> list[Node]:
+    out: list[Node] = []
+    cur = node.parent
+    while cur is not None:
+        out.append(cur)
+        cur = cur.parent
+    return out
+
+
+def _has_anc(ancs: Sequence[Node], types: frozenset[str]) -> bool:
+    return any(a.type in types for a in ancs)
+
+
+def _is_field(parent: Node | None, ptype: str, field: str, child: Node) -> bool:
+    return (
+        parent is not None and parent.type == ptype and parent.child_by_field_name(field) == child
+    )
+
+
+def _text(node: Node, source: bytes) -> str:
+    return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _is_lhs(node: Node, assign_types: frozenset[str], field: str = "left") -> bool:
+    cur: Node | None = node
+    while cur is not None and cur.parent is not None:
+        parent = cur.parent
+        if parent.type in assign_types:
+            return parent.child_by_field_name(field) == cur
+        if parent.type in ("expression_list", "parenthesized_expression"):
+            cur = parent
+            continue
+        break
+    return False
+
+
+def _go_imports(root: Node, source: bytes) -> frozenset[str]:
+    pkgs: set[str] = set()
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "import_spec":
+            if (name_node := n.child_by_field_name("name")) is not None:
+                alias = _text(name_node, source)
+                if alias not in ("_", "."):
+                    pkgs.add(alias)
+            elif (path_node := n.child_by_field_name("path")) is not None and (
+                raw := _text(path_node, source).strip('"`')
+            ):
+                pkgs.add(raw.rsplit("/", 1)[-1])
+        else:
+            stack.extend(n.children)
+    return frozenset(pkgs)
+
+
+_GO_TYPES = frozenset({
+    "type_spec", "field_declaration", "parameter_declaration", "variadic_parameter_declaration",
+    "pointer_type", "slice_type", "array_type", "map_type", "channel_type",
+    "type_assertion_expression", "type_conversion_expression", "type_arguments",
+})
+
+
+def _classify_go(node: Node, source: bytes, imported_pkgs: frozenset[str]) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"import_spec", "import_declaration"})):
+        return RefRole.IMPORT
+    if node.type == "package_identifier" and parent is not None and parent.type == "qualified_type":
+        return RefRole.PACKAGE_QUALIFIER
+    if parent is not None and parent.type == "selector_expression":
+        if parent.child_by_field_name("operand") == node:
+            if node.type == "identifier" and _text(node, source) in imported_pkgs:
+                return RefRole.PACKAGE_QUALIFIER
+        elif parent.child_by_field_name("field") == node:
+            if _is_field(parent.parent, "call_expression", "function", parent):
+                return RefRole.METHOD_CALL
+            if _is_lhs(parent, frozenset({"assignment_statement"})):
+                return RefRole.WRITE
+            return RefRole.FIELD_READ
+    if _is_field(parent, "call_expression", "function", node):
+        return RefRole.METHOD_CALL
+    if node.type == "type_identifier":
+        for a in ancs:
+            if a.type == "composite_literal":
+                lit = a.child_by_field_name("type")
+                if lit is not None and lit in (node, parent):
+                    return RefRole.STRUCT_LITERAL
+                break
+        if _has_anc(ancs, _GO_TYPES) or _is_field(parent, "function_declaration", "result", node):
+            return RefRole.TYPE_REF
+        return RefRole.TYPE_REF
+    if _is_lhs(node, frozenset({"assignment_statement", "short_var_declaration"})):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
+_JAVA_ANN = frozenset({"annotation", "marker_annotation"})
+_JAVA_TYPES = frozenset({
+    "formal_parameter", "spread_parameter", "field_declaration", "local_variable_declaration",
+    "method_declaration", "superclass", "super_interfaces", "extends_interfaces", "type_arguments",
+    "cast_expression", "instanceof_expression", "throws", "catch_formal_parameter", "type_bound",
+    "generic_type", "array_type",
+})
+
+
+def _classify_java(node: Node) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"import_declaration"})):
+        return RefRole.IMPORT
+    if _has_anc(ancs, _JAVA_ANN):
+        return RefRole.ANNOTATION
+    if _is_field(parent, "method_invocation", "name", node):
+        return RefRole.METHOD_CALL
+    if parent is not None and parent.type == "method_reference":
+        named = [c for c in parent.children if c.is_named]
+        if named and named[-1] == node:
+            return RefRole.METHOD_CALL
+    if node.type == "type_identifier":
+        if not _has_anc(ancs, frozenset({"type_arguments"})):
+            for a in ancs:
+                if a.type == "object_creation_expression":
+                    obj = a.child_by_field_name("type")
+                    if obj is not None and obj.start_byte <= node.start_byte <= obj.end_byte:
+                        return RefRole.CONSTRUCTOR_CALL
+                    break
+        if _has_anc(ancs, _JAVA_TYPES) or parent is not None:
+            return RefRole.TYPE_REF
+    if _is_field(parent, "field_access", "field", node):
+        if _is_lhs(parent, frozenset({"assignment_expression"})):
+            return RefRole.WRITE
+        return RefRole.FIELD_READ
+    if _is_lhs(node, frozenset({"assignment_expression"})):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
+def _classify_python(node: Node, source: bytes) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"import_statement", "import_from_statement"})):
+        return RefRole.IMPORT
+    if _has_anc(ancs, frozenset({"decorator"})):
+        return RefRole.DECORATOR
+    if _is_field(parent, "call", "function", node):
+        name = _text(node, source)
+        return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
+    if _is_field(parent, "attribute", "attribute", node):
+        if _is_field(parent.parent, "call", "function", parent):
+            name = _text(node, source)
+            return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
+        if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
+            return RefRole.WRITE
+        return RefRole.FIELD_READ
+    if _has_anc(ancs, frozenset({"type"})) or (
+        parent is not None and _is_field(parent.parent, "class_definition", "superclasses", parent)
+    ):
+        return RefRole.TYPE_REF
+    if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
+_TS_TYPES = frozenset({
+    "type_annotation", "type_arguments", "type_alias_declaration",
+    "interface_declaration", "extends_clause", "implements_clause", "type_parameter",
+})
+_TS_ASSIGN = frozenset({"assignment_expression", "augmented_assignment_expression"})
+
+
+def _classify_ts(node: Node) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"import_statement"})):
+        return RefRole.IMPORT
+    if _has_anc(ancs, frozenset({"decorator"})):
+        return RefRole.DECORATOR
+    if _is_field(parent, "new_expression", "constructor", node):
+        return RefRole.CONSTRUCTOR_CALL
+    if _is_field(parent, "member_expression", "property", node):
+        gp = parent.parent
+        if _is_field(gp, "new_expression", "constructor", parent):
+            return RefRole.CONSTRUCTOR_CALL
+        if _is_field(gp, "call_expression", "function", parent):
+            return RefRole.METHOD_CALL
+        if _is_lhs(parent, _TS_ASSIGN):
+            return RefRole.WRITE
+        return RefRole.FIELD_READ
+    if _is_field(parent, "call_expression", "function", node):
+        return RefRole.METHOD_CALL
+    if node.type == "type_identifier" or _has_anc(ancs, _TS_TYPES):
+        return RefRole.TYPE_REF
+    if _is_lhs(node, _TS_ASSIGN):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
+def classify_ast_roles(
+    source: bytes | str,
+    language: str,
+    positions: Sequence[tuple[int, int]],
+) -> dict[tuple[int, int], RefRole]:
+    """Parse ``source`` once with Tree-sitter and classify each (line, col) occurrence."""
+    if not positions:
+        return {}
+    lang_key = language.strip().lower()
+    ts_lang = _get_language(lang_key)
+    if ts_lang is None:
+        return {pos: RefRole.UNKNOWN for pos in positions}
+
+    source_bytes = source.encode("utf-8") if isinstance(source, str) else source
+    root = Parser(ts_lang).parse(source_bytes).root_node
+    lines = source_bytes.split(b"\n")
+    go_pkgs = _go_imports(root, source_bytes) if lang_key == "go" else frozenset()
+
+    results: dict[tuple[int, int], RefRole] = {}
+    for pos in positions:
+        line, col = pos
+        row = line - 1
+        byte_col = _str_col_to_byte_col(lines[row], col) if 0 <= row < len(lines) else None
+        node = (
+            root.descendant_for_point_range((row, byte_col), (row, byte_col))
+            if byte_col is not None
+            else None
+        )
+        if node is None:
+            results[pos] = RefRole.UNKNOWN
+        elif lang_key == "go":
+            results[pos] = _classify_go(node, source_bytes, go_pkgs)
+        elif lang_key == "java":
+            results[pos] = _classify_java(node)
+        elif lang_key == "python":
+            results[pos] = _classify_python(node, source_bytes)
+        else:
+            results[pos] = _classify_ts(node)
+    return results
