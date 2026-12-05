@@ -143,8 +143,12 @@ def test_graph_schema_conformance_on_fixture(tmp_path):
         assert isinstance(node["metadata"], dict)
         node_ids.add(node["id"])
 
+    required_edge_keys = {"source", "target", "kind", "file", "line", "tier", "confidence"}
+    allowed_edge_keys = required_edge_keys | {"metadata"}
     for edge in graph["edges"]:
-        assert set(edge) == {"source", "target", "kind", "file", "line", "tier", "confidence"}
+        assert required_edge_keys <= set(edge) <= allowed_edge_keys
+        if "metadata" in edge:
+            assert isinstance(edge["metadata"], dict)
         assert edge["kind"] in VALID_EDGE_KINDS
         assert edge["tier"] in VALID_TIERS
         assert edge["source"] in node_ids | module_ids

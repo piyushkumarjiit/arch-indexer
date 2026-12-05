@@ -328,6 +328,21 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
             d["id"],
         ),
     ),
+    "call_edges": TableSpec(
+        name="call_edges",
+        file_column="file_path",
+        columns=("caller_fqname", "callee_fqname", "file_path", "line", "edge_kind"),
+        required_columns=frozenset({"caller_fqname", "callee_fqname", "file_path", "line"}),
+        upsert_mode="insert",
+        sort_key=lambda e: (e["file_path"], e["line"]),
+    ),
+    "symbol_roles": TableSpec(
+        name="symbol_roles",
+        columns=("fqname", "role", "reason"),
+        required_columns=frozenset({"fqname", "role", "reason"}),
+        upsert_mode="replace",
+        sort_key=lambda r: r["fqname"],
+    ),
 }
 
 
@@ -485,6 +500,20 @@ CREATE TABLE IF NOT EXISTS dataflow_edges (
     sarif_fingerprint TEXT
 );
 
+CREATE TABLE IF NOT EXISTS call_edges (
+    caller_fqname TEXT NOT NULL,
+    callee_fqname TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    edge_kind TEXT NOT NULL DEFAULT 'call'
+);
+
+CREATE TABLE IF NOT EXISTS symbol_roles (
+    fqname TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_files_unit_id ON files(unit_id);
 CREATE INDEX IF NOT EXISTS idx_symbols_fqname ON symbols(fqname);
 CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
@@ -502,6 +531,9 @@ CREATE INDEX IF NOT EXISTS idx_resources_id ON resources(id);
 CREATE INDEX IF NOT EXISTS idx_resources_file_path ON resources(file_path);
 CREATE INDEX IF NOT EXISTS idx_dataflow_edges_entry_id ON dataflow_edges(entry_id);
 CREATE INDEX IF NOT EXISTS idx_dataflow_edges_source_file ON dataflow_edges(source_file);
+CREATE INDEX IF NOT EXISTS idx_call_edges_caller ON call_edges(caller_fqname);
+CREATE INDEX IF NOT EXISTS idx_call_edges_callee ON call_edges(callee_fqname);
+CREATE INDEX IF NOT EXISTS idx_symbol_roles_role ON symbol_roles(role);
 """
 
 
@@ -829,6 +861,68 @@ class IndexStore:
         with self.conn:
             self.conn.execute("DELETE FROM synthetic_symbols")
             self._upsert_rows("synthetic_symbols", rows)
+
+    def get_call_edge_records(self) -> list[dict[str, Any]]:
+        """Return every persisted call edge in deterministic order."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT caller_fqname, callee_fqname, file_path, line, edge_kind
+            FROM call_edges
+            ORDER BY file_path, line, caller_fqname, callee_fqname, edge_kind
+            """
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+    def replace_call_edges(self, edges: Iterable[dict[str, Any]]) -> None:
+        """Replace the whole call_edges table deterministically in one transaction."""
+        rows = sorted(
+            (
+                {
+                    "caller_fqname": row["caller_fqname"],
+                    "callee_fqname": row["callee_fqname"],
+                    "file_path": row["file_path"],
+                    "line": int(row["line"]),
+                    "edge_kind": row.get("edge_kind", "call") or "call",
+                }
+                for row in edges
+            ),
+            key=TABLE_REGISTRY["call_edges"].sort_key,
+        )
+        with self.conn:
+            self.conn.execute("DELETE FROM call_edges")
+            if rows:
+                self._upsert_rows("call_edges", rows)
+
+    def get_symbol_role_records(self) -> list[dict[str, Any]]:
+        """Return every persisted symbol role in deterministic fqname order."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT fqname, role, reason
+            FROM symbol_roles
+            ORDER BY fqname
+            """
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+    def replace_symbol_roles(self, roles: Iterable[dict[str, Any]]) -> None:
+        """Replace the whole symbol_roles table deterministically in one transaction."""
+        rows = sorted(
+            (
+                {
+                    "fqname": row["fqname"],
+                    "role": row["role"],
+                    "reason": row["reason"],
+                }
+                for row in roles
+            ),
+            key=TABLE_REGISTRY["symbol_roles"].sort_key,
+        )
+        with self.conn:
+            self.conn.execute("DELETE FROM symbol_roles")
+            if rows:
+                self._upsert_rows("symbol_roles", rows)
 
     def get_dataflow_edges(self, *, entry_ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
         """Return persisted dataflow edges in deterministic order."""

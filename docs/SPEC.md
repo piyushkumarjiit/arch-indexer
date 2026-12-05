@@ -284,6 +284,8 @@ Core tables:
 - `resources(id, kind, value, role, symbol_fqname, file_path, line, rule_id)` (writer/reader evidence for one shared `res:<kind>:<value>` artifact, rebuilt after every graph build).
 - `synthetic_symbols(fqname, kind, file_path, start_line, start_col, end_line, end_col)` (`module` and `block` symbols for top-level and `__main__` code; `graph` uses them, while `query`, `planner` and the delta snapshot keep reading `symbols` only).
 - `dataflow_edges(id PK, tool, tool_version, rule_id, entry_id, source_fqname, source_file, source_line, sink_fqname, sink_file, sink_line, sink_boundary_id, path_json, payload_hint, sarif_fingerprint)` (deep-dataflow paths normalised from Opengrep SARIF or Joern output; `arch-indexer dataflow` is its only writer, and §7.1 owns the run scope).
+- `call_edges(caller_fqname, callee_fqname, file_path, line, edge_kind)` (persisted resolved call edges populated after unit indexing so `query reach` reads them directly without recomputing enclosing-symbol lookups; `callgraph.py` falls back to `references` when empty).
+- `symbol_roles(fqname PK, role, reason)` (deterministic `SymbolRole` classifications from `src/arch_indexer/core/symbol_roles.py`, populated after unit indexing and read by `graph.py` to tag `calls` edges).
 
 ### 4.6 Incremental & Parallel Unit Indexing
 `index.db` is updated in place instead of rebuilt on every run; only `--force-full`, an incompatible schema major, or an `--include-tests` scope change clears it.
@@ -321,7 +323,7 @@ Unless `index --include-tests` was passed, test files (section 6.1) are excluded
 
 ### 5.3 Deleted-File Handling
 - Any path present in `state.json` but absent on disk is:
-  1. Purged from `index.db` (`files`, `symbols`, `references`, `entrypoints`, `infra_artifacts`, `unresolved_refs`, `facts`, `synthetic_symbols`, `symbol_relations`, `resources`, `dataflow_edges`, plus the owning `units` row when the whole unit is gone) and omitted from `graph.json`.
+  1. Purged from `index.db` (`files`, `symbols`, `references`, `entrypoints`, `infra_artifacts`, `unresolved_refs`, `facts`, `synthetic_symbols`, `symbol_relations`, `resources`, `dataflow_edges`, `call_edges`, plus the owning `units` row when the whole unit is gone; `call_edges` and `symbol_roles` are refreshed after unit indexing) and omitted from `graph.json`.
   2. Listed under `deleted_files` (with its previously indexed symbols under `deleted_symbols`) in `index-delta.json`, unless it is a test file and `--include-tests` was not passed (section 6.1).
   3. Mapped via the citation index to every doc section that cited the deleted file or its symbols, adding those sections to `impacted-sections.json`.
 - Any unupdated doc still citing a deleted file fails `arch-indexer check-citations`.
