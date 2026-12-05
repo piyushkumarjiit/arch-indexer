@@ -14,7 +14,7 @@ from tree_sitter import Language, Node, Parser
 from arch_indexer.core.boundaries import _is_suppressed_call_edge, _is_suppressed_http_site
 from arch_indexer.enclosing import resolve_enclosing_symbol
 from arch_indexer.graph_rules import BUILTIN_BOUNDARY_RULES, BoundaryRuleIndex
-from arch_indexer.rule_engine import BoundaryRule, is_request_call
+from arch_indexer.rule_engine import BoundaryRule
 
 
 @lru_cache(maxsize=4)
@@ -137,6 +137,17 @@ def _python_target_names(node: Node | None, source: bytes) -> list[str]:
 
 _TS_TARGET_TYPES = ("object_pattern", "array_pattern", "rest_pattern")
 
+_TS_FUNCTION_TYPES = (
+    "function_declaration",
+    "function_expression",
+    "generator_function",
+    "generator_function_declaration",
+    "method_definition",
+    "arrow_function",
+)
+
+_TS_BLOCK_TYPES = ("statement_block", "for_statement", "switch_body")
+
 
 def _ts_target_names(node: Node | None, source: bytes) -> list[str]:
     if node is None:
@@ -145,7 +156,7 @@ def _ts_target_names(node: Node | None, source: bytes) -> list[str]:
         return [_text(node, source).strip()]
     if node.type == "pair_pattern":
         return _ts_target_names(node.child_by_field_name("value"), source)
-    if node.type == "assignment_pattern":
+    if node.type in ("assignment_pattern", "object_assignment_pattern"):
         return _ts_target_names(node.child_by_field_name("left"), source)
     if node.type in _TS_TARGET_TYPES:
         return [n for c in node.named_children for n in _ts_target_names(c, source)]
@@ -265,6 +276,14 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
         elif node.type in ("for_statement", "for_in_clause"):
             for name in _python_target_names(node.child_by_field_name("left"), source):
                 sb.add(scope_idx, name, None, line)
+        elif node.type in (
+            "list_comprehension",
+            "set_comprehension",
+            "dictionary_comprehension",
+            "generator_expression",
+        ):
+            scope_idx = len(sb.scopes)
+            sb.scopes.append((line, node.end_point[0] + 1, {}))
         elif node.type == "except_clause":
             value = node.child_by_field_name("value")
             if value is not None and value.type == "as_pattern":
@@ -294,7 +313,7 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
     sb = _ScopeBindings()
     sb.scopes.append((1, root.end_point[0] + 1, {}))
 
-    def walk(node: Node, scope_idx: int) -> None:
+    def walk(node: Node, scope_idx: int, var_scope_idx: int) -> None:
         line = node.start_point[0] + 1
         if node.type == "import_statement":
             src_n = node.child_by_field_name("source")
@@ -320,9 +339,10 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                                 sb.imports[
                                     _text(a, source) if a is not None else _text(n, source)
                                 ] = f"{pkg}.{_text(n, source)}"
-        elif node.type in ("function_declaration", "method_definition", "arrow_function"):
+        elif node.type in _TS_FUNCTION_TYPES:
             scope_idx = len(sb.scopes)
             sb.scopes.append((line, node.end_point[0] + 1, {}))
+            var_scope_idx = scope_idx
             params = node.child_by_field_name("parameters")
             if params is not None and params.type == "formal_parameters":
                 for p in params.named_children:
@@ -374,7 +394,13 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                                 sb.imports,
                             )
                 for name in names:
-                    sb.add(scope_idx, name, bound, line)
+                    parent = node.parent
+                    target_scope = (
+                        var_scope_idx
+                        if parent is not None and parent.type == "variable_declaration"
+                        else scope_idx
+                    )
+                    sb.add(target_scope, name, bound, line)
         elif node.type == "assignment_expression":
             left_n, right_n = (
                 node.child_by_field_name("left"),
@@ -394,9 +420,19 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
             for name in _ts_target_names(left_n, source):
                 sb.add(scope_idx, name, bound, line)
         elif node.type == "for_in_statement":
+            scope_idx = len(sb.scopes)
+            sb.scopes.append((line, node.end_point[0] + 1, {}))
+            kind_n = node.child_by_field_name("kind")
+            target_scope = (
+                var_scope_idx
+                if kind_n is not None and _text(kind_n, source) == "var"
+                else scope_idx
+            )
             for name in _ts_target_names(node.child_by_field_name("left"), source):
-                sb.add(scope_idx, name, None, line)
+                sb.add(target_scope, name, None, line)
         elif node.type == "catch_clause":
+            scope_idx = len(sb.scopes)
+            sb.scopes.append((line, node.end_point[0] + 1, {}))
             param_n = next(
                 (
                     c
@@ -407,10 +443,13 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
             )
             for name in _ts_target_names(param_n, source):
                 sb.add(scope_idx, name, None, line)
+        elif node.type in _TS_BLOCK_TYPES:
+            scope_idx = len(sb.scopes)
+            sb.scopes.append((line, node.end_point[0] + 1, {}))
         for child in node.named_children:
-            walk(child, scope_idx)
+            walk(child, scope_idx, var_scope_idx)
 
-    walk(root, 0)
+    walk(root, 0, 0)
     return sb
 
 
@@ -482,10 +521,6 @@ def resolve_receiver_boundary_candidates(
         if classified is None:
             continue
         boundary, kind, canonical, label, rule_id = classified
-        if (req_rule := request_rules.get(rule_id)) is not None and not is_request_call(
-            req_rule, token
-        ):
-            continue
         target_id = ("ds:" if boundary == "datastore" else "ext:") + canonical
         if _is_suppressed_http_site(target_id, file_path, line, suppressed_http) or (
             _is_suppressed_call_edge(token, kind, rule_id, request_rules)

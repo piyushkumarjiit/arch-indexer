@@ -38,6 +38,75 @@ def _extract(tmp_path: Path, rel: str, src: str, fqname: str, start: int, end: i
     return facts, {rel: [sym]}
 
 
+def test_python_comprehension_targets_do_not_shadow_after_the_comprehension(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "import redis\n\n"
+        "def read(rows):\n"
+        "    r = redis.Redis()\n"
+        "    [r.get(x) for r in rows]\n"
+        "    (r.get(x) for r in rows)\n"
+        "    r.get('k')\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/comp.py", src, "app.comp.read", 3, 7)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/comp.py": "pypi"}, boundaries={}
+    )
+    assert [(c["line"], c["token"]) for c in cands] == [(7, "redis.Redis.get")]
+
+
+def test_typescript_block_scoped_bindings_do_not_leak_past_their_block(tmp_path: Path) -> None:
+    src = (
+        'import { createClient } from "redis";\n\n'
+        "const c = createClient();\n\n"
+        "function work(xs) {\n"
+        "  for (const c of xs) {\n"
+        "    c.get('a');\n"
+        "  }\n"
+        "  if (xs) {\n"
+        "    const c = parse(xs);\n"
+        "  }\n"
+        "  try {\n"
+        "  } catch (c) {\n"
+        "    c.get('b');\n"
+        "  }\n"
+        "  c.get('k');\n"
+        "}\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/blocks.ts", src, "app.blocks.work", 5, 17)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/blocks.ts": "npm"}, boundaries={}
+    )
+    assert [(c["line"], c["token"]) for c in cands] == [(16, "redis.createClient.get")]
+
+
+def test_typescript_callback_generator_and_destructured_params_shadow_outer_binding(
+    tmp_path: Path,
+) -> None:
+    src = (
+        'import { createClient } from "redis";\n\n'
+        "const c = createClient();\n\n"
+        "const fn = function (c) {\n"
+        "  c.get('a');\n"
+        "};\n"
+        "const gen = function* (c) {\n"
+        "  c.get('b');\n"
+        "};\n"
+        "function* decl(c) {\n"
+        "  c.get('c');\n"
+        "}\n"
+        "function destructured({ c = seed }) {\n"
+        "  c.get('d');\n"
+        "}\n"
+    )
+    facts, syms = _extract(tmp_path, "svc/cb.ts", src, "app.cb", 1, 16)
+    cands = resolve_receiver_boundary_candidates(
+        facts, [], [], syms, repo=tmp_path, eco_by_file={"svc/cb.ts": "npm"}, boundaries={}
+    )
+    assert cands == []
+
+
 def test_python_parameter_annotation_emits_sqlalchemy_candidate(tmp_path: Path) -> None:
     src = (
         "from sqlalchemy.orm import Session\n\n"
