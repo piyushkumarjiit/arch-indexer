@@ -386,7 +386,7 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
     )
     (repo / "e2e").mkdir()
     (repo / "e2e" / "smoke.py").write_text(
-        "def run_worker(q: str) -> str:\n" "    return q\n",
+        "def run_worker(q: str) -> str:\n    return q\n",
         encoding="utf-8",
     )
     (repo / ".arch-indexer.toml").write_text(
@@ -400,6 +400,9 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
         == EXIT_DELTA_DETECTED
     )
 
+    driver = {"name": "Opengrep", "semanticVersion": "2.1.0", "rules": []}
+    app_artifact = {"uri": "app.py"}
+    dispatch_snippet = {"text": "loop.run_in_executor(None, run_worker, q)"}
     dispatch_sarif = tmp_path / "dispatch.sarif"
     dispatch_sarif.write_text(
         json.dumps(
@@ -407,7 +410,7 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
                 "version": "2.1.0",
                 "runs": [
                     {
-                        "tool": {"driver": {"name": "Opengrep", "semanticVersion": "2.1.0", "rules": []}},
+                        "tool": {"driver": driver},
                         "results": [
                             {
                                 "ruleId": "arch-dataflow.internal.python-dispatch",
@@ -419,7 +422,7 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
                                                     {
                                                         "location": {
                                                             "physicalLocation": {
-                                                                "artifactLocation": {"uri": "app.py"},
+                                                                "artifactLocation": app_artifact,
                                                                 "region": {
                                                                     "startLine": 7,
                                                                     "snippet": {"text": "q"},
@@ -430,12 +433,10 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
                                                     {
                                                         "location": {
                                                             "physicalLocation": {
-                                                                "artifactLocation": {"uri": "app.py"},
+                                                                "artifactLocation": app_artifact,
                                                                 "region": {
                                                                     "startLine": 9,
-                                                                    "snippet": {
-                                                                        "text": "loop.run_in_executor(None, run_worker, q)"
-                                                                    },
+                                                                    "snippet": dispatch_snippet,
                                                                 },
                                                             }
                                                         }
@@ -474,9 +475,7 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
                                                                 },
                                                                 "region": {
                                                                     "startLine": 7,
-                                                                    "snippet": {
-                                                                        "text": "loop.run_in_executor(None, run_worker, q)"
-                                                                    },
+                                                                    "snippet": dispatch_snippet,
                                                                 },
                                                             }
                                                         }
@@ -517,4 +516,3 @@ def test_dataflow_dispatch_stitch_honors_scope_exclusions(
     result = runner.run_dataflow(repo, engine="opengrep", cache_dir=cache)
     assert result["edge_count"] == 0
     assert calls == [["app.py"], ["app.py"]]
-

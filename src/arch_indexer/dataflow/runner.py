@@ -161,9 +161,9 @@ def _stitch_python_dispatches(
                 dispatches.setdefault((callee, param_idx), []).append(locs)
                 target_files.add(first_file)
                 for sym in store.get_symbol_records():
-                    if (
-                        sym["name"] == callee or sym["fqname"].endswith(f".{callee}")
-                    ) and in_scope(sym["file_path"], False, scope_options=scope_options):
+                    if (sym["name"] == callee or sym["fqname"].endswith(f".{callee}")) and in_scope(
+                        sym["file_path"], False, scope_options=scope_options
+                    ):
                         target_files.add(sym["file_path"])
 
     if not dispatches:
