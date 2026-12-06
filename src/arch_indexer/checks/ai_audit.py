@@ -88,6 +88,10 @@ def classify_fe_route(
     return "app_route"
 
 
+def _methods_compatible(fe_method: str, be_method: str) -> bool:
+    return fe_method in ("", "ANY") or be_method in ("", "ANY") or fe_method == be_method
+
+
 def _wildcard_rescue(
     fe_m: str,
     fe_r: str,
@@ -101,8 +105,7 @@ def _wildcard_rescue(
         return (False, [], None)
     matches: list[Mapping[str, Any]] = []
     for b in be_candidates:
-        bm = str(b.get("method") or "")
-        if fe_m not in ("", "ANY") and bm not in ("", "ANY") and fe_m != bm:
+        if not _methods_compatible(fe_m, str(b.get("method") or "")):
             continue
         res = score(segs, normalise_route(str(b.get("route") or "").strip()))
         if res is not None and not res.get("weak"):
@@ -139,7 +142,7 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def _route_matches(fe_method: str, fe_route: str, be_method: str, be_route: str) -> bool:
-    if fe_method not in ("", "ANY") and be_method not in ("", "ANY") and fe_method != be_method:
+    if not _methods_compatible(fe_method, be_method):
         return False
     fe_stripped, be_stripped = fe_route.strip(), be_route.strip()
     if fe_stripped == "/" and be_stripped == "/":
@@ -313,19 +316,32 @@ def _collect_fe_findings(
             fe_m = _norm_method(ep.get("method"))
             fe_r = str(ep.get("route_or_trigger") or "")
             cls = classify_fe_route(fe_r)
-            is_linkable = (
+            can_link = (
                 cls != "external_origin"
                 and (cls != "infra" or include_infra)
                 and cls != "unresolved_template"
                 and not fe_r.strip().startswith("${")
-                and "*" not in normalise_route(fe_r.strip())
             )
             matched = False
-            if is_linkable:
-                api_calls.append((fe_m, fe_r))
-                matched = any(
-                    _route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates
-                )
+            if can_link:
+                fe_segs = normalise_route(fe_r.strip())
+                if "*" in fe_segs:
+                    exact_be_ids = [
+                        str(b[k])
+                        for b in be_candidates
+                        if _methods_compatible(fe_m, str(b.get("method") or ""))
+                        and normalise_route(str(b.get("route") or "").strip()) == fe_segs
+                        for k in ("id", "graph_id")
+                        if b.get(k)
+                    ]
+                    if exact_be_ids:
+                        be_linked.update(exact_be_ids)
+                        matched = True
+                else:
+                    api_calls.append((fe_m, fe_r))
+                    matched = any(
+                        _route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates
+                    )
             _process(
                 str(ep.get("id") or ""),
                 fe_m,

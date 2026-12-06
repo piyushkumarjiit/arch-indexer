@@ -349,3 +349,130 @@ def test_db_fallback_enforces_wildcard_cap_and_literal_guard(tmp_path: Path) -> 
     assert any("documents/{param}/{action}" in msg for msg in mcp_report["limitations"])
     mcp_unwired = {r["route"] for r in mcp_report["unwired_be_routes"]}
     assert mcp_unwired == cli_unwired
+
+
+def test_db_fallback_exact_parameterized_routes_match_without_wildcard_rescue(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "dbexact", tmp_path / "cache"
+    repo.mkdir()
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "fe/api.ts",
+                    "language": "typescript",
+                    "module": "fe",
+                    "tier": "tree_sitter",
+                    "line_count": 50,
+                    "sha256": "fe1",
+                },
+                {
+                    "path": "be/C.java",
+                    "language": "java",
+                    "module": "be",
+                    "tier": "tree_sitter",
+                    "line_count": 50,
+                    "sha256": "be1",
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/users/{id}",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 10,
+                    "name": "user_by_id",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/api/v1/users/{id}",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 20,
+                    "name": "v1_user_by_id",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/api/v1/{service}/health",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 30,
+                    "name": "svc_health",
+                },
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/users/{id}",
+                    "symbol_fqname": "be.C.userById",
+                    "file_path": "be/C.java",
+                    "line": 10,
+                    "name": "userById",
+                },
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/users/profile",
+                    "symbol_fqname": "be.C.profile",
+                    "file_path": "be/C.java",
+                    "line": 15,
+                    "name": "profile",
+                },
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/api/v1/users/{id}",
+                    "symbol_fqname": "be.C.v1UserById",
+                    "file_path": "be/C.java",
+                    "line": 20,
+                    "name": "v1UserById",
+                },
+                *[
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "route_or_trigger": f"/api/v1/users/act{i}",
+                        "symbol_fqname": f"be.C.act{i}",
+                        "file_path": "be/C.java",
+                        "line": 30 + i,
+                        "name": f"act{i}",
+                    }
+                    for i in range(6)
+                ],
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/api/v1/{service}/health",
+                    "symbol_fqname": "be.C.svcHealth",
+                    "file_path": "be/C.java",
+                    "line": 50,
+                    "name": "svcHealth",
+                },
+            ]
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    empty_graph: dict[str, object] = {"nodes": [], "edges": []}
+    cli_report = run_ai_audit(empty_graph, repo, cache_dir=cache_dir, include_infra=True)
+    assert cli_report["dead_fe_routes"] == []
+    cli_unwired = {r["route"] for r in cli_report["unwired_handlers"]}
+    assert "/users/{id}" not in cli_unwired
+    assert "/api/v1/users/{id}" not in cli_unwired
+    assert "/api/v1/{service}/health" not in cli_unwired
+    assert "/users/profile" in cli_unwired
+    assert {f"/api/v1/users/act{i}" for i in range(6)} <= cli_unwired
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        mcp_report = handlers.dispatch("dead_routes", {"include_infra": True})
+    finally:
+        handlers.close()
+    assert mcp_report["dead_fe_routes"] == []
+    assert {r["route"] for r in mcp_report["unwired_be_routes"]} == cli_unwired
