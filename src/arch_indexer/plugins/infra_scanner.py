@@ -522,7 +522,14 @@ def _extract_gateway_config_artifacts(
             prefix = _norm_prefix(re.sub(r"/:[^/]+$", "", src))
             target_service = _target_service_from_uri(dst)
             segs = [s for s in prefix.split("/") if s]
-            strip_prefix = len(segs) if dst.rstrip("/").endswith("/:path*") else 0
+            dst_path = urlparse(_unwrap_spring_env(dst)).path.rstrip("/")
+            strip_prefix = 0
+            replacement: str | None = None
+            if re.search(r"/:[^/]+$", dst_path):
+                strip_prefix = len(segs)
+                dst_prefix = re.sub(r"/:[^/]+$", "", dst_path)
+                if dst_prefix.strip("/"):
+                    replacement = _norm_prefix(dst_prefix)
             artifacts.append(
                 _gateway_artifact(
                     rel_path,
@@ -531,6 +538,7 @@ def _extract_gateway_config_artifacts(
                     source_kind="nextjs",
                     prefix=prefix,
                     strip_prefix=strip_prefix,
+                    replacement=replacement,
                     target_service=target_service,
                 )
             )

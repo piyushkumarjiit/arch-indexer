@@ -517,3 +517,162 @@ def test_production_callers_wire_gateway_routes(tmp_path: Path) -> None:
             chain["entrypoint"]["symbol_fqname"] == "fe.loadCart" and len(chain["edges"]) == 1
             for chain in reach_res["chains"]
         )
+
+
+def test_nextjs_rewrite_preserves_destination_prefix(tmp_path: Path) -> None:
+    next_cfg = (
+        "module.exports = {\n"
+        "  async rewrites() {\n"
+        "    return [\n"
+        "      { source: '/api/:path*', destination: 'http://orders:8080/v1/:path*' },\n"
+        "      { source: '/billing/:slug*', destination: 'http://billing:8080/:slug*' },\n"
+        "    ];\n"
+        "  },\n"
+        "};\n"
+    )
+    gw = _scan_gateway_rows(tmp_path, {"next.config.js": next_cfg})
+    calls = [
+        {"path": "/api/items", "method": "GET", "file": "fe/orders.ts", "line": 3},
+        {"path": "/billing/invoices", "method": "GET", "file": "fe/billing.ts", "line": 4},
+    ]
+    entries = [
+        {
+            "id": "ep:GET:/v1/items",
+            "method": "GET",
+            "path": "/v1/items",
+            "file": "orders/src/main/java/OrderController.java",
+            "line": 10,
+        },
+        {
+            "id": "ep:GET:/invoices",
+            "method": "GET",
+            "path": "/invoices",
+            "file": "billing/src/main/java/BillingController.java",
+            "line": 20,
+        },
+    ]
+    edges = link_calls(calls, entries, gateway_routes=gw)
+    assert {(e["target"], e["metadata"]["line"]) for e in edges} == {
+        ("ep:GET:/v1/items", 3),
+        ("ep:GET:/invoices", 4),
+    }
+
+
+def test_callgraph_and_reach_scope_gateway_routes_by_include_tests(tmp_path: Path) -> None:
+    from arch_indexer.callgraph import build_call_graph
+    from arch_indexer.reach import query_reach
+    from arch_indexer.store import IndexStore
+
+    gw_summary = {
+        "type": "gateway_route",
+        "source_kind": "nginx",
+        "prefix": "/api",
+        "strip_prefix": 1,
+        "rewrite_regex": None,
+        "replacement": None,
+        "target_service": "cart-service",
+        "service_root": None,
+    }
+    with IndexStore(tmp_path / "idx.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "fe/cart.ts",
+                    "language": "typescript",
+                    "sha256": "h1",
+                    "line_count": 10,
+                    "module": "fe",
+                    "tier": 1,
+                    "unit_id": "fe",
+                },
+                {
+                    "path": "cart-service/CartController.java",
+                    "language": "java",
+                    "sha256": "h2",
+                    "line_count": 10,
+                    "module": "cart-service",
+                    "tier": 1,
+                    "unit_id": "be",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "fe.loadCart",
+                    "name": "loadCart",
+                    "kind": "function",
+                    "file_path": "fe/cart.ts",
+                    "start_line": 1,
+                    "end_line": 10,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "com.acme.CartController.getCart",
+                    "name": "getCart",
+                    "kind": "method",
+                    "file_path": "cart-service/CartController.java",
+                    "start_line": 1,
+                    "end_line": 10,
+                    "body_sha256": "s2",
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "file_path": "fe/cart.ts",
+                    "line": 5,
+                    "method": "GET",
+                    "route_or_trigger": "/api/cart",
+                    "symbol_fqname": "fe.loadCart",
+                },
+                {
+                    "kind": "http",
+                    "name": "GET /cart",
+                    "file_path": "cart-service/CartController.java",
+                    "line": 3,
+                    "method": "GET",
+                    "route_or_trigger": "/cart",
+                    "symbol_fqname": "com.acme.CartController.getCart",
+                },
+            ]
+        )
+        store.insert_infra_artifacts(
+            [
+                {
+                    "kind": "gateway_route",
+                    "file_path": "tests/fixtures/nginx.conf",
+                    "line": 2,
+                    "summary_json": json.dumps(gw_summary),
+                }
+            ]
+        )
+        store.conn.commit()
+
+        cg_no_tests = build_call_graph(store.conn, include_tests=False)
+        assert "fe.loadCart" not in cg_no_tests.forward
+
+        reach_no_tests = query_reach(
+            store.conn, "com.acme.CartController.getCart", include_tests=False
+        )
+        assert not any(
+            chain["entrypoint"]["symbol_fqname"] == "fe.loadCart"
+            for chain in reach_no_tests["chains"]
+        )
+
+        cg_with_tests = build_call_graph(store.conn, include_tests=True)
+        assert any(
+            e.callee == "com.acme.CartController.getCart" and e.kind == "http_request"
+            for e in cg_with_tests.forward.get("fe.loadCart", ())
+        )
+
+        reach_with_tests = query_reach(
+            store.conn, "com.acme.CartController.getCart", include_tests=True
+        )
+        assert any(
+            chain["entrypoint"]["symbol_fqname"] == "fe.loadCart"
+            for chain in reach_with_tests["chains"]
+        )
