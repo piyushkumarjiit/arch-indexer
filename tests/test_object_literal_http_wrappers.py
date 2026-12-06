@@ -377,3 +377,49 @@ def test_obj_wrapper_name_collision_and_unscoped_local_ignored(tmp_path: Path) -
     )
     assert {c["path"] for c in wcalls} == {"/api/v1/items", "/api/v2/items"}
     assert all(c["file"] != "frontend/cache.ts" for c in wcalls)
+
+
+def test_unimported_param_shadow_not_matched_to_single_obj_wrapper(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+
+    (repo / "frontend" / "ApiClientService.ts").write_text(
+        "const send = (m: string, u: string) => fetch(u, { method: m });\n"
+        "export const api = { get: (u: string) => send('GET', u) };\n",
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "cache.ts").write_text(
+        "export function readCache(api: Map<string, string>) {\n"
+        "  return api.get('/cache/key');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    res = TypeScriptPlugin().index_unit_tier2(
+        IndexUnit(
+            unit_id="ts:frontend",
+            name="frontend",
+            language="typescript",
+            root_dir=repo,
+            files=[
+                repo / "frontend" / "ApiClientService.ts",
+                repo / "frontend" / "cache.ts",
+            ],
+        )
+    )
+    symbols_by_file: dict[str, list[dict]] = {}
+    for sym in res.symbols:
+        symbols_by_file.setdefault(sym["file_path"], []).append(sym)
+    symbols_by_fq = {s["fqname"]: s for s in res.symbols}
+
+    wcalls, _ = _http_wrappers(
+        res.facts,
+        symbols_by_file,
+        symbols_by_fq,
+        res.entrypoints,
+        None,
+        reference_rows=res.references,
+        repo=repo,
+    )
+    assert wcalls == []

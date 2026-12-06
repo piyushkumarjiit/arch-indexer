@@ -698,8 +698,10 @@ def _http_wrappers(
                 return imported[0]
             if len(imported) > 1:
                 return None
-        if len(candidates) == 1 and nt.split(".", 1)[0] not in local_obj_names_by_file.get(
-            fpath, set()
+        if (
+            reference_rows is None
+            and len(candidates) == 1
+            and nt.split(".", 1)[0] not in local_obj_names_by_file.get(fpath, set())
         ):
             return candidates[0]
         return None
