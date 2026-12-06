@@ -20,6 +20,7 @@ from arch_indexer.config import (
     RepoCachePaths,
 )
 from arch_indexer.core.entrypoints import count_entrypoints_by_file
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.graph import (
     _REVERSE_DOMAIN_TLDS,
     _SOURCE_ROOTS,
@@ -34,7 +35,6 @@ from arch_indexer.mermaid_gen import (
     _parts_flow_groups,
     diagram_ids,
 )
-from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.module_identity import GO_SOURCE_ROOTS, load_module_options
 from arch_indexer.plugins.base import module_with_parents
 from arch_indexer.plugins.infra_scanner import is_infra_file
@@ -165,9 +165,9 @@ def build_master_index(
     ``include_tests`` is set (trial gap S5).
     """
     target_repo = Path(repo_path).resolve()
-    effective_scope = (
-        scope_options if scope_options is not None else load_rule_overrides(target_repo).scope_options
-    )
+    effective_scope = scope_options
+    if effective_scope is None:
+        effective_scope = load_rule_overrides(target_repo).scope_options
     file_rows = filter_rows(
         store.get_file_records(), include_tests, key="path", scope_options=effective_scope
     )

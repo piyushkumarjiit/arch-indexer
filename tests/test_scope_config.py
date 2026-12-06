@@ -337,9 +337,7 @@ def test_plan_delta_slices_keep_files_reincluded_by_include_globs(tmp_path: Path
 
     (plan_path,) = cache_dir.glob("repos/*/work-plan.json")
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    sliced_files = {
-        fp for pkt in plan["packets"] for fp in pkt["delta_slice"]["added_files"]
-    }
+    sliced_files = {fp for pkt in plan["packets"] for fp in pkt["delta_slice"]["added_files"]}
     sliced_symbol_files = {
         sym["file_path"] for pkt in plan["packets"] for sym in pkt["delta_slice"]["added_symbols"]
     }

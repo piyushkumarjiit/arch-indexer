@@ -34,6 +34,7 @@ from arch_indexer.core.http_wrappers import (  # noqa: F401
     _unquote_arg,
 )
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
+from arch_indexer.core.rule_engine import ScopeOptions
 from arch_indexer.core.symbol_roles import (
     NOISE_SIGNAL_ROLES,
     SymbolRole,
