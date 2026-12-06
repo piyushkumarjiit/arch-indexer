@@ -1,4 +1,4 @@
-export type Confidence = "exact" | "heuristic" | "runtime";
+export type Confidence = "exact" | "heuristic" | "runtime" | "ambiguous";
 
 export type EvidenceSource =
   | "scip"
@@ -99,6 +99,7 @@ export interface OverviewEdge {
   source: string;
   target: string;
   kinds: Record<string, number>;
+  confidence?: Confidence;
   evidence_sample: Evidence[];
 }
 

@@ -8,6 +8,7 @@ import {
   Position,
   ReactFlow,
   ViewportPortal,
+  useNodesInitialized,
   useReactFlow,
   type Edge,
   type Node,
@@ -160,6 +161,11 @@ function ArchNodeCard({ data, selected }: NodeProps<Node<ViewNodeData & Record<s
           {data.confidence === "heuristic" && (
             <span className="arch-badge arch-badge--heuristic">approx</span>
           )}
+          {data.confidence === "ambiguous" && (
+            <span className="arch-badge arch-badge--ambiguous" data-testid="ambiguous-node-badge">
+              ambiguous
+            </span>
+          )}
           {data.descriptionStale && (
             <span className="arch-badge arch-badge--stale">stale</span>
           )}
@@ -218,24 +224,31 @@ const nodeTypes = {
 function FitViewOnLayout({
   viewKey,
   layout,
+  nodeCount,
 }: {
   viewKey: string;
   layout: LayoutResult | null;
+  nodeCount: number;
 }) {
   const { fitView } = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
   useEffect(() => {
     if (!layout) return;
     let cancelled = false;
-    const rafId = requestAnimationFrame(() => {
-      if (!cancelled) {
-        void fitView({ padding: 0.12, duration: 0 });
-      }
+    let innerRafId = 0;
+    const outerRafId = requestAnimationFrame(() => {
+      innerRafId = requestAnimationFrame(() => {
+        if (!cancelled) {
+          void fitView({ padding: 0.12, duration: 0, includeHiddenNodes: false });
+        }
+      });
     });
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      cancelAnimationFrame(outerRafId);
+      if (innerRafId) cancelAnimationFrame(innerRafId);
     };
-  }, [fitView, viewKey, layout]);
+  }, [fitView, viewKey, layout, nodesInitialized, nodeCount]);
   return null;
 }
 
@@ -341,12 +354,18 @@ export function GraphCanvas({
     return edges.map((e) => {
       const isSelected = e.id === selectedEdgeId;
       const stroke = isSelected ? "#facc15" : edgeStrokeColor(e, layers);
+      const isAmbiguous = e.confidence === "ambiguous";
+      const label = isAmbiguous
+        ? e.label
+          ? `${e.label} · ambiguous`
+          : "ambiguous"
+        : e.label;
       return {
         id: e.id,
         source: e.source,
         target: e.target,
-        label: e.label,
-        labelShowBg: Boolean(e.label),
+        label,
+        labelShowBg: Boolean(label),
         labelBgPadding: [4, 2] as [number, number],
         labelBgBorderRadius: 4,
         labelBgStyle: {
@@ -369,7 +388,12 @@ export function GraphCanvas({
         style: {
           stroke,
           strokeWidth: e.highlighted || isSelected ? 2.5 : 1.5,
-          strokeDasharray: e.runtimeOnly || e.isDataflow ? "5 4" : undefined,
+          strokeDasharray:
+            e.runtimeOnly || e.isDataflow
+              ? "5 4"
+              : e.confidence === "ambiguous"
+                ? "3 3"
+                : undefined,
           opacity: e.dimmed ? 0.25 : 1,
         },
       };
@@ -397,7 +421,7 @@ export function GraphCanvas({
           edges={rfEdges}
           nodeTypes={nodeTypes}
           fitView
-          minZoom={0.15}
+          minZoom={0.05}
           maxZoom={2}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -409,7 +433,7 @@ export function GraphCanvas({
           }}
           onEdgeClick={(_ev, edge) => onSelectEdge(edge.id)}
         >
-          <FitViewOnLayout viewKey={viewKey} layout={layout} />
+          <FitViewOnLayout viewKey={viewKey} layout={layout} nodeCount={rfNodes.length} />
           {swimlanes.length > 0 && (
             <ViewportPortal>
               <div className="arch-swimlane-layer" aria-hidden="true">
