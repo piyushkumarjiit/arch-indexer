@@ -36,6 +36,7 @@ from arch_indexer.describe import (
     run_describe_plan,
 )
 from arch_indexer.indexer import run_index
+from arch_indexer.mcp import serve_stdio
 from arch_indexer.planner import run_plan
 from arch_indexer.query import (
     DEFAULT_FLOW_DEPTH,
@@ -962,6 +963,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     guide_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # 12. mcp
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Run a local, read-only stdio MCP server over persisted index.db and graph.json",
+    )
+    mcp_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Target repository path (default: current directory)",
+    )
+    mcp_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
+    mcp_parser.add_argument(
+        "--docs-dir",
+        default=DEFAULT_DOCS_DIR,
+        help="Target docs directory containing graph.json",
+    )
+
     return parser
 
 
@@ -1405,6 +1423,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_OK
         except Exception as e:
             sys.stderr.write(f"Error generating agent guide: {e}\n")
+            return EXIT_ERROR
+
+    elif args.command == "mcp":
+        try:
+            return serve_stdio(
+                Path(args.repo),
+                cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+                docs_dir=args.docs_dir,
+            )
+        except Exception as e:
+            sys.stderr.write(f"Error running MCP stdio server: {e}\n")
             return EXIT_ERROR
 
     # All other commands are out of scope for this task and exit 1

@@ -13,7 +13,7 @@ A thin Firstmate skill invokes `arch-indexer` and instructs the Firstmate orches
 - **Footnoted traceability**: every technical claim cites `file:line` and symbol name in footnotes or a references block so prose remains clean.
 - **No LLM-authored graphs or diagrams**: graph JSON, Mermaid diagrams, and the interactive viewer are generated strictly by deterministic code.
 - **Network isolation**: only toolchain installation and priming (`arch-indexer toolchain ensure` and `arch-indexer toolchain prime`, including the automatic ensure that `arch-indexer index` runs unless `--offline` is passed), the explicit `index --maven-online` / `index --gradle-online` opt-ins, and the read-only Jaeger `/api/v3/traces` GET that `trace ingest --jaeger` or `serve --jaeger` performs against the URL the user supplies may access the network. Indexing with `--offline`, the default Maven `-o`, and the default Gradle `--offline`, querying, planning, diagram rendering, assembly, and validation run 100% offline.
-- **No MCP servers**: all agent lookups use the local `arch-indexer query` CLI.
+- **No MCP servers by default (optional local stdio MCP server)**: agent lookups use the local `arch-indexer query` CLI, or the optional, zero-network, strictly read-only local stdio MCP server (`arch-indexer mcp --repo <path>`) over persisted `index.db` and `graph.json` (zero network listeners, zero LLM calls).
 - **Memory-safe on 7 GB RAM hosts (~5 GB free)**: bounded, configurable Node/JVM heap limits and per-package indexing units.
 - **No target dependency installation by default**: target projects (including heavy GPU/ML Python repos or private-artifact Maven repos) are never `pip install`ed or forced to fetch private dependencies; unresolved references are recorded rather than failing the run. The only exceptions are the explicit, opt-in `arch-indexer toolchain prime`, which runs the target's own Maven `clean install` or Gradle `classes testClasses` online to prepare offline Java indexing, and `index --maven-online` / `index --gradle-online`, which drop Maven's `-o` / Gradle's `--offline` for that run.
 - **No volatile caches in target git repositories**: SQLite indexes, raw `.scip` files, and work caches live outside the target repo in a tool-local cache directory.
@@ -89,7 +89,7 @@ arch-indexer/
 │   │   └── dist/                    # Pre-built v2 viewer app assets (checked in, rebuilt by `make viewer`)
 │   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
 │   ├── query.py                     # Fast local query commands over index.db
-│   ├── mcp/                         # Read-only MCP query handlers (core + flow_trace + audit) over index.db & graph.json (not yet served)
+│   ├── mcp/                         # Read-only local stdio MCP server & query handlers (core + flow_trace + audit + server.py) over index.db & graph.json
 │   ├── reach.py                     # Reverse reachability from a target symbol back to entrypoints (query reach)
 │   ├── agent_guide.py               # Parser-checked coding-agent cheat sheet renderer (agent-guide)
 │   ├── known_symbols.py             # Known data-store & external-sink client symbol patterns

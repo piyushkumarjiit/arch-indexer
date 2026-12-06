@@ -6,9 +6,12 @@ from arch_indexer.mcp.handlers import (
     ReadOnlyMcpHandlers,
     UnknownToolError,
 )
+from arch_indexer.mcp.server import McpStdioServer, serve_stdio
 
 __all__ = [
+    "McpStdioServer",
     "McpToolError",
     "ReadOnlyMcpHandlers",
     "UnknownToolError",
+    "serve_stdio",
 ]
