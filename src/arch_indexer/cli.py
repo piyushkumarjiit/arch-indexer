@@ -256,12 +256,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     index_parser.add_argument(
         "--maven-reactor",
-        action="store_true",
-        default=False,
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help=(
             "Index a multi-module Maven repository with one scip-java run at the reactor root "
-            "instead of one per module; modules missing from its output (or all of them, if it "
-            "fails or produces nothing) are still indexed separately"
+            "instead of one per module (auto-enabled when a multi-module pom.xml is detected; "
+            "pass --no-maven-reactor to disable)"
         ),
     )
     index_parser.add_argument(
