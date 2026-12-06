@@ -272,7 +272,10 @@ def _collect_be_http_entrypoints(
 def _route_matches(fe_method: str, fe_route: str, be_method: str, be_route: str) -> bool:
     if fe_method not in ("", "ANY") and be_method not in ("", "ANY") and fe_method != be_method:
         return False
-    res = score(normalise_route(fe_route), normalise_route(be_route))
+    fe_stripped, be_stripped = fe_route.strip(), be_route.strip()
+    if fe_stripped == "/" and be_stripped == "/":
+        return True
+    res = score(normalise_route(fe_stripped), normalise_route(be_stripped))
     return res is not None and not res.get("weak")
 
 
@@ -303,13 +306,16 @@ def handle_dead_routes(
         for node in nodes:
             if node.get("kind") != "frontend_caller" or str(node.get("id") or "") in fe_linked:
                 continue
+            fp = str(node.get("file") or "")
+            if fp and not in_scope(fp, include_tests=False):
+                continue
             meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
             dead_fe.append(
                 {
                     "id": str(node.get("id") or ""),
                     "method": _norm_method(meta.get("method")),
                     "route": str(meta.get("route") or node.get("symbol") or ""),
-                    "file": str(node.get("file") or ""),
+                    "file": fp,
                     "line": int(node.get("line") or 0),
                 }
             )

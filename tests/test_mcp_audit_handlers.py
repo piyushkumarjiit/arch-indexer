@@ -320,3 +320,83 @@ def test_dead_routes_db_fallback_without_graph(tmp_path: Path) -> None:
         ]
     finally:
         handlers.close()
+
+
+def test_dead_routes_filters_test_fe_graph_nodes_and_matches_root_route(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_audit_repo(tmp_path / "g", with_graph=True)
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["nodes"].append(
+        {
+            "id": "fe:test_call",
+            "kind": "frontend_caller",
+            "module_id": "mod:tests",
+            "file": "tests/test_orders.ts",
+            "line": 5,
+            "symbol": "/api/test-only",
+            "metadata": {"kind": "api_call", "method": "GET", "route": "/api/test-only"},
+        }
+    )
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("dead_routes", {})
+        assert [(r["method"], r["route"]) for r in res["dead_fe_routes"]] == [
+            ("POST", "/api/ghost")
+        ]
+    finally:
+        handlers.close()
+
+    repo_db, cache_db = _seed_audit_repo(tmp_path / "db", with_graph=False)
+    store = IndexStore(cache_db / "repos" / get_repo_cache_id(repo_db) / "index.db")
+    try:
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "app.api.root_ep",
+                    "name": "root_ep",
+                    "kind": "function",
+                    "file_path": "src/api/orders.py",
+                    "start_line": 80,
+                    "end_line": 85,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "b-root_ep",
+                }
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/",
+                    "symbol_fqname": "app.api.root_ep",
+                    "file_path": "src/api/orders.py",
+                    "line": 80,
+                    "name": "root_ep",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/",
+                    "symbol_fqname": "web.app.fetchRoot",
+                    "file_path": "web/app.ts",
+                    "line": 30,
+                    "name": "fetchRoot",
+                },
+            ]
+        )
+    finally:
+        store.close()
+    handlers_db = ReadOnlyMcpHandlers(repo_db, cache_dir=cache_db)
+    try:
+        res_db = handlers_db.dispatch("dead_routes", {})
+        assert [(r["method"], r["route"]) for r in res_db["dead_fe_routes"]] == [
+            ("POST", "/api/ghost")
+        ]
+        assert [(r["method"], r["route"]) for r in res_db["unwired_be_routes"]] == [
+            ("POST", "/api/unused")
+        ]
+    finally:
+        handlers_db.close()
