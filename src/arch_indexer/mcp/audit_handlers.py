@@ -8,6 +8,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from arch_indexer.checks.ai_audit import (
+    _collect_fe_findings,
+    _has_indexed_files,
+    _is_infra_path,
+)
 from arch_indexer.checks.arch import check_arch
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.route_link import normalise_route, score
@@ -17,8 +22,6 @@ from arch_indexer.query import QueryError
 if TYPE_CHECKING:
     from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
 
-_INFRA_EXACT = frozenset({"/health", "/metrics", "/actuator"})
-_INFRA_PREFIXES = ("/actuator/", "/swagger", "/openapi")
 _ARCH_ZERO_KEYS = (
     "modules_checked",
     "entrypoints_checked",
@@ -161,13 +164,6 @@ def handle_architecture_violations(
     }
 
 
-def _is_infra_path(route: str) -> bool:
-    path = route.split("?", 1)[0].strip().lower()
-    if len(path) > 1:
-        path = path.rstrip("/")
-    return path in _INFRA_EXACT or any(path.startswith(p) for p in _INFRA_PREFIXES)
-
-
 def _norm_method(method: Any) -> str:
     return str(method or "").strip().upper() or "ANY"
 
@@ -304,68 +300,42 @@ def handle_dead_routes(
     }
     be_candidates = _collect_be_http_entrypoints(store.conn, graph, has_ep_table)
 
-    dead_fe: list[dict[str, Any]] = []
-    api_calls: list[tuple[str, str]] = []
-    if has_graph:
-        for node in nodes:
-            if node.get("kind") != "frontend_caller" or str(node.get("id") or "") in fe_linked:
-                continue
-            fp = str(node.get("file") or "")
-            if fp and not in_scope(fp, include_tests=False):
-                continue
-            meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
-            dead_fe.append(
-                {
-                    "id": str(node.get("id") or ""),
-                    "method": _norm_method(meta.get("method")),
-                    "route": str(meta.get("route") or node.get("symbol") or ""),
-                    "file": fp,
-                    "line": int(node.get("line") or 0),
-                }
-            )
-    elif has_ep_table:
-        for ep in list_entrypoints(store.conn, kind="api_call"):
-            fp = str(ep.get("file_path") or "")
-            if fp and not in_scope(fp, include_tests=False):
-                continue
-            fe_m, fe_r = _norm_method(ep.get("method")), str(ep.get("route_or_trigger") or "")
-            api_calls.append((fe_m, fe_r))
-            if not any(_route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates):
-                dead_fe.append(
-                    {
-                        "id": str(ep.get("id") or ""),
-                        "method": fe_m,
-                        "route": fe_r,
-                        "file": fp,
-                        "line": int(ep.get("line") or 0),
-                    }
-                )
-
-    wired = _fetch_wired_be_symbols(
-        store.conn, [c["symbol_fqname"] for c in be_candidates if c["symbol_fqname"]]
+    dead_fe, unresolved_fe, limitations, api_calls, in_repo_fe_count = _collect_fe_findings(
+        nodes, fe_linked, be_linked, store.conn, has_ep_table, be_candidates, include_infra
     )
-    unwired_be = [
-        {k: ep[k] for k in ("id", "method", "route", "symbol_fqname", "file", "line")}
-        for ep in be_candidates
-        if (include_infra or not _is_infra_path(ep["route"]))
-        and ep["id"] not in be_linked
-        and not (ep["graph_id"] and ep["graph_id"] in be_linked)
-        and not (
-            not has_graph
-            and api_calls
-            and any(_route_matches(m, r, ep["method"], ep["route"]) for m, r in api_calls)
+
+    if _has_indexed_files(graph, store.conn) and in_repo_fe_count == 0:
+        unwired_be: list[dict[str, Any]] = []
+        limitations.append("0 in-repo frontend callers; unwired_handlers skipped")
+    else:
+        wired = _fetch_wired_be_symbols(
+            store.conn, [c["symbol_fqname"] for c in be_candidates if c["symbol_fqname"]]
         )
-        and not (ep["symbol_fqname"] and ep["symbol_fqname"] in wired)
-    ]
+        unwired_be = [
+            {k: ep[k] for k in ("id", "method", "route", "symbol_fqname", "file", "line")}
+            for ep in be_candidates
+            if (include_infra or not _is_infra_path(ep["route"]))
+            and ep["id"] not in be_linked
+            and not (ep["graph_id"] and ep["graph_id"] in be_linked)
+            and not (
+                not has_graph
+                and api_calls
+                and any(_route_matches(m, r, ep["method"], ep["route"]) for m, r in api_calls)
+            )
+            and not (ep["symbol_fqname"] and ep["symbol_fqname"] in wired)
+        ]
 
     dead_fe.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["id"]))
+    unresolved_fe.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["id"]))
     unwired_be.sort(
         key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["symbol_fqname"])
     )
     result = {
         "include_infra": include_infra,
         "dead_fe_routes": dead_fe,
+        "unresolved_fe_routes": unresolved_fe,
         "unwired_be_routes": unwired_be,
+        "limitations": limitations,
         "summary": {
             "dead_fe_routes": len(dead_fe),
             "unwired_be_routes": len(unwired_be),

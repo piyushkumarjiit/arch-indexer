@@ -6,7 +6,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.entrypoints import list_entrypoints
@@ -16,6 +16,8 @@ from arch_indexer.core.store import IndexStore
 
 _INFRA_EXACT = frozenset({"/health", "/metrics", "/actuator"})
 _INFRA_PREFIXES = ("/actuator/", "/swagger", "/openapi")
+_INFRA_HEALTH_SEGMENTS = frozenset({"health", "healthz", "livez", "readyz", "ping"})
+_EXTERNAL_ORIGIN_PREFIXES = ("http://", "https://", "ws://", "wss://", "//")
 
 
 def _edge_key(
@@ -66,7 +68,63 @@ def _is_infra_path(route: str) -> bool:
     path = route.split("?", 1)[0].strip().lower()
     if len(path) > 1:
         path = path.rstrip("/")
-    return path in _INFRA_EXACT or any(path.startswith(p) for p in _INFRA_PREFIXES)
+    if path in _INFRA_EXACT or any(path.startswith(p) for p in _INFRA_PREFIXES):
+        return True
+    segs = normalise_route(path)
+    return bool(segs and segs[-1] in _INFRA_HEALTH_SEGMENTS)
+
+
+def classify_fe_route(
+    route: str,
+) -> Literal["app_route", "external_origin", "unresolved_template", "infra"]:
+    """Classify a frontend route into app, external origin, unresolved template, or infra."""
+    stripped = route.strip()
+    if stripped.lower().startswith(_EXTERNAL_ORIGIN_PREFIXES):
+        return "external_origin"
+    if _is_infra_path(stripped):
+        return "infra"
+    if stripped != "/" and sum(1 for seg in normalise_route(stripped) if seg != "*") == 0:
+        return "unresolved_template"
+    return "app_route"
+
+
+def _wildcard_rescue(
+    fe_m: str,
+    fe_r: str,
+    be_candidates: Sequence[Mapping[str, Any]],
+    *,
+    cap: int = 5,
+) -> tuple[bool, list[str], str | None]:
+    """Suppress a wildcard FE route if it matches >=1 non-weak BE route; wire BE up to ``cap``."""
+    segs = normalise_route(fe_r.strip())
+    if "*" not in segs or sum(1 for seg in segs if seg != "*") < 2:
+        return (False, [], None)
+    matches: list[Mapping[str, Any]] = []
+    for b in be_candidates:
+        bm = str(b.get("method") or "")
+        if fe_m not in ("", "ANY") and bm not in ("", "ANY") and fe_m != bm:
+            continue
+        res = score(segs, normalise_route(str(b.get("route") or "").strip()))
+        if res is not None and not res.get("weak"):
+            matches.append(b)
+    if not matches:
+        return (False, [], None)
+    if len(matches) > cap:
+        note = (
+            f"wildcard FE route {fe_m} {fe_r} matched {len(matches)} BE routes "
+            f"(>{cap}); BE wiring skipped"
+        )
+        return (True, [], note)
+    be_ids = [str(b[k]) for b in matches for k in ("id", "graph_id") if b.get(k)]
+    return (True, be_ids, None)
+
+
+def _has_indexed_files(graph: Mapping[str, Any], conn: sqlite3.Connection | None) -> bool:
+    if graph.get("files"):
+        return True
+    if conn is not None and _has_table(conn, "files"):
+        return conn.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+    return False
 
 
 def _norm_method(method: Any) -> str:
@@ -193,31 +251,59 @@ def _collect_be_http_entrypoints(
     return candidates
 
 
-def _collect_dead_fe_routes(
+def _collect_fe_findings(
     nodes: list[Mapping[str, Any]],
     fe_linked: set[str],
+    be_linked: set[str],
     conn: sqlite3.Connection | None,
     has_ep_table: bool,
     be_candidates: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    include_infra: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[tuple[str, str]], int]:
     dead_fe: list[dict[str, Any]] = []
+    unresolved_fe: list[dict[str, Any]] = []
+    limitations: list[str] = []
     api_calls: list[tuple[str, str]] = []
+    in_repo_fe_count = 0
+
+    def _process(fe_id: str, fe_m: str, fe_r: str, fp: str, ln: int, *, is_linked: bool) -> None:
+        nonlocal in_repo_fe_count
+        cls = classify_fe_route(fe_r)
+        if cls != "external_origin":
+            in_repo_fe_count += 1
+        if is_linked:
+            return
+        if cls == "external_origin" or (cls == "infra" and not include_infra):
+            return
+        entry = {"id": fe_id, "method": fe_m, "route": fe_r, "file": fp, "line": ln}
+        if cls == "unresolved_template" or fe_r.strip().startswith("${"):
+            unresolved_fe.append(entry)
+            return
+        if cls == "app_route":
+            rescued, be_ids, note = _wildcard_rescue(fe_m, fe_r, be_candidates)
+            if rescued:
+                be_linked.update(be_ids)
+                if note:
+                    limitations.append(note)
+                return
+        dead_fe.append(entry)
+
     if nodes:
         for node in nodes:
-            if node.get("kind") != "frontend_caller" or str(node.get("id") or "") in fe_linked:
+            if node.get("kind") != "frontend_caller":
                 continue
             fp = str(node.get("file") or "")
             if fp and not in_scope(fp, include_tests=False):
                 continue
+            fe_id = str(node.get("id") or "")
             meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
-            dead_fe.append(
-                {
-                    "id": str(node.get("id") or ""),
-                    "method": _norm_method(meta.get("method")),
-                    "route": str(meta.get("route") or node.get("symbol") or ""),
-                    "file": fp,
-                    "line": int(node.get("line") or 0),
-                }
+            _process(
+                fe_id,
+                _norm_method(meta.get("method")),
+                str(meta.get("route") or node.get("symbol") or ""),
+                fp,
+                int(node.get("line") or 0),
+                is_linked=fe_id in fe_linked,
             )
     elif conn is not None and has_ep_table:
         for ep in list_entrypoints(conn, kind="api_call"):
@@ -226,18 +312,20 @@ def _collect_dead_fe_routes(
                 continue
             fe_m = _norm_method(ep.get("method"))
             fe_r = str(ep.get("route_or_trigger") or "")
-            api_calls.append((fe_m, fe_r))
-            if not any(_route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates):
-                dead_fe.append(
-                    {
-                        "id": str(ep.get("id") or ""),
-                        "method": fe_m,
-                        "route": fe_r,
-                        "file": fp,
-                        "line": int(ep.get("line") or 0),
-                    }
-                )
-    return dead_fe, api_calls
+            if classify_fe_route(fe_r) != "external_origin":
+                api_calls.append((fe_m, fe_r))
+            matched = any(
+                _route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates
+            )
+            _process(
+                str(ep.get("id") or ""),
+                fe_m,
+                fe_r,
+                fp,
+                int(ep.get("line") or 0),
+                is_linked=matched,
+            )
+    return dead_fe, unresolved_fe, limitations, api_calls, in_repo_fe_count
 
 
 def _evaluate_audit(
@@ -267,33 +355,38 @@ def _evaluate_audit(
     }
 
     be_candidates = _collect_be_http_entrypoints(conn, graph, has_ep_table)
-    dead_fe, api_calls = _collect_dead_fe_routes(
-        nodes, fe_linked, conn, has_ep_table, be_candidates
+    dead_fe, unresolved_fe, limitations, api_calls, in_repo_fe_count = _collect_fe_findings(
+        nodes, fe_linked, be_linked, conn, has_ep_table, be_candidates, include_infra
     )
 
-    wired = (
-        _fetch_wired_be_symbols(
-            conn, [c["symbol_fqname"] for c in be_candidates if c["symbol_fqname"]]
+    if _has_indexed_files(graph, conn) and in_repo_fe_count == 0:
+        unwired_handlers: list[dict[str, Any]] = []
+        limitations.append("0 in-repo frontend callers; unwired_handlers skipped")
+    else:
+        wired = (
+            _fetch_wired_be_symbols(
+                conn, [c["symbol_fqname"] for c in be_candidates if c["symbol_fqname"]]
+            )
+            if conn is not None
+            else set()
         )
-        if conn is not None
-        else set()
-    )
-    has_graph = bool(nodes)
-    unwired_handlers = [
-        {k: ep[k] for k in ("id", "method", "route", "symbol_fqname", "file", "line")}
-        for ep in be_candidates
-        if (include_infra or not _is_infra_path(ep["route"]))
-        and ep["id"] not in be_linked
-        and not (ep["graph_id"] and ep["graph_id"] in be_linked)
-        and not (
-            not has_graph
-            and api_calls
-            and any(_route_matches(m, r, ep["method"], ep["route"]) for m, r in api_calls)
-        )
-        and not (ep["symbol_fqname"] and ep["symbol_fqname"] in wired)
-    ]
+        has_graph = bool(nodes)
+        unwired_handlers = [
+            {k: ep[k] for k in ("id", "method", "route", "symbol_fqname", "file", "line")}
+            for ep in be_candidates
+            if (include_infra or not _is_infra_path(ep["route"]))
+            and ep["id"] not in be_linked
+            and not (ep["graph_id"] and ep["graph_id"] in be_linked)
+            and not (
+                not has_graph
+                and api_calls
+                and any(_route_matches(m, r, ep["method"], ep["route"]) for m, r in api_calls)
+            )
+            and not (ep["symbol_fqname"] and ep["symbol_fqname"] in wired)
+        ]
 
     dead_fe.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["id"]))
+    unresolved_fe.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["id"]))
     unwired_handlers.sort(
         key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["symbol_fqname"])
     )
@@ -301,7 +394,9 @@ def _evaluate_audit(
         "include_infra": include_infra,
         "index_db_used": conn is not None,
         "dead_fe_routes": dead_fe,
+        "unresolved_fe_routes": unresolved_fe,
         "unwired_handlers": unwired_handlers,
+        "limitations": limitations,
         "summary": {
             "dead_fe_routes": len(dead_fe),
             "unwired_handlers": len(unwired_handlers),
