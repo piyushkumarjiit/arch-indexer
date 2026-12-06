@@ -26,7 +26,7 @@ _CONTAINER_KINDS = frozenset({"class", "record", "interface", "struct", "type", 
 _MEMBER_KINDS = frozenset({"method", "constructor", "field", "property"})
 _INHERIT_REL_KINDS = frozenset({"extends", "implements", "inherits"})
 _DTO_A = ("DTO", "Dto", "Request", "Response", "Payload")
-_DTO_SUFFIXES = (*_DTO_A, "Params", "Props", "Options", "Input", "Output")
+_DTO_SUFFIXES = (*_DTO_A, "Params", "Props", "Options", "Input", "Output", "Record")
 _CTOR_EXACT = frozenset({"__init__", "__new__", "<init>", "constructor"})
 _ACCESSOR_EXACT = frozenset(
     {"builder", "build", "equals", "hashcode", "tostring", "canequal"}
@@ -185,11 +185,12 @@ def classify_symbol_roles(
         for ep in entrypoints
         if str(ep.get("kind") or "").lower() == "http" and ep.get("symbol_fqname")
     }
-    containers = {
-        str(s["fqname"])
+    container_syms = {
+        str(s["fqname"]): s
         for s in symbols
         if s.get("fqname") and str(s.get("kind") or "").lower() in _CONTAINER_KINDS
     }
+    containers = set(container_syms)
     methods_by_container: dict[str, list[str]] = {}
     for s in symbols:
         fq, k = str(s.get("fqname") or ""), str(s.get("kind") or "").lower()
@@ -210,6 +211,20 @@ def classify_symbol_roles(
             results[fq] = _classify_direct(
                 s, bases_by_source.get(fq, ()), http_targets, all_acc, True
             ) or (SymbolRole.OTHER, "default")
+    for fq, s in container_syms.items():
+        if results[fq][0] != SymbolRole.OTHER and results[fq][1] != "service layer":
+            continue
+        c_fq = _find_container(fq, containers)
+        if c_fq is not None and (c_role := results[c_fq][0]) in {
+            SymbolRole.DTO_RECORD,
+            SymbolRole.ENTITY,
+        }:
+            parent_short = _short_name(container_syms[c_fq])
+            if _short_name(s) in {"Builder", f"{parent_short}Builder"}:
+                results[fq] = (
+                    SymbolRole.DTO_RECORD,
+                    f"builder for {c_role.value} container {c_fq}",
+                )
     for s in symbols:
         fq = str(s.get("fqname") or "")
         if not fq or fq in results:
