@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from arch_indexer import __version__
@@ -31,6 +31,19 @@ class ParserCapabilities:
     commands: frozenset[str]
     query_actions: frozenset[str]
     query_options: dict[str, frozenset[str]]
+    command_options: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def supports_command(
+        self,
+        command: str,
+        requires_options: tuple[str, ...] = (),
+    ) -> bool:
+        if command not in self.commands:
+            return False
+        if not requires_options:
+            return True
+        opts = self.command_options.get(command, frozenset())
+        return all(opt in opts for opt in requires_options)
 
     def supports_query(
         self,
@@ -165,6 +178,7 @@ def inspect_parser_capabilities(parser: argparse.ArgumentParser) -> ParserCapabi
         commands=frozenset(top_choices),
         query_actions=frozenset(effective_query),
         query_options={name: _parser_options(sub) for name, sub in effective_query.items()},
+        command_options={name: _parser_options(sub) for name, sub in top_choices.items()},
     )
 
 
@@ -293,6 +307,16 @@ def render_agent_guide_body(parser: argparse.ArgumentParser | None = None) -> st
             "`<repo>` is optional inside an indexed repo.",
         ]
     )
+
+    has_mcp = caps.supports_command("mcp")
+    has_ai_audit = caps.supports_command("check-arch", ("--ai-audit",))
+    if has_mcp or has_ai_audit:
+        lines.extend(["", "## MCP & audit"])
+        if has_mcp:
+            lines.append("- Local read-only stdio MCP server: `arch-indexer mcp --repo <path>`")
+        if has_ai_audit:
+            lines.append("- Advisory AI-code audit: `arch-indexer check-arch <repo> --ai-audit`")
+
     return "\n".join(lines) + "\n"
 
 
