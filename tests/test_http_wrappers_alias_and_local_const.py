@@ -259,7 +259,7 @@ def test_default_export_different_local_name_and_extension_import(tmp_path: Path
     (repo / "app-b" / "other" / "OtherClient.ts").write_text(
         "const send = (method: string, url: string) => fetch(url, { method });\n"
         "export const apiClient = {\n"
-        "  post: (url: string) => send('POST', url),\n"
+        "  post: (url: string) => send('PUT', url),\n"
         "};\n",
         encoding="utf-8",
     )
@@ -292,7 +292,8 @@ def test_default_export_different_local_name_and_extension_import(tmp_path: Path
     )
     assert len(wcalls) == 1
     assert wcalls[0]["path"] == "/api/orders"
-    assert wcalls[0]["wrapper_fqname"] == "app-a.common.ApiClient.http.post"
+    assert wcalls[0]["method"] == "POST"
+    assert wcalls[0]["caller_fqname"] == "app-a.services.OrderService.createOrder"
     assert len(wedges) == 1
 
 
