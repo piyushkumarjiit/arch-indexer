@@ -782,7 +782,7 @@ def _collect_infra_boundaries(
     env_url_refs_from_services: list[tuple[str, str, str, str, str]] = []
     env_ds_refs_from_services: list[tuple[str, str, int]] = []
     compose_services_by_file: dict[str, set[str]] = {}
-    config_binding_rows: list[tuple[str, int, str]] = []
+    config_binding_rows: list[tuple[str, int, str | None, str | None]] = []
 
     def add_boundary(
         boundary: str,
@@ -891,12 +891,19 @@ def _collect_infra_boundaries(
 
         if stype == "config_binding":
             key = str(summary.get("key") or "")
-            if key:
-                config_binding_rows.append((row["file_path"], int(row["line"]), key))
             host = summary.get("url_host")
             val = summary.get("value")
             profile = summary.get("profile")
             env_var = summary.get("env_var")
+            if key:
+                config_binding_rows.append(
+                    (
+                        row["file_path"],
+                        int(row["line"]),
+                        str(host).lower() if host else None,
+                        env_var.lower() if isinstance(env_var, str) and env_var else None,
+                    )
+                )
             if key and host:
                 binding = {
                     "key": key,
@@ -1409,11 +1416,18 @@ def _collect_infra_boundaries(
         _record_compose_topology_edge(ds_bid, fpath, line_no, "depends_on")
 
     seen_cfg_svc: set[tuple[str, str]] = set()
-    for cfg_file, cfg_line, key in config_binding_rows:
+    for cfg_file, cfg_line, row_host, row_env_var in config_binding_rows:
         if cfg_file in compose_services_by_file:
             continue
-        for b in config_bindings_by_key.get(key.lower(), ()):
-            host = str(b.get("host") or "").lower()
+        candidate_hosts: list[str] = []
+        if row_host:
+            candidate_hosts.append(row_host)
+        if row_env_var:
+            candidate_hosts.extend(
+                str(b.get("host") or "").lower()
+                for b in config_bindings_by_key.get(row_env_var, ())
+            )
+        for host in candidate_hosts:
             sc = sidecars_by_host.get(host)
             if sc is not None and (cfg_file, sc["id"]) not in seen_cfg_svc:
                 seen_cfg_svc.add((cfg_file, sc["id"]))

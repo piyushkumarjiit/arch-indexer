@@ -366,3 +366,231 @@ def test_bean_factory_negative_control_ignores_non_url_value(tmp_path: Path) -> 
         for e in http_edges
     )
     assert not any(str(e["target"]).startswith(("ext:cfg:", "svc:")) for e in http_edges)
+
+
+def test_config_binding_sidecar_edges_do_not_bleed_across_profiles(tmp_path: Path) -> None:
+    compose = (
+        "services:\n"
+        "  app:\n"
+        "    build: .\n"
+        "    environment:\n"
+        '      VAULT_ADDR: "http://vault:8200"\n'
+        "  vault:\n"
+        "    image: hashicorp/vault:1.15\n"
+    )
+    dev_props = "acme.vault.address=${VAULT_ADDR:http://localhost:8200}\n"
+    prod_props = "acme.vault.address=https://vault.prod.example.com\n"
+    graph = _build(
+        tmp_path,
+        "profile_bleed",
+        {
+            "compose.yaml": ("infra", compose),
+            "application-dev.properties": ("infra", dev_props),
+            "application-prod.properties": ("infra", prod_props),
+        },
+        [],
+        [],
+    )
+    dep_edges = {
+        (e["source"], e["target"], e.get("confidence"))
+        for e in graph["edges"]
+        if e["kind"] == "depends_on"
+    }
+    assert ("file:application-dev.properties", "svc:vault", "config") in dep_edges
+    assert ("file:application-prod.properties", "svc:vault", "config") not in dep_edges
+
+
+def test_bean_factory_resolves_wildcard_import_with_ambiguous_class_name(tmp_path: Path) -> None:
+    compose = "services:\n  app:\n    build: .\n  vault:\n    image: hashicorp/vault:1.15\n"
+    props = "acme.vault.address=http://vault:8200\n"
+    config_src = (
+        "package com.acme.cfg;\n"
+        "import com.acme.vault.*;\n"
+        "import org.springframework.beans.factory.annotation.Value;\n"
+        "import org.springframework.context.annotation.Bean;\n"
+        "import org.springframework.context.annotation.Configuration;\n"
+        "@Configuration\n"
+        "public class VaultConfig {\n"
+        "  @Bean\n"
+        "  public CustomVaultClient customVaultClient(\n"
+        '      @Value("${acme.vault.address:}") String vaultAddress) {\n'
+        "    return new CustomVaultClient(vaultAddress);\n"
+        "  }\n"
+        "}\n"
+    )
+    acme_client_src = (
+        "package com.acme.vault;\n"
+        "public class CustomVaultClient {\n"
+        "  public CustomVaultClient(String addr) {}\n"
+        "  public String fetch() {\n"
+        "    return restClient.get().retrieve().body(String.class);\n"
+        "  }\n"
+        "}\n"
+    )
+    other_client_src = (
+        "package com.other.vault;\n"
+        "public class CustomVaultClient {\n"
+        "  public CustomVaultClient(String addr) {}\n"
+        "  public String fetch() {\n"
+        "    return restClient.get().retrieve().body(String.class);\n"
+        "  }\n"
+        "}\n"
+    )
+    graph = _build(
+        tmp_path,
+        "wildcard_bean",
+        {
+            "compose.yaml": ("infra", compose),
+            "src/main/resources/application.properties": ("infra", props),
+            "src/main/java/com/acme/cfg/VaultConfig.java": ("java", config_src),
+            "src/main/java/com/acme/vault/CustomVaultClient.java": ("java", acme_client_src),
+            "src/main/java/com/other/vault/CustomVaultClient.java": ("java", other_client_src),
+        },
+        [
+            (
+                "com.acme.cfg.VaultConfig",
+                "class",
+                "src/main/java/com/acme/cfg/VaultConfig.java",
+                7,
+                13,
+                None,
+            ),
+            (
+                "com.acme.cfg.VaultConfig.customVaultClient",
+                "method",
+                "src/main/java/com/acme/cfg/VaultConfig.java",
+                9,
+                12,
+                json.dumps(["Bean"]),
+            ),
+            (
+                "com.acme.vault.CustomVaultClient",
+                "class",
+                "src/main/java/com/acme/vault/CustomVaultClient.java",
+                2,
+                7,
+                None,
+            ),
+            (
+                "com.acme.vault.CustomVaultClient.fetch",
+                "method",
+                "src/main/java/com/acme/vault/CustomVaultClient.java",
+                4,
+                6,
+                None,
+            ),
+            (
+                "com.other.vault.CustomVaultClient",
+                "class",
+                "src/main/java/com/other/vault/CustomVaultClient.java",
+                2,
+                7,
+                None,
+            ),
+            (
+                "com.other.vault.CustomVaultClient.fetch",
+                "method",
+                "src/main/java/com/other/vault/CustomVaultClient.java",
+                4,
+                6,
+                None,
+            ),
+        ],
+        [
+            ("src/main/java/com/acme/vault/CustomVaultClient.java", 5, "java.net.http.HttpClient.send"),
+            ("src/main/java/com/other/vault/CustomVaultClient.java", 5, "java.net.http.HttpClient.send"),
+        ],
+    )
+    http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
+    assert any(
+        e["source"] == "sym:com.acme.vault.CustomVaultClient.fetch"
+        and e["target"] == "svc:vault"
+        and e.get("confidence") == "config"
+        for e in http_edges
+    )
+    assert not any(
+        e["source"] == "sym:com.other.vault.CustomVaultClient.fetch"
+        and e["target"] == "svc:vault"
+        for e in http_edges
+    )
+
+
+def test_conditional_on_bean_decorator_is_not_treated_as_bean_factory(tmp_path: Path) -> None:
+    compose = "services:\n  app:\n    build: .\n  vault:\n    image: hashicorp/vault:1.15\n"
+    props = "acme.vault.address=http://vault:8200\n"
+    config_src = (
+        "package com.acme.cfg;\n"
+        "import com.acme.vault.NonFactoryClient;\n"
+        "import org.springframework.beans.factory.annotation.Value;\n"
+        "import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;\n"
+        "public class HelperConfig {\n"
+        "  @ConditionalOnBean\n"
+        "  public NonFactoryClient buildHelper(\n"
+        '      @Value("${acme.vault.address:}") String vaultAddress) {\n'
+        "    return new NonFactoryClient(vaultAddress);\n"
+        "  }\n"
+        "}\n"
+    )
+    client_src = (
+        "package com.acme.vault;\n"
+        "public class NonFactoryClient {\n"
+        "  public NonFactoryClient(String addr) {}\n"
+        "  public String fetch() {\n"
+        "    return restClient.get().retrieve().body(String.class);\n"
+        "  }\n"
+        "}\n"
+    )
+    graph = _build(
+        tmp_path,
+        "conditional_on_bean",
+        {
+            "compose.yaml": ("infra", compose),
+            "src/main/resources/application.properties": ("infra", props),
+            "src/main/java/com/acme/cfg/HelperConfig.java": ("java", config_src),
+            "src/main/java/com/acme/vault/NonFactoryClient.java": ("java", client_src),
+        },
+        [
+            (
+                "com.acme.cfg.HelperConfig",
+                "class",
+                "src/main/java/com/acme/cfg/HelperConfig.java",
+                5,
+                11,
+                None,
+            ),
+            (
+                "com.acme.cfg.HelperConfig.buildHelper",
+                "method",
+                "src/main/java/com/acme/cfg/HelperConfig.java",
+                7,
+                10,
+                json.dumps(["ConditionalOnBean"]),
+            ),
+            (
+                "com.acme.vault.NonFactoryClient",
+                "class",
+                "src/main/java/com/acme/vault/NonFactoryClient.java",
+                2,
+                7,
+                None,
+            ),
+            (
+                "com.acme.vault.NonFactoryClient.fetch",
+                "method",
+                "src/main/java/com/acme/vault/NonFactoryClient.java",
+                4,
+                6,
+                None,
+            ),
+        ],
+        [("src/main/java/com/acme/vault/NonFactoryClient.java", 5, "java.net.http.HttpClient.send")],
+    )
+    http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
+    assert any(
+        e["source"] == "sym:com.acme.vault.NonFactoryClient.fetch" and e["target"] == "ext:http"
+        for e in http_edges
+    )
+    assert not any(
+        e["source"] == "sym:com.acme.vault.NonFactoryClient.fetch" and e["target"] == "svc:vault"
+        for e in http_edges
+    )

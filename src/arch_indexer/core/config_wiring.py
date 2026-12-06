@@ -431,7 +431,7 @@ def _discover_config_beans(
 
 def _is_bean_factory_method(sym: Mapping[str, Any], lines: Sequence[str]) -> bool:
     decs = _json_obj(sym.get("decorators_json"))
-    if isinstance(decs, list) and any(re.search(r"@?Bean\b", str(d)) for d in decs):
+    if isinstance(decs, list) and any(re.search(r"(?:^|[.@])Bean\b", str(d)) for d in decs):
         return True
     s_line = int(sym.get("start_line") or 0)
     if s_line <= 0:
@@ -497,7 +497,10 @@ def _discover_bean_factory_bindings(
         for ln in lines:
             if not pkg and (pm := re.match(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;?", ln)):
                 pkg = pm.group(1)
-            elif im := re.match(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;?", ln):
+            elif im := re.match(
+                r"^\s*import\s+(?:static\s+)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\.\*)?)\s*(?:;|\s*$)",
+                ln,
+            ):
                 imp = im.group(1)
                 if imp.endswith(".*"):
                     star_pkgs.append(imp[:-2])
@@ -537,6 +540,7 @@ def _discover_bean_factory_bindings(
                         len(fqnames) == 1
                         or imported_fq.get(bname) == fq
                         or (pkg and f"{pkg}.{bname}" == fq)
+                        or any(f"{spkg}.{bname}" == fq for spkg in star_pkgs)
                         or fq in full_text
                     ):
                         matched.extend(bean_bindings[fq])
