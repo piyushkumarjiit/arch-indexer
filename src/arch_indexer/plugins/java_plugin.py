@@ -270,13 +270,311 @@ def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
-def _annotation_path(annotation_args: str) -> str:
-    """Read a route path from a bare positional string or a value/path attribute."""
-    attr_match = re.search(r"\b(?:value|path)\b\s*=\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args)
-    if attr_match:
-        return attr_match.group(1)
-    bare_match = re.match(r"\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args)
-    return bare_match.group(1) if bare_match else ""
+_JAVA_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    """Split ``text`` on ``sep`` outside string/char literals and brackets."""
+    parts: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    start = 0
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch in ("(", "{", "["):
+            depth += 1
+        elif ch in (")", "}", "]"):
+            depth = max(0, depth - 1)
+        elif ch == sep and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _extract_path_expr(annotation_args: str) -> str:
+    """Extract the value/path/positional expression from Spring annotation args."""
+    args = annotation_args.strip()
+    if not args:
+        return ""
+    parts = _split_top_level(args, ",")
+    expr = ""
+    for part in parts:
+        attr_match = re.match(r"^\s*(?:value|path)\s*=\s*(.+)$", part, flags=re.DOTALL)
+        if attr_match:
+            expr = attr_match.group(1).strip()
+            break
+    if not expr:
+        first = parts[0].strip()
+        if not first or _split_top_level(first, "=") != [first]:
+            return ""
+        expr = first
+    if expr.startswith("{") and expr.endswith("}"):
+        inner = _split_top_level(expr[1:-1], ",")
+        expr = inner[0].strip() if inner else ""
+    return expr
+
+
+def _unquote_java_string(token: str) -> str | None:
+    """Unquote a single Java double-quoted string literal, or return None."""
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return None
+    inner = token[1:-1]
+    out: list[str] = []
+    escaped = False
+    for ch in inner:
+        if escaped:
+            out.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == '"':
+            return None
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _resolve_java_const(
+    tok: str,
+    *,
+    string_consts: dict[str, str],
+    file_imports: dict[str, str],
+    wildcard_imports: list[str] | tuple[str, ...],
+    pkg_name: str,
+    current_class: str,
+) -> str | None:
+    """Resolve a Java constant identifier against unit-scoped string constants."""
+    if current_class:
+        scope = current_class
+        while scope:
+            cand = f"{scope}.{tok}"
+            if cand in string_consts:
+                return string_consts[cand]
+            if scope == pkg_name or "." not in scope:
+                break
+            scope = scope.rsplit(".", 1)[0]
+
+    if tok in file_imports and file_imports[tok] in string_consts:
+        return string_consts[file_imports[tok]]
+
+    if "." in tok:
+        head, rest = tok.split(".", 1)
+        if head in file_imports:
+            cand = f"{file_imports[head]}.{rest}"
+            if cand in string_consts:
+                return string_consts[cand]
+
+    if pkg_name:
+        cand = f"{pkg_name}.{tok}"
+        if cand in string_consts:
+            return string_consts[cand]
+
+    for wc in wildcard_imports:
+        cand = f"{wc}.{tok}"
+        if cand in string_consts:
+            return string_consts[cand]
+
+    suffix = f".{tok}"
+    matches = [val for key, val in string_consts.items() if key == tok or key.endswith(suffix)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _eval_string_expr(
+    expr: str,
+    *,
+    string_consts: dict[str, str],
+    file_imports: dict[str, str],
+    wildcard_imports: list[str] | tuple[str, ...],
+    pkg_name: str,
+    current_class: str,
+) -> str | None:
+    """Evaluate a Java string literal, constant reference, or '+' concatenation."""
+    parts = _split_top_level(expr.strip(), "+")
+    if not parts:
+        return None
+    out: list[str] = []
+    for raw in parts:
+        tok = raw.strip()
+        if not tok:
+            return None
+        lit = _unquote_java_string(tok)
+        if lit is not None:
+            out.append(lit)
+            continue
+        if _JAVA_IDENT_RE.match(tok):
+            val = _resolve_java_const(
+                tok,
+                string_consts=string_consts,
+                file_imports=file_imports,
+                wildcard_imports=wildcard_imports,
+                pkg_name=pkg_name,
+                current_class=current_class,
+            )
+            if val is None:
+                return None
+            out.append(val)
+            continue
+        return None
+    return "".join(out)
+
+
+def _collect_import_maps(root: Node, source_bytes: bytes) -> tuple[dict[str, str], list[str]]:
+    """Collect explicit and wildcard Java imports from ``root`` for constant lookup."""
+    explicit: dict[str, str] = {}
+    wildcards: list[str] = []
+    for child in root.children:
+        if child.type != "import_declaration":
+            continue
+        has_wildcard = any(c.type == "asterisk" for c in child.children)
+        for c in child.children:
+            if c.type in ("scoped_identifier", "identifier"):
+                raw_sym = _get_node_text(c, source_bytes).strip()
+                if has_wildcard:
+                    wildcards.append(raw_sym)
+                else:
+                    explicit[raw_sym.split(".")[-1]] = raw_sym
+    return explicit, wildcards
+
+
+def _is_static_final_string_field(node: Node, source_bytes: bytes) -> bool:
+    """Return True if ``node`` is a static-final (or interface) String constant."""
+    type_node = node.child_by_field_name("type")
+    if type_node is None:
+        return False
+    type_name = _get_node_text(type_node, source_bytes).strip()
+    if type_name not in ("String", "java.lang.String"):
+        return False
+    if node.type == "constant_declaration":
+        return True
+    mod_types = {mc.type for c in node.children if c.type == "modifiers" for mc in c.children}
+    return "static" in mod_types and "final" in mod_types
+
+
+def _collect_unit_string_consts(
+    parsed_files: list[tuple[str, bytes, Node, str]],
+) -> dict[str, str]:
+    """Collect ``static final String`` constants across parsed Java ASTs in a unit."""
+    string_consts: dict[str, str] = {}
+    pending: list[tuple[str, str, dict[str, str], list[str], str, str]] = []
+
+    for _rel_path, source_bytes, root, pkg_name in parsed_files:
+        explicit_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
+        stack: list[tuple[Node, str]] = [(root, pkg_name)]
+        while stack:
+            current, scope = stack.pop()
+            for child in current.children:
+                if child.type in DECLARATION_KINDS:
+                    name_node = child.child_by_field_name("name")
+                    if name_node is None:
+                        continue
+                    c_name = _get_node_text(name_node, source_bytes).strip()
+                    child_scope = f"{scope}.{c_name}" if scope else c_name
+                    for body in child.children:
+                        if body.type in ("class_body", "interface_body", "enum_body"):
+                            stack.append((body, child_scope))
+                elif child.type in ("field_declaration", "constant_declaration"):
+                    if not _is_static_final_string_field(child, source_bytes):
+                        continue
+                    for decl in child.named_children:
+                        if decl.type != "variable_declarator":
+                            continue
+                        vname_node = decl.child_by_field_name("name")
+                        val_node = decl.child_by_field_name("value")
+                        if vname_node is None or val_node is None:
+                            continue
+                        vname = _get_node_text(vname_node, source_bytes).strip()
+                        expr = _get_node_text(val_node, source_bytes).strip()
+                        fqname = f"{scope}.{vname}" if scope else vname
+                        val = _eval_string_expr(
+                            expr,
+                            string_consts={},
+                            file_imports={},
+                            wildcard_imports=(),
+                            pkg_name=pkg_name,
+                            current_class=scope,
+                        )
+                        if val is not None:
+                            string_consts[fqname] = val
+                        else:
+                            pending.append(
+                                (fqname, expr, explicit_imports, wildcard_imports, pkg_name, scope)
+                            )
+                elif child.type in ("program", "enum_body_declarations"):
+                    stack.append((child, scope))
+
+    for _ in range(4):
+        if not pending:
+            break
+        next_pending: list[tuple[str, str, dict[str, str], list[str], str, str]] = []
+        progressed = False
+        for item in pending:
+            fqname, expr, explicit_imports, wildcard_imports, pkg_name, scope = item
+            val = _eval_string_expr(
+                expr,
+                string_consts=string_consts,
+                file_imports=explicit_imports,
+                wildcard_imports=wildcard_imports,
+                pkg_name=pkg_name,
+                current_class=scope,
+            )
+            if val is not None:
+                string_consts[fqname] = val
+                progressed = True
+            else:
+                next_pending.append(item)
+        pending = next_pending
+        if not progressed:
+            break
+
+    return string_consts
+
+
+def _annotation_path(
+    annotation_args: str,
+    *,
+    string_consts: dict[str, str] | None = None,
+    file_imports: dict[str, str] | None = None,
+    wildcard_imports: list[str] | tuple[str, ...] = (),
+    pkg_name: str = "",
+    current_class: str = "",
+) -> str:
+    """Read a route path from a literal, constant reference, or '+' concatenation."""
+    if "+" not in annotation_args:
+        attr_match = re.search(
+            r"\b(?:value|path)\b\s*=\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args
+        )
+        if attr_match:
+            return attr_match.group(1)
+        bare_match = re.match(r"\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args)
+        if bare_match:
+            return bare_match.group(1)
+
+    expr = _extract_path_expr(annotation_args)
+    if not expr:
+        return ""
+    resolved = _eval_string_expr(
+        expr,
+        string_consts=string_consts or {},
+        file_imports=file_imports or {},
+        wildcard_imports=wildcard_imports,
+        pkg_name=pkg_name,
+        current_class=current_class,
+    )
+    return resolved or ""
 
 
 def _annotation_methods(annotation_args: str) -> list[str]:
@@ -1356,6 +1654,7 @@ class JavaPlugin(LanguagePlugin):
         facts: list[dict[str, Any]] = []
         annotation_spans: dict[str, list[tuple[int, int, int, int]]] = {}
 
+        parsed_files: list[tuple[str, bytes, Node, str]] = []
         for full_path in unit.files:
             try:
                 rel_path = full_path.relative_to(repo_root).as_posix()
@@ -1369,12 +1668,17 @@ class JavaPlugin(LanguagePlugin):
 
             tree = self.parser.parse(source_bytes)
             pkg_name = self._extract_package(tree.root_node, source_bytes)
-            spans = _annotation_spans(tree.root_node, LineColumns(source_bytes))
+            parsed_files.append((rel_path, source_bytes, tree.root_node, pkg_name))
+
+        string_consts = _collect_unit_string_consts(parsed_files)
+
+        for rel_path, source_bytes, root, pkg_name in parsed_files:
+            spans = _annotation_spans(root, LineColumns(source_bytes))
             if spans:
                 annotation_spans[rel_path] = spans
 
             self._analyze_file(
-                tree.root_node,
+                root,
                 source_bytes,
                 rel_path,
                 pkg_name,
@@ -1386,6 +1690,7 @@ class JavaPlugin(LanguagePlugin):
                 entrypoints,
                 facts,
                 include_tests=include_tests,
+                string_consts=string_consts,
             )
 
         return IndexResult(
@@ -1494,9 +1799,11 @@ class JavaPlugin(LanguagePlugin):
         facts: list[dict[str, Any]] | None = None,
         *,
         include_tests: bool = False,
+        string_consts: dict[str, str] | None = None,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
+        const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
         field_types: dict[str, str] = {}
         columns = LineColumns(source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
@@ -1556,7 +1863,14 @@ class JavaPlugin(LanguagePlugin):
                         r"@RequestMapping\b(?:\s*\((.*)\))?", ann, flags=re.DOTALL
                     )
                     if ann_match:
-                        path = _annotation_path(ann_match.group(1) or "")
+                        path = _annotation_path(
+                            ann_match.group(1) or "",
+                            string_consts=string_consts,
+                            file_imports=const_imports,
+                            wildcard_imports=wildcard_imports,
+                            pkg_name=pkg_name,
+                            current_class=child_class,
+                        )
                         if path:
                             child_base_path = path.rstrip("/")
                     if _is_guard_annotation(ann):
@@ -1670,7 +1984,14 @@ class JavaPlugin(LanguagePlugin):
                                 http_method = ",".join(declared_methods)
 
                         # Extract route path
-                        route_path = _annotation_path(ann_args)
+                        route_path = _annotation_path(
+                            ann_args,
+                            string_consts=string_consts,
+                            file_imports=const_imports,
+                            wildcard_imports=wildcard_imports,
+                            pkg_name=pkg_name,
+                            current_class=current_class,
+                        )
 
                         full_route = (
                             f"{current_base_path}/{route_path.lstrip('/')}"
