@@ -12,6 +12,7 @@ from typing import Any
 from arch_indexer.core.graph_io import load_graph
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
+from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
 from arch_indexer.query import (
     QueryError,
     SymbolNotFoundError,
@@ -316,6 +317,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["file_or_symbol"],
         },
     },
+    FLOW_TRACE_SCHEMA,
 ]
 
 
@@ -338,6 +340,7 @@ class ReadOnlyMcpHandlers:
             "refs": self._handle_refs,
             "reach": self._handle_reach,
             "blast_radius": self._handle_blast_radius,
+            "flow_trace": lambda args: handle_flow_trace(self, args),
         }
 
     def close(self) -> None:
