@@ -376,12 +376,8 @@ def test_secret_keys_are_excluded_from_config_sinks(tmp_path: Path) -> None:
             (vp, 7, "java.net.http.HttpClient.send"),
         ],
     )
-    token_edges = [
-        e for e in graph["edges"] if e["source"] == "sym:com.acme.TokenClient.call"
-    ]
-    vault_edges = [
-        e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultLocalClient.read"
-    ]
+    token_edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.TokenClient.call"]
+    vault_edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultLocalClient.read"]
     assert any(e["target"] == "ext:http" for e in token_edges)
     assert all(e["target"] != "ext:cfg:acme.api.token" for e in token_edges)
     assert any(e["target"] == "ext:cfg:acme.vault.url" for e in vault_edges)
