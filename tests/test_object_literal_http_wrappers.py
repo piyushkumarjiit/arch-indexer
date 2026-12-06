@@ -422,3 +422,14 @@ def test_unimported_param_shadow_not_matched_to_single_obj_wrapper(tmp_path: Pat
         repo=repo,
     )
     assert wcalls == []
+
+    wcalls_no_refs, _ = _http_wrappers(
+        res.facts,
+        symbols_by_file,
+        symbols_by_fq,
+        res.entrypoints,
+        None,
+        reference_rows=None,
+        repo=repo,
+    )
+    assert wcalls_no_refs == []

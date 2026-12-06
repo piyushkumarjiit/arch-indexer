@@ -565,7 +565,6 @@ def _analyze_http_wrappers(
         "wrapper_params": wrapper_params,
         "wrapper_defs": wrapper_defs,
         "obj_wrapper_defs": obj_wrapper_defs,
-        "obj_methods_by_file": obj_methods_by_file,
         "import_refs_by_file": import_refs_by_file,
         "wrapper_internal_sites": wrapper_internal_sites,
         "js_symbols_by_fqname": js_symbols_by_fqname,
@@ -639,7 +638,6 @@ def _http_wrappers(
     if not wrapper_params and not obj_wrapper_defs:
         return [], []
 
-    obj_methods_by_file: dict[str, list[_ObjMethod]] = analysis["obj_methods_by_file"]
     import_refs_by_file: dict[str, set[str]] = analysis["import_refs_by_file"]
     js_symbols_by_fqname: dict[str, dict[str, Any]] = analysis["js_symbols_by_fqname"]
     literal_consts_by_file: dict[str, dict[str, str]] = analysis["literal_consts_by_file"]
@@ -652,15 +650,6 @@ def _http_wrappers(
     ]
     calls_with_enclosing = analysis["calls_with_enclosing"]
     resolve_call_target_fqs = analysis["resolve_call_target_fqs"]
-
-    local_obj_names_by_file: dict[str, set[str]] = {}
-    for fp, methods in obj_methods_by_file.items():
-        local_obj_names_by_file[fp] = {m.wrapper_name.split(".", 1)[0] for m in methods}
-    for fp, syms in symbols_by_file.items():
-        for sym in syms:
-            sname = sym.get("name")
-            if sname:
-                local_obj_names_by_file.setdefault(fp, set()).add(str(sname))
 
     def _module_prefixes(fpath: str) -> tuple[str, ...]:
         no_ext = Path(fpath).with_suffix("").as_posix().replace("/", ".")
@@ -697,14 +686,6 @@ def _http_wrappers(
             ]
             if len(imported) == 1:
                 return imported[0]
-            if len(imported) > 1:
-                return None
-        if (
-            reference_rows is None
-            and len(candidates) == 1
-            and nt.split(".", 1)[0] not in local_obj_names_by_file.get(fpath, set())
-        ):
-            return candidates[0]
         return None
 
     def resolve_url_arg(arg: dict[str, Any], file_path: str) -> str | None:
