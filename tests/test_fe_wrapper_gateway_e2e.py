@@ -364,8 +364,9 @@ def test_custom_npm_http_api_boundary_rule_wrapper_suppresses_internal_site_e2e(
         '[boundaries."custom-http-lib"]\n'
         'boundary = "sink"\n'
         'kind = "http_api"\n'
+        'canonical = "http"\n'
         'label = "Custom HTTP"\n'
-        'ecosystem = "npm"\n',
+        'ecosystems = ["npm"]\n',
         encoding="utf-8",
     )
     (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
