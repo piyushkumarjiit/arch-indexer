@@ -21,8 +21,11 @@ _ENV_REF_RE = re.compile(
 _CFG_PROPS_PREFIX_RE = re.compile(
     r"""@ConfigurationProperties\(\s*(?:[^)]*?\b(?:prefix|value)\s*=\s*)?["']([^"']+)["']"""
 )
-_URL_KEY_HINT_RE = re.compile(r"(?:^|[._-])(url|uri|host|addr|address|endpoint)(?:$|[._-])", re.I)
+_URL_KEY_HINT_RE = re.compile(
+    r"(?:^|[._-])(urls?|uris?|hosts?|addr(?:ess)?|endpoints?)(?:$|[._-])", re.I
+)
 _URL_ENV_HINT_RE = re.compile(r"(?:_URL|_URI|_HOST|_ADDR|_ADDRESS|_ENDPOINT)$", re.I)
+_SECRET_KEY_RE = re.compile(r"(?i)(password|secret|token|key)$")
 _SPRING_MODIFIERS = frozenset(
     {"private", "protected", "public", "static", "final", "volatile", "transient", "val", "var"}
 )
@@ -92,7 +95,7 @@ def _build_config_table(
     infra_rows: Sequence[Mapping[str, Any]],
     sidecars_by_host: Mapping[str, dict[str, Any]],
 ) -> tuple[dict[str, list[dict[str, Any]]], Any]:
-    env_hosts: dict[str, tuple[str, str, int]] = {}
+    env_hosts: dict[str, list[tuple[str, str, int]]] = {}
     raw_by_key: dict[str, list[dict[str, Any]]] = {}
 
     for row in infra_rows:
@@ -111,17 +114,26 @@ def _build_config_table(
                 unwrapped = re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev_val).strip()
                 m = _URL_LITERAL_RE.search(unwrapped)
                 if m and (parsed := urlparse(m.group(0))).hostname:
-                    env_hosts[str(ek).lower()] = (parsed.hostname.lower(), fpath, line_no)
+                    env_hosts.setdefault(str(ek).lower(), []).append(
+                        (parsed.hostname.lower(), fpath, line_no)
+                    )
         elif stype == "config_binding":
             key = str(summary.get("key") or "").strip()
             if not key:
                 continue
             host, env_var = summary.get("url_host"), summary.get("env_var")
+            host_s = str(host).lower() if isinstance(host, str) and host else None
+            env_s = str(env_var) if isinstance(env_var, str) and env_var else None
+            if not host_s and not env_s and (
+                _SECRET_KEY_RE.search(key)
+                or not (_URL_KEY_HINT_RE.search(key) or _URL_ENV_HINT_RE.search(key))
+            ):
+                continue
             raw_by_key.setdefault(key.lower(), []).append(
                 {
                     "config_key": key,
-                    "host": str(host).lower() if isinstance(host, str) and host else None,
-                    "env_var": str(env_var) if isinstance(env_var, str) and env_var else None,
+                    "host": host_s,
+                    "env_var": env_s,
                     "profile": summary.get("profile"),
                     "evidence_file": fpath,
                     "evidence_line": line_no,
@@ -132,40 +144,47 @@ def _build_config_table(
     for k_l, entries in raw_by_key.items():
         resolved: list[dict[str, Any]] = []
         for e in entries:
-            host, ev_file, ev_line, env_var = (
-                e["host"],
-                e["evidence_file"],
-                e["evidence_line"],
-                e["env_var"],
-            )
-            if env_var:
-                env_l = env_var.lower()
-                if env_l in env_hosts:
-                    host, ev_file, ev_line = env_hosts[env_l]
-                elif env_l in raw_by_key and (not host or host in _LOCAL_HOSTS):
-                    for eh in raw_by_key[env_l]:
-                        if eh["host"]:
-                            host, ev_file, ev_line = (
-                                eh["host"],
-                                eh["evidence_file"],
-                                eh["evidence_line"],
-                            )
-                            break
-            resolved.append(
-                {
-                    "config_key": e["config_key"],
-                    "host": host,
-                    "profile": e["profile"],
-                    "evidence_file": ev_file,
-                    "evidence_line": ev_line,
-                }
-            )
-        bindings_by_key[k_l] = resolved
+            is_secret = bool(_SECRET_KEY_RE.search(e["config_key"]))
+            if e["host"] or not is_secret:
+                resolved.append(
+                    {
+                        "config_key": e["config_key"],
+                        "host": e["host"],
+                        "profile": e["profile"],
+                        "evidence_file": e["evidence_file"],
+                        "evidence_line": e["evidence_line"],
+                    }
+                )
+            if e["env_var"]:
+                env_l = e["env_var"].lower()
+                for eh_host, eh_file, eh_line in env_hosts.get(env_l, ()):
+                    resolved.append(
+                        {
+                            "config_key": e["config_key"],
+                            "host": eh_host,
+                            "profile": e["profile"],
+                            "evidence_file": eh_file,
+                            "evidence_line": eh_line,
+                        }
+                    )
+                for eh in raw_by_key.get(env_l, ()):
+                    if eh["host"]:
+                        resolved.append(
+                            {
+                                "config_key": e["config_key"],
+                                "host": eh["host"],
+                                "profile": e["profile"],
+                                "evidence_file": eh["evidence_file"],
+                                "evidence_line": eh["evidence_line"],
+                            }
+                        )
+        if resolved:
+            bindings_by_key[k_l] = resolved
 
-    for env_l, (host, ev_file, ev_line) in env_hosts.items():
-        bindings_by_key.setdefault(
-            env_l,
-            [
+    for env_l, entries in env_hosts.items():
+        bucket = bindings_by_key.setdefault(env_l, [])
+        for host, ev_file, ev_line in entries:
+            bucket.append(
                 {
                     "config_key": env_l.upper(),
                     "host": host,
@@ -173,8 +192,7 @@ def _build_config_table(
                     "evidence_file": ev_file,
                     "evidence_line": ev_line,
                 }
-            ],
-        )
+            )
 
     def best_binding(key: str) -> ConfigSinkBinding | None:
         hits = bindings_by_key.get(key.lower())
@@ -185,6 +203,8 @@ def _build_config_table(
             key=lambda h: (
                 0 if (h["host"] and h["host"] in sidecars_by_host) else 1,
                 0 if (h["profile"] is None and h["host"] and h["host"] not in _LOCAL_HOSTS) else 1,
+                0 if (h["host"] and h["host"] not in _LOCAL_HOSTS) else 1,
+                0 if h["host"] else 1,
                 h["evidence_file"],
                 h["evidence_line"],
                 h["host"] or "",
@@ -247,14 +267,25 @@ def _is_single_client_file(symbols: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
+def _prop_ident_tokens(segment: str) -> set[str]:
+    if not segment:
+        return set()
+    camel = re.sub(r"-([a-z0-9])", lambda m: m.group(1).upper(), segment)
+    tokens = {segment, camel}
+    if camel:
+        tokens.add(f"get{camel[0].upper()}{camel[1:]}")
+    return tokens
+
+
 def _discover_config_beans(
     symbols_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
     file_lines_by_path: Mapping[str, list[str]],
     bindings_by_key: Mapping[str, list[dict[str, Any]]],
     best_binding: Any,
-) -> tuple[dict[str, list[ConfigSinkBinding]], dict[str, list[str]]]:
+) -> tuple[dict[str, list[ConfigSinkBinding]], dict[str, list[str]], dict[str, str]]:
     bean_bindings: dict[str, list[ConfigSinkBinding]] = {}
     bean_name_to_fqnames: dict[str, list[str]] = {}
+    bean_prefixes: dict[str, str] = {}
 
     for fpath, syms in symbols_by_file.items():
         lines = file_lines_by_path.get(fpath)
@@ -299,13 +330,10 @@ def _discover_config_beans(
                 if not ckey.startswith(prefix_l):
                     continue
                 head = ckey[len(prefix_l) :].split(".")[0]
-                camel = re.sub(r"-([a-z0-9])", lambda m: m.group(1).upper(), head)
-                getter = f"get{camel[0].upper()}{camel[1:]}" if camel else ""
                 if (
                     any(
                         re.search(rf"\b{re.escape(t)}\b", cls_text)
-                        for t in (camel, getter, head)
-                        if t
+                        for t in _prop_ident_tokens(head)
                     )
                     and (b := best_binding(ckey)) is not None
                 ):
@@ -313,11 +341,12 @@ def _discover_config_beans(
             if matched:
                 fq = str(cls_sym["fqname"])
                 bean_bindings[fq] = matched
+                bean_prefixes[fq] = prefix_l
                 bean_name_to_fqnames.setdefault(
                     str(cls_sym.get("name") or fq.rsplit(".", 1)[-1]), []
                 ).append(fq)
 
-    return bean_bindings, bean_name_to_fqnames
+    return bean_bindings, bean_name_to_fqnames, bean_prefixes
 
 
 def _referenced_beans(
@@ -385,7 +414,7 @@ def resolve_config_wired_sinks(
                 except OSError:
                     continue
 
-    bean_bindings, bean_name_to_fqnames = _discover_config_beans(
+    bean_bindings, bean_name_to_fqnames, bean_prefixes = _discover_config_beans(
         symbols_by_file, file_lines_by_path, bindings_by_key, best_binding
     )
     refs_by_file: dict[str, list[Mapping[str, Any]]] = {}
@@ -418,6 +447,7 @@ def resolve_config_wired_sinks(
             symbols_by_file.get(cfile, ()),
             sym_by_fq.get(sfq),
         )
+        top_classes = _top_classes(syms)
         enclosing_cls = _enclosing_class(syms, sym, cline)
         single_client = _is_single_client_file(syms)
         s_start = int(sym["start_line"]) if sym and sym.get("start_line") else 0
@@ -427,44 +457,49 @@ def resolve_config_wired_sinks(
         )
         method_tokens = set(re.findall(r"\w+", method_body))
 
-        matched: list[ConfigSinkBinding] = []
+        direct_matched: list[ConfigSinkBinding] = []
+        fallback_matched: list[ConfigSinkBinding] = []
         for idx, line in enumerate(lines, start=1):
-            if enclosing_cls and not (
-                int(enclosing_cls["start_line"]) <= idx <= int(enclosing_cls["end_line"])
+            if any(
+                c is not enclosing_cls and c["start_line"] <= idx <= c["end_line"]
+                for c in top_classes
             ):
                 continue
             for vm in _SPRING_VALUE_RE.finditer(line):
                 prop_key = vm.group(1).strip()
                 ident = _extract_spring_ident(lines, idx, vm.end())
-                if not (
-                    single_client
-                    or (s_start and s_end and s_start <= idx <= s_end)
+                is_direct = bool(
+                    (s_start and s_end and s_start <= idx <= s_end)
                     or (ident and ident in method_tokens)
                     or (prop_key in method_body)
-                ):
+                )
+                if not is_direct and not single_client:
                     continue
                 b = best_binding(prop_key)
                 if b is None and _URL_KEY_HINT_RE.search(prop_key):
                     b = ConfigSinkBinding(prop_key, None, None, cfile, idx)
                 if b is not None:
-                    matched.append(b)
+                    (direct_matched if is_direct else fallback_matched).append(b)
             for em in _ENV_REF_RE.finditer(line):
                 env_var = em.group(1).strip()
                 ident = _extract_env_lhs_ident(line, em.start(), cfile)
-                if not (
-                    single_client
-                    or (s_start and s_end and s_start <= idx <= s_end)
+                is_direct = bool(
+                    (s_start and s_end and s_start <= idx <= s_end)
                     or (ident and ident in method_tokens)
-                ):
+                    or (env_var in method_tokens)
+                )
+                if not is_direct and not single_client:
                     continue
                 b = best_binding(env_var)
                 if b is None and _URL_ENV_HINT_RE.search(env_var):
                     b = ConfigSinkBinding(env_var, None, None, cfile, idx)
                 if b is not None:
-                    matched.append(b)
+                    (direct_matched if is_direct else fallback_matched).append(b)
+
+        matched = list(direct_matched if direct_matched else fallback_matched)
 
         bean_hits = [
-            b
+            (bean_prefixes.get(bean_fq, ""), b)
             for bean_fq in _referenced_beans(
                 cfile,
                 enclosing_cls,
@@ -477,18 +512,24 @@ def resolve_config_wired_sinks(
             for b in bean_bindings[bean_fq]
         ]
         if len(bean_hits) > 1 and method_tokens:
-            specific = [
-                b
-                for b in bean_hits
-                if b.config_key.rsplit(".", 1)[-1] in method_tokens
-                or re.sub(
-                    r"-([a-z0-9])", lambda m: m.group(1).upper(), b.config_key.rsplit(".", 1)[-1]
-                )
-                in method_tokens
+            head_specific = [
+                (p, b)
+                for p, b in bean_hits
+                if p
+                and b.config_key.lower().startswith(p)
+                and (_prop_ident_tokens(b.config_key[len(p) :].split(".")[0]) & method_tokens)
             ]
-            if specific:
-                bean_hits = specific
-        matched.extend(bean_hits)
+            if head_specific:
+                bean_hits = head_specific
+            if len(bean_hits) > 1:
+                leaf_specific = [
+                    (p, b)
+                    for p, b in bean_hits
+                    if _prop_ident_tokens(b.config_key.rsplit(".", 1)[-1]) & method_tokens
+                ]
+                if leaf_specific:
+                    bean_hits = leaf_specific
+        matched.extend(b for _, b in bean_hits)
 
         if not matched:
             remaining.append(cand)

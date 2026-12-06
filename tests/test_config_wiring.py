@@ -329,3 +329,231 @@ def test_env_var_direct_retargets_to_ext_cfg_and_contract(tmp_path: Path) -> Non
     assert remaining[0]["target"] == "ext:cfg:PAYMENT_API_URL"
     assert remaining[0]["confidence"] == "config"
     assert "ext:cfg:PAYMENT_API_URL" in new_boundaries
+
+
+def test_secret_keys_are_excluded_from_config_sinks(tmp_path: Path) -> None:
+    tp = "src/main/java/com/acme/TokenClient.java"
+    vp = "src/main/java/com/acme/VaultLocalClient.java"
+    graph = _build(
+        tmp_path,
+        "secret-keys",
+        {
+            "src/main/resources/application.properties": (
+                "infra",
+                "acme.api.token=supersecret\n"
+                "acme.vault.api-key=vaultkey\n"
+                "acme.vault.url=http://localhost:8200\n",
+            ),
+            tp: (
+                "java",
+                "package com.acme;\n"
+                "public class TokenClient {\n"
+                '    @Value("${acme.api.token}")\n'
+                "    private String apiToken;\n"
+                "    public void call() { http.send(); }\n"
+                "}\n",
+            ),
+            vp: (
+                "java",
+                "package com.acme;\n"
+                "public class VaultLocalClient {\n"
+                '    @Value("${acme.vault.api-key}")\n'
+                "    private String apiKey;\n"
+                '    @Value("${acme.vault.url}")\n'
+                "    private String vaultUrl;\n"
+                "    public void read() { http.send(); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.TokenClient", "class", tp, 2, 6),
+            ("com.acme.TokenClient.call", "method", tp, 5, 5),
+            ("com.acme.VaultLocalClient", "class", vp, 2, 8),
+            ("com.acme.VaultLocalClient.read", "method", vp, 7, 7),
+        ],
+        [
+            (tp, 5, "java.net.http.HttpClient.send"),
+            (vp, 7, "java.net.http.HttpClient.send"),
+        ],
+    )
+    token_edges = [
+        e for e in graph["edges"] if e["source"] == "sym:com.acme.TokenClient.call"
+    ]
+    vault_edges = [
+        e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultLocalClient.read"
+    ]
+    assert any(e["target"] == "ext:http" for e in token_edges)
+    assert all(e["target"] != "ext:cfg:acme.api.token" for e in token_edges)
+    assert any(e["target"] == "ext:cfg:acme.vault.url" for e in vault_edges)
+    assert all(e["target"] != "ext:cfg:acme.vault.api-key" for e in vault_edges)
+
+
+def test_config_properties_getter_disambiguates_multi_property_bean(tmp_path: Path) -> None:
+    sc = "src/main/java/com/acme/ServiceUrlConfig.java"
+    pc = "src/main/java/com/acme/PaymentClient.java"
+    graph = _build(
+        tmp_path,
+        "bean-getter",
+        {
+            "src/main/resources/application.properties": (
+                "infra",
+                "service.urls.cart=http://cart-api:8080\n"
+                "service.urls.payment=http://payment-api:8080\n",
+            ),
+            sc: (
+                "java",
+                "package com.acme;\n"
+                '@ConfigurationProperties(prefix = "service.urls")\n'
+                "public class ServiceUrlConfig {\n"
+                "    private String cart;\n"
+                "    private String payment;\n"
+                "    public String getCart() { return cart; }\n"
+                "    public String getPayment() { return payment; }\n"
+                "}\n",
+            ),
+            pc: (
+                "java",
+                "package com.acme;\n"
+                "public class PaymentClient {\n"
+                "    private final ServiceUrlConfig urls;\n"
+                "    public PaymentClient(ServiceUrlConfig urls) { this.urls = urls; }\n"
+                "    public void pay() { http.send(urls.getPayment()); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.ServiceUrlConfig", "class", sc, 3, 8),
+            ("com.acme.PaymentClient", "class", pc, 2, 6),
+            ("com.acme.PaymentClient.pay", "method", pc, 5, 5),
+        ],
+        [(pc, 5, "java.net.http.HttpClient.send")],
+    )
+    edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.PaymentClient.pay"]
+    assert any(e["target"] == "ext:cfg:service.urls.payment" for e in edges)
+    assert all(e["target"] != "ext:cfg:service.urls.cart" for e in edges)
+
+
+def test_env_hosts_prefers_sidecar_over_later_localhost_override(tmp_path: Path) -> None:
+    vc = "src/main/java/com/acme/VaultClient.java"
+    graph = _build(
+        tmp_path,
+        "env-override",
+        {
+            "compose.yaml": (
+                "infra",
+                "services:\n"
+                "  app:\n"
+                "    build: .\n"
+                "    environment:\n"
+                "      ACME_VAULT_ADDR: http://vault:8200\n"
+                "  dev-worker:\n"
+                "    build: .\n"
+                "    environment:\n"
+                "      ACME_VAULT_ADDR: http://localhost:8200\n"
+                "  vault:\n"
+                "    image: hashicorp/vault:1.18\n",
+            ),
+            "src/main/resources/application.properties": (
+                "infra",
+                "acme.vault.address=${ACME_VAULT_ADDR:http://localhost:8200}\n",
+            ),
+            vc: (
+                "java",
+                "package com.acme;\n"
+                "public class VaultClient {\n"
+                '    @Value("${acme.vault.address}")\n'
+                "    private String addr;\n"
+                "    public void read() { http.send(); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.VaultClient", "class", vc, 2, 6),
+            ("com.acme.VaultClient.read", "method", vc, 5, 5),
+        ],
+        [(vc, 5, "java.net.http.HttpClient.send")],
+    )
+    edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultClient.read"]
+    assert any(e["target"] == "svc:vault" and e["confidence"] == "config" for e in edges)
+
+
+def test_module_level_env_var_wires_inside_class_method(tmp_path: Path) -> None:
+    src = tmp_path / "client.py"
+    src.write_text(
+        "import os\nimport requests\n\n"
+        'PAYMENT_API_URL = os.getenv("PAYMENT_API_URL")\n\n'
+        "class PaymentClient:\n"
+        "    def pay(self):\n"
+        "        return requests.get(PAYMENT_API_URL)\n",
+        encoding="utf-8",
+    )
+    remaining, sidecar_edges, new_boundaries = resolve_config_wired_sinks(
+        [
+            {
+                "source_fqname": "client.PaymentClient.pay",
+                "target": "ext:http",
+                "canonical": "http",
+                "token": "requests.get",
+                "boundary_kind": "http_api",
+                "file": "client.py",
+                "line": 8,
+            }
+        ],
+        {
+            "client.py": [
+                {
+                    "fqname": "client.PaymentClient",
+                    "name": "PaymentClient",
+                    "kind": "class",
+                    "file_path": "client.py",
+                    "start_line": 6,
+                    "end_line": 8,
+                },
+                {
+                    "fqname": "client.PaymentClient.pay",
+                    "name": "pay",
+                    "kind": "method",
+                    "file_path": "client.py",
+                    "start_line": 7,
+                    "end_line": 8,
+                },
+            ]
+        },
+        [],
+        repo=tmp_path,
+        sidecars_by_host={},
+    )
+    assert sidecar_edges == []
+    assert remaining[0]["target"] == "ext:cfg:PAYMENT_API_URL"
+    assert "ext:cfg:PAYMENT_API_URL" in new_boundaries
+
+
+def test_single_client_prefers_directly_referenced_value_over_lexicographic_first(
+    tmp_path: Path,
+) -> None:
+    oc = "src/main/java/com/acme/OrderClient.java"
+    graph = _build(
+        tmp_path,
+        "single-client-multi-value",
+        {
+            oc: (
+                "java",
+                "package com.acme;\n"
+                "public class OrderClient {\n"
+                '    @Value("${billing.api.url}")\n'
+                "    private String billingUrl;\n"
+                '    @Value("${shipping.api.url}")\n'
+                "    private String shippingUrl;\n"
+                "    public void ship() { http.send(shippingUrl); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.OrderClient", "class", oc, 2, 8),
+            ("com.acme.OrderClient.ship", "method", oc, 7, 7),
+        ],
+        [(oc, 7, "java.net.http.HttpClient.send")],
+    )
+    edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.OrderClient.ship"]
+    assert any(e["target"] == "ext:cfg:shipping.api.url" for e in edges)
+    assert all(e["target"] != "ext:cfg:billing.api.url" for e in edges)
