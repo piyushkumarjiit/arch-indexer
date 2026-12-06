@@ -498,7 +498,10 @@ def test_v20_readonly_schema_compatibility(tmp_path: Path) -> None:
 
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
     try:
-        assert handlers.dispatch("def", {"symbol": "app.fn"})["definitions"][0]["symbol_role"] == "other"
+        assert (
+            handlers.dispatch("def", {"symbol": "app.fn"})["definitions"][0]["symbol_role"]
+            == "other"
+        )
         refs_res = handlers.dispatch("refs", {"symbol": "app.fn"})
         assert refs_res["total"] == 1 and refs_res["references"][0]["ref_role"] is None
         assert handlers.dispatch("reach", {"target": "app.fn"})["edges"] == []
@@ -596,9 +599,7 @@ def test_blast_radius_includes_entrypoint_sourced_boundaries(tmp_path: Path) -> 
                 "line": 18,
             }
         ],
-        "external_sinks": [
-            {"id": "ext:stripe.com", "kind": "external", "label": "stripe.com"}
-        ],
+        "external_sinks": [{"id": "ext:stripe.com", "kind": "external", "label": "stripe.com"}],
     }
     (graph_dir / "graph.json").write_text(json.dumps(graph_payload), encoding="utf-8")
 

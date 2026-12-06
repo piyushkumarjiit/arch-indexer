@@ -234,7 +234,9 @@ def _collect_graph_impact(
         if not isinstance(node, Mapping):
             continue
         n_line = node.get("line")
-        n_loc = (str(node["file"]), int(n_line)) if node.get("file") and n_line is not None else None
+        n_loc = (
+            (str(node["file"]), int(n_line)) if node.get("file") and n_line is not None else None
+        )
         if (
             node.get("symbol") in fqs
             or node.get("file") in match_files
