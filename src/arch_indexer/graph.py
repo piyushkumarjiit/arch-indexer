@@ -1880,6 +1880,7 @@ def build_graph(
         classifier=boundary_classifier,
         reference_rows=reference_rows,
         include_tests=include_tests,
+        repo=repo,
     )
     for wc in wrapper_calls:
         entrypoint_nodes.append(

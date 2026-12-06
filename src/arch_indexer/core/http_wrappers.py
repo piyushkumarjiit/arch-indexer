@@ -99,8 +99,13 @@ def _json_list(raw: Any) -> list[Any]:
     return parsed if isinstance(parsed, list) else []
 
 
+_EXTERNAL_URL_PREFIX_RE = re.compile(r"""^['"`]https?://""", re.IGNORECASE)
+
+
 def _is_external_absolute_url_arg(arg: Mapping[str, Any]) -> bool:
     txt = str(arg.get("text") or "").strip()
+    if _EXTERNAL_URL_PREFIX_RE.match(txt):
+        return True
     unquoted = _unquote_arg(txt)
     if unquoted is None:
         return False
@@ -132,9 +137,11 @@ def _node_text(node: Node | None, source: bytes) -> str:
 
 def _extract_ts_params(func_node: Node, source: bytes) -> list[str]:
     single = func_node.child_by_field_name("parameter")
-    if single is not None and single.type == "identifier":
-        name = _node_text(single, source).strip()
-        return [name] if name else []
+    if single is not None:
+        if single.type == "identifier":
+            name = _node_text(single, source).strip()
+            return [name] if name else []
+        return ["\x00"]
     params_node = func_node.child_by_field_name("parameters")
     if params_node is None:
         return []
@@ -142,14 +149,18 @@ def _extract_ts_params(func_node: Node, source: bytes) -> list[str]:
     for child in params_node.named_children:
         if child.type in ("required_parameter", "optional_parameter", "rest_parameter"):
             pat = child.child_by_field_name("pattern")
+            if pat is not None and pat.type == "this":
+                continue
             if pat is not None and pat.type == "identifier":
                 pname = _node_text(pat, source).strip()
-                if pname:
-                    out.append(pname)
+                out.append(pname if pname else "\x00")
+            else:
+                out.append("\x00")
         elif child.type == "identifier":
             pname = _node_text(child, source).strip()
-            if pname:
-                out.append(pname)
+            out.append(pname if pname else "\x00")
+        elif child.type in ("object_pattern", "array_pattern", "rest_pattern"):
+            out.append("\x00")
     return out
 
 
@@ -261,17 +272,24 @@ def _analyze_http_wrappers(
         same_file_by_name.setdefault((sym["file_path"], sname), []).append(fq)
 
     call_refs_by_point: dict[tuple[str, int, int], list[str]] = {}
+    import_refs_by_file: dict[str, set[str]] = {}
     for ref in reference_rows or ():
-        if ref.get("ref_kind") != "call":
-            continue
+        rkind = ref.get("ref_kind")
         rpath = ref.get("file_path")
-        rline = ref.get("line")
-        rcol = ref.get("col")
         rfq = ref.get("symbol_fqname")
-        if not rpath or rline is None or rcol is None or not rfq:
+        if not rpath or not rfq:
             continue
         rpath_s = str(rpath)
         if not in_wrapper_scope(rpath_s):
+            continue
+        if rkind == "import":
+            import_refs_by_file.setdefault(rpath_s, set()).add(str(rfq))
+            continue
+        if rkind != "call":
+            continue
+        rline = ref.get("line")
+        rcol = ref.get("col")
+        if rline is None or rcol is None:
             continue
         call_refs_by_point.setdefault((rpath_s, int(rline), int(rcol)), []).append(str(rfq))
 
@@ -466,12 +484,29 @@ def _analyze_http_wrappers(
                         wrapper_hops.setdefault(enc_fq, wrapper_hops.get(first_t, 1) + 1)
                         if first_t in wrapper_fetch_sites:
                             wrapper_fetch_sites.setdefault(enc_fq, wrapper_fetch_sites[first_t])
+                        if enc_fq in wrapper_fetch_sites:
+                            sym = js_symbols_by_fqname[enc_fq]
+                            wname = str(sym.get("name") or enc_fq.rsplit(".", 1)[-1])
+                            http_method = _bound_http_verb(args, target_idxs) or (
+                                extra.get("http_method") if isinstance(extra, dict) else None
+                            )
+                            wrapper_defs.setdefault(
+                                wname,
+                                HttpWrapperDef(
+                                    wrapper_name=wname,
+                                    file_path=str(sym["file_path"]),
+                                    http_method=http_method,
+                                    url_param_index=min(wrapper_params[enc_fq]),
+                                    hops=wrapper_hops[enc_fq],
+                                    underlying_fetch_site=wrapper_fetch_sites[enc_fq],
+                                ),
+                            )
                         changed = True
         if not changed:
             break
 
     # Detect 1-hop and 2-hop object-literal method wrappers.
-    obj_wrapper_defs: dict[str, HttpWrapperDef] = {}
+    obj_wrapper_defs: dict[tuple[str, str], HttpWrapperDef] = {}
     for fpath, obj_methods in obj_methods_by_file.items():
         file_calls = [f for f in call_facts if f["file_path"] == fpath]
         for obj_m in obj_methods:
@@ -498,8 +533,8 @@ def _analyze_http_wrappers(
                             underlying_fetch_site=site,
                         )
                         wrapper_internal_sites.add(site)
-                        obj_wrapper_defs[obj_m.wrapper_name] = wdef
-                        wrapper_defs[obj_m.wrapper_name] = wdef
+                        obj_wrapper_defs[(fpath, obj_m.wrapper_name)] = wdef
+                        wrapper_defs.setdefault(obj_m.wrapper_name, wdef)
                     continue
 
                 targets = resolve_call_target_fqs(fact, None)
@@ -510,22 +545,27 @@ def _analyze_http_wrappers(
                 t_idxs = wrapper_params[first_t]
                 p_idxs = _url_param_indices(args, obj_m.params, t_idxs)
                 if p_idxs and first_t in wrapper_fetch_sites:
-                    bound_verb = _bound_http_verb(args, t_idxs)
+                    extra = _json_obj(fact.get("extra_json"))
+                    http_method = _bound_http_verb(args, t_idxs) or (
+                        extra.get("http_method") if isinstance(extra, dict) else None
+                    )
                     wdef = HttpWrapperDef(
                         wrapper_name=obj_m.wrapper_name,
                         file_path=fpath,
-                        http_method=bound_verb,
+                        http_method=http_method,
                         url_param_index=min(p_idxs),
                         hops=1 + wrapper_hops.get(first_t, 1),
                         underlying_fetch_site=wrapper_fetch_sites[first_t],
                     )
-                    obj_wrapper_defs[obj_m.wrapper_name] = wdef
-                    wrapper_defs[obj_m.wrapper_name] = wdef
+                    obj_wrapper_defs[(fpath, obj_m.wrapper_name)] = wdef
+                    wrapper_defs.setdefault(obj_m.wrapper_name, wdef)
 
     return {
         "wrapper_params": wrapper_params,
         "wrapper_defs": wrapper_defs,
         "obj_wrapper_defs": obj_wrapper_defs,
+        "obj_methods_by_file": obj_methods_by_file,
+        "import_refs_by_file": import_refs_by_file,
         "wrapper_internal_sites": wrapper_internal_sites,
         "js_symbols_by_fqname": js_symbols_by_fqname,
         "literal_consts_by_file": literal_consts_by_file,
@@ -594,10 +634,12 @@ def _http_wrappers(
         repo=repo,
     )
     wrapper_params: dict[str, set[int]] = analysis["wrapper_params"]
-    obj_wrapper_defs: dict[str, HttpWrapperDef] = analysis["obj_wrapper_defs"]
+    obj_wrapper_defs: dict[tuple[str, str], HttpWrapperDef] = analysis["obj_wrapper_defs"]
     if not wrapper_params and not obj_wrapper_defs:
         return [], []
 
+    obj_methods_by_file: dict[str, list[_ObjMethod]] = analysis["obj_methods_by_file"]
+    import_refs_by_file: dict[str, set[str]] = analysis["import_refs_by_file"]
     js_symbols_by_fqname: dict[str, dict[str, Any]] = analysis["js_symbols_by_fqname"]
     literal_consts_by_file: dict[str, dict[str, str]] = analysis["literal_consts_by_file"]
     literal_consts_by_fqname: dict[str, str] = analysis["literal_consts_by_fqname"]
@@ -609,6 +651,58 @@ def _http_wrappers(
     ]
     calls_with_enclosing = analysis["calls_with_enclosing"]
     resolve_call_target_fqs = analysis["resolve_call_target_fqs"]
+
+    local_obj_names_by_file: dict[str, set[str]] = {}
+    for fp, methods in obj_methods_by_file.items():
+        local_obj_names_by_file[fp] = {m.wrapper_name.split(".", 1)[0] for m in methods}
+    for fp, syms in symbols_by_file.items():
+        for sym in syms:
+            sname = sym.get("name")
+            if sname:
+                local_obj_names_by_file.setdefault(fp, set()).add(str(sname))
+
+    def _module_prefixes(fpath: str) -> tuple[str, ...]:
+        no_ext = Path(fpath).with_suffix("").as_posix().replace("/", ".")
+        if no_ext.endswith(".index"):
+            return (no_ext, no_ext[: -len(".index")])
+        return (no_ext,)
+
+    obj_wrappers_by_fqname: dict[str, HttpWrapperDef] = {}
+    obj_wrappers_by_name: dict[str, list[HttpWrapperDef]] = {}
+    for (wpath, wname), wdef in obj_wrapper_defs.items():
+        obj_wrappers_by_name.setdefault(wname, []).append(wdef)
+        for mp in _module_prefixes(wpath):
+            obj_wrappers_by_fqname[f"{mp}.{wname}"] = wdef
+
+    def _match_obj_wrapper(fact: Mapping[str, Any], fpath: str) -> HttpWrapperDef | None:
+        nt = str(fact.get("name_text") or "").strip()
+        if not nt:
+            return None
+        if (fpath, nt) in obj_wrapper_defs:
+            return obj_wrapper_defs[(fpath, nt)]
+        nfq = str(fact.get("name_fqname") or "").strip()
+        if nfq:
+            return obj_wrappers_by_fqname.get(nfq)
+        candidates = obj_wrappers_by_name.get(nt, ())
+        if not candidates:
+            return None
+        imports = import_refs_by_file.get(fpath, set())
+        if imports:
+            obj_root = nt.split(".", 1)[0]
+            imported = [
+                wdef
+                for wdef in candidates
+                if any(f"{mp}.{obj_root}" in imports for mp in _module_prefixes(wdef.file_path))
+            ]
+            if len(imported) == 1:
+                return imported[0]
+            if len(imported) > 1:
+                return None
+        if len(candidates) == 1 and nt.split(".", 1)[0] not in local_obj_names_by_file.get(
+            fpath, set()
+        ):
+            return candidates[0]
+        return None
 
     def resolve_url_arg(arg: dict[str, Any], file_path: str) -> str | None:
         raw_txt = str(arg.get("text") or "").strip()
@@ -650,15 +744,7 @@ def _http_wrappers(
 
         matched_obj_def: HttpWrapperDef | None = None
         if not matched_idxs and obj_wrapper_defs:
-            nt = str(fact.get("name_text") or "").strip()
-            nfq = str(fact.get("name_fqname") or "").strip()
-            if nt in obj_wrapper_defs:
-                matched_obj_def = obj_wrapper_defs[nt]
-            elif nfq:
-                for wname, wdef in obj_wrapper_defs.items():
-                    if nfq == wname or nfq.endswith(f".{wname}"):
-                        matched_obj_def = wdef
-                        break
+            matched_obj_def = _match_obj_wrapper(fact, fpath)
             if matched_obj_def is not None:
                 matched_idxs.add(matched_obj_def.url_param_index)
 
