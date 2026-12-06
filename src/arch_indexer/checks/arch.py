@@ -61,6 +61,8 @@ _NON_EXEC_DATA_SUFFIXES = (
 _MAX_CYCLES_PER_SCC = 25
 _MAX_TOTAL_CYCLES = 100
 _MAX_EVIDENCE_PER_HOP = 3
+_MAX_SAMPLE_EDGES_PER_SCC = 5
+_FAIL_ON_CHOICES = ("all", "rules", "sccs", "none")
 
 
 def _is_boundary_id(node_id: str) -> bool:
@@ -294,21 +296,65 @@ def _enumerate_scc_cycles(
     return cycles, truncated
 
 
+def _build_scc_summaries(
+    sccs: Sequence[Sequence[str]],
+    adj: Mapping[str, Sequence[str]],
+    hop_records: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build one deterministic summary record per nontrivial Tarjan SCC."""
+    summaries: list[dict[str, Any]] = []
+    for scc in sccs:
+        scc_nodes = list(scc)
+        scc_set = set(scc_nodes)
+        internal_edges: list[tuple[str, str]] = []
+        for u in scc_nodes:
+            for v in adj.get(u, ()):
+                if v in scc_set:
+                    internal_edges.append((u, v))
+        sample_edges: list[dict[str, Any]] = []
+        for u, v in internal_edges[:_MAX_SAMPLE_EDGES_PER_SCC]:
+            rec = hop_records[(u, v)]
+            ev_list = [
+                {"file": f, "line": ln, "kind": k}
+                for f, ln, k in sorted(rec["evidence"])[:_MAX_EVIDENCE_PER_HOP]
+            ]
+            sample_edges.append(
+                {
+                    "source": u,
+                    "target": v,
+                    "kinds": sorted(rec["kinds"]),
+                    "evidence": ev_list,
+                }
+            )
+        summaries.append(
+            {
+                "modules": scc_nodes,
+                "size": len(scc_nodes),
+                "edge_count": len(internal_edges),
+                "sample_edges": sample_edges,
+            }
+        )
+    return summaries
+
+
 def _detect_cycles(
     edges: Sequence[Mapping[str, Any]],
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     modules: Sequence[Mapping[str, Any]] = (),
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Detect directed dependency cycles between modules.
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Detect directed dependency cycles and SCC summaries between modules.
 
     Module edges come from symbol-level ``edges`` plus ``depends_on`` pairs, so
-    import-only cycles are detected too. A hop that already has a graph edge keeps
-    that edge's evidence; an import-only hop has the ``depends_on`` kind and no site.
+    import-only cycles are detected too. Callback/handler ``registers`` edges are
+    excluded so registration-only hops do not trigger false module cycles.
     """
     hop_records: dict[tuple[str, str], dict[str, Any]] = {}
     adj_sets: dict[str, set[str]] = {}
 
     for edge in edges:
+        kind = str(edge.get("kind") or "calls")
+        if kind == "registers":
+            continue
         src_id = str(edge.get("source") or "")
         tgt_id = str(edge.get("target") or "")
         if not src_id or not tgt_id or _is_boundary_id(src_id) or _is_boundary_id(tgt_id):
@@ -331,7 +377,6 @@ def _detect_cycles(
             (src_mod_s, tgt_mod_s),
             {"kinds": set(), "evidence": set()},
         )
-        kind = str(edge.get("kind") or "calls")
         hop["kinds"].add(kind)
         fpath = str(edge.get("file") or "")
         line = int(edge.get("line") or 0)
@@ -358,11 +403,12 @@ def _detect_cycles(
             )
 
     if not adj_sets:
-        return [], []
+        return [], [], []
 
     all_mods = sorted(adj_sets)
     adj = {m: sorted(adj_sets[m]) for m in all_mods}
     sccs = _tarjan_sccs(all_mods, adj)
+    scc_summaries = _build_scc_summaries(sccs, adj, hop_records)
 
     notes: list[str] = []
     cycles_out: list[dict[str, Any]] = []
@@ -413,7 +459,7 @@ def _detect_cycles(
         )
 
     cycles_out.sort(key=lambda c: (len(c["cycle"]), c["cycle"]))
-    return cycles_out, notes
+    return cycles_out, scc_summaries, notes
 
 
 def _is_infra_module(
@@ -818,6 +864,7 @@ class ArchCheckReport:
     entrypoints_checked: int
     forbid_rules_checked: int
     cycles: list[dict[str, Any]] = field(default_factory=list)
+    sccs: list[dict[str, Any]] = field(default_factory=list)
     dead_modules: list[dict[str, Any]] = field(default_factory=list)
     orphan_entrypoints: list[dict[str, Any]] = field(default_factory=list)
     rule_violations: list[dict[str, Any]] = field(default_factory=list)
@@ -899,6 +946,7 @@ class ArchCheckReport:
                 "total_violations": self.total_violations,
             },
             "cycles": self.cycles,
+            "sccs": self.sccs,
             "dead_modules": self.dead_modules,
             "orphan_entrypoints": self.orphan_entrypoints,
             "rule_violations": self.rule_violations,
@@ -941,7 +989,7 @@ def check_arch(
     raw_edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
     all_edges = [*raw_edges, *synthesize_resource_edges(graph, nodes_by_id, strict=False)]
 
-    cycles, cycle_notes = _detect_cycles(all_edges, nodes_by_id, graph.get("modules", ()))
+    cycles, sccs, cycle_notes = _detect_cycles(all_edges, nodes_by_id, graph.get("modules", ()))
     dead_modules, dead_notes = _detect_dead_modules(
         graph,
         nodes_by_id,
@@ -981,6 +1029,7 @@ def check_arch(
         entrypoints_checked=entrypoints_checked,
         forbid_rules_checked=dedup_forbid_count,
         cycles=cycles,
+        sccs=sccs,
         dead_modules=dead_modules,
         orphan_entrypoints=orphan_entrypoints,
         rule_violations=rule_violations,
@@ -993,6 +1042,17 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
     lines: list[str] = []
     for note in report.notes:
         lines.append(f"Note: {note}")
+
+    if report.sccs:
+        lines.append(f"Cycle SCCs ({len(report.sccs)}):")
+        for idx, scc in enumerate(report.sccs, start=1):
+            mods_preview = ", ".join(scc["modules"][:6])
+            if len(scc["modules"]) > 6:
+                mods_preview += f", ... (+{len(scc['modules']) - 6} more)"
+            lines.append(
+                f"  SCC #{idx}: {scc['size']} module(s), {scc['edge_count']} edge(s) "
+                f"[{mods_preview}]"
+            )
 
     for cyc in report.cycles:
         hop_ev = []
@@ -1048,6 +1108,19 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _should_fail_check_arch(report: ArchCheckReport, fail_on: str) -> bool:
+    """Return True if ``report`` should exit non-zero under ``fail_on`` policy."""
+    if fail_on == "all":
+        return not report.valid
+    if fail_on == "rules":
+        return bool(report.rule_violations)
+    if fail_on == "sccs":
+        return bool(report.sccs or report.cycles)
+    if fail_on == "none":
+        return False
+    raise ValueError(f"Invalid --fail-on value '{fail_on}'; expected one of {_FAIL_ON_CHOICES}")
+
+
 def run_check_arch(
     repo: str | Path,
     *,
@@ -1055,18 +1128,25 @@ def run_check_arch(
     output_format: str = "text",
     forbid: Sequence[str] | None = None,
     cache_dir: str | Path | None = None,
+    fail_on: str = "all",
+    advisory: bool = False,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
     """CLI runner for ``arch-indexer check-arch``.
 
     Returns:
-        0 when valid, 3 on architectural violations, 1 on missing/malformed inputs.
+        0 when passing under ``fail_on`` policy, 3 on failing violations, 1 on invalid inputs.
     """
     stdout = out if out is not None else sys.stdout
     stderr = err if err is not None else sys.stderr
+    effective_fail_on = "none" if advisory else fail_on
 
     try:
+        if effective_fail_on not in _FAIL_ON_CHOICES:
+            raise ValueError(
+                f"Invalid --fail-on value '{effective_fail_on}'; expected one of {_FAIL_ON_CHOICES}"
+            )
         report = check_arch(repo, docs_dir=docs_dir, extra_forbid=forbid, cache_dir=cache_dir)
     except ValueError as exc:
         stderr.write(f"Error running check-arch: {exc}\n")
@@ -1077,4 +1157,4 @@ def run_check_arch(
     else:
         stdout.write(format_arch_report_text(report))
 
-    return 0 if report.valid else 3
+    return 3 if _should_fail_check_arch(report, effective_fail_on) else 0
