@@ -288,6 +288,10 @@ def handle_dead_routes(
     include_infra = _opt_bool(arguments, "include_infra", False)
     store, _ = handlers.open_store()
     graph = handlers.load_graph()
+    cache_key = (handlers._graph_key, handlers._store_key)
+    cached = handlers._dead_routes_cache.get(include_infra)
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
     has_ep_table = _has_table(store.conn, "entrypoints")
     nodes = [n for n in graph.get("nodes", ()) if isinstance(n, Mapping)]
     edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
@@ -358,7 +362,7 @@ def handle_dead_routes(
     unwired_be.sort(
         key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["symbol_fqname"])
     )
-    return {
+    result = {
         "include_infra": include_infra,
         "dead_fe_routes": dead_fe,
         "unwired_be_routes": unwired_be,
@@ -368,3 +372,5 @@ def handle_dead_routes(
             "total_dead_routes": len(dead_fe) + len(unwired_be),
         },
     }
+    handlers._dead_routes_cache[include_infra] = (cache_key, result)
+    return result

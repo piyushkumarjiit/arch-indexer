@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +195,90 @@ def _bfs_call_edges(
     return depths, edges_out[:limit]
 
 
+@dataclass(slots=True)
+class _GraphIndex:
+    """Precomputed lookup indexes over a loaded ``graph.json`` payload."""
+
+    files_to_module: dict[str, str]
+    bounds: dict[str, dict[str, Any]]
+    nodes_by_id: dict[str, Mapping[str, Any]]
+    nodes_by_symbol: dict[str, list[Mapping[str, Any]]]
+    nodes_by_file: dict[str, list[Mapping[str, Any]]]
+    nodes_by_loc: dict[tuple[str, int], list[Mapping[str, Any]]]
+    edges_by_source: dict[str, list[Mapping[str, Any]]]
+    edges_by_file: dict[str, list[Mapping[str, Any]]]
+    fe_to_be_edges: dict[str, list[Mapping[str, Any]]]
+
+
+def _build_graph_index(graph: Mapping[str, Any]) -> _GraphIndex:
+    """Build lookup dictionaries once per ``graph.json`` load."""
+    files_to_module: dict[str, str] = {}
+    for f in graph.get("files", ()):
+        if isinstance(f, Mapping):
+            fp, mid = f.get("path"), f.get("module_id")
+            if fp and mid:
+                files_to_module[str(fp)] = str(mid)
+
+    bounds: dict[str, dict[str, Any]] = {}
+    for key in (
+        "data_stores",
+        "external_sinks",
+        "unlinked_external_sinks",
+        "resources",
+        "sidecars",
+    ):
+        for rec in graph.get(key, ()):
+            if isinstance(rec, Mapping) and rec.get("id"):
+                bounds[str(rec["id"])] = dict(rec)
+
+    nodes_by_id: dict[str, Mapping[str, Any]] = {}
+    nodes_by_symbol: dict[str, list[Mapping[str, Any]]] = {}
+    nodes_by_file: dict[str, list[Mapping[str, Any]]] = {}
+    nodes_by_loc: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
+    for node in graph.get("nodes", ()):
+        if not isinstance(node, Mapping):
+            continue
+        nid = node.get("id")
+        if nid:
+            nodes_by_id[str(nid)] = node
+        sym = node.get("symbol")
+        if isinstance(sym, str) and sym:
+            nodes_by_symbol.setdefault(sym, []).append(node)
+        nf = node.get("file")
+        if isinstance(nf, str) and nf:
+            nodes_by_file.setdefault(nf, []).append(node)
+            n_line = node.get("line")
+            if n_line is not None:
+                nodes_by_loc.setdefault((nf, int(n_line)), []).append(node)
+
+    edges_by_source: dict[str, list[Mapping[str, Any]]] = {}
+    edges_by_file: dict[str, list[Mapping[str, Any]]] = {}
+    fe_to_be_edges: dict[str, list[Mapping[str, Any]]] = {}
+    for edge in graph.get("edges", ()):
+        if not isinstance(edge, Mapping):
+            continue
+        src = str(edge.get("source") or "")
+        tgt = str(edge.get("target") or "")
+        edges_by_source.setdefault(src, []).append(edge)
+        ef = edge.get("file")
+        if isinstance(ef, str) and ef:
+            edges_by_file.setdefault(ef, []).append(edge)
+        if edge.get("kind") == "http_request":
+            fe_to_be_edges.setdefault(tgt, []).append(edge)
+
+    return _GraphIndex(
+        files_to_module=files_to_module,
+        bounds=bounds,
+        nodes_by_id=nodes_by_id,
+        nodes_by_symbol=nodes_by_symbol,
+        nodes_by_file=nodes_by_file,
+        nodes_by_loc=nodes_by_loc,
+        edges_by_source=edges_by_source,
+        edges_by_file=edges_by_file,
+        fe_to_be_edges=fe_to_be_edges,
+    )
+
+
 def _collect_graph_impact(
     conn: sqlite3.Connection,
     graph: Mapping[str, Any],
@@ -201,12 +286,10 @@ def _collect_graph_impact(
     impacted_files: set[str],
     match_files: set[str],
     eps: Sequence[Mapping[str, Any]] = (),
+    graph_index: _GraphIndex | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    f2m = {
-        str(f["path"]): str(f["module_id"])
-        for f in graph.get("files", [])
-        if isinstance(f, Mapping) and f.get("path") and f.get("module_id")
-    }
+    idx = graph_index if graph_index is not None else _build_graph_index(graph)
+    f2m = idx.files_to_module
     mods = {f2m[fp] for fp in impacted_files if fp in f2m}
     if not mods and impacted_files:
         ph = ", ".join("?" for _ in impacted_files)
@@ -218,18 +301,7 @@ def _collect_graph_impact(
             )
         }
 
-    bounds = {
-        str(rec["id"]): dict(rec)
-        for key in (
-            "data_stores",
-            "external_sinks",
-            "unlinked_external_sinks",
-            "resources",
-            "sidecars",
-        )
-        for rec in graph.get(key, [])
-        if isinstance(rec, Mapping) and rec.get("id")
-    }
+    bounds = idx.bounds
     ep_ids = {str(ep["id"]) for ep in eps if ep.get("id") is not None}
     ep_locs = {
         (str(ep["file_path"]), int(ep["line"]))
@@ -237,32 +309,33 @@ def _collect_graph_impact(
         if ep.get("file_path") and ep.get("line") is not None
     }
     node_ids: set[str] = set(ep_ids)
-    for node in graph.get("nodes", []):
-        if not isinstance(node, Mapping):
-            continue
-        n_line = node.get("line")
-        n_loc = (
-            (str(node["file"]), int(n_line)) if node.get("file") and n_line is not None else None
-        )
-        if (
-            node.get("symbol") in fqs
-            or node.get("file") in match_files
-            or node.get("id") in ep_ids
-            or (n_loc is not None and n_loc in ep_locs)
-        ):
-            if node.get("id"):
-                node_ids.add(str(node["id"]))
-            if node.get("module_id"):
-                mods.add(str(node["module_id"]))
+    matched_nodes: list[Mapping[str, Any]] = []
+    for fq in fqs:
+        matched_nodes.extend(idx.nodes_by_symbol.get(fq, ()))
+    for fp in match_files:
+        matched_nodes.extend(idx.nodes_by_file.get(fp, ()))
+    for eid in ep_ids:
+        node = idx.nodes_by_id.get(eid)
+        if node is not None:
+            matched_nodes.append(node)
+    for loc in ep_locs:
+        matched_nodes.extend(idx.nodes_by_loc.get(loc, ()))
+    for node in matched_nodes:
+        if node.get("id"):
+            node_ids.add(str(node["id"]))
+        if node.get("module_id"):
+            mods.add(str(node["module_id"]))
 
     hits: dict[str, dict[str, Any]] = {}
-    for edge in graph.get("edges", []):
-        if isinstance(edge, Mapping):
-            src, tgt = str(edge.get("source") or ""), str(edge.get("target") or "")
-            if (src in node_ids or edge.get("file") in match_files) and (
-                tgt in bounds or tgt.startswith(_BOUNDARY_PREFIXES)
-            ):
-                hits[tgt] = bounds.get(tgt, {"id": tgt})
+    candidate_edges: list[Mapping[str, Any]] = []
+    for nid in node_ids:
+        candidate_edges.extend(idx.edges_by_source.get(nid, ()))
+    for fp in match_files:
+        candidate_edges.extend(idx.edges_by_file.get(fp, ()))
+    for edge in candidate_edges:
+        tgt = str(edge.get("target") or "")
+        if tgt in bounds or tgt.startswith(_BOUNDARY_PREFIXES):
+            hits[tgt] = bounds.get(tgt, {"id": tgt})
     return sorted(mods), [hits[k] for k in sorted(hits)]
 
 
@@ -343,7 +416,12 @@ class ReadOnlyMcpHandlers:
         self._resolved_root: Path | None = None
         self._graph_cache: dict[str, Any] | None = None
         self._graph_key: tuple[Path, int, int] | None = None
+        self._graph_index: _GraphIndex | None = None
+        self._graph_index_key: tuple[Path, int, int] | None = None
+        self._graph_index_graph: Mapping[str, Any] | None = None
         self._arch_cache: tuple[tuple[Any, Any], dict[str, Any]] | None = None
+        self._entrypoint_cache: dict[bool, tuple[tuple[Any, Any], list[dict[str, Any]]]] = {}
+        self._dead_routes_cache: dict[bool, tuple[tuple[Any, Any], dict[str, Any]]] = {}
         self._handlers: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
             "def": self._handle_def,
             "refs": self._handle_refs,
@@ -386,6 +464,7 @@ class ReadOnlyMcpHandlers:
         key = _stat_key(graph_path)
         if key is None:
             self._graph_cache = self._graph_key = None
+            self._graph_index = self._graph_index_key = self._graph_index_graph = None
             return {}
         if self._graph_cache is not None and self._graph_key == key:
             return self._graph_cache
@@ -394,7 +473,21 @@ class ReadOnlyMcpHandlers:
         except (OSError, json.JSONDecodeError):
             data = {}
         self._graph_cache, self._graph_key = data, key
+        self._graph_index = self._graph_index_key = self._graph_index_graph = None
         return data
+
+    def get_graph_index(self) -> _GraphIndex:
+        """Return precomputed lookup indexes for the current mtime-cached ``graph.json``."""
+        graph = self.load_graph()
+        if (
+            self._graph_index is None
+            or self._graph_index_key != self._graph_key
+            or self._graph_index_graph is not graph
+        ):
+            self._graph_index = _build_graph_index(graph)
+            self._graph_index_key = self._graph_key
+            self._graph_index_graph = graph
+        return self._graph_index
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [dict(s) for s in _TOOL_SCHEMAS]
@@ -615,7 +708,13 @@ class ReadOnlyMcpHandlers:
             ),
         )
         mods, bounds = _collect_graph_impact(
-            store.conn, self.load_graph(), fq_set, file_set, match_files, eps
+            store.conn,
+            self.load_graph(),
+            fq_set,
+            file_set,
+            match_files,
+            eps,
+            graph_index=self.get_graph_index(),
         )
         roles = _fetch_symbol_roles(store.conn, fqs)
         return {

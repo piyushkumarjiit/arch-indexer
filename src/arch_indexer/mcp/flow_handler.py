@@ -14,7 +14,7 @@ from arch_indexer.core.source_scope import in_scope
 from arch_indexer.query import resolve_symbol
 
 if TYPE_CHECKING:
-    from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
+    from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers, _GraphIndex
 
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ANY"})
 _METHOD_ROUTE_RE = re.compile(r"^([A-Za-z]+)\s+(/\S*)$")
@@ -165,23 +165,24 @@ def _collect_graph_edges(
     ep_ids: set[str],
     boundary_ids: set[str],
     include_tests: bool,
+    graph_index: _GraphIndex | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    nodes_by_id = {
-        str(n["id"]): n for n in graph.get("nodes", []) if isinstance(n, Mapping) and n.get("id")
-    }
-    sym_node_ids = set(ep_ids) | {
-        nid for nid, n in nodes_by_id.items() if n.get("symbol") in fqs or n.get("id") in ep_ids
-    }
+    from arch_indexer.mcp.handlers import _build_graph_index
+
+    idx = graph_index if graph_index is not None else _build_graph_index(graph)
+    nodes_by_id = idx.nodes_by_id
+    sym_node_ids = set(ep_ids)
+    for fq in fqs:
+        for node in idx.nodes_by_symbol.get(fq, ()):
+            nid = node.get("id")
+            if nid:
+                sym_node_ids.add(str(nid))
+
     fe_callers: dict[str, dict[str, Any]] = {}
     fe_edges: list[dict[str, Any]] = []
-    b_edges: list[dict[str, Any]] = []
-    seen_b: set[tuple[str, str, str]] = set()
-    for edge in graph.get("edges", []):
-        if not isinstance(edge, Mapping):
-            continue
-        src, tgt = str(edge.get("source") or ""), str(edge.get("target") or "")
-        kind = str(edge.get("kind") or "boundary")
-        if kind == "http_request" and tgt in ep_ids:
+    for tgt in sorted(ep_ids):
+        for edge in idx.fe_to_be_edges.get(tgt, ()):
+            src = str(edge.get("source") or "")
             node = nodes_by_id.get(src, {})
             meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
             emeta = edge.get("metadata") if isinstance(edge.get("metadata"), Mapping) else {}
@@ -209,19 +210,29 @@ def _collect_graph_edges(
                     "depth": 0,
                 }
             )
-        elif src in sym_node_ids and tgt in boundary_ids and (src, tgt, kind) not in seen_b:
-            seen_b.add((src, tgt, kind))
-            b_edges.append(
-                {
-                    "direction": "boundary",
-                    "caller": src,
-                    "callee": tgt,
-                    "file_path": str(edge.get("file") or ""),
-                    "line": int(edge.get("line") or 0),
-                    "edge_kind": kind,
-                    "depth": None,
-                }
-            )
+
+    b_edges: list[dict[str, Any]] = []
+    seen_b: set[tuple[str, str, str]] = set()
+    for src in sym_node_ids:
+        for edge in idx.edges_by_source.get(src, ()):
+            tgt = str(edge.get("target") or "")
+            kind = str(edge.get("kind") or "boundary")
+            if kind == "http_request" and tgt in ep_ids:
+                continue
+            if tgt in boundary_ids and (src, tgt, kind) not in seen_b:
+                seen_b.add((src, tgt, kind))
+                b_edges.append(
+                    {
+                        "direction": "boundary",
+                        "caller": src,
+                        "callee": tgt,
+                        "file_path": str(edge.get("file") or ""),
+                        "line": int(edge.get("line") or 0),
+                        "edge_kind": kind,
+                        "depth": None,
+                    }
+                )
+
     fe_edges.sort(key=lambda e: (e["caller"], e["callee"], e["file_path"], e["line"]))
     b_edges.sort(key=lambda e: (e["caller"], e["callee"], e["edge_kind"]))
     return [fe_callers[k] for k in sorted(fe_callers)], fe_edges, b_edges
@@ -244,6 +255,7 @@ def handle_flow_trace(
 
     store, _ = handlers.open_store()
     graph = handlers.load_graph()
+    graph_index = handlers.get_graph_index()
     parsed_route = _parse_route_target(target)
     mode = "route" if parsed_route is not None else "symbol"
     empty: dict[str, Any] = {
@@ -267,9 +279,15 @@ def handle_flow_trace(
     back_depths: dict[str, int] = {}
     fwd_depths: dict[str, int] = {}
     trace_edges: list[dict[str, Any]] = []
-    candidates = _load_entrypoint_candidates(
-        store.conn, graph, include_tests, _h._has_table(store.conn, "entrypoints")
-    )
+    ep_cache_key = (handlers._store_key, handlers._graph_key)
+    cached_eps = handlers._entrypoint_cache.get(include_tests)
+    if cached_eps is not None and cached_eps[0] == ep_cache_key:
+        candidates = cached_eps[1]
+    else:
+        candidates = _load_entrypoint_candidates(
+            store.conn, graph, include_tests, _h._has_table(store.conn, "entrypoints")
+        )
+        handlers._entrypoint_cache[include_tests] = (ep_cache_key, candidates)
 
     if parsed_route is not None:
         matched_eps = _match_route_entrypoints(candidates, *parsed_route)
@@ -322,7 +340,7 @@ def handle_flow_trace(
         str(ep["file_path"]) for ep in matched_eps if ep.get("file_path")
     }
     modules, boundaries = _h._collect_graph_impact(
-        store.conn, graph, set(fqs), impacted_files, set(), matched_eps
+        store.conn, graph, set(fqs), impacted_files, set(), matched_eps, graph_index=graph_index
     )
     bound_map = {str(b["id"]): b for b in boundaries if b.get("id")}
     for fq in fqs:
@@ -332,7 +350,7 @@ def handle_flow_trace(
         str(v) for ep in matched_eps for v in (ep.get("id"), ep.get("graph_id")) if v is not None
     }
     fe_callers, fe_edges, b_edges = _collect_graph_edges(
-        graph, set(fqs), ep_ids, set(bound_map), include_tests
+        graph, set(fqs), ep_ids, set(bound_map), include_tests, graph_index=graph_index
     )
     roles = _h._fetch_symbol_roles(store.conn, fqs)
 
