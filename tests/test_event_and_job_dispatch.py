@@ -45,6 +45,9 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
                 "    public void createOrder(String id) {\n"
                 "        publisher.publishEvent(new OrderCreatedEvent(id));\n"
                 "    }\n"
+                "    public void publishExternal(String id) {\n"
+                "        publisher.publishEvent(new ExternalAuditEvent(id));\n"
+                "    }\n"
                 "}\n"
             ),
             "app/src/main/java/demo/OrderListeners.java": (
@@ -58,6 +61,8 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
                 "    @EventListener(classes = "
                 "{OrderCreatedEvent.class, PaymentFailedEvent.class})\n"
                 "    public void onAny(Object event) {}\n"
+                "    @EventListener\n"
+                "    public void onExternalAudit(ExternalAuditEvent event) {}\n"
                 "}\n"
             ),
         },
@@ -66,6 +71,9 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
     nodes_by_id = {n["id"]: n for n in graph["nodes"]}
     create_node = next(
         n for n in graph["nodes"] if n["symbol"].endswith("OrderService.createOrder")
+    )
+    publish_ext_node = next(
+        n for n in graph["nodes"] if n["symbol"].endswith("OrderService.publishExternal")
     )
     on_order_node = next(
         n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onOrder"
@@ -76,15 +84,27 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
     on_any_node = next(
         n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onAny"
     )
+    on_ext_node = next(
+        n
+        for n in graph["nodes"]
+        if n["kind"] == "entrypoint" and n["symbol"] == "onExternalAudit"
+    )
 
     pub_targets = {
         e["target"]
         for e in graph["edges"]
         if e["source"] == create_node["id"] and e["kind"] == "publishes"
     }
+    ext_pub_targets = {
+        e["target"]
+        for e in graph["edges"]
+        if e["source"] == publish_ext_node["id"] and e["kind"] == "publishes"
+    }
     assert on_order_node["id"] in pub_targets
     assert on_any_node["id"] in pub_targets
     assert on_payment_node["id"] not in pub_targets
+    assert on_ext_node["id"] in ext_pub_targets
+    assert on_order_node["id"] not in ext_pub_targets
     assert not any(
         e["target"] == on_payment_node["id"] and e["kind"] == "publishes"
         for e in graph["edges"]
@@ -126,6 +146,16 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
                 "        jobService.submit(new JobSubmissionRequest("
                 '"LSQM.DOCUMENT.SUMMARIZE", docId));\n'
                 "    }\n"
+                "    public void triggerInlineExternal(String docId) {\n"
+                "        jobService.submit(new ExternalJobRequest("
+                '"LSQM.DOCUMENT.SUMMARIZE", docId));\n'
+                "    }\n"
+                "    public void triggerInlineMultiline(String docId) {\n"
+                "        jobService.submit(\n"
+                "            new JobSubmissionRequest(\n"
+                '                "LSQM.DOCUMENT.SUMMARIZE", docId)\n'
+                "        );\n"
+                "    }\n"
                 "}\n"
             ),
             "app/src/main/java/demo/LsqmDocumentSummarizeJobExecutor.java": (
@@ -156,6 +186,8 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
     summary_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerSummary"]
     direct_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerDirect"]
     inline_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerInline"]
+    inline_ext_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerInlineExternal"]
+    inline_multi_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerInlineMultiline"]
     summary_exec = by_sym["demo.LsqmDocumentSummarizeJobExecutor.execute"]
     order_handler = by_sym["demo.OrderProcessJobHandler.handle"]
     unused_exec = by_sym.get("demo.UnusedJobExecutor.execute")
@@ -164,8 +196,16 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
     assert (summary_ctrl, summary_exec, "calls") in edges
     assert (direct_ctrl, order_handler, "calls") in edges
     assert (inline_ctrl, summary_exec, "calls") in edges
+    assert (inline_ext_ctrl, summary_exec, "calls") in edges
+    assert (inline_multi_ctrl, summary_exec, "calls") in edges
     for e in graph["edges"]:
-        if e["kind"] == "calls" and e["source"] in (summary_ctrl, direct_ctrl, inline_ctrl):
+        if e["kind"] == "calls" and e["source"] in (
+            summary_ctrl,
+            direct_ctrl,
+            inline_ctrl,
+            inline_ext_ctrl,
+            inline_multi_ctrl,
+        ):
             assert "target_role" in e.get("metadata", {})
             assert "signal" in e.get("metadata", {})
     if unused_exec is not None:

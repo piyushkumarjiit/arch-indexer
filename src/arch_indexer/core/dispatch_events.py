@@ -107,6 +107,29 @@ class _RepoFileCache:
         return self._yaml[rel_path]
 
 
+def _call_stmt_range(lines: Sequence[str], start_line: int, max_end_line: int) -> tuple[int, str]:
+    limit = min(len(lines), max_end_line, start_line + 8)
+    if start_line < 1 or start_line > limit:
+        return start_line, ""
+    chunk: list[str] = []
+    depth = 0
+    seen_open = False
+    end_ln = start_line
+    for ln in range(start_line, limit + 1):
+        text = lines[ln - 1]
+        chunk.append(text)
+        end_ln = ln
+        for ch in text:
+            if ch == "(":
+                depth += 1
+                seen_open = True
+            elif ch == ")":
+                depth -= 1
+        if seen_open and depth <= 0:
+            break
+    return end_ln, "\n".join(chunk)
+
+
 def _find_local_var_ctor(
     lines: Sequence[str], start_line: int, call_line: int, var_name: str
 ) -> tuple[int | None, str | None]:
@@ -160,13 +183,16 @@ def _resolve_event_listener_edges(
         arg_text = (arg0.get("text") or "").strip()
         cand: str | None = ref_fq or None
         if not cand and arg_text:
-            m = _NEW_EXPR_RE.search(arg_text)
-            if m:
-                cand = m.group(1).split("<", 1)[0]
-            elif re.fullmatch(r"[A-Za-z_]\w*", arg_text):
+            lines = file_cache.lines(fpath)
+            if re.fullmatch(r"[A-Za-z_]\w*", arg_text):
                 _, cand = _find_local_var_ctor(
-                    file_cache.lines(fpath), int(caller.get("start_line") or 1), line, arg_text
+                    lines, int(caller.get("start_line") or 1), line, arg_text
                 )
+            elif arg_text.startswith("new"):
+                _, stmt = _call_stmt_range(lines, line, int(caller.get("end_line") or line))
+                m = _NEW_EXPR_RE.search(stmt or arg_text)
+                if m:
+                    cand = m.group(1).split("<", 1)[0]
         targets = by_fq.get(cand) or by_simple.get(cand.rsplit(".", 1)[-1], []) if cand else []
         for tgt_fq in targets:
             key = (caller["fqname"], tgt_fq, fpath, line)
@@ -209,7 +235,7 @@ def _resolve_ctor_job_id(
     const_by_file_name: Mapping[tuple[str, str], str],
 ) -> str | None:
     for cf in call_facts:
-        if ctype and cf.get("name_text") != ctype:
+        if ctype and (cf.get("name_text") or "").rsplit(".", 1)[-1] != ctype.rsplit(".", 1)[-1]:
             continue
         cargs = _json_list(cf.get("args_json"))
         if cargs and isinstance(cargs[0], dict):
@@ -317,26 +343,29 @@ def _resolve_job_dispatch_edges(
         job_id = _resolve_arg_str(args[0], fpath, const_by_fq, const_by_file_name)
         if job_id is None:
             arg_text = (args[0].get("text") or "").strip()
+            lines = file_cache.lines(fpath)
             if re.fullmatch(r"[A-Za-z_]\w*", arg_text):
-                lines = file_cache.lines(fpath)
                 cln, ctype = _find_local_var_ctor(
                     lines, int(caller.get("start_line") or 1), line, arg_text
                 )
                 if cln is not None:
+                    end_ln, stmt = _call_stmt_range(lines, cln, line)
+                    ctor_facts = [
+                        cf
+                        for ln in range(cln, end_ln + 1)
+                        for cf in calls_by_fl.get((fpath, ln), ())
+                    ]
                     job_id = _resolve_ctor_job_id(
-                        calls_by_fl.get((fpath, cln), ()),
-                        lines[cln - 1] if 1 <= cln <= len(lines) else "",
+                        ctor_facts,
+                        stmt,
                         ctype,
                         fpath,
                         const_by_fq,
                         const_by_file_name,
                     )
-            elif (args[0].get("ctor") and args[0].get("ref_fqname")) or _NEW_EXPR_RE.search(
-                arg_text
-            ):
-                # Tree-sitter fact args strip whitespace ("newFoo(...)"), so prefer the
-                # extractor's ctor marker + resolved type over re-parsing the text.
-                m_new = _NEW_EXPR_RE.search(arg_text)
+            elif (args[0].get("ctor") and args[0].get("ref_fqname")) or arg_text.startswith("new"):
+                end_ln, stmt = _call_stmt_range(lines, line, int(caller.get("end_line") or line))
+                m_new = _NEW_EXPR_RE.search(stmt or arg_text)
                 ctype = (
                     str(args[0]["ref_fqname"]).rsplit(".", 1)[-1]
                     if args[0].get("ctor") and args[0].get("ref_fqname")
@@ -344,14 +373,20 @@ def _resolve_job_dispatch_edges(
                     if m_new
                     else None
                 )
-                job_id = _resolve_ctor_job_id(
-                    calls_by_fl.get((fpath, line), ()),
-                    arg_text,
-                    ctype,
-                    fpath,
-                    const_by_fq,
-                    const_by_file_name,
-                )
+                if ctype:
+                    ctor_facts = [
+                        cf
+                        for ln in range(line, end_ln + 1)
+                        for cf in calls_by_fl.get((fpath, ln), ())
+                    ]
+                    job_id = _resolve_ctor_job_id(
+                        ctor_facts,
+                        stmt or arg_text,
+                        ctype,
+                        fpath,
+                        const_by_fq,
+                        const_by_file_name,
+                    )
 
         for tgt_fq in handlers.get(job_id or "", ()):
             key = (caller["fqname"], tgt_fq, fpath, line)
