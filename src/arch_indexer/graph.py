@@ -1912,8 +1912,7 @@ def build_graph(
         and (
             any(e.get("source_fqname") for e in sidecar_edges)
             or any(
-                c["target"].startswith(("ext:host:", "ext:cfg:"))
-                or c["target"] in cfg_boundaries
+                c["target"].startswith(("ext:host:", "ext:cfg:")) or c["target"] in cfg_boundaries
                 for c in boundary_candidates
             )
         )

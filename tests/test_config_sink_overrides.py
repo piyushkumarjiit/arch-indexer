@@ -232,7 +232,8 @@ def test_sidecar_host_override_beats_infra_host_split_e2e(tmp_path: Path) -> Non
         "src/InlineClient.java": (
             "java",
             "class InlineClient {\n"
-            '  void ping() { restTemplate.getForObject("https://inline.internal/health", String.class); }\n'
+            "  void ping() { restTemplate.getForObject("
+            '"https://inline.internal/health", String.class); }\n'
             "}\n",
         ),
         "application.yml": (
@@ -324,7 +325,7 @@ def test_override_matches_spring_value_env_var_and_secret_cfg_prop_e2e(tmp_path:
             "java",
             "class SecretClient {\n"
             "  private BillingProps props;\n"
-            '  void send() { restTemplate.getForObject(props.getApiKey(), String.class); }\n'
+            "  void send() { restTemplate.getForObject(props.getApiKey(), String.class); }\n"
             "}\n",
         ),
         "application.yml": (
