@@ -670,6 +670,18 @@ def build_parser() -> argparse.ArgumentParser:
     arch_parser.add_argument(
         "--format", choices=["json", "text"], default="text", help="Output format"
     )
+    arch_parser.add_argument(
+        "--fail-on",
+        choices=["all", "rules", "sccs", "none"],
+        default="all",
+        help="Exit non-zero only on selected violation categories (default: all)",
+    )
+    arch_parser.add_argument(
+        "--advisory",
+        action="store_true",
+        default=False,
+        help="Alias for --fail-on none (report violations without failing exit code)",
+    )
     arch_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # 8. describe
@@ -1174,6 +1186,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_format=args.format,
                 forbid=args.forbid,
                 cache_dir=args.cache_dir,
+                fail_on=args.fail_on,
+                advisory=args.advisory,
             )
         except Exception as e:
             sys.stderr.write(f"Error checking architecture: {e}\n")
