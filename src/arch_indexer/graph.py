@@ -2170,7 +2170,10 @@ def build_graph(
     if (
         "ext:http" in boundaries
         and "ext:http" not in remaining_targets
-        and (sidecar_edges or any(c["target"].startswith("ext:host:") for c in boundary_candidates))
+        and (
+            any(e.get("source_fqname") for e in sidecar_edges)
+            or any(c["target"].startswith("ext:host:") for c in boundary_candidates)
+        )
     ):
         boundaries.pop("ext:http", None)
 

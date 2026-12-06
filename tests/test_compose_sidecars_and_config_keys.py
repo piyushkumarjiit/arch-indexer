@@ -155,11 +155,10 @@ def test_configuration_properties_prefers_non_local_compose_host_over_localhost(
 ) -> None:
     repo = tmp_path / "cfgprops"
     java_dir = repo / "src" / "main" / "java" / "com" / "acme"
-    res_dir = repo / "src" / "main" / "resources"
     java_dir.mkdir(parents=True)
-    res_dir.mkdir(parents=True)
 
-    (res_dir / "application.properties").write_text(
+    # Place properties at a path that sorts before docker-compose.yml so path-order fallback fails.
+    (repo / "application.properties").write_text(
         "acme.vault.address=${ACME_VAULT_ADDR:http://localhost:8200}\n",
         encoding="utf-8",
     )
@@ -196,3 +195,27 @@ def test_configuration_properties_prefers_non_local_compose_host_over_localhost(
     assert len(vault_sidecars) == 1
     bound_paths = {b["path"] for b in vault_sidecars[0]["bound_by"]}
     assert "src/main/java/com/acme/VaultClient.java" in bound_paths
+
+
+def test_compose_topology_edges_do_not_prune_unlinked_ext_http(tmp_path: Path) -> None:
+    repo = tmp_path / "unlinked_http"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("import requests\n", encoding="utf-8")
+    (repo / "compose.yaml").write_text(
+        "services:\n"
+        "  app:\n"
+        "    build: .\n"
+        "    depends_on:\n"
+        "      - postgres\n"
+        "  postgres:\n"
+        "    image: postgres:16\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    unlinked_ids = {b["id"] for b in graph.get("unlinked_external_sinks", [])}
+    assert "ext:http" in unlinked_ids
