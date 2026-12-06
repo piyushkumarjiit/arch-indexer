@@ -9,7 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_ERROR, EXIT_OK, main
+from arch_indexer.cli import (
+    EXIT_DELTA_DETECTED,
+    EXIT_ERROR,
+    EXIT_OK,
+    _preprocess_query_argv,
+    build_parser,
+    main,
+)
 from arch_indexer.core.config import config_override, get_repo_cache_id, resolve_repo_config_path
 from arch_indexer.core.store import IndexStore
 from arch_indexer.mcp import ReadOnlyMcpHandlers
@@ -220,3 +227,69 @@ def test_mcp_architecture_violations_cache_invalidates_on_external_config(tmp_pa
 
         second = handlers.dispatch("architecture_violations", {})
         assert second["summary"]["rule_violations"] == 0
+
+
+def test_cli_invalid_env_config_exits_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "does-not-exist.toml"
+    monkeypatch.setenv("ARCH_INDEXER_CONFIG", str(missing))
+    assert main(["index", str(tmp_path)]) == EXIT_ERROR
+    assert "not found" in capsys.readouterr().err.lower()
+
+    monkeypatch.setenv("ARCH_INDEXER_CONFIG", str(tmp_path))
+    assert main(["index", str(tmp_path)]) == EXIT_ERROR
+    assert "not a file" in capsys.readouterr().err.lower()
+
+
+def test_cli_flag_overrides_invalid_env_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _make_python_repo(tmp_path)
+    docs_dir = tmp_path / "docs"
+    cache_dir = tmp_path / "cache"
+    ext_cfg = tmp_path / "external.toml"
+    ext_cfg.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("ARCH_INDEXER_CONFIG", str(tmp_path / "missing.toml"))
+    rc = main(
+        [
+            "--config",
+            str(ext_cfg),
+            "index",
+            str(repo),
+            "--offline",
+            "--force-full",
+            "--docs-dir",
+            str(docs_dir),
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc in (EXIT_OK, EXIT_DELTA_DETECTED)
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_config"),
+    [
+        (["query", "--config", "ext.toml", "def", "MySym"], "ext.toml"),
+        (["query", "--config=ext.toml", "def", "MySym"], "ext.toml"),
+        (["--config", "a.toml", "--config", "b.toml", "query", "def", "MySym"], "b.toml"),
+        (["--config=a.toml", "query", "--config=b.toml", "def", "MySym"], "b.toml"),
+    ],
+)
+def test_query_preprocess_handles_config_positions(
+    argv: list[str],
+    expected_config: str,
+) -> None:
+    parser = build_parser()
+    preprocessed = _preprocess_query_argv(argv, getattr(parser, "query_actions", frozenset()))
+    args = parser.parse_args(preprocessed)
+    assert args.command == "query"
+    assert args.repo == "."
+    assert args.query_action == "def"
+    assert args.symbol == "MySym"
+    assert args.config == expected_config

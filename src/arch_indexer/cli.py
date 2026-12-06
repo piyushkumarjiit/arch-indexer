@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -1034,6 +1035,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _skip_config_flags(tokens: list[str], idx: int) -> int:
+    while idx < len(tokens):
+        if tokens[idx] == "--config" and idx + 1 < len(tokens):
+            idx += 2
+        elif tokens[idx].startswith("--config="):
+            idx += 1
+        else:
+            break
+    return idx
+
+
 def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[str]) -> list[str]:
     """Insert ``.`` as ``<repo>`` when ``query <action> ...`` omits it.
 
@@ -1041,16 +1053,13 @@ def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[
     literally named like an action still wins over the implicit ``.``.
     """
     tokens = list(sys.argv[1:] if argv is None else argv)
-    idx = 0
-    if idx < len(tokens):
-        if tokens[idx] == "--config" and idx + 1 < len(tokens):
-            idx += 2
-        elif tokens[idx].startswith("--config="):
-            idx += 1
-    if idx + 1 < len(tokens) and tokens[idx] == "query":
-        first = tokens[idx + 1]
-        if first in query_actions and not Path(first).is_dir():
-            return [*tokens[: idx + 1], ".", *tokens[idx + 1 :]]
+    idx = _skip_config_flags(tokens, 0)
+    if idx < len(tokens) and tokens[idx] == "query":
+        action_idx = _skip_config_flags(tokens, idx + 1)
+        if action_idx < len(tokens):
+            first = tokens[action_idx]
+            if first in query_actions and not Path(first).is_dir():
+                return [*tokens[:action_idx], ".", *tokens[action_idx:]]
     return tokens
 
 
@@ -1064,13 +1073,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_OK if e.code in (0, None) else EXIT_ERROR
 
     config_arg = getattr(args, "config", None)
-    if config_arg is not None:
-        cfg_file = Path(config_arg).expanduser()
+    effective_config = (
+        config_arg if config_arg is not None else (os.environ.get("ARCH_INDEXER_CONFIG") or None)
+    )
+    if effective_config is not None:
+        cfg_file = Path(effective_config).expanduser()
         if not cfg_file.exists():
-            sys.stderr.write(f"Error: config file not found: {config_arg}\n")
+            sys.stderr.write(f"Error: config file not found: {effective_config}\n")
             return EXIT_ERROR
         if not cfg_file.is_file():
-            sys.stderr.write(f"Error: config path is not a file: {config_arg}\n")
+            sys.stderr.write(f"Error: config path is not a file: {effective_config}\n")
             return EXIT_ERROR
 
     with config_override(config_arg):
