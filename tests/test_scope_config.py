@@ -15,7 +15,7 @@ from arch_indexer.core.source_scope import (
 )
 from arch_indexer.graph import load_graph
 from arch_indexer.indexer import _scoped_delta
-from arch_indexer.storage.delta import Delta
+from arch_indexer.storage.state import Delta
 
 
 def _write_files(repo: Path, files: dict[str, str]) -> Path:
@@ -254,7 +254,8 @@ def test_run_index_filters_reloaded_existing_entrypoints_when_new_entries_exist(
 
     import sqlite3
 
-    conn = sqlite3.connect(cache_dir / "index.db")
+    (db_path,) = cache_dir.glob("repos/*/index.db")
+    conn = sqlite3.connect(db_path)
     synth_files = {row[0] for row in conn.execute("SELECT file_path FROM synthetic_symbols")}
     conn.close()
     assert not any(fp.startswith("e2e/") for fp in synth_files)
@@ -301,20 +302,18 @@ def test_index_propagates_scope_options_to_all_sibling_outputs(
     assert any("/shared-health" in str(r) for r in graph_routes)
 
     overview = json.loads((repo / "docs" / "arch" / "overview.json").read_text(encoding="utf-8"))
-    overview_files = {
-        f["path"]
-        for part in overview.get("parts", [])
-        for mod in part.get("modules", [])
-        for f in mod.get("files", [])
+    assert {g["path"] for g in overview["groups"]} == {"src", "e2e/shared"}
+    assert overview["tier_summary"]["total_files"] == 2
+    overview_evidence_files = {
+        ev["file"] for part in overview["parts"] for ev in part.get("evidence", [])
     }
-    if not overview_files:
-        overview_files = {f["path"] for f in overview.get("files", [])}
-    assert "e2e/shared/server.js" in overview_files
-    assert "e2e/login.spec.ts" not in overview_files
-    assert "scripts/migrate.py" not in overview_files
+    assert "e2e/shared/server.js" in overview_evidence_files
+    assert "e2e/login.spec.ts" not in overview_evidence_files
+    assert "scripts/migrate.py" not in overview_evidence_files
 
-    master_index = json.loads((cache_dir / "master-index.json").read_text(encoding="utf-8"))
+    (master_path,) = cache_dir.glob("repos/*/master-index.json")
+    master_index = json.loads(master_path.read_text(encoding="utf-8"))
     master_files = {fp for mod in master_index["modules"] for fp in mod["files"]}
     assert master_files == {"src/app.ts", "e2e/shared/server.js"}
-    assert master_index["totals"]["files"] == 2
+    assert master_index["summary"]["total_files"] == 2
     assert "Indexed 2 files" in stdout
