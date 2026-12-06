@@ -14,6 +14,7 @@ from arch_indexer.checks.ai_audit import (
     _is_infra_path,
 )
 from arch_indexer.checks.arch import check_arch
+from arch_indexer.core.config import resolve_repo_config_path
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.route_link import normalise_route, score
 from arch_indexer.core.source_scope import in_scope
@@ -121,7 +122,7 @@ def handle_architecture_violations(
             "notes": [],
         }
 
-    cache_key = (_stat_key(graph_path), _stat_key(resolved_root / ".arch-indexer.toml"))
+    cache_key = (_stat_key(graph_path), _stat_key(resolve_repo_config_path(resolved_root)))
     if handlers._arch_cache is not None and handlers._arch_cache[0] == cache_key:
         rep = handlers._arch_cache[1]
     else:

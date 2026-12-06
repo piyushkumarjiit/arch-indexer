@@ -190,6 +190,8 @@ exclude_scripts = true                 # also exclude every scripts/ directory
 include_globs = ["e2e/contracts/**"]   # wins over every exclusion, including default e2e/ and tests
 ```
 
+To keep this file outside the repository, pass `--config <path>` (accepted before or after any subcommand; the last one wins) or set `ARCH_INDEXER_CONFIG`; the flag wins over the variable, both replace `<repo>/.arch-indexer.toml` rather than merging with it, and a path that is missing or not a file exits `1` (see [section 7.1 of the spec](docs/SPEC.md)).
+
 Parts are derived deterministically from deployable roots (`service`, `ui`, `worker`, `scripts`, `library` and `infra`), and an explicit `[parts."<name>"]` table wins over that derivation so a repository can name its own; `[viewer] editor_url` is the template the viewer uses to link evidence rows to an editor; its scheme must be one of the accepted schemes listed in [section 6.3 of the spec](docs/SPEC.md), and an unsupported scheme fails config load and never renders as a link. `[describe] allow_jargon` exempts repository vocabulary from the `describe check` jargon lint.
 
 `plan` marks a packet `"over_budget": true` and warns on stderr when a module cannot be split further (see [section 9.2 of the spec](docs/SPEC.md)).

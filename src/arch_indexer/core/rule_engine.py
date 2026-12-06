@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.config import resolve_repo_config_path
 from arch_indexer.core.packages import canonical_root, root_head
 from arch_indexer.core.source_scope import in_scope_for_entrypoints
 
@@ -680,7 +681,7 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     Never reads ``.arch-indexer.proposals.toml`` (spec §6.1: proposals require explicit
     human promotion into ``.arch-indexer.toml``).
     """
-    cfg_path = Path(repo_path) / REPO_CONFIG_NAME
+    cfg_path = resolve_repo_config_path(repo_path)
     if not cfg_path.is_file():
         return RepoRuleConfig()
     try:
