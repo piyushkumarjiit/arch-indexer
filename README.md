@@ -130,6 +130,14 @@ allow_jargon = ["dto", "middleware"]   # terms exempt from the plain-language ja
 
 [arch.rules]
 forbid = ["part:ui -> ds:postgres"]    # forbidden dependency rules enforced by check-arch
+
+[sidecars.billing]
+host = "billing.internal"              # outbound HTTP to this host links to svc:billing
+
+[external_sinks.otds]
+target = "ext:cfg:acme.otds"           # svc:<name> or ext:<name>
+label = "OTDS Identity"
+symbol = "*OtdsRestClient*"            # matchers: config_key, env_var, host, symbol, file (globs allowed)
 ```
 
 Parts are derived deterministically from deployable roots (`service`, `ui`, `worker`, `scripts`, `library` and `infra`), and an explicit `[parts."<name>"]` table wins over that derivation so a repository can name its own; `[viewer] editor_url` is the template the viewer uses to link evidence rows to an editor; its scheme must be one of the accepted schemes listed in [section 6.3 of the spec](docs/SPEC.md), and an unsupported scheme fails config load and never renders as a link. `[describe] allow_jargon` exempts repository vocabulary from the `describe check` jargon lint.
