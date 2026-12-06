@@ -296,3 +296,137 @@ def test_external_absolute_url_wrapper_not_suppressed_e2e(tmp_path: Path) -> Non
         e.get("target") == "ext:host:external.example.com" and e.get("kind") == "http_request"
         for e in graph["edges"]
     ), "External absolute URL wrapper call must not be suppressed"
+
+
+def test_include_tests_wrapper_suppresses_internal_fetch_site_e2e(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+    (repo / "frontend" / "ApiClient.test.ts").write_text(
+        "const sendTestRequest = async (url: string) => {\n"
+        "  return await fetch(url);\n"
+        "};\n"
+        "export function runTestCall() {\n"
+        "  return sendTestRequest('/api/cart/items');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    ts_res = TypeScriptPlugin().index_unit_tier2(
+        IndexUnit(
+            unit_id="ts:frontend",
+            name="frontend",
+            language="typescript",
+            root_dir=repo,
+            files=[repo / "frontend" / "ApiClient.test.ts"],
+        )
+    )
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            unit_id="ts:frontend",
+            files=ts_res.files,
+            symbols=ts_res.symbols,
+            references=ts_res.references,
+            entrypoints=ts_res.entrypoints,
+            facts=ts_res.facts,
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "frontend/ApiClient.test.ts",
+                    "line": 2,
+                    "col": 16,
+                    "raw_symbol": "lib.lib.dom.d.ts.fetch",
+                    "language": "typescript",
+                    "reason": "scip",
+                }
+            ]
+        )
+        store.conn.commit()
+        graph = build_graph(store, repo, include_tests=True)
+
+    fe_nodes = [n for n in graph["nodes"] if n.get("kind") == "frontend_caller"]
+    assert len(fe_nodes) == 1
+    assert fe_nodes[0]["metadata"]["route"] == "/api/cart/items"
+
+    ext_http_nodes = [n for n in graph["nodes"] if n.get("id") == "ext:http"]
+    ext_http_edges = [e for e in graph["edges"] if e.get("target") == "ext:http"]
+    assert ext_http_nodes == []
+    assert ext_http_edges == []
+
+
+def test_custom_npm_http_api_boundary_rule_wrapper_suppresses_internal_site_e2e(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / ".arch-indexer.toml").write_text(
+        '[boundaries."custom-http-lib"]\n'
+        'boundary = "sink"\n'
+        'kind = "http_api"\n'
+        'label = "Custom HTTP"\n'
+        'ecosystem = "npm"\n',
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+    (repo / "frontend" / "ApiClient.ts").write_text(
+        "import { customClient } from 'custom-http-lib';\n"
+        "\n"
+        "export const sendCustom = (url: string, body: unknown) => {\n"
+        "  return customClient.post(url, body);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "CartService.ts").write_text(
+        "import { sendCustom } from './ApiClient';\n"
+        "\n"
+        "export function addCartItem(item: unknown) {\n"
+        "  return sendCustom('/api/cart/items', item);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    ts_res = TypeScriptPlugin().index_unit_tier2(
+        IndexUnit(
+            unit_id="ts:frontend",
+            name="frontend",
+            language="typescript",
+            root_dir=repo,
+            files=[
+                repo / "frontend" / "ApiClient.ts",
+                repo / "frontend" / "CartService.ts",
+            ],
+        )
+    )
+    with IndexStore(tmp_path / "index.db") as store:
+        store.insert_unit_data(
+            unit_id="ts:frontend",
+            files=ts_res.files,
+            symbols=ts_res.symbols,
+            references=ts_res.references,
+            entrypoints=ts_res.entrypoints,
+            facts=ts_res.facts,
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "frontend/ApiClient.ts",
+                    "line": 4,
+                    "col": 10,
+                    "raw_symbol": "custom-http-lib.customClient.post",
+                    "language": "typescript",
+                    "reason": "scip",
+                }
+            ]
+        )
+        store.conn.commit()
+        graph = build_graph(store, repo)
+
+    fe_nodes = [n for n in graph["nodes"] if n.get("kind") == "frontend_caller"]
+    assert len(fe_nodes) == 1
+    assert fe_nodes[0]["metadata"]["route"] == "/api/cart/items"
+
+    ext_http_nodes = [n for n in graph["nodes"] if n.get("id") == "ext:http"]
+    ext_http_edges = [e for e in graph["edges"] if e.get("target") == "ext:http"]
+    assert ext_http_nodes == []
+    assert ext_http_edges == []

@@ -28,9 +28,9 @@ from arch_indexer.core.boundaries import (  # noqa: F401
 from arch_indexer.core.config_wiring import resolve_config_wired_sinks
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.http_wrappers import (  # noqa: F401
+    _analyze_http_wrappers,
     _http_wrappers,
     _unquote_arg,
-    detect_http_wrappers,
 )
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.symbol_roles import (
@@ -1783,11 +1783,17 @@ def build_graph(
         include_tests,
     )
 
-    _, wrapper_internal_sites = detect_http_wrappers(
+    wrapper_analysis = _analyze_http_wrappers(
         all_fact_rows,
         symbols_by_file,
+        symbols_by_fqname,
+        active_boundary_rules,
+        classifier=boundary_classifier,
+        reference_rows=reference_rows,
+        include_tests=include_tests,
         repo=repo,
     )
+    wrapper_internal_sites = wrapper_analysis["wrapper_internal_sites"]
     suppressed_http_sites = {
         (ep["file_path"], int(ep["line"]))
         for ep in entrypoint_rows
@@ -2010,6 +2016,7 @@ def build_graph(
         reference_rows=reference_rows,
         include_tests=include_tests,
         repo=repo,
+        analysis=wrapper_analysis,
     )
     for wc in wrapper_calls:
         entrypoint_nodes.append(
