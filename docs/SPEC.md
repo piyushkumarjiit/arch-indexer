@@ -213,7 +213,7 @@ All external tools and parsers are pinned to exact versions:
 | Gradle | `8.9` (binary zip, SHA-256 verified) | `<cache>/runtimes` | Portable Gradle for `--fetch-runtime` when host `gradle` and `./gradlew` are absent |
 | `opengrep` | `2.1.0` (linux x64/aarch64 and macOS x64/arm64, SHA-256 verified) | `<cache>/tools/dataflow` | Optional deep taint engine, subprocess only (LGPL-2.1) |
 | `joern` | `4.0.693` (linux x64/aarch64 and macOS x64/arm64 zip, SHA-256 verified; needs JDK >= 17) | `<cache>/tools/dataflow` | Opt-in CPG dataflow engine, subprocess only (Apache-2.0) |
-| `protobuf` | `5.29.3` | `arch-indexer` venv | Parse `index.scip` binary directly (no `scip` CLI needed) |
+| `protobuf` | `5.29.6` | `arch-indexer` venv | Parse `index.scip` binary directly (no `scip` CLI needed) |
 | `tree-sitter` | `0.23.2` | `arch-indexer` venv | Tier 2 fallback parser runtime |
 | `tree-sitter-python` | `0.23.6` | `arch-indexer` venv | Tier 2 Python grammar |
 | `tree-sitter-typescript` | `0.23.2` | `arch-indexer` venv | Tier 2 TypeScript/TSX grammar |
