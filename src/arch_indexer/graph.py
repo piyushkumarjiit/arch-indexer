@@ -29,6 +29,7 @@ from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.js_url import (
     _is_valid_http_url_or_route,
     _url_param_indices,
+    resolve_url_expr,
 )
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
@@ -633,8 +634,11 @@ def _http_wrappers(
 
     # Map literal constants and prefix helper functions (e.g. `lsqmApi = (p='') => '/api/...${p}'`).
     literal_consts: dict[tuple[str, str], str] = {}
-    prefix_fns: dict[tuple[str, str], str] = {}
-    prefix_fn_by_name: dict[str, list[str]] = {}
+    literal_consts_by_file: dict[str, dict[str, str]] = {}
+    literal_consts_by_fqname: dict[str, str] = {}
+    prefix_fns_by_file: dict[str, dict[str, str | tuple[str, str]]] = {}
+    prefix_fns_by_fqname: dict[str, str | tuple[str, str]] = {}
+    prefix_fn_by_name: dict[str, list[str | tuple[str, str]]] = {}
     for fact in all_facts:
         if fact.get("kind") != "literal_const" or not in_wrapper_scope(fact["file_path"]):
             continue
@@ -644,12 +648,36 @@ def _http_wrappers(
         val = payload.get("value")
         if not isinstance(val, str):
             continue
+        fpath = str(fact["file_path"])
         name = str(fact["name_text"])
+        fq = str(fact.get("name_fqname") or "")
         if payload.get("prefix_fn"):
-            prefix_fns[(fact["file_path"], name)] = val
-            prefix_fn_by_name.setdefault(name, []).append(val)
+            suffix = payload.get("suffix")
+            spec: str | tuple[str, str] = (val, str(suffix)) if isinstance(suffix, str) else val
+            prefix_fns_by_file.setdefault(fpath, {})[name] = spec
+            prefix_fn_by_name.setdefault(name, []).append(spec)
+            if fq:
+                prefix_fns_by_fqname[fq] = spec
         else:
-            literal_consts[(fact["file_path"], name)] = val
+            literal_consts[(fpath, name)] = val
+            literal_consts_by_file.setdefault(fpath, {})[name] = val
+            if fq:
+                literal_consts_by_fqname[fq] = val
+
+    imported_consts_by_file: dict[str, dict[str, str]] = {}
+    imported_helpers_by_file: dict[str, dict[str, str | tuple[str, str]]] = {}
+    for ref in reference_rows or ():
+        if ref.get("ref_kind") != "import":
+            continue
+        rpath = str(ref.get("file_path") or "")
+        rfq = str(ref.get("symbol_fqname") or "")
+        if not rpath or not rfq:
+            continue
+        ident = rfq.rsplit(".", 1)[-1]
+        if rfq in literal_consts_by_fqname:
+            imported_consts_by_file.setdefault(rpath, {})[ident] = literal_consts_by_fqname[rfq]
+        if rfq in prefix_fns_by_fqname:
+            imported_helpers_by_file.setdefault(rpath, {})[ident] = prefix_fns_by_fqname[rfq]
 
     # Seed HTTP-client calls: fetch / axios / ky / got / superagent / ofetch / npm http_api rules.
     def is_http_root_call(fact: dict[str, Any]) -> bool:
@@ -762,25 +790,20 @@ def _http_wrappers(
         kind = arg.get("kind")
         if kind == "literal":
             return _unquote_arg(raw_txt)
-        if kind == "other":
-            # Template string (`...${x}...`)
-            if raw_txt.startswith("`") and raw_txt.endswith("`"):
-                return raw_txt[1:-1]
-            # Prefix helper call: lsqmApi('/bulk-imports') or lsqmApi(`/items/${id}`)
-            m = re.match(r"^([A-Za-z_]\w*)\((.+)\)$", raw_txt)
-            if m:
-                fn_name, inner = m.group(1), m.group(2).strip()
-                prefix = prefix_fns.get((file_path, fn_name))
-                if prefix is None and len(prefix_fn_by_name.get(fn_name, ())) == 1:
-                    prefix = prefix_fn_by_name[fn_name][0]
-                if prefix is not None:
-                    inner_val = _unquote_arg(inner)
-                    if inner_val is not None:
-                        return prefix + inner_val
+        local_consts = literal_consts_by_file.get(file_path, {})
+        imported_consts = imported_consts_by_file.get(file_path, {})
+        helpers: dict[str, str | tuple[str, str]] = {
+            fn_name: vals[0] for fn_name, vals in prefix_fn_by_name.items() if len(vals) == 1
+        }
+        helpers.update(imported_helpers_by_file.get(file_path, {}))
+        helpers.update(prefix_fns_by_file.get(file_path, {}))
         if kind == "ref":
-            ident = raw_txt.rsplit(".", 1)[-1]
-            if (file_path, ident) in literal_consts:
-                return literal_consts[(file_path, ident)]
+            ref_fq = str(arg.get("ref_fqname") or "")
+            if ref_fq and ref_fq in literal_consts_by_fqname:
+                return literal_consts_by_fqname[ref_fq]
+            return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
+        if kind == "other":
+            return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
         return None
 
     existing_api_sites = {

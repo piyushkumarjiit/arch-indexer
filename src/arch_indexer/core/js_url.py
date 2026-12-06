@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 
@@ -154,3 +155,246 @@ def _url_param_indices(args: list[Any], params: list[Any], url_positions: set[in
             if target == pstr or re.search(rf"\b{re.escape(pstr)}\b", target):
                 indices.add(idx)
     return indices
+
+
+_IDENT_PATH_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+_CALL_EXPR_RE = re.compile(r"^([A-Za-z_]\w*)\((.+)\)$", re.DOTALL)
+
+
+def _unquote_simple_literal(raw: str) -> str | None:
+    """Return unquoted text for a single/double/triple-quoted literal (not f-string)."""
+    s = raw.strip()
+    if len(s) >= 6 and s[:3] in ('"""', "'''") and s[-3:] == s[:3]:
+        return s[3:-3]
+    if len(s) >= 2 and s[0] in ("'", '"') and s[-1] == s[0]:
+        return s[1:-1]
+    if len(s) >= 3 and s[0] in ("r", "R", "u", "U") and s[1] in ("'", '"') and s[-1] == s[1]:
+        return s[2:-1]
+    return None
+
+
+def _split_top_level_plus(expr: str) -> list[str]:
+    """Split ``expr`` on top-level ``+`` operators outside quotes/brackets."""
+    parts: list[str] = []
+    n = len(expr)
+    i = 0
+    start = 0
+    paren = bracket = brace = 0
+    quote: str | None = None
+    while i < n:
+        ch = expr[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "+" and paren == 0 and bracket == 0 and brace == 0:
+            parts.append(expr[start:i].strip())
+            start = i + 1
+        i += 1
+    parts.append(expr[start:].strip())
+    return parts
+
+
+def _join_helper_parts(prefix: str, inner: str, suffix: str = "") -> str:
+    """Join prefix, argument, and optional suffix without introducing ``//``."""
+    out = (
+        prefix.rstrip("/") + "/" + inner.lstrip("/")
+        if prefix.endswith("/") and inner.startswith("/")
+        else prefix + inner
+    )
+    if suffix:
+        out = (
+            out.rstrip("/") + "/" + suffix.lstrip("/")
+            if out.endswith("/") and suffix.startswith("/")
+            else out + suffix
+        )
+    return out
+
+
+def _matching_close_paren(expr: str, open_idx: int) -> int:
+    """Return index of ``)`` matching ``expr[open_idx] == '('``, or -1."""
+    depth = 0
+    quote: str | None = None
+    i = open_idx
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _resolve_template_body(
+    body: str,
+    consts: dict[str, str],
+    helpers: dict[str, tuple[str, str]],
+    visited: set[str],
+    *,
+    fstring: bool = False,
+) -> tuple[str, bool] | None:
+    """Resolve ``${...}`` (or Python f-string ``{...}``) interpolations in ``body``."""
+    out: list[str] = []
+    concrete = False
+    i = 0
+    n = len(body)
+    marker = "{" if fstring else "${"
+    mlen = len(marker)
+    while i < n:
+        if fstring and body[i : i + 2] in ("{{", "}}"):
+            out.append(body[i])
+            concrete = True
+            i += 2
+            continue
+        if body[i : i + mlen] == marker:
+            depth = 1
+            j = i + mlen
+            quote: str | None = None
+            while j < n and depth > 0:
+                ch = body[j]
+                if quote is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                elif ch in ("'", '"', "`"):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = body[i + mlen : j - 1].strip()
+                if fstring:
+                    inner = inner.split("!", 1)[0].split(":", 1)[0].strip()
+                resolved = _resolve_expr_inner(inner, consts, helpers, visited)
+                if resolved is not None:
+                    out.append(resolved[0])
+                    concrete = concrete or resolved[1]
+                elif re.fullmatch(r"[A-Za-z_]\w*", inner):
+                    out.append(f"{{{inner}}}")
+                else:
+                    out.append("{param}")
+                i = j
+                continue
+        if body[i] == "/" or body[i : i + 4] == "http":
+            concrete = True
+        out.append(body[i])
+        i += 1
+    return ("".join(out), True) if concrete else None
+
+
+def _resolve_expr_inner(
+    expr: str,
+    consts: dict[str, str],
+    helpers: dict[str, tuple[str, str]],
+    visited: set[str],
+) -> tuple[str, bool] | None:
+    s = expr.strip()
+    if not s:
+        return None
+    if len(s) >= 2 and s[0] == "(" and _matching_close_paren(s, 0) == len(s) - 1:
+        return _resolve_expr_inner(s[1:-1], consts, helpers, visited)
+
+    lit = _unquote_simple_literal(s)
+    if lit is not None:
+        return lit, True
+
+    if len(s) >= 2 and s[0] == "`" and s[-1] == "`":
+        return _resolve_template_body(s[1:-1], consts, helpers, visited, fstring=False)
+
+    if len(s) >= 3 and s[0] in ("f", "F") and s[1] in ("'", '"') and s[-1] == s[1]:
+        return _resolve_template_body(s[2:-1], consts, helpers, visited, fstring=True)
+
+    plus_parts = _split_top_level_plus(s)
+    if len(plus_parts) > 1:
+        out_parts: list[str] = []
+        concrete = False
+        for part in plus_parts:
+            res = _resolve_expr_inner(part, consts, helpers, visited)
+            if res is not None:
+                out_parts.append(res[0])
+                concrete = concrete or res[1]
+            elif re.fullmatch(r"[A-Za-z_]\w*", part):
+                out_parts.append(f"{{{part}}}")
+            else:
+                return None
+        return ("".join(out_parts), True) if concrete else None
+
+    call_m = _CALL_EXPR_RE.match(s)
+    if call_m:
+        fn_name = call_m.group(1)
+        if _matching_close_paren(s, len(fn_name)) == len(s) - 1 and fn_name in helpers:
+            prefix, suffix = helpers[fn_name]
+            arg_raw = call_m.group(2).strip()
+            arg_res = _resolve_expr_inner(arg_raw, consts, helpers, visited)
+            if arg_res is not None:
+                inner_val = arg_res[0]
+            elif re.fullmatch(r"[A-Za-z_]\w*", arg_raw):
+                inner_val = f"{{{arg_raw}}}"
+            else:
+                return None
+            return _join_helper_parts(prefix, inner_val, suffix), True
+
+    if _IDENT_PATH_RE.fullmatch(s):
+        key = s if s in consts else (s.rsplit(".", 1)[-1] if "." in s else "")
+        if key and key in consts and key not in visited:
+            visited.add(key)
+            val = consts[key]
+            if (val.startswith("`") and val.endswith("`")) or (
+                len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]
+            ):
+                nested = _resolve_expr_inner(val, consts, helpers, visited)
+                if nested is not None:
+                    return nested
+            return val, True
+
+    return None
+
+
+def resolve_url_expr(
+    raw_expr: str,
+    local_consts: Mapping[str, str],
+    imported_consts: Mapping[str, str] | Sequence[tuple[str, str]] = (),
+    helper_env: Mapping[str, str | tuple[str, str]] | None = None,
+) -> str | None:
+    """Resolve a URL/route expression using local/imported constants and prefix helpers."""
+    consts: dict[str, str] = dict(imported_consts)
+    consts.update(local_consts)
+    helpers: dict[str, tuple[str, str]] = {}
+    for name, spec in (helper_env or {}).items():
+        helpers[name] = spec if isinstance(spec, tuple) else (spec, "")
+    res = _resolve_expr_inner(raw_expr, consts, helpers, set())
+    return res[0] if res is not None else None
