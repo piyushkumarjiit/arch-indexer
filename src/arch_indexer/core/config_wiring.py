@@ -270,7 +270,7 @@ def _is_single_client_file(symbols: Sequence[Mapping[str, Any]]) -> bool:
 def _prop_ident_tokens(segment: str) -> set[str]:
     if not segment:
         return set()
-    camel = re.sub(r"-([a-z0-9])", lambda m: m.group(1).upper(), segment)
+    camel = re.sub(r"[-_]([a-z0-9])", lambda m: m.group(1).upper(), segment)
     tokens = {segment, camel}
     if camel:
         tokens.add(f"get{camel[0].upper()}{camel[1:]}")
@@ -329,13 +329,12 @@ def _discover_config_beans(
             for ckey in sorted(bindings_by_key):
                 if not ckey.startswith(prefix_l):
                     continue
-                head = ckey[len(prefix_l) :].split(".")[0]
-                if (
-                    any(
-                        re.search(rf"\b{re.escape(t)}\b", cls_text)
-                        for t in _prop_ident_tokens(head)
-                    )
-                    and (b := best_binding(ckey)) is not None
+                if (b := best_binding(ckey)) is None:
+                    continue
+                head = b.config_key[len(prefix_l) :].split(".")[0]
+                if any(
+                    re.search(rf"\b{re.escape(t)}\b", cls_text)
+                    for t in _prop_ident_tokens(head)
                 ):
                     matched.append(b)
             if matched:
@@ -476,7 +475,7 @@ def resolve_config_wired_sinks(
                 if not is_direct and not single_client:
                     continue
                 b = best_binding(prop_key)
-                if b is None and _URL_KEY_HINT_RE.search(prop_key):
+                if b is None and _URL_KEY_HINT_RE.search(prop_key) and not _SECRET_KEY_RE.search(prop_key):
                     b = ConfigSinkBinding(prop_key, None, None, cfile, idx)
                 if b is not None:
                     (direct_matched if is_direct else fallback_matched).append(b)
@@ -491,7 +490,7 @@ def resolve_config_wired_sinks(
                 if not is_direct and not single_client:
                     continue
                 b = best_binding(env_var)
-                if b is None and _URL_ENV_HINT_RE.search(env_var):
+                if b is None and _URL_ENV_HINT_RE.search(env_var) and not _SECRET_KEY_RE.search(env_var):
                     b = ConfigSinkBinding(env_var, None, None, cfile, idx)
                 if b is not None:
                     (direct_matched if is_direct else fallback_matched).append(b)

@@ -557,3 +557,76 @@ def test_single_client_prefers_directly_referenced_value_over_lexicographic_firs
     edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.OrderClient.ship"]
     assert any(e["target"] == "ext:cfg:shipping.api.url" for e in edges)
     assert all(e["target"] != "ext:cfg:billing.api.url" for e in edges)
+
+
+def test_url_hinted_secret_key_value_does_not_bypass_filter(tmp_path: Path) -> None:
+    tp = "src/main/java/com/acme/VaultAuthClient.java"
+    graph = _build(
+        tmp_path,
+        "url-hint-secret",
+        {
+            "src/main/resources/application.properties": (
+                "infra",
+                "vault.host.password=supersecret\n",
+            ),
+            tp: (
+                "java",
+                "package com.acme;\n"
+                "public class VaultAuthClient {\n"
+                '    @Value("${vault.host.password}")\n'
+                "    private String password;\n"
+                "    public void login() { http.send(); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.VaultAuthClient", "class", tp, 2, 6),
+            ("com.acme.VaultAuthClient.login", "method", tp, 5, 5),
+        ],
+        [(tp, 5, "java.net.http.HttpClient.send")],
+    )
+    edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultAuthClient.login"]
+    assert any(e["target"] == "ext:http" for e in edges)
+    assert all(e["target"] != "ext:cfg:vault.host.password" for e in edges)
+
+
+def test_config_properties_camelcase_key_discovers_bean(tmp_path: Path) -> None:
+    vp = "src/main/java/com/acme/VaultProperties.java"
+    vc = "src/main/java/com/acme/VaultClient.java"
+    graph = _build(
+        tmp_path,
+        "camelcase-bean",
+        {
+            "src/main/resources/application.properties": (
+                "infra",
+                "acme.vault.baseUrl=http://vault-api:8200\n",
+            ),
+            vp: (
+                "java",
+                "package com.acme;\n"
+                '@ConfigurationProperties(prefix = "acme.vault")\n'
+                "public class VaultProperties {\n"
+                "    private String baseUrl;\n"
+                "    public String getBaseUrl() { return baseUrl; }\n"
+                "}\n",
+            ),
+            vc: (
+                "java",
+                "package com.acme;\n"
+                "public class VaultClient {\n"
+                "    private final VaultProperties props;\n"
+                "    public VaultClient(VaultProperties props) { this.props = props; }\n"
+                "    public void read() { http.send(props.getBaseUrl()); }\n"
+                "}\n",
+            ),
+        },
+        [
+            ("com.acme.VaultProperties", "class", vp, 3, 6),
+            ("com.acme.VaultClient", "class", vc, 2, 6),
+            ("com.acme.VaultClient.read", "method", vc, 5, 5),
+        ],
+        [(vc, 5, "java.net.http.HttpClient.send")],
+    )
+    edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultClient.read"]
+    assert any(e["target"] == "ext:cfg:acme.vault.baseUrl" for e in edges)
+    assert all(e["target"] != "ext:http" for e in edges)
