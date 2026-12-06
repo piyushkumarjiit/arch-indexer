@@ -178,8 +178,6 @@ def _scoped_delta(
     include_tests: bool,
     scope_options: ScopeOptions | None = None,
 ) -> Delta:
-    if include_tests and scope_options is None:
-        return delta
     return Delta(
         is_first_run=delta.is_first_run,
         added_files=[
@@ -1086,6 +1084,7 @@ def run_index(
             existing_entrypoints=existing_eps,
             references=ref_recs,
             include_tests=include_tests,
+            scope_options=scope_options,
         )
         if new_entries:
             store.insert_unit_data(
@@ -1107,7 +1106,11 @@ def run_index(
                     for ep in new_entries
                 ]
             )
-            existing_eps = store.get_entrypoint_records()
+            existing_eps = filter_rows(
+                store.get_entrypoint_records(),
+                True,
+                scope_options=scope_options,
+            )
 
         synth_rows = build_synthetic_symbols(file_recs, existing_eps)
         store.replace_synthetic_symbols(synth_rows)
@@ -1175,6 +1178,7 @@ def run_index(
                 "changed_files": delta.modified_files,
                 "new_files": delta.added_files,
             },
+            scope_options=scope_options,
         )
 
         from arch_indexer.describe import update_descriptions_staleness
@@ -1183,13 +1187,17 @@ def run_index(
 
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
-        print(store.format_summary(include_tests=include_tests))
+        print(store.format_summary(include_tests=include_tests, scope_options=scope_options))
 
         # Spec 5.3: deleted files are purged from every table (already done before build_graph,
         # kept here idempotently).
         store.purge_files(full_delta.deleted_files)
         master_index = build_master_index(
-            store, target_repo, include_tests=include_tests, module_depth=module_depth
+            store,
+            target_repo,
+            include_tests=include_tests,
+            module_depth=module_depth,
+            scope_options=scope_options,
         )
         store.set_meta("created_at_commit", head_commit)
 

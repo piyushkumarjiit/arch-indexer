@@ -140,22 +140,51 @@ def _is_under_dir(rel_path: str, root_dir: str) -> bool:
     return rel_path == root_dir or rel_path.startswith(f"{root_dir}/")
 
 
+def _has_glob_meta(pattern: str) -> bool:
+    return any(ch in pattern for ch in ("*", "?", "["))
+
+
+def _match_glob_parts(path_parts: tuple[str, ...], pat_parts: tuple[str, ...]) -> bool:
+    m, n = len(path_parts), len(pat_parts)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for j in range(1, n + 1):
+        if pat_parts[j - 1] == "**":
+            dp[j] = dp[j - 1]
+    for i in range(1, m + 1):
+        new_dp = [False] * (n + 1)
+        for j in range(1, n + 1):
+            pat_seg = pat_parts[j - 1]
+            if pat_seg == "**":
+                new_dp[j] = new_dp[j - 1] or dp[j]
+            elif fnmatch.fnmatchcase(path_parts[i - 1], pat_seg):
+                new_dp[j] = dp[j - 1]
+        dp = new_dp
+    return dp[n]
+
+
 def _matches_scope_glob(rel_path: str, pattern: str) -> bool:
     pat = pattern.replace("\\", "/").strip().removeprefix("./")
     if not pat:
         return False
-    if pat.startswith("**/") and _matches_scope_glob(rel_path, pat[3:]):
-        return True
     if pat.endswith("/**"):
         prefix = pat[:-3].rstrip("/")
-        return _is_under_dir(rel_path, prefix) if prefix else True
-    if "/" not in pat and "*" not in pat and "?" not in pat:
+        if not prefix:
+            return True
+        if not _has_glob_meta(prefix):
+            return _is_under_dir(rel_path, prefix)
+    if "/" not in pat and not _has_glob_meta(pat):
         return _is_under_dir(rel_path, pat)
-    if pat.endswith("/") and "*" not in pat:
+    if pat.endswith("/") and not _has_glob_meta(pat):
         return _is_under_dir(rel_path, pat.rstrip("/"))
-    if fnmatch.fnmatchcase(rel_path, pat):
+    if not _has_glob_meta(pat):
+        return _is_under_dir(rel_path, pat.rstrip("/"))
+    if "/" not in pat and fnmatch.fnmatchcase(rel_path, pat):
         return True
-    return "*" not in pat and "?" not in pat and _is_under_dir(rel_path, pat.rstrip("/"))
+    norm_pat = f"{pat}**" if pat.endswith("/") else pat
+    path_parts = tuple(p for p in rel_path.split("/") if p)
+    pat_parts = tuple(p for p in norm_pat.split("/") if p)
+    return _match_glob_parts(path_parts, pat_parts)
 
 
 def _matches_any_glob(path: str, patterns: Iterable[str]) -> bool:
@@ -200,6 +229,19 @@ def in_scope(
     return include_tests or not is_test_path(path)
 
 
+def in_scope_for_entrypoints(
+    path: str,
+    include_tests: bool,
+    scope_options: ScopeOptions | None = None,
+) -> bool:
+    """Whether a path may contribute rule-based entrypoints under the current scope."""
+    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+        return True
+    if is_excluded_by_scope(path, scope_options):
+        return False
+    return include_tests or not is_test_path_for_entrypoints(path)
+
+
 def filter_rows(
     rows: Iterable[dict[str, Any]],
     include_tests: bool,
@@ -207,8 +249,6 @@ def filter_rows(
     scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Keep only rows whose ``key`` path belongs in architecture outputs."""
-    if include_tests and scope_options is None:
-        return list(rows)
     return [
         row for row in rows if in_scope(str(row[key]), include_tests, scope_options=scope_options)
     ]

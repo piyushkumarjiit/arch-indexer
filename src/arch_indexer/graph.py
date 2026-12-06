@@ -1795,6 +1795,7 @@ def build_graph(
             existing_entrypoints=entrypoint_rows,
             references=reference_rows,
             include_tests=include_tests,
+            scope_options=scope_options,
         )
         if evaluate_rules
         else []
@@ -2622,6 +2623,7 @@ def export_graph_artifacts(
     include_tests: bool = False,
     viewer: str = "v2",
     delta: dict[str, Any] | None = None,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Path]:
     """Write ``docs/graph.json``, ``docs/flow-viewer.html``, ``docs/arch/`` bundle & deps."""
     repo = Path(repo_path)
@@ -2631,6 +2633,9 @@ def export_graph_artifacts(
     viewer_file = target / "flow-viewer.html"
     graph_file.write_text(graph_to_json(graph), encoding="utf-8")
 
+    repo_cfg = load_rule_overrides(repo)
+    effective_scope = scope_options if scope_options is not None else repo_cfg.scope_options
+
     bundle_result = export_bundle(
         repo,
         target,
@@ -2638,6 +2643,7 @@ def export_graph_artifacts(
         store=store,
         delta=delta,
         include_tests=include_tests,
+        scope_options=effective_scope,
     )
     if viewer != "v1" and has_viewer_v2_dist():
         viewer_file.write_text(render_viewer_v2(bundle_result["overview"]), encoding="utf-8")
@@ -2648,7 +2654,6 @@ def export_graph_artifacts(
     arch_dir.mkdir(parents=True, exist_ok=True)
     deps_file = arch_dir / "dependencies.json"
 
-    repo_cfg = load_rule_overrides(repo)
     active_rules = merge_boundary_rules(load_builtin_boundary_rules(), repo_cfg.boundary_rules)
     try:
         repo_files = get_repo_files(repo, include_tests=include_tests) if repo.is_dir() else []
@@ -2670,7 +2675,7 @@ def export_graph_artifacts(
                 "WHERE kind = 'import' ORDER BY file_path, line",
             ),
             include_tests,
-            scope_options=repo_cfg.scope_options,
+            scope_options=effective_scope,
         )
         unresolved = filter_rows(
             _row_dicts(
@@ -2679,7 +2684,7 @@ def export_graph_artifacts(
                 "ORDER BY file_path, line, raw_symbol",
             ),
             include_tests,
-            scope_options=repo_cfg.scope_options,
+            scope_options=effective_scope,
         )
     else:
         file_eco = {}

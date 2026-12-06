@@ -34,6 +34,7 @@ from arch_indexer.mermaid_gen import (
     _parts_flow_groups,
     diagram_ids,
 )
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.module_identity import GO_SOURCE_ROOTS, load_module_options
 from arch_indexer.plugins.base import module_with_parents
 from arch_indexer.plugins.infra_scanner import is_infra_file
@@ -156,6 +157,7 @@ def build_master_index(
     *,
     include_tests: bool = False,
     module_depth: int | None = None,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Any]:
     """Generate master-index.json: compact deterministic summary for agents (SPEC 2.2, 4.3).
 
@@ -163,11 +165,18 @@ def build_master_index(
     ``include_tests`` is set (trial gap S5).
     """
     target_repo = Path(repo_path).resolve()
-    file_rows = filter_rows(store.get_file_records(), include_tests, key="path")
+    effective_scope = (
+        scope_options if scope_options is not None else load_rule_overrides(target_repo).scope_options
+    )
+    file_rows = filter_rows(
+        store.get_file_records(), include_tests, key="path", scope_options=effective_scope
+    )
     cursor = store.conn.cursor()
     cursor.execute("SELECT file_path, COUNT(*) FROM symbols GROUP BY file_path")
     symbols_by_file = {
-        row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     }
     modules_list, module_by_file, _tier_by_file = _build_modules(
         file_rows, load_module_options(target_repo, module_depth), symbols_by_file
@@ -176,16 +185,22 @@ def build_master_index(
     entrypoints_by_file = {
         fp: cnt
         for fp, cnt in count_entrypoints_by_file(store.conn).items()
-        if in_scope(fp, include_tests)
+        if in_scope(fp, include_tests, scope_options=effective_scope)
     }
 
     cursor.execute('SELECT file_path, COUNT(*) FROM "references" GROUP BY file_path')
     references_by_file = {
-        row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     }
 
     cursor.execute("SELECT file_path, COUNT(*) FROM infra_artifacts GROUP BY file_path")
-    infra_by_file = {row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)}
+    infra_by_file = {
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
+    }
 
     cursor.execute(
         "SELECT file_path, line, raw_symbol, language FROM unresolved_refs "
@@ -199,7 +214,7 @@ def build_master_index(
             "raw_symbol": row[2],
         }
         for row in cursor.fetchall()
-        if in_scope(row[0], include_tests)
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     ]
 
     cursor.execute("SELECT COUNT(*) FROM files")

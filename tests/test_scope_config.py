@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from arch_indexer.core.source_scope import (
     is_test_path,
 )
 from arch_indexer.graph import load_graph
+from arch_indexer.indexer import _scoped_delta
+from arch_indexer.storage.delta import Delta
 
 
 def _write_files(repo: Path, files: dict[str, str]) -> Path:
@@ -180,3 +183,138 @@ def test_index_respects_scope_exclude_globs_and_exclude_scripts(tmp_path: Path) 
     graph_scripts = load_graph(repo_scripts / "docs" / "graph.json")
     assert {m["name"] for m in graph_scripts["modules"]} == {"app"}
     assert {n["file"] for n in graph_scripts["nodes"] if n.get("file")} == {"src/app.ts"}
+
+
+def test_scope_glob_wildcard_prefix_and_zero_segment_matching() -> None:
+    opts = ScopeOptions(
+        exclude_globs=(
+            "**/scripts/**",
+            "packages/*/e2e/**",
+            "packages/?/legacy/",
+            "packages/[ab]/old/**",
+            "tools/**/migrate.py",
+        )
+    )
+    assert is_excluded_by_scope("backend/scripts/seed.py", opts)
+    assert is_excluded_by_scope("scripts/seed.py", opts)
+    assert is_excluded_by_scope("packages/web/e2e/login.spec.ts", opts)
+    assert not is_excluded_by_scope("packages/web/src/app.ts", opts)
+    assert is_excluded_by_scope("packages/a/legacy/old.ts", opts)
+    assert not is_excluded_by_scope("packages/ab/legacy/old.ts", opts)
+    assert is_excluded_by_scope("packages/b/old/mod.ts", opts)
+    assert not is_excluded_by_scope("packages/c/old/mod.ts", opts)
+    assert is_excluded_by_scope("tools/migrate.py", opts)
+    assert is_excluded_by_scope("tools/db/v1/migrate.py", opts)
+
+
+def test_filter_rows_and_scoped_delta_exclude_e2e_when_include_tests_true() -> None:
+    rows = [
+        {"file_path": "src/app.py"},
+        {"file_path": "tests/test_app.py"},
+        {"file_path": "e2e/login.spec.ts"},
+    ]
+    kept = filter_rows(rows, include_tests=True, scope_options=None)
+    assert [r["file_path"] for r in kept] == ["src/app.py", "tests/test_app.py"]
+
+    delta = Delta(
+        is_first_run=True,
+        added_files=["src/app.py", "tests/test_app.py", "e2e/login.spec.ts"],
+        added_symbols=[
+            {"file_path": "src/app.py", "fqname": "app.main"},
+            {"file_path": "tests/test_app.py", "fqname": "test_app.test_ok"},
+            {"file_path": "e2e/login.spec.ts", "fqname": "login.spec.test_login"},
+        ],
+    )
+    scoped = _scoped_delta(delta, include_tests=True, scope_options=None)
+    assert scoped.added_files == ["src/app.py", "tests/test_app.py"]
+    assert [s["file_path"] for s in scoped.added_symbols] == ["src/app.py", "tests/test_app.py"]
+
+
+def test_run_index_filters_reloaded_existing_entrypoints_when_new_entries_exist(
+    tmp_path: Path,
+) -> None:
+    repo = _write_files(
+        tmp_path / "repo_eps",
+        {
+            "src/server.js": (
+                "const http = require('http');\n"
+                "const server = http.createServer((req, res) => {\n"
+                "  if (req.url === '/health') { res.end('ok'); }\n"
+                "});\n"
+                "server.listen(3000);\n"
+            ),
+            "e2e/login.spec.ts": (
+                "const app = express();\n"
+                "app.get('/e2e-only', (req: any, res: any) => res.json({ ok: true }));\n"
+            ),
+        },
+    )
+    cache_dir = tmp_path / "cache_eps"
+    assert _run_offline_index(repo, cache_dir) == EXIT_DELTA_DETECTED
+
+    import sqlite3
+
+    conn = sqlite3.connect(cache_dir / "index.db")
+    synth_files = {row[0] for row in conn.execute("SELECT file_path FROM synthetic_symbols")}
+    conn.close()
+    assert not any(fp.startswith("e2e/") for fp in synth_files)
+
+
+def test_index_propagates_scope_options_to_all_sibling_outputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _write_files(
+        tmp_path / "repo_siblings",
+        {
+            ".arch-indexer.toml": (
+                '[scope]\ninclude_globs = ["e2e/shared/**"]\nexclude_globs = ["scripts/**"]\n'
+            ),
+            "src/app.ts": (
+                "const app = express();\n"
+                "app.get('/orders', (req: any, res: any) => res.json([]));\n"
+            ),
+            "e2e/shared/server.js": (
+                "const http = require('http');\n"
+                "const server = http.createServer((req, res) => {\n"
+                "  if (req.url === '/shared-health') { res.end('ok'); }\n"
+                "});\n"
+                "server.listen(3001);\n"
+            ),
+            "e2e/login.spec.ts": (
+                "const app = express();\n"
+                "app.get('/e2e-hidden', (req: any, res: any) => res.json({ ok: true }));\n"
+            ),
+            "scripts/migrate.py": "def run_migration():\n    return 'done'\n",
+        },
+    )
+    cache_dir = tmp_path / "cache_siblings"
+    capsys.readouterr()
+    assert _run_offline_index(repo, cache_dir) == EXIT_DELTA_DETECTED
+    stdout = capsys.readouterr().out
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    graph_files = {f["path"] for f in graph["files"]}
+    assert graph_files == {"src/app.ts", "e2e/shared/server.js"}
+    graph_routes = {
+        n.get("route") or n.get("label") for n in graph["nodes"] if n.get("kind") == "entrypoint"
+    }
+    assert any("/shared-health" in str(r) for r in graph_routes)
+
+    overview = json.loads((repo / "docs" / "arch" / "overview.json").read_text(encoding="utf-8"))
+    overview_files = {
+        f["path"]
+        for part in overview.get("parts", [])
+        for mod in part.get("modules", [])
+        for f in mod.get("files", [])
+    }
+    if not overview_files:
+        overview_files = {f["path"] for f in overview.get("files", [])}
+    assert "e2e/shared/server.js" in overview_files
+    assert "e2e/login.spec.ts" not in overview_files
+    assert "scripts/migrate.py" not in overview_files
+
+    master_index = json.loads((cache_dir / "master-index.json").read_text(encoding="utf-8"))
+    master_files = {fp for mod in master_index["modules"] for fp in mod["files"]}
+    assert master_files == {"src/app.ts", "e2e/shared/server.js"}
+    assert master_index["totals"]["files"] == 2
+    assert "Indexed 2 files" in stdout
