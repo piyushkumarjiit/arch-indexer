@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
 from arch_indexer.core.toolchain import resolve_dataflow_engine
@@ -239,6 +240,8 @@ def _select_target_entries(
     store: IndexStore,
     entries_filter: Sequence[str] | None,
     max_entries: int,
+    *,
+    scope_options: ScopeOptions | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Return ``(selected_entry_ids, languages, target_files)`` deterministically."""
     used_ids: set[str] = set()
@@ -247,7 +250,7 @@ def _select_target_entries(
         eid = _entrypoint_id_for_row(ep, used_ids)
         if eid is None:
             continue
-        if not in_scope(ep["file_path"], False):
+        if not in_scope(ep["file_path"], False, scope_options=scope_options):
             continue
         entry_items.append((eid, ep["file_path"]))
 
@@ -265,13 +268,15 @@ def _select_target_entries(
         {
             str(f["language"]).lower()
             for f in file_records
-            if str(f["language"]).lower() in _SUPPORTED_LANGS and in_scope(f["path"], False)
+            if str(f["language"]).lower() in _SUPPORTED_LANGS
+            and in_scope(f["path"], False, scope_options=scope_options)
         }
     )
     target_files = [
         str(f["path"])
         for f in file_records
-        if str(f["language"]).lower() in _SUPPORTED_LANGS and in_scope(f["path"], False)
+        if str(f["language"]).lower() in _SUPPORTED_LANGS
+        and in_scope(f["path"], False, scope_options=scope_options)
     ]
     return selected_ids, langs, target_files
 
@@ -310,8 +315,11 @@ def run_dataflow(
     if overview_path.is_file():
         overview = json.loads(overview_path.read_text(encoding="utf-8"))
 
+    scope_options = load_rule_overrides(repo_path).scope_options
     with IndexStore(cache_paths.index_db) as store:
-        selected_ids, langs, target_files = _select_target_entries(store, entries, max_entries)
+        selected_ids, langs, target_files = _select_target_entries(
+            store, entries, max_entries, scope_options=scope_options
+        )
         selected_set = set(selected_ids)
 
         if not selected_ids or not langs:
