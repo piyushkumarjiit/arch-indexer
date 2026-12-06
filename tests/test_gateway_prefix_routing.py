@@ -223,7 +223,9 @@ def test_root_spring_context_path_preserved_and_specific_wins(tmp_path: Path) ->
         tmp_path,
         {
             "src/main/resources/application.properties": "server.servlet.context-path=/root-api\n",
-            "billing/src/main/resources/application.yml": "server:\n  servlet:\n    context-path: /billing\n",
+            "billing/src/main/resources/application.yml": (
+                "server:\n  servlet:\n    context-path: /billing\n"
+            ),
         },
     )
     calls = [
@@ -683,11 +685,7 @@ def test_gateway_replacement_applied_when_strip_zero_or_exact_prefix(tmp_path: P
         tmp_path,
         {
             "nginx/default.conf": (
-                "server {\n"
-                "    location / {\n"
-                "        proxy_pass http://orders:8080/v1/;\n"
-                "    }\n"
-                "}\n"
+                "server {\n    location / {\n        proxy_pass http://orders:8080/v1/;\n    }\n}\n"
             ),
             "next.config.js": (
                 "module.exports = {\n"

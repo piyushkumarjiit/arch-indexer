@@ -484,9 +484,7 @@ def link_calls(
                     if targeted:
                         rule_hits = targeted
                         svc_matched = True
-                exact_rw = any(
-                    len(rw_segs) == len(h["route"]["segs"]) for h in rule_hits
-                )
+                exact_rw = any(len(rw_segs) == len(h["route"]["segs"]) for h in rule_hits)
                 key = (1 if svc_matched else 0) * 2 + (1 if exact_rw else 0)
                 if (key, rule_best) > best_key:
                     best_key = (key, rule_best)

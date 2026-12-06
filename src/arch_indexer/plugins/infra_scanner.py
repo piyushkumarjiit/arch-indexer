@@ -477,9 +477,7 @@ def _extract_gateway_config_artifacts(
         pm = re.search(r"\bproxy\s*:\s*\{", content)
         if pm:
             block, _ = _extract_braced_block(content, pm.end())
-            entry_re = re.compile(
-                r"""['"]([^'"]+)['"]\s*:\s*(?:\{|['"](https?://[^'"]+)['"])"""
-            )
+            entry_re = re.compile(r"""['"]([^'"]+)['"]\s*:\s*(?:\{|['"](https?://[^'"]+)['"])""")
             pos = 0
             while True:
                 em = entry_re.search(block, pos)
