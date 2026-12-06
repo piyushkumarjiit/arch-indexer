@@ -179,11 +179,16 @@ def _parse_gateway_rules(
         else:
             item = dict(row)
         rtype = item.get("type")
-        if rtype == "context_path" and item.get("service_root") and item.get("prefix"):
+        if rtype == "context_path" and item.get("service_root") is not None and item.get("prefix"):
             context_paths.append(item)
         elif rtype == "gateway_route":
             gw_rules.append(item)
-    context_paths.sort(key=lambda c: len(str(c["service_root"])), reverse=True)
+    context_paths.sort(
+        key=lambda c: len(
+            "" if str(c["service_root"]).strip("/") == "." else str(c["service_root"]).strip("/")
+        ),
+        reverse=True,
+    )
     return context_paths, gw_rules
 
 
@@ -196,7 +201,7 @@ def _apply_gateway_rule(call_path: str, rule: Mapping[str, Any]) -> str | None:
     rep = rule.get("replacement")
     if rx and rep is not None:
         py_rx = re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", str(rx))
-        py_rep = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\\g<\1>", str(rep))
+        py_rep = re.sub(r"\$\\?\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\\g<\1>", str(rep))
         py_rep = re.sub(r"\$(\d+)", r"\\\1", py_rep)
         try:
             rewritten, count = re.subn(py_rx, py_rep, clean, count=1)
@@ -247,9 +252,11 @@ def link_calls(
         file_norm = file_str.replace("\\", "/").lstrip("./")
         eff_path = raw_path
         for cp in context_paths:
-            root = str(cp["service_root"]).replace("\\", "/").strip("/")
+            raw_root = str(cp["service_root"]).replace("\\", "/").strip("/")
+            root = "" if raw_root == "." else raw_root
             cp_pfx = "/" + str(cp["prefix"]).strip("/")
-            if cp_pfx != "/" and (file_norm == root or file_norm.startswith(root + "/")):
+            matches_root = root == "" or file_norm == root or file_norm.startswith(root + "/")
+            if cp_pfx != "/" and matches_root:
                 if not (raw_path == cp_pfx or raw_path.startswith(cp_pfx + "/")):
                     eff_path = cp_pfx + "/" + raw_path.lstrip("/")
                 break
@@ -308,7 +315,7 @@ def link_calls(
             if hits[0]["weak"]
             else [h for h in all_matches if h["literal"] == hits[0]["literal"]]
         )
-        pending.append({"call_idx": call_idx, "call": call, "hits": hits, "alts": alts})
+        pending.append({"call_idx": call_idx, "call": call, "cs": cs, "hits": hits, "alts": alts})
 
         hit_files = {h["route"]["file"] for h in hits}
         alt_prefixes = {h["prefix"] for h in alts}
@@ -390,6 +397,7 @@ def link_calls(
                 continue
 
         call_path = call.get("path") or ""
+        cs = item["cs"]
         call_edges = edges_by_call.setdefault(call_idx, [])
         for hit in keep:
             chosen = hit["route"]
@@ -397,7 +405,9 @@ def link_calls(
             exact_lit = _route_literal_equal(call_path, chosen["path"]) and (
                 chosen["method"] == "ANY" or call_method == chosen["method"]
             )
-            if not is_ambiguous and exact_lit:
+            if not is_ambiguous and (
+                exact_lit or (len(cs) == len(chosen["segs"]) and hit["prefix"] == "")
+            ):
                 exact_calls.add(call_idx)
             metadata: dict[str, Any] = {
                 "file_path": call_file,
@@ -480,6 +490,10 @@ def link_calls(
                     best_hits = rule_hits
             if not best_hits:
                 continue
+            if not call_method:
+                methods = {h["route"]["method"] for h in best_hits}
+                if "GET" in methods and len(methods) > 1:
+                    best_hits = [h for h in best_hits if h["route"]["method"] in ("GET", "ANY")]
             if len(best_hits) > 1:
                 distinct = {(h["route"]["method"], tuple(h["route"]["segs"])) for h in best_hits}
                 if len(distinct) != 1:

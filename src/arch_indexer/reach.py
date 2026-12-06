@@ -429,8 +429,15 @@ class _LazyFactReverseIndex:
                 }
                 for ep in self._http_eps
             ]
+            gateway_routes = [
+                {"summary_json": row[0]}
+                for row in self.conn.execute(
+                    "SELECT summary_json FROM infra_artifacts "
+                    "WHERE kind = 'gateway_route' ORDER BY file_path, line"
+                ).fetchall()
+            ]
             rev: dict[str, list[Edge]] = {}
-            for lk in link_calls(api_calls, http_entries):
+            for lk in link_calls(api_calls, http_entries, gateway_routes=gateway_routes):
                 src, tgt = lk["source"], lk["target"]
                 fp, ln = lk["metadata"]["file_path"], lk["metadata"]["line"]
                 if src and src != tgt and in_scope(fp, self.include_tests):

@@ -215,13 +215,38 @@ def _norm_prefix(raw: str) -> str:
     return ("/" + cleaned.lstrip("/")).rstrip("/") or "/"
 
 
-def _derive_service_root(rel_path: str) -> str | None:
+def _derive_service_root(rel_path: str) -> str:
     norm = rel_path.replace("\\", "/")
     if "/src/main/resources/" in norm:
-        return norm.split("/src/main/resources/", 1)[0].strip("/") or None
+        return norm.split("/src/main/resources/", 1)[0].strip("/")
     if norm.startswith("src/main/resources/"):
-        return None
-    return posixpath.dirname(norm).strip("/") or None
+        return ""
+    return posixpath.dirname(norm).strip("/")
+
+
+def _extract_braced_block(text: str, start: int) -> tuple[str, int]:
+    depth = 1
+    pos = start
+    quote: str | None = None
+    n = len(text)
+    while pos < n and depth > 0:
+        ch = text[pos]
+        if quote is not None:
+            if ch == "\\":
+                pos += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        pos += 1
+    if depth == 0:
+        return text[start : pos - 1], pos
+    return text[start:], n
 
 
 def _target_service_from_uri(raw_uri: str) -> str | None:
@@ -419,15 +444,7 @@ def _extract_gateway_config_artifacts(
         for m in _NGINX_LOC_RE.finditer(cleaned):
             loc_raw = m.group(2).strip()
             line_no = cleaned[: m.start()].count("\n") + 1
-            depth = 1
-            pos = m.end()
-            while pos < len(cleaned) and depth > 0:
-                if cleaned[pos] == "{":
-                    depth += 1
-                elif cleaned[pos] == "}":
-                    depth -= 1
-                pos += 1
-            block = cleaned[m.end() : pos - 1] if depth == 0 else cleaned[m.end() :]
+            block, _ = _extract_braced_block(cleaned, m.end())
             pm = _NGINX_PROXY_PASS_RE.search(block)
             if not pm:
                 continue
@@ -459,17 +476,26 @@ def _extract_gateway_config_artifacts(
     elif lower.startswith("vite.config."):
         pm = re.search(r"\bproxy\s*:\s*\{", content)
         if pm:
-            block = content[pm.end() :]
-            for em in re.finditer(
-                r"""['"]([^'"]+)['"]\s*:\s*(?:\{([^}]*)\}|['"](https?://[^'"]+)['"])""",
-                block,
-            ):
+            block, _ = _extract_braced_block(content, pm.end())
+            entry_re = re.compile(
+                r"""['"]([^'"]+)['"]\s*:\s*(?:\{|['"](https?://[^'"]+)['"])"""
+            )
+            pos = 0
+            while True:
+                em = entry_re.search(block, pos)
+                if not em:
+                    break
                 prefix = _norm_prefix(em.group(1).lstrip("^"))
                 line_no = content[: pm.end() + em.start()].count("\n") + 1
-                body, direct = em.group(2), em.group(3)
+                direct = em.group(2)
+                if direct is not None:
+                    body = None
+                    pos = em.end()
+                else:
+                    body, pos = _extract_braced_block(block, em.end())
                 target_url = direct
                 strip_prefix = 0
-                if body:
+                if body is not None:
                     tm = re.search(r"""\btarget\s*:\s*['"](https?://[^'"]+)['"]""", body)
                     target_url = tm.group(1) if tm else None
                     if re.search(r"\brewrite\s*:", body):
