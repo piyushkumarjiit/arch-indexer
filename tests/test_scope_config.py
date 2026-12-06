@@ -317,3 +317,31 @@ def test_index_propagates_scope_options_to_all_sibling_outputs(
     assert master_files == {"src/app.ts", "e2e/shared/server.js"}
     assert master_index["summary"]["total_files"] == 2
     assert "Indexed 2 files" in stdout
+
+
+def test_plan_delta_slices_keep_files_reincluded_by_include_globs(tmp_path: Path) -> None:
+    # Spec: [scope].include_globs re-includes paths under the default e2e/ exclusion for
+    # every architecture output; plan packets must carry them like graph/master-index do.
+    repo = _write_files(
+        tmp_path / "repo_plan",
+        {
+            ".arch-indexer.toml": '[scope]\ninclude_globs = ["e2e/helper.py"]\n',
+            "app/service.py": "def run():\n    return 1\n",
+            "e2e/helper.py": "def e2e_helper():\n    return 2\n",
+            "e2e/other.py": "def e2e_other():\n    return 3\n",
+        },
+    )
+    cache_dir = tmp_path / "cache_plan"
+    assert _run_offline_index(repo, cache_dir) == EXIT_DELTA_DETECTED
+    assert main(["plan", str(repo), "--cache-dir", str(cache_dir)]) == 0
+
+    (plan_path,) = cache_dir.glob("repos/*/work-plan.json")
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    sliced_files = {
+        fp for pkt in plan["packets"] for fp in pkt["delta_slice"]["added_files"]
+    }
+    sliced_symbol_files = {
+        sym["file_path"] for pkt in plan["packets"] for sym in pkt["delta_slice"]["added_symbols"]
+    }
+    assert sliced_files == {"app/service.py", "e2e/helper.py"}
+    assert sliced_symbol_files == {"app/service.py", "e2e/helper.py"}

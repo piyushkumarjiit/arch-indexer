@@ -457,12 +457,19 @@ def extract_delta_slice(
     module_paths: Mapping[str, str] | None = None,
     *,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Any]:
     """Extract the subset of index-delta.json relevant to a packet."""
     is_first_run = bool(delta.get("is_first_run", False))
-    target_files: set[str] = {f for f in cited_files if in_scope(f, include_tests)}
+    target_files: set[str] = {
+        f for f in cited_files if in_scope(f, include_tests, scope_options=scope_options)
+    }
     for mod in assigned_modules:
-        target_files.update(f for f in module_files.get(mod, []) if in_scope(f, include_tests))
+        target_files.update(
+            f
+            for f in module_files.get(mod, [])
+            if in_scope(f, include_tests, scope_options=scope_options)
+        )
 
     if not target_files and not assigned_modules:
         return {
@@ -482,7 +489,7 @@ def extract_delta_slice(
     deleted_files = sorted(
         f
         for f in delta.get("deleted_files", [])
-        if in_scope(f, include_tests)
+        if in_scope(f, include_tests, scope_options=scope_options)
         and (
             f in target_files
             or any(_file_belongs_to_module(f, mod, specific_paths) for mod in assigned_modules)
@@ -668,6 +675,7 @@ def _build_packet_for_sections(
     graph: dict[str, Any],
     *,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
     parts: Sequence[Mapping[str, Any]] | None = None,
     mod_to_part_id: Mapping[str, str] | None = None,
     overview: Mapping[str, Any] | None = None,
@@ -708,6 +716,7 @@ def _build_packet_for_sections(
         cited_files,
         module_paths=module_paths,
         include_tests=include_tests,
+        scope_options=scope_options,
     )
     d_diagrams = resolve_packet_diagram_ids(
         section_ids,
@@ -830,6 +839,7 @@ def run_plan(
 
     # pack/document only the files that shaped graph.json and master-index.json (gap S5)
     include_tests = bool(graph.get("include_tests", False))
+    scope_options = load_rule_overrides(target_repo).scope_options
 
     # Read delta and state if present
     delta = read_json(cache_paths.index_delta_json) or {}
@@ -917,7 +927,11 @@ def run_plan(
             continue
         raw_modules = [str(m) for m in entry.get("modules", [])]
         cited_files = sorted(
-            set(str(f) for f in entry.get("cited_files", []) if in_scope(str(f), include_tests))
+            set(
+                str(f)
+                for f in entry.get("cited_files", [])
+                if in_scope(str(f), include_tests, scope_options=scope_options)
+            )
         )
         resolved_modules: set[str] = set()
         for raw_mod in raw_modules:
@@ -1045,6 +1059,7 @@ def run_plan(
                             p_cited,
                             module_paths=module_paths,
                             include_tests=include_tests,
+                            scope_options=scope_options,
                         )
                         d_diagrams = resolve_packet_diagram_ids(
                             [sec.sec_id],
@@ -1105,6 +1120,7 @@ def run_plan(
                         cited_by_mod.get(m, []),
                         module_paths=module_paths,
                         include_tests=include_tests,
+                        scope_options=scope_options,
                     )
                     d_diagrams = resolve_packet_diagram_ids(
                         [sec.sec_id],
@@ -1159,6 +1175,7 @@ def run_plan(
                     [],
                     module_paths=module_paths,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                 )
                 d_diagrams = resolve_packet_diagram_ids(
                     ["design-sec2"],
@@ -1209,6 +1226,7 @@ def run_plan(
                     [],
                     module_paths=module_paths,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                 )
                 d_diagrams = resolve_packet_diagram_ids(
                     [sec.sec_id], slice_mods, sec.diagram_ids, graph, parts=diagram_parts
@@ -1250,6 +1268,7 @@ def run_plan(
                     module_paths,
                     graph,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                     parts=diagram_parts,
                     mod_to_part_id=mod_to_part_id,
                     overview=overview if isinstance(overview, Mapping) else None,
@@ -1273,6 +1292,7 @@ def run_plan(
                 module_paths,
                 graph,
                 include_tests=include_tests,
+                scope_options=scope_options,
                 parts=diagram_parts,
                 mod_to_part_id=mod_to_part_id,
                 overview=overview if isinstance(overview, Mapping) else None,
