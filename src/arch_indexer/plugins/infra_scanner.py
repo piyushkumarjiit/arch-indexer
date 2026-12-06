@@ -198,6 +198,7 @@ _NGINX_PROXY_PASS_RE = re.compile(r"\bproxy_pass\s+(https?://[^\s;]+)\s*;")
 _NGINX_REWRITE_RE = re.compile(
     r"\brewrite\s+(\S+)\s+(\S+)(?:\s+(?:last|break|redirect|permanent))?\s*;"
 )
+_REGEX_META_RE = re.compile(r"[(\[.*+?$|\\]")
 
 
 def _unwrap_spring_env(value: str) -> str:
@@ -213,6 +214,18 @@ def _norm_prefix(raw: str) -> str:
     if not cleaned or cleaned == "/":
         return "/"
     return ("/" + cleaned.lstrip("/")).rstrip("/") or "/"
+
+
+def _prefix_from_regex(pattern: str) -> str:
+    stripped = pattern.strip().lstrip("^")
+    head = _REGEX_META_RE.split(stripped, maxsplit=1)[0]
+    if (
+        head != stripped
+        and not head.endswith("/")
+        and not stripped[len(head) :].startswith(("$", "(/"))
+    ):
+        head = head.rsplit("/", 1)[0]
+    return _norm_prefix(head or "/")
 
 
 def _derive_service_root(rel_path: str) -> str:
@@ -390,7 +403,7 @@ def _extract_spring_gateway_and_context_paths(
                                 if rx and rep:
                                     rewrite_regex, replacement = rx, rep
                     if not paths and rewrite_regex:
-                        paths = [_norm_prefix(rewrite_regex.split("(", 1)[0].rstrip("/") or "/")]
+                        paths = [_prefix_from_regex(rewrite_regex)]
                     for pfx in paths:
                         artifacts.append(
                             _gateway_artifact(
@@ -450,7 +463,10 @@ def _extract_gateway_config_artifacts(
                 continue
             parsed = urlparse(pm.group(1))
             target_service = parsed.hostname.lower() if parsed.hostname else None
-            prefix = _norm_prefix(loc_raw.lstrip("^~="))
+            if m.group(1) in ("~", "~*"):
+                prefix = _prefix_from_regex(loc_raw)
+            else:
+                prefix = _norm_prefix(loc_raw.lstrip("^~="))
             rw = _NGINX_REWRITE_RE.search(block)
             rewrite_regex = rw.group(1) if rw else None
             replacement = rw.group(2) if rw else None
@@ -483,7 +499,12 @@ def _extract_gateway_config_artifacts(
                 em = entry_re.search(block, pos)
                 if not em:
                     break
-                prefix = _norm_prefix(em.group(1).lstrip("^"))
+                raw_key = em.group(1)
+                prefix = (
+                    _prefix_from_regex(raw_key)
+                    if raw_key.startswith("^")
+                    else _norm_prefix(raw_key)
+                )
                 line_no = content[: pm.end() + em.start()].count("\n") + 1
                 direct = em.group(2)
                 if direct is not None:

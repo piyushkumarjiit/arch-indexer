@@ -723,3 +723,88 @@ def test_gateway_replacement_applied_when_strip_zero_or_exact_prefix(tmp_path: P
         ("ep:GET:/v1/items", 3),
         ("ep:GET:/v2", 4),
     }
+
+
+def test_regex_gateway_prefixes_allow_rewrite_and_proxy_matching(tmp_path: Path) -> None:
+    gw = _scan_gateway_rows(
+        tmp_path,
+        {
+            "nginx/default.conf": (
+                "server {\n"
+                "    location ~ ^/api/(.*)$ {\n"
+                "        rewrite ^/api/(.*)$ /$1 break;\n"
+                "        proxy_pass http://orders:8080;\n"
+                "    }\n"
+                "    location ~* ^/v[0-9]+/billing/(.*)$ {\n"
+                "        rewrite ^/v[0-9]+/billing/(.*)$ /invoices/$1 break;\n"
+                "        proxy_pass http://billing:8080;\n"
+                "    }\n"
+                "}\n"
+            ),
+            "gateway/src/main/resources/application.yml": (
+                "spring:\n"
+                "  cloud:\n"
+                "    gateway:\n"
+                "      routes:\n"
+                "        - id: catalog\n"
+                "          uri: http://catalog:8080\n"
+                "          filters:\n"
+                "            - RewritePath=^/catalog/(?<segment>.*), /$\\{segment}\n"
+            ),
+            "frontend/vite.config.ts": (
+                "export default {\n"
+                "  server: {\n"
+                "    proxy: {\n"
+                "      '^/fallback/.*': {\n"
+                "        target: 'http://legacy:8080',\n"
+                "        rewrite: (path) => path.replace(/^\\/fallback/, ''),\n"
+                "      },\n"
+                "    },\n"
+                "  },\n"
+                "};\n"
+            ),
+        },
+    )
+    calls = [
+        {"path": "/api/items", "method": "GET", "file": "fe/orders.ts", "line": 10},
+        {"path": "/v2/billing/42", "method": "GET", "file": "fe/billing.ts", "line": 11},
+        {"path": "/catalog/books", "method": "GET", "file": "fe/catalog.ts", "line": 12},
+        {"path": "/fallback/health", "method": "GET", "file": "fe/legacy.ts", "line": 13},
+    ]
+    entries = [
+        {
+            "id": "ep:GET:/items",
+            "method": "GET",
+            "path": "/items",
+            "file": "orders/src/main/java/OrderController.java",
+            "line": 5,
+        },
+        {
+            "id": "ep:GET:/invoices/{id}",
+            "method": "GET",
+            "path": "/invoices/{id}",
+            "file": "billing/src/main/java/BillingController.java",
+            "line": 6,
+        },
+        {
+            "id": "ep:GET:/books",
+            "method": "GET",
+            "path": "/books",
+            "file": "catalog/src/main/java/CatalogController.java",
+            "line": 7,
+        },
+        {
+            "id": "ep:GET:/health",
+            "method": "GET",
+            "path": "/health",
+            "file": "legacy/src/main/java/LegacyController.java",
+            "line": 8,
+        },
+    ]
+    edges = link_calls(calls, entries, gateway_routes=gw)
+    assert {(e["target"], e["metadata"]["line"]) for e in edges} == {
+        ("ep:GET:/items", 10),
+        ("ep:GET:/invoices/{id}", 11),
+        ("ep:GET:/books", 12),
+        ("ep:GET:/health", 13),
+    }
