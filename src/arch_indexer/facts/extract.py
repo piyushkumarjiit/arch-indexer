@@ -146,7 +146,7 @@ def _query(key: str) -> Query:
 
 def _grammar_key(language: str, rel_path: str) -> str | None:
     if language == "typescript":
-        return "tsx" if rel_path.endswith((".tsx", ".jsx")) else "typescript"
+        return "tsx" if rel_path.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")) else "typescript"
     return language if language in ("python", "java", "go") else None
 
 

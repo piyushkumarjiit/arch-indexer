@@ -70,6 +70,106 @@ def _arg_nodes(args_node: Node | None) -> list[Node]:
     return [c for c in args_node.children if c.type not in ("(", ")", ",", "comment")]
 
 
+def _resolve_relative_import(
+    import_path: str,
+    curr_dir: str,
+    known_files: set[str],
+) -> tuple[bool, str, str]:
+    """Resolve a relative TS/JS import path against ``known_files``."""
+    resolved_path = os.path.normpath(os.path.join(curr_dir, import_path)).replace("\\", "/")
+    candidates = [resolved_path]
+    for esm_ext in (".js", ".jsx", ".mjs", ".cjs"):
+        if resolved_path.endswith(esm_ext):
+            stem = resolved_path[: -len(esm_ext)]
+            candidates.extend([f"{stem}.ts", f"{stem}.tsx"])
+            break
+    for ext in (
+        "",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        "/index.ts",
+        "/index.tsx",
+        "/index.js",
+    ):
+        candidates.append(f"{resolved_path}{ext}")
+
+    target_matched = False
+    for candidate in candidates:
+        if candidate in known_files:
+            target_matched = True
+            resolved_path = candidate
+            break
+
+    return target_matched, resolved_path, _module_name(resolved_path)
+
+
+def _enclosing_class_fqname(
+    node: Node,
+    module_name: str,
+    source_bytes: bytes,
+) -> str | None:
+    """Return ``{module_name}.{ClassName}`` if ``node`` is bound to a class ``this``."""
+    cur = node.parent
+    while cur is not None:
+        if cur.type in (
+            "function_declaration",
+            "function_expression",
+            "generator_function_declaration",
+            "generator_function",
+        ):
+            return None
+        if cur.type == "arrow_function":
+            cur = cur.parent
+            continue
+        if cur.type in ("method_definition", "public_field_definition"):
+            body = cur.parent
+            if body is None or body.type != "class_body":
+                return None
+            cls = body.parent
+            if cls is None or cls.type not in ("class_declaration", "class"):
+                return None
+            name_node = cls.child_by_field_name("name")
+            if name_node is None:
+                return None
+            cls_name = _get_node_text(name_node, source_bytes).strip()
+            return f"{module_name}.{cls_name}" if cls_name else None
+        cur = cur.parent
+    return None
+
+
+def _resolve_symbol_ref(
+    text: str,
+    module_name: str,
+    file_imports: dict[str, str],
+    bound_names: set[str],
+    known_fqnames: set[str],
+    known_names: dict[str, str],
+    *,
+    case_insensitive_import: bool = False,
+) -> str:
+    """Resolve a callee or JSX component name against imports and known symbols."""
+    for alias in sorted(file_imports, key=len, reverse=True):
+        if text == alias or text.startswith(f"{alias}."):
+            return file_imports[alias] + text[len(alias) :]
+
+    local_fqname = f"{module_name}.{text}"
+    if local_fqname in known_fqnames:
+        return local_fqname
+    if text.split(".", 1)[0] not in bound_names and text in known_names:
+        return known_names[text]
+    if case_insensitive_import and "." in text:
+        head, rest = text.split(".", 1)
+        hl = head.lower()
+        for alias in sorted(file_imports, key=len, reverse=True):
+            if alias.lower() == hl:
+                cand = f"{file_imports[alias]}.{rest}"
+                if cand in known_fqnames:
+                    return cand
+    return text
+
+
 def _string_value(node: Node | None, source_bytes: bytes) -> str | None:
     """Return the text of a string or template literal node, without quotes."""
     if node is None or node.type not in ("string", "template_string"):
@@ -349,7 +449,7 @@ class TypeScriptPlugin(LanguagePlugin):
         return "typescript"
 
     def _get_parser_for_path(self, path_str: str) -> Parser:
-        if path_str.endswith((".tsx", ".jsx")):
+        if path_str.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")):
             return self.tsx_parser
         return self.ts_parser
 
@@ -882,36 +982,9 @@ class TypeScriptPlugin(LanguagePlugin):
                 if source_node:
                     import_path = _get_node_text(source_node, source_bytes).strip("'\"`")
                     if import_path.startswith("."):
-                        # Relative project import: resolve against repo files
-                        resolved_path = os.path.normpath(
-                            os.path.join(curr_dir, import_path)
-                        ).replace("\\", "/")
-                        candidates = [resolved_path]
-                        for esm_ext in (".js", ".jsx", ".mjs", ".cjs"):
-                            if resolved_path.endswith(esm_ext):
-                                stem = resolved_path[: -len(esm_ext)]
-                                candidates.extend([f"{stem}.ts", f"{stem}.tsx"])
-                                break
-                        for ext in (
-                            "",
-                            ".ts",
-                            ".tsx",
-                            ".js",
-                            ".jsx",
-                            "/index.ts",
-                            "/index.tsx",
-                            "/index.js",
-                        ):
-                            candidates.append(f"{resolved_path}{ext}")
-
-                        target_matched = False
-                        for candidate in candidates:
-                            if candidate in known_files:
-                                target_matched = True
-                                resolved_path = candidate
-                                break
-
-                        mod_key = _module_name(resolved_path)
+                        target_matched, _resolved_path, mod_key = _resolve_relative_import(
+                            import_path, curr_dir, known_files
+                        )
 
                         spec_nodes, namespace_alias = _import_specifiers(node, source_bytes)
 
@@ -1012,39 +1085,89 @@ class TypeScriptPlugin(LanguagePlugin):
                 if express_receiver:
                     express_receivers.add(express_receiver)
 
-            # 2. Calls & Entrypoints
+            # 2. Calls, Dynamic Imports & Entrypoints
+            elif node.type in ("jsx_opening_element", "jsx_self_closing_element"):
+                name_node = node.child_by_field_name("name")
+                if name_node is not None and name_node.type != "jsx_namespace_name":
+                    jsx_text = _get_node_text(name_node, source_bytes).strip()
+                    if (
+                        jsx_text
+                        and jsx_text not in ("Fragment", "React.Fragment")
+                        and not ("." not in jsx_text and jsx_text[0].islower())
+                    ):
+                        target_fqname = _resolve_symbol_ref(
+                            jsx_text,
+                            module_name,
+                            file_imports,
+                            bound_names,
+                            known_fqnames,
+                            known_names,
+                        )
+                        tok = callee_token_node(name_node)
+                        references.append(
+                            {
+                                "symbol_fqname": target_fqname,
+                                "file_path": rel_path,
+                                "line": tok.start_point[0] + 1,
+                                "col": columns.col(tok.start_point[0], tok.start_point[1]),
+                                "ref_kind": "call",
+                            }
+                        )
+
             elif node.type == "call_expression":
                 fn_node = node.child_by_field_name("function")
                 args_node = node.child_by_field_name("arguments")
                 line = node.start_point[0] + 1
 
-                if fn_node:
+                if fn_node and fn_node.type == "import":
+                    args = _arg_nodes(args_node)
+                    first = args[0] if args else None
+                    import_path = _string_value(first, source_bytes)
+                    if import_path and import_path.startswith("."):
+                        target_matched, _resolved_path, mod_key = _resolve_relative_import(
+                            import_path, curr_dir, known_files
+                        )
+                        if target_matched:
+                            references.append(
+                                {
+                                    "symbol_fqname": mod_key,
+                                    "file_path": rel_path,
+                                    "line": line,
+                                    "col": columns.col(node.start_point[0], node.start_point[1]),
+                                    "ref_kind": "import",
+                                }
+                            )
+                        else:
+                            unresolved_refs.append(
+                                {
+                                    "file_path": rel_path,
+                                    "line": line,
+                                    "raw_symbol": import_path,
+                                    "language": "typescript",
+                                    "ref_kind": "import",
+                                }
+                            )
+                elif fn_node:
                     fn_text = _get_node_text(fn_node, source_bytes).strip()
-                    target_fqname = fn_text
-
-                    for alias in sorted(file_imports, key=len, reverse=True):
-                        if fn_text == alias or fn_text.startswith(f"{alias}."):
-                            target_fqname = file_imports[alias] + fn_text[len(alias) :]
-                            break
-                    else:
-                        local_fqname = f"{module_name}.{fn_text}"
-                        if local_fqname in known_fqnames:
-                            target_fqname = local_fqname
-                        elif fn_text.split(".", 1)[0] not in bound_names and fn_text in known_names:
-                            target_fqname = known_names[fn_text]
-                        elif "." in fn_text:
-                            head, rest = fn_text.split(".", 1)
-                            hl = head.lower()
-                            for alias in sorted(file_imports, key=len, reverse=True):
-                                if alias.lower() == hl:
-                                    cand = f"{file_imports[alias]}.{rest}"
-                                    if cand in known_fqnames:
-                                        target_fqname = cand
-                                        break
+                    target_fqname = _resolve_symbol_ref(
+                        fn_text,
+                        module_name,
+                        file_imports,
+                        bound_names,
+                        known_fqnames,
+                        known_names,
+                        case_insensitive_import=True,
+                    )
 
                     if target_fqname == fn_text and fn_text.startswith("this."):
                         parts = fn_text.split(".", 2)
-                        if len(parts) >= 2 and parts[1] in this_fields:
+                        if len(parts) == 2:
+                            cls_fq = _enclosing_class_fqname(node, module_name, source_bytes)
+                            if cls_fq is not None:
+                                cand = f"{cls_fq}.{parts[1]}"
+                                if cand in known_fqnames:
+                                    target_fqname = cand
+                        if target_fqname == fn_text and len(parts) >= 2 and parts[1] in this_fields:
                             rest = f".{parts[2]}" if len(parts) > 2 else ""
                             target_fqname = this_fields[parts[1]] + rest
 
