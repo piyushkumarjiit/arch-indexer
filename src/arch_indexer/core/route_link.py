@@ -25,9 +25,11 @@
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 _SCHEME_HOST_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*")
@@ -163,20 +165,75 @@ def _route_literal_equal(call_path: str, route_path: str) -> bool:
     return c_clean == r_clean
 
 
+def _parse_gateway_rules(
+    gateway_routes: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    context_paths: list[dict[str, Any]] = []
+    gw_rules: list[dict[str, Any]] = []
+    for row in gateway_routes:
+        if "summary_json" in row and "type" not in row:
+            try:
+                item = json.loads(row["summary_json"])
+            except (TypeError, ValueError):
+                continue
+        else:
+            item = dict(row)
+        rtype = item.get("type")
+        if rtype == "context_path" and item.get("service_root") and item.get("prefix"):
+            context_paths.append(item)
+        elif rtype == "gateway_route":
+            gw_rules.append(item)
+    context_paths.sort(key=lambda c: len(str(c["service_root"])), reverse=True)
+    return context_paths, gw_rules
+
+
+def _apply_gateway_rule(call_path: str, rule: Mapping[str, Any]) -> str | None:
+    clean = "/" + _strip_scheme_and_query(call_path).lstrip("/")
+    pfx = "/" + str(rule.get("prefix") or "/").strip("/")
+    if pfx != "/" and not (clean == pfx or clean.startswith(pfx + "/")):
+        return None
+    rx = rule.get("rewrite_regex")
+    rep = rule.get("replacement")
+    if rx and rep is not None:
+        py_rx = re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", str(rx))
+        py_rep = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\\g<\1>", str(rep))
+        py_rep = re.sub(r"\$(\d+)", r"\\\1", py_rep)
+        try:
+            rewritten, count = re.subn(py_rx, py_rep, clean, count=1)
+        except re.error:
+            return None
+        return rewritten if count > 0 else None
+    strip_n = int(rule.get("strip_prefix") or 0)
+    if strip_n > 0:
+        segs = [s for s in clean.split("/") if s]
+        if len(segs) <= strip_n:
+            return None
+        rep_segs = [s for s in str(rep or "").split("/") if s]
+        return "/" + "/".join(rep_segs + segs[strip_n:])
+    return clean
+
+
+def _matches_target_service(file_path: str, target_service: str) -> bool:
+    norm = file_path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    target = target_service.lower().strip()
+    candidates = {target, target.replace("-", "_"), target.removesuffix("-service")}
+    return any(p in candidates for p in parts[:-1])
+
+
 def link_calls(
     api_calls: list[dict[str, Any]],
     http_entries: list[dict[str, Any]],
     *,
     manifest_dirs: set[str] | None = None,
+    gateway_routes: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Match frontend ``api_calls`` against backend ``http_entries``.
 
     Ports floorplan ``matchCalls`` (``routes.mjs:400-471``) including learned caller
-    base prefixes. ``confidence`` is ``"exact"`` only when the call literal matches
-    the route literal identically, otherwise ``"heuristic"``. When every tied hit
-    shares the same normalised ``(method, path)``, each receives an ``"ambiguous"``
-    edge; any other tie emits no edge.
+    base prefixes and optional ``gateway_routes`` / ``context_path`` rewriting.
     """
+    context_paths, gw_rules = _parse_gateway_rules(gateway_routes)
     routes: list[dict[str, Any]] = []
     for entry in http_entries:
         if entry.get("kind") not in (None, "http"):
@@ -186,11 +243,21 @@ def link_calls(
             continue
         method = (entry.get("method") or "ANY").upper()
         case_insensitive = bool(entry.get("case_insensitive") or entry.get("caseInsensitive"))
-        norm_path = raw_path.lower() if case_insensitive else raw_path
+        file_str = entry.get("file") or entry.get("file_path") or ""
+        file_norm = file_str.replace("\\", "/").lstrip("./")
+        eff_path = raw_path
+        for cp in context_paths:
+            root = str(cp["service_root"]).replace("\\", "/").strip("/")
+            cp_pfx = "/" + str(cp["prefix"]).strip("/")
+            if cp_pfx != "/" and (file_norm == root or file_norm.startswith(root + "/")):
+                if not (raw_path == cp_pfx or raw_path.startswith(cp_pfx + "/")):
+                    eff_path = cp_pfx + "/" + raw_path.lstrip("/")
+                break
+        norm_path = eff_path.lower() if case_insensitive else eff_path
         routes.append(
             {
                 "id": entry.get("id") or f"ep:{method}:{raw_path}",
-                "file": entry.get("file") or entry.get("file_path") or "",
+                "file": file_str,
                 "method": method,
                 "path": raw_path,
                 "line": entry.get("line", 0),
@@ -205,7 +272,7 @@ def link_calls(
     def learn(key: str, prefix: str) -> None:
         learned.setdefault(key, Counter())[prefix] += 1
 
-    for call in api_calls:
+    for call_idx, call in enumerate(api_calls):
         call_path = call.get("path") or ""
         call_file = call.get("file") or call.get("file_path") or ""
         call_method = (call.get("method") or "").upper() or None
@@ -241,7 +308,7 @@ def link_calls(
             if hits[0]["weak"]
             else [h for h in all_matches if h["literal"] == hits[0]["literal"]]
         )
-        pending.append({"call": call, "hits": hits, "alts": alts})
+        pending.append({"call_idx": call_idx, "call": call, "hits": hits, "alts": alts})
 
         hit_files = {h["route"]["file"] for h in hits}
         alt_prefixes = {h["prefix"] for h in alts}
@@ -257,10 +324,11 @@ def link_calls(
                 if k:
                     learn(k, hits[0]["prefix"])
 
-    edges: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, int]] = set()
+    edges_by_call: dict[int, list[dict[str, Any]]] = {}
+    exact_calls: set[int] = set()
 
     for item in pending:
+        call_idx = item["call_idx"]
         call = item["call"]
         hits = item["hits"]
         alts = item["alts"]
@@ -322,17 +390,15 @@ def link_calls(
                 continue
 
         call_path = call.get("path") or ""
+        call_edges = edges_by_call.setdefault(call_idx, [])
         for hit in keep:
             chosen = hit["route"]
             target_id = chosen["id"]
-            dedup_key = (source_id, target_id, call_line)
-            if dedup_key in seen:
-                continue
-            seen.add(dedup_key)
-
             exact_lit = _route_literal_equal(call_path, chosen["path"]) and (
                 chosen["method"] == "ANY" or call_method == chosen["method"]
             )
+            if not is_ambiguous and exact_lit:
+                exact_calls.add(call_idx)
             metadata: dict[str, Any] = {
                 "file_path": call_file,
                 "line": call_line,
@@ -342,7 +408,7 @@ def link_calls(
             }
             if is_ambiguous:
                 metadata["tie"] = "duplicate_route"
-            edges.append(
+            call_edges.append(
                 {
                     "source": source_id,
                     "target": target_id,
@@ -354,6 +420,99 @@ def link_calls(
                     "evidence": [{"path": call_file, "line": call_line}],
                 }
             )
+
+    if gw_rules:
+        for call_idx, call in enumerate(api_calls):
+            if call_idx in exact_calls:
+                continue
+            call_path = call.get("path") or ""
+            call_file = call.get("file") or call.get("file_path") or ""
+            call_line = int(call.get("line") or 0)
+            call_method = (call.get("method") or "").upper() or None
+            source_id = (
+                call.get("source_id") or call.get("caller_fqname") or f"fe:{call_file}:{call_line}"
+            )
+            best_key: tuple[int, float] = (-1, float("-inf"))
+            best_hits: list[dict[str, Any]] = []
+            for rule in gw_rules:
+                rewritten = _apply_gateway_rule(call_path, rule)
+                if rewritten is None:
+                    continue
+                rw_segs = normalise_route(rewritten)
+                rw_lower = normalise_route(rewritten.lower())
+                rule_hits: list[dict[str, Any]] = []
+                rule_best = float("-inf")
+                for route in routes:
+                    if call_file and route["file"] == call_file:
+                        continue
+                    if (call_method == "CALL") != (route["method"] == "CALL"):
+                        continue
+                    if call_method and route["method"] != "ANY" and route["method"] != call_method:
+                        continue
+                    sc = score(rw_lower if route["case_insensitive"] else rw_segs, route["segs"])
+                    if sc is None or sc["weak"]:
+                        continue
+                    item = {"route": route, **sc}
+                    if sc["s"] > rule_best:
+                        rule_best = sc["s"]
+                        rule_hits = [item]
+                    elif sc["s"] == rule_best:
+                        rule_hits.append(item)
+                if not rule_hits:
+                    continue
+                target_svc = rule.get("target_service")
+                svc_matched = False
+                if target_svc:
+                    targeted = [
+                        h
+                        for h in rule_hits
+                        if _matches_target_service(h["route"]["file"], target_svc)
+                    ]
+                    if targeted:
+                        rule_hits = targeted
+                        svc_matched = True
+                exact_rw = any(
+                    len(rw_segs) == len(h["route"]["segs"]) for h in rule_hits
+                )
+                key = (1 if svc_matched else 0) * 2 + (1 if exact_rw else 0)
+                if (key, rule_best) > best_key:
+                    best_key = (key, rule_best)
+                    best_hits = rule_hits
+            if not best_hits:
+                continue
+            if len(best_hits) > 1:
+                distinct = {(h["route"]["method"], tuple(h["route"]["segs"])) for h in best_hits}
+                if len(distinct) != 1:
+                    continue
+            gw_edges: list[dict[str, Any]] = []
+            for hit in best_hits:
+                chosen = hit["route"]
+                gw_edges.append(
+                    {
+                        "source": source_id,
+                        "target": chosen["id"],
+                        "kind": "http_request",
+                        "confidence": "gateway",
+                        "metadata": {
+                            "file_path": call_file,
+                            "line": call_line,
+                            "method": chosen["method"],
+                            "call_path": call_path,
+                            "route_path": chosen["path"],
+                        },
+                        "evidence": [{"path": call_file, "line": call_line}],
+                    }
+                )
+            edges_by_call[call_idx] = gw_edges
+
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for call_idx in sorted(edges_by_call):
+        for edge in edges_by_call[call_idx]:
+            dedup_key = (edge["source"], edge["target"], edge["metadata"]["line"])
+            if dedup_key not in seen:
+                seen.add(dedup_key)
+                edges.append(edge)
 
     edges.sort(
         key=lambda e: (
