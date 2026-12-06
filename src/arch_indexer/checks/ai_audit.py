@@ -312,11 +312,20 @@ def _collect_fe_findings(
                 continue
             fe_m = _norm_method(ep.get("method"))
             fe_r = str(ep.get("route_or_trigger") or "")
-            if classify_fe_route(fe_r) != "external_origin":
-                api_calls.append((fe_m, fe_r))
-            matched = any(
-                _route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates
+            cls = classify_fe_route(fe_r)
+            is_linkable = (
+                cls != "external_origin"
+                and (cls != "infra" or include_infra)
+                and cls != "unresolved_template"
+                and not fe_r.strip().startswith("${")
+                and "*" not in normalise_route(fe_r.strip())
             )
+            matched = False
+            if is_linkable:
+                api_calls.append((fe_m, fe_r))
+                matched = any(
+                    _route_matches(fe_m, fe_r, b["method"], b["route"]) for b in be_candidates
+                )
             _process(
                 str(ep.get("id") or ""),
                 fe_m,

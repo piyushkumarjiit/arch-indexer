@@ -217,3 +217,135 @@ def test_backend_only_repo_skips_unwired_on_cli_and_mcp(tmp_path: Path) -> None:
         "unwired_be_routes",
         "total_dead_routes",
     }
+
+
+def test_db_fallback_enforces_wildcard_cap_and_literal_guard(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "dbfb", tmp_path / "cache"
+    repo.mkdir()
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "fe/api.ts",
+                    "language": "typescript",
+                    "module": "fe",
+                    "tier": "tree_sitter",
+                    "line_count": 50,
+                    "sha256": "fe1",
+                },
+                {
+                    "path": "be/C.java",
+                    "language": "java",
+                    "module": "be",
+                    "tier": "tree_sitter",
+                    "line_count": 50,
+                    "sha256": "be1",
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "method": "ANY",
+                    "route_or_trigger": "/api/v1/solutions/lsqm/documents/{param}/{action}",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 10,
+                    "name": "docs",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/api/{param}",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 20,
+                    "name": "one_lit",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "ANY",
+                    "route_or_trigger": "/api/v1/solutions/lsqm/sources/{source}",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 30,
+                    "name": "sources",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/api/orders",
+                    "symbol_fqname": "",
+                    "file_path": "fe/api.ts",
+                    "line": 40,
+                    "name": "orders",
+                },
+                *[
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "route_or_trigger": f"/api/v1/solutions/lsqm/documents/{{objectId}}/act{i}",
+                        "symbol_fqname": f"be.C.d{i}",
+                        "file_path": "be/C.java",
+                        "line": 10 + i,
+                        "name": f"d{i}",
+                    }
+                    for i in range(6)
+                ],
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/api/users",
+                    "symbol_fqname": "be.C.users",
+                    "file_path": "be/C.java",
+                    "line": 30,
+                    "name": "users",
+                },
+                *[
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "route_or_trigger": f"/api/v1/solutions/lsqm/sources/s{i}",
+                        "symbol_fqname": f"be.C.s{i}",
+                        "file_path": "be/C.java",
+                        "line": 40 + i,
+                        "name": f"s{i}",
+                    }
+                    for i in range(3)
+                ],
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/api/orders",
+                    "symbol_fqname": "be.C.orders",
+                    "file_path": "be/C.java",
+                    "line": 50,
+                    "name": "orders",
+                },
+            ]
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    empty_graph: dict[str, object] = {"nodes": [], "edges": []}
+    cli_report = run_ai_audit(empty_graph, repo, cache_dir=cache_dir)
+    assert [r["route"] for r in cli_report["dead_fe_routes"]] == ["/api/{param}"]
+    assert any("documents/{param}/{action}" in msg for msg in cli_report["limitations"])
+    cli_unwired = {r["route"] for r in cli_report["unwired_handlers"]}
+    assert "/api/users" in cli_unwired
+    assert {f"/api/v1/solutions/lsqm/documents/{{objectId}}/act{i}" for i in range(6)} <= cli_unwired
+    assert "/api/orders" not in cli_unwired
+    assert not ({f"/api/v1/solutions/lsqm/sources/s{i}" for i in range(3)} & cli_unwired)
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        mcp_report = handlers.dispatch("dead_routes", {})
+    finally:
+        handlers.close()
+    assert [r["route"] for r in mcp_report["dead_fe_routes"]] == ["/api/{param}"]
+    assert any("documents/{param}/{action}" in msg for msg in mcp_report["limitations"])
+    mcp_unwired = {r["route"] for r in mcp_report["unwired_be_routes"]}
+    assert mcp_unwired == cli_unwired
