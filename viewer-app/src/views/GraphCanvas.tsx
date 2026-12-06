@@ -1,5 +1,5 @@
 import "@xyflow/react/dist/style.css";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -277,13 +277,40 @@ function FitViewOnLayout({
       nodesInitialized && nodes.length > 0 ? getNodesBounds(nodes) : layoutBounds(layout);
     onMinZoom(Math.min(BASE_MIN_ZOOM, zoomToFitBounds(bounds, width, height)));
   }, [layout, width, height, nodesInitialized, nodeCount, getNodes, getNodesBounds, onMinZoom]);
+  // Fit once per view/layout, again once node sizes are first measured, and
+  // again if the fit-driven minZoom drops. Selecting a node rebuilds the node
+  // objects, which briefly flips nodesInitialized; that must not re-fit and
+  // throw away the user's pan/zoom.
+  const lastFit = useRef<{
+    layout: LayoutResult;
+    viewKey: string;
+    nodeCount: number;
+    measured: boolean;
+    minZoom: number;
+  } | null>(null);
   useEffect(() => {
     if (!layout) return;
+    const prev = lastFit.current;
+    const sameView =
+      prev !== null &&
+      prev.layout === layout &&
+      prev.viewKey === viewKey &&
+      prev.nodeCount === nodeCount;
+    const needsFit =
+      !sameView || (nodesInitialized && !prev.measured) || minZoom < prev.minZoom;
+    if (!needsFit) return;
     let cancelled = false;
     let innerRafId = 0;
     const outerRafId = requestAnimationFrame(() => {
       innerRafId = requestAnimationFrame(() => {
         if (!cancelled) {
+          lastFit.current = {
+            layout,
+            viewKey,
+            nodeCount,
+            measured: nodesInitialized || (sameView && prev.measured),
+            minZoom,
+          };
           void fitView({ padding: FIT_VIEW_PADDING, duration: 0, includeHiddenNodes: false });
         }
       });
