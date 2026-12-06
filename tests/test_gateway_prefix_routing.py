@@ -676,3 +676,52 @@ def test_callgraph_and_reach_scope_gateway_routes_by_include_tests(tmp_path: Pat
             chain["entrypoint"]["symbol_fqname"] == "fe.loadCart"
             for chain in reach_with_tests["chains"]
         )
+
+
+def test_gateway_replacement_applied_when_strip_zero_or_exact_prefix(tmp_path: Path) -> None:
+    gw = _scan_gateway_rows(
+        tmp_path,
+        {
+            "nginx/default.conf": (
+                "server {\n"
+                "    location / {\n"
+                "        proxy_pass http://orders:8080/v1/;\n"
+                "    }\n"
+                "}\n"
+            ),
+            "next.config.js": (
+                "module.exports = {\n"
+                "  async rewrites() {\n"
+                "    return [\n"
+                "      { source: '/api/:path*', destination: 'http://billing:8080/v2/:path*' },\n"
+                "    ];\n"
+                "  },\n"
+                "};\n"
+            ),
+        },
+    )
+    calls = [
+        {"path": "/items", "method": "GET", "file": "fe/orders.ts", "line": 3},
+        {"path": "/api", "method": "GET", "file": "fe/billing.ts", "line": 4},
+    ]
+    entries = [
+        {
+            "id": "ep:GET:/v1/items",
+            "method": "GET",
+            "path": "/v1/items",
+            "file": "orders/src/main/java/OrderController.java",
+            "line": 10,
+        },
+        {
+            "id": "ep:GET:/v2",
+            "method": "GET",
+            "path": "/v2",
+            "file": "billing/src/main/java/BillingController.java",
+            "line": 20,
+        },
+    ]
+    edges = link_calls(calls, entries, gateway_routes=gw)
+    assert {(e["target"], e["metadata"]["line"]) for e in edges} == {
+        ("ep:GET:/v1/items", 3),
+        ("ep:GET:/v2", 4),
+    }

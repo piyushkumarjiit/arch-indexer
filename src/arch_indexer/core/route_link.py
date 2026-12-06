@@ -209,12 +209,15 @@ def _apply_gateway_rule(call_path: str, rule: Mapping[str, Any]) -> str | None:
             return None
         return rewritten if count > 0 else None
     strip_n = int(rule.get("strip_prefix") or 0)
-    if strip_n > 0:
+    rep_segs = [s for s in str(rep or "").split("/") if s]
+    if strip_n > 0 or rep_segs:
         segs = [s for s in clean.split("/") if s]
-        if len(segs) <= strip_n:
+        if len(segs) < strip_n:
             return None
-        rep_segs = [s for s in str(rep or "").split("/") if s]
-        return "/" + "/".join(rep_segs + segs[strip_n:])
+        combined = rep_segs + segs[strip_n:]
+        if not combined:
+            return None
+        return "/" + "/".join(combined)
     return clean
 
 
