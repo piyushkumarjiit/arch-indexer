@@ -97,3 +97,43 @@ def build_synthetic_symbols(
             }
         )
     return symbols
+
+
+def module_boot_edges(
+    entrypoints: Iterable[dict[str, Any]],
+    synth_rows: Iterable[dict[str, Any]],
+    active_callers: set[str] | frozenset[str],
+) -> list[dict[str, Any]]:
+    """Emit ``__main__ -> <module>`` ``boots`` edges for Python files with top-level calls."""
+    module_fq_by_file = {
+        row["file_path"]: row["fqname"]
+        for row in synth_rows
+        if row.get("kind") == "module" and row.get("file_path") and row.get("fqname")
+    }
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, int]] = set()
+    for ep in entrypoints:
+        if ep.get("kind") != "main":
+            continue
+        caller_fq = ep.get("symbol_fqname")
+        file_path = ep.get("file_path") or ""
+        if not caller_fq or not file_path.endswith(".py"):
+            continue
+        mod_fq = module_fq_by_file.get(file_path)
+        if not mod_fq or mod_fq == caller_fq or mod_fq not in active_callers:
+            continue
+        line = int(ep.get("line") or 0)
+        key = (caller_fq, mod_fq, file_path, line)
+        if key in seen:
+            continue
+        seen.add(key)
+        edges.append(
+            {
+                "caller_fqname": caller_fq,
+                "callee_fqname": mod_fq,
+                "file_path": file_path,
+                "line": line,
+                "edge_kind": "boots",
+            }
+        )
+    return edges

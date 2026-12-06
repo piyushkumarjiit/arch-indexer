@@ -30,6 +30,7 @@ from arch_indexer.known_symbols import classify_sink
 from arch_indexer.route_link import link_calls
 from arch_indexer.rule_engine import load_rule_overrides
 from arch_indexer.source_scope import in_scope
+from arch_indexer.synthetic import module_boot_edges
 
 __all__ = [
     "CALLER_SYMBOL_KINDS",
@@ -298,6 +299,24 @@ def build_call_graph(
                     tgt_sym = trig.get("symbol_fqname")
                     if tgt_sym:
                         add_edge(caller, tgt_sym, br["file_path"], br["line"], "boots")
+
+    if "entrypoints" in tables:
+        for mb in module_boot_edges(
+            list_entrypoints(conn, order_by="file_path, line"),
+            synth_rows,
+            set(forward),
+        ):
+            if not any(
+                e.callee == mb["callee_fqname"] and e.kind == "boots"
+                for e in forward.get(mb["caller_fqname"], ())
+            ):
+                add_edge(
+                    mb["caller_fqname"],
+                    mb["callee_fqname"],
+                    mb["file_path"],
+                    mb["line"],
+                    mb["edge_kind"],
+                )
 
         # Frontend api_call -> HTTP ep:* symbol
         api_calls = [
