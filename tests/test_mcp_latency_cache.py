@@ -279,13 +279,13 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
             (
                 "blast_radius",
                 {"file_or_symbol": "app.svc.save_order"},
-                lambda r: r["impacted_modules"] == ["mod:svc"]
+                lambda r: r["impacted_modules"] == ["mod:api", "mod:svc"]
                 and r["impacted_boundaries"] == expected_bounds,
             ),
             (
                 "blast_radius",
                 {"file_or_symbol": "src/svc/order_svc.py"},
-                lambda r: r["impacted_modules"] == ["mod:svc"]
+                lambda r: r["impacted_modules"] == ["mod:api", "mod:svc"]
                 and r["impacted_boundaries"] == expected_bounds,
             ),
             (
