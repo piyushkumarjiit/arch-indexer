@@ -358,23 +358,21 @@ def _resolve_java_const(
     """Resolve a Java constant identifier against unit-scoped string constants."""
     if current_class:
         scope = current_class
-        while scope:
+        while scope and scope != pkg_name:
             cand = f"{scope}.{tok}"
             if cand in string_consts:
                 return string_consts[cand]
-            if scope == pkg_name or "." not in scope:
+            if "." not in scope:
                 break
             scope = scope.rsplit(".", 1)[0]
 
-    if tok in file_imports and file_imports[tok] in string_consts:
-        return string_consts[file_imports[tok]]
+    if tok in file_imports:
+        return string_consts.get(file_imports[tok])
 
     if "." in tok:
         head, rest = tok.split(".", 1)
         if head in file_imports:
-            cand = f"{file_imports[head]}.{rest}"
-            if cand in string_consts:
-                return string_consts[cand]
+            return string_consts.get(f"{file_imports[head]}.{rest}")
 
     if pkg_name:
         cand = f"{pkg_name}.{tok}"
@@ -386,11 +384,7 @@ def _resolve_java_const(
         if cand in string_consts:
             return string_consts[cand]
 
-    suffix = f".{tok}"
-    matches = [val for key, val in string_consts.items() if key == tok or key.endswith(suffix)]
-    if len(matches) == 1:
-        return matches[0]
-    return None
+    return string_consts.get(tok)
 
 
 def _eval_string_expr(
@@ -483,9 +477,9 @@ def _collect_unit_string_consts(
                         continue
                     c_name = _get_node_text(name_node, source_bytes).strip()
                     child_scope = f"{scope}.{c_name}" if scope else c_name
-                    for body in child.children:
-                        if body.type in ("class_body", "interface_body", "enum_body"):
-                            stack.append((body, child_scope))
+                    body_node = child.child_by_field_name("body")
+                    if body_node is not None:
+                        stack.append((body_node, child_scope))
                 elif child.type in ("field_declaration", "constant_declaration"):
                     if not _is_static_final_string_field(child, source_bytes):
                         continue
@@ -553,16 +547,6 @@ def _annotation_path(
     current_class: str = "",
 ) -> str:
     """Read a route path from a literal, constant reference, or '+' concatenation."""
-    if "+" not in annotation_args:
-        attr_match = re.search(
-            r"\b(?:value|path)\b\s*=\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args
-        )
-        if attr_match:
-            return attr_match.group(1)
-        bare_match = re.match(r"\s*\{?\s*['\"]([^'\"]+)['\"]", annotation_args)
-        if bare_match:
-            return bare_match.group(1)
-
     expr = _extract_path_expr(annotation_args)
     if not expr:
         return ""

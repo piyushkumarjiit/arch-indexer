@@ -167,3 +167,90 @@ public class ExternalController {
         ("index", "GET", "/"),
         ("sub", "GET", "/"),
     ]
+
+
+def test_explicit_import_precedence_and_no_external_hijack(tmp_path: Path):
+    eps = _index_java_files(
+        tmp_path,
+        {
+            "src/main/java/com/example/constants/ApiConstants.java": """
+package com.example.constants;
+
+public final class ApiConstants {
+    public static final String ORDERS_URL = "/imported/orders";
+}
+""",
+            "src/main/java/com/example/web/ApiConstants.java": """
+package com.example.web;
+
+public final class ApiConstants {
+    public static final String ORDERS_URL = "/same-pkg/orders";
+    public static final String UNKNOWN = "/same-pkg/unknown";
+}
+""",
+            "src/main/java/com/example/other/OtherConstants.java": """
+package com.example.other;
+
+public final class OtherConstants {
+    public static final String ONLY_EXTERNAL = "/other/leak";
+}
+""",
+            "src/main/java/com/example/web/OrdersController.java": """
+package com.example.web;
+
+import com.example.constants.ApiConstants;
+import com.thirdparty.*;
+import static com.thirdparty.ExternalLib.UNKNOWN;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class OrdersController {
+    @RequestMapping(value = ApiConstants.ORDERS_URL, params = "path='v1'")
+    public void listOrders() {}
+
+    @GetMapping(UNKNOWN)
+    public void staticExternal() {}
+
+    @GetMapping(ExternalLib.ONLY_EXTERNAL)
+    public void wildcardExternal() {}
+}
+""",
+        },
+    )
+    assert {(e["name"], e["method"], e["route_or_trigger"]) for e in eps} == {
+        ("listOrders", "ALL", "/imported/orders"),
+        ("staticExternal", "GET", "/"),
+        ("wildcardExternal", "GET", "/"),
+    }
+
+
+def test_record_constant_resolved(tmp_path: Path):
+    eps = _index_java_files(
+        tmp_path,
+        {
+            "src/main/java/com/example/web/RecordRoutes.java": """
+package com.example.web;
+
+public record RecordRoutes(String id) {
+    public static final String BASE = "/records";
+}
+""",
+            "src/main/java/com/example/web/RecordController.java": """
+package com.example.web;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class RecordController {
+    @GetMapping(RecordRoutes.BASE + "/list")
+    public void list() {}
+}
+""",
+        },
+    )
+    assert [(e["name"], e["method"], e["route_or_trigger"]) for e in eps] == [
+        ("list", "GET", "/records/list")
+    ]
