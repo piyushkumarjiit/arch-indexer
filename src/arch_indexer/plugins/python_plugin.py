@@ -1934,13 +1934,18 @@ class PythonPlugin(LanguagePlugin):
             if not is_test:
                 entrypoints.append(entry)
 
-        def resolve_symbol_fqname(name_text: str, *, default: str) -> str:
+        def resolve_symbol_fqname(name_text: str, scope: str, *, default: str) -> str:
             for alias in sorted(file_imports, key=len, reverse=True):
                 if name_text == alias or name_text.startswith(f"{alias}."):
                     return file_imports[alias] + name_text[len(alias) :]
-            local_fqname = f"{module_name}.{name_text}"
-            if local_fqname in known_fqnames:
-                return local_fqname
+            cur_scope = scope
+            while True:
+                local_fqname = f"{cur_scope}.{name_text}" if cur_scope else name_text
+                if local_fqname in known_fqnames:
+                    return local_fqname
+                if cur_scope == module_name or "." not in cur_scope:
+                    break
+                cur_scope = cur_scope.rsplit(".", 1)[0]
             if name_text.split(".", 1)[0] not in bound_names and name_text in known_names:
                 return known_names[name_text]
             return default
@@ -2096,7 +2101,7 @@ class PythonPlugin(LanguagePlugin):
                                 (node, subcmd, enclosing_func_fq, enclosing_func_line)
                             )
 
-                    target_fqname = resolve_symbol_fqname(fn_text, default=fn_text)
+                    target_fqname = resolve_symbol_fqname(fn_text, scope, default=fn_text)
 
                     references.append(
                         {
@@ -2136,7 +2141,7 @@ class PythonPlugin(LanguagePlugin):
                                         "file_path": rel_path,
                                         "line": lifespan_node.start_point[0] + 1,
                                         "symbol_fqname": resolve_symbol_fqname(
-                                            ident, default=f"{module_name}.{ident}"
+                                            ident, scope, default=f"{module_name}.{ident}"
                                         ),
                                         "auth_symbols_json": "[]",
                                     }
@@ -2170,7 +2175,7 @@ class PythonPlugin(LanguagePlugin):
                                                 "file_path": rel_path,
                                                 "line": handler_node.start_point[0] + 1,
                                                 "symbol_fqname": resolve_symbol_fqname(
-                                                    ident, default=f"{module_name}.{ident}"
+                                                    ident, scope, default=f"{module_name}.{ident}"
                                                 ),
                                                 "auth_symbols_json": "[]",
                                             }

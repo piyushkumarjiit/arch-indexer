@@ -230,3 +230,75 @@ other_obj.add_event_handler("startup", ignored)
     assert by_name["on_start"]["symbol_fqname"] == "events.on_start"
     assert by_name["cleanup"]["route_or_trigger"] == "on_event:shutdown"
     assert by_name["cleanup"]["symbol_fqname"] == "events.cleanup"
+
+
+def test_app_factory_nested_lifecycle_handlers_with_ambiguous_names(tmp_path: Path) -> None:
+    """Nested ``lifespan``/``add_event_handler``/calls resolve via enclosing scope."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    factory = repo / "app_factory.py"
+    factory.write_text(
+        """\
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+
+
+def create_app():
+    def init_db():
+        pass
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        init_db()
+        yield
+
+    def on_startup():
+        init_db()
+
+    app = FastAPI(lifespan=lifespan)
+    app.add_event_handler("startup", on_startup)
+    return app
+""",
+        encoding="utf-8",
+    )
+    other = repo / "other.py"
+    other.write_text(
+        """\
+def init_db():
+    pass
+
+
+def lifespan(app):
+    yield
+
+
+def on_startup():
+    pass
+""",
+        encoding="utf-8",
+    )
+
+    plugin = PythonPlugin()
+    unit = IndexUnit(
+        unit_id="python:root",
+        name="root",
+        language="python",
+        root_dir=repo,
+        files=[factory, other],
+    )
+    res = plugin.index_unit_tier2(unit)
+
+    events = [
+        e for e in res.entrypoints if e["file_path"] == "app_factory.py" and e["kind"] == "event"
+    ]
+    by_name = {e["name"]: e for e in events}
+    assert set(by_name) == {"lifespan", "on_startup"}
+    assert by_name["lifespan"]["symbol_fqname"] == "app_factory.create_app.lifespan"
+    assert by_name["on_startup"]["symbol_fqname"] == "app_factory.create_app.on_startup"
+
+    call_targets = {
+        r["symbol_fqname"]
+        for r in res.references
+        if r["file_path"] == "app_factory.py" and r["ref_kind"] == "call"
+    }
+    assert "app_factory.create_app.init_db" in call_targets
