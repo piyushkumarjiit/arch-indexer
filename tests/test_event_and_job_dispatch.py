@@ -85,9 +85,7 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
         n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onAny"
     )
     on_ext_node = next(
-        n
-        for n in graph["nodes"]
-        if n["kind"] == "entrypoint" and n["symbol"] == "onExternalAudit"
+        n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onExternalAudit"
     )
 
     pub_targets = {
