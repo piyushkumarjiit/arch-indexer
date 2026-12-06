@@ -302,3 +302,49 @@ def on_startup():
         if r["file_path"] == "app_factory.py" and r["ref_kind"] == "call"
     }
     assert "app_factory.create_app.init_db" in call_targets
+
+
+def test_method_does_not_resolve_unqualified_calls_via_enclosing_class_scope(
+    tmp_path: Path,
+) -> None:
+    """Class bodies are not enclosing lexical scopes for methods defined inside them."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    mod = repo / "service.py"
+    mod.write_text(
+        """\
+def validate(x):
+    return x
+
+
+class Service:
+    def validate(self, x):
+        return validate(x)
+
+
+class Builder:
+    def format(self, x):
+        return format(x, "d")
+""",
+        encoding="utf-8",
+    )
+
+    plugin = PythonPlugin()
+    unit = IndexUnit(
+        unit_id="python:root",
+        name="root",
+        language="python",
+        root_dir=repo,
+        files=[mod],
+    )
+    res = plugin.index_unit_tier2(unit)
+
+    call_targets = [
+        r["symbol_fqname"]
+        for r in res.references
+        if r["file_path"] == "service.py" and r["ref_kind"] == "call"
+    ]
+    assert "service.validate" in call_targets
+    assert "service.Service.validate" not in call_targets
+    assert "format" in call_targets
+    assert "service.Builder.format" not in call_targets

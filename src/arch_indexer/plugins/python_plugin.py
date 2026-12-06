@@ -1934,18 +1934,16 @@ class PythonPlugin(LanguagePlugin):
             if not is_test:
                 entrypoints.append(entry)
 
-        def resolve_symbol_fqname(name_text: str, scope: str, *, default: str) -> str:
+        def resolve_symbol_fqname(
+            name_text: str, scopes: tuple[str, ...], *, default: str
+        ) -> str:
             for alias in sorted(file_imports, key=len, reverse=True):
                 if name_text == alias or name_text.startswith(f"{alias}."):
                     return file_imports[alias] + name_text[len(alias) :]
-            cur_scope = scope
-            while True:
+            for cur_scope in scopes:
                 local_fqname = f"{cur_scope}.{name_text}" if cur_scope else name_text
                 if local_fqname in known_fqnames:
                     return local_fqname
-                if cur_scope == module_name or "." not in cur_scope:
-                    break
-                cur_scope = cur_scope.rsplit(".", 1)[0]
             if name_text.split(".", 1)[0] not in bound_names and name_text in known_names:
                 return known_names[name_text]
             return default
@@ -1975,12 +1973,20 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
 
-        stack: list[tuple[Node, str, str | None, int]] = [(root, module_name, None, 1)]
+        stack: list[tuple[Node, str, tuple[str, ...], str | None, int]] = [
+            (root, module_name, (module_name,), None, 1)
+        ]
         while stack:
-            node, scope, enclosing_func_fq, enclosing_func_line = stack.pop()
+            node, scope, lexical_scopes, enclosing_func_fq, enclosing_func_line = stack.pop()
             child_scope = scope
+            child_lexical_scopes = lexical_scopes
             child_func_fq = enclosing_func_fq
             child_func_line = enclosing_func_line
+            lookup_scopes = (
+                (scope, *lexical_scopes)
+                if enclosing_func_fq is None and scope != lexical_scopes[0]
+                else lexical_scopes
+            )
 
             # 1. Imports
             if node.type == "import_statement":
@@ -2101,7 +2107,7 @@ class PythonPlugin(LanguagePlugin):
                                 (node, subcmd, enclosing_func_fq, enclosing_func_line)
                             )
 
-                    target_fqname = resolve_symbol_fqname(fn_text, scope, default=fn_text)
+                    target_fqname = resolve_symbol_fqname(fn_text, lookup_scopes, default=fn_text)
 
                     references.append(
                         {
@@ -2141,7 +2147,7 @@ class PythonPlugin(LanguagePlugin):
                                         "file_path": rel_path,
                                         "line": lifespan_node.start_point[0] + 1,
                                         "symbol_fqname": resolve_symbol_fqname(
-                                            ident, scope, default=f"{module_name}.{ident}"
+                                            ident, lookup_scopes, default=f"{module_name}.{ident}"
                                         ),
                                         "auth_symbols_json": "[]",
                                     }
@@ -2175,7 +2181,9 @@ class PythonPlugin(LanguagePlugin):
                                                 "file_path": rel_path,
                                                 "line": handler_node.start_point[0] + 1,
                                                 "symbol_fqname": resolve_symbol_fqname(
-                                                    ident, scope, default=f"{module_name}.{ident}"
+                                                    ident,
+                                                    lookup_scopes,
+                                                    default=f"{module_name}.{ident}",
                                                 ),
                                                 "auth_symbols_json": "[]",
                                             }
@@ -2307,6 +2315,7 @@ class PythonPlugin(LanguagePlugin):
                 if name_node is not None:
                     child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
                     if node.type == "function_definition":
+                        child_lexical_scopes = (child_scope, *lexical_scopes)
                         child_func_fq = child_scope
                         child_func_line = node.start_point[0] + 1
                     else:
@@ -2314,7 +2323,7 @@ class PythonPlugin(LanguagePlugin):
                         child_func_line = 1
 
             stack.extend(
-                (child, child_scope, child_func_fq, child_func_line)
+                (child, child_scope, child_lexical_scopes, child_func_fq, child_func_line)
                 for child in reversed(node.children)
             )
 
