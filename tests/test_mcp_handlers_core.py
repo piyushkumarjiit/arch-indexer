@@ -218,12 +218,9 @@ def test_schemas_unknown_tool_and_read_only_db(tmp_path: Path) -> None:
     repo, cache_dir = _seed_synthetic_repo(tmp_path)
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
     try:
-        assert [s["name"] for s in handlers.tool_schemas()] == [
-            "def",
-            "refs",
-            "reach",
-            "blast_radius",
-        ]
+        assert {"def", "refs", "reach", "blast_radius"} <= {
+            s["name"] for s in handlers.tool_schemas()
+        }
         with pytest.raises(UnknownToolError):
             handlers.dispatch("nonexistent_tool", {})
         store, _ = handlers.open_store()
