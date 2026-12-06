@@ -8,11 +8,15 @@ import {
   Position,
   ReactFlow,
   ViewportPortal,
+  getViewportForBounds,
   useNodesInitialized,
+  useOptionsStore,
   useReactFlow,
+  useViewportStore,
   type Edge,
   type Node,
   type NodeProps,
+  type Rect,
 } from "@xyflow/react";
 import { edgeStrokeColor } from "../data/layers";
 import {
@@ -221,17 +225,58 @@ const nodeTypes = {
   archCard: ArchNodeCard,
 };
 
+const BASE_MIN_ZOOM = 0.05;
+const FIT_VIEW_PADDING = 0.12;
+
+// Zoom needed to fit every node in the canvas. Very tall layouts (e.g. a hub
+// part calling hundreds of parts, which ELK stacks into one layer) need less
+// than BASE_MIN_ZOOM, so the canvas minZoom is lowered for that view instead of
+// leaving cards outside the fit.
+function zoomToFitBounds(bounds: Rect | null, width: number, height: number): number {
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0 || width <= 0 || height <= 0) {
+    return BASE_MIN_ZOOM;
+  }
+  return getViewportForBounds(bounds, width, height, 0, 2, FIT_VIEW_PADDING).zoom;
+}
+
+function layoutBounds(layout: LayoutResult): Rect | null {
+  if (layout.nodes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of layout.nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.width);
+    maxY = Math.max(maxY, n.y + n.height);
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
 function FitViewOnLayout({
   viewKey,
   layout,
   nodeCount,
+  onMinZoom,
 }: {
   viewKey: string;
   layout: LayoutResult | null;
   nodeCount: number;
+  onMinZoom: (minZoom: number) => void;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, getNodes, getNodesBounds } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  const minZoom = useOptionsStore((s) => s.minZoom);
+  useEffect(() => {
+    if (!layout) return;
+    const nodes = getNodes();
+    const bounds =
+      nodesInitialized && nodes.length > 0 ? getNodesBounds(nodes) : layoutBounds(layout);
+    onMinZoom(Math.min(BASE_MIN_ZOOM, zoomToFitBounds(bounds, width, height)));
+  }, [layout, width, height, nodesInitialized, nodeCount, getNodes, getNodesBounds, onMinZoom]);
   useEffect(() => {
     if (!layout) return;
     let cancelled = false;
@@ -239,7 +284,7 @@ function FitViewOnLayout({
     const outerRafId = requestAnimationFrame(() => {
       innerRafId = requestAnimationFrame(() => {
         if (!cancelled) {
-          void fitView({ padding: 0.12, duration: 0, includeHiddenNodes: false });
+          void fitView({ padding: FIT_VIEW_PADDING, duration: 0, includeHiddenNodes: false });
         }
       });
     });
@@ -248,7 +293,7 @@ function FitViewOnLayout({
       cancelAnimationFrame(outerRafId);
       if (innerRafId) cancelAnimationFrame(innerRafId);
     };
-  }, [fitView, viewKey, layout, nodesInitialized, nodeCount]);
+  }, [fitView, viewKey, layout, nodesInitialized, nodeCount, minZoom]);
   return null;
 }
 
@@ -280,6 +325,7 @@ export function GraphCanvas({
     result: LayoutResult;
   } | null>(null);
   const layout = layoutState && layoutState.key === viewKey ? layoutState.result : null;
+  const [minZoom, setMinZoom] = useState(BASE_MIN_ZOOM);
 
   useEffect(() => {
     let cancelled = false;
@@ -421,7 +467,7 @@ export function GraphCanvas({
           edges={rfEdges}
           nodeTypes={nodeTypes}
           fitView
-          minZoom={0.05}
+          minZoom={minZoom}
           maxZoom={2}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -433,7 +479,12 @@ export function GraphCanvas({
           }}
           onEdgeClick={(_ev, edge) => onSelectEdge(edge.id)}
         >
-          <FitViewOnLayout viewKey={viewKey} layout={layout} nodeCount={rfNodes.length} />
+          <FitViewOnLayout
+            viewKey={viewKey}
+            layout={layout}
+            nodeCount={rfNodes.length}
+            onMinZoom={setMinZoom}
+          />
           {swimlanes.length > 0 && (
             <ViewportPortal>
               <div className="arch-swimlane-layer" aria-hidden="true">
