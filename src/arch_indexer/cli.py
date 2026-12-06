@@ -683,6 +683,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Alias for --fail-on none (report violations without failing exit code)",
     )
+    arch_parser.add_argument(
+        "--ai-audit",
+        action="store_true",
+        default=False,
+        help=(
+            "Include AI-code audit diagnostics "
+            "(dead FE routes, unwired handlers, noise-filtered violations)"
+        ),
+    )
     arch_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # 8. describe
@@ -1206,6 +1215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cache_dir=args.cache_dir,
                 fail_on=args.fail_on,
                 advisory=args.advisory,
+                ai_audit=args.ai_audit,
             )
         except Exception as e:
             sys.stderr.write(f"Error checking architecture: {e}\n")
