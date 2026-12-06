@@ -1057,8 +1057,10 @@ def _collect_infra_boundaries(
     """
     boundaries: dict[str, dict[str, Any]] = {}
     raw_services: list[dict[str, Any]] = []
+    ds_by_service_name: dict[str, str] = {}
     config_bindings_by_key: dict[str, list[dict[str, Any]]] = {}
-    env_url_refs_from_services: list[tuple[str, str, str, str]] = []  # (key, host, val, ev)
+    pending_env_bindings: list[dict[str, Any]] = []
+    env_url_refs_from_services: list[tuple[str, str, str, str, str]] = []
 
     def add_boundary(
         boundary: str,
@@ -1109,8 +1111,9 @@ def _collect_infra_boundaries(
         classified_img = (
             classify_image(image, rules=rules) if isinstance(image, str) and image else None
         )
+        img_boundary_id: str | None = None
         if classified_img is not None:
-            add_boundary("datastore", *classified_img, evidence)
+            img_boundary_id = add_boundary("datastore", *classified_img, evidence)
 
         resource_type = summary.get("resource_type")
         if isinstance(resource_type, str):
@@ -1123,19 +1126,21 @@ def _collect_infra_boundaries(
 
         if stype == "service" and summary.get("service"):
             svc_name = str(summary["service"])
+            if img_boundary_id is not None:
+                ds_by_service_name.setdefault(svc_name.lower(), img_boundary_id)
             env_dict = summary.get("environment") or {}
             if isinstance(env_dict, dict):
                 for ek, ev_val in env_dict.items():
                     if not isinstance(ev_val, str) or not ev_val:
                         continue
-                    # Extract ${VAR:-http://host:port} or plain http://host:port
-                    unwrapped = re.sub(r"\$\{[^:}]+:-([^}]+)\}", r"\1", ev_val).strip()
+                    # Extract ${VAR:-http://host:port} / ${VAR:http://host:port} or plain URL
+                    unwrapped = re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev_val).strip()
                     m = _URL_LITERAL_RE.search(unwrapped)
                     if m:
                         parsed = urlparse(m.group(0))
                         if parsed.hostname:
                             env_url_refs_from_services.append(
-                                (str(ek), parsed.hostname.lower(), m.group(0), evidence)
+                                (str(ek), parsed.hostname.lower(), m.group(0), evidence, svc_name)
                             )
             if classified_img is None:
                 raw_services.append(
@@ -1144,6 +1149,7 @@ def _collect_infra_boundaries(
                         "container_name": summary.get("container_name"),
                         "image": image or "",
                         "build": summary.get("build"),
+                        "depends_on": summary.get("depends_on") or [],
                         "file": row["file_path"],
                         "line": int(row["line"]),
                         "kind": row["kind"],
@@ -1155,6 +1161,7 @@ def _collect_infra_boundaries(
             host = summary.get("url_host")
             val = summary.get("value")
             profile = summary.get("profile")
+            env_var = summary.get("env_var")
             if key and host:
                 binding = {
                     "key": key,
@@ -1164,9 +1171,17 @@ def _collect_infra_boundaries(
                     "evidence": {"path": row["file_path"], "line": int(row["line"])},
                 }
                 config_bindings_by_key.setdefault(key.lower(), []).append(binding)
+            if key and isinstance(env_var, str) and env_var:
+                pending_env_bindings.append(
+                    {
+                        "key": key,
+                        "env_var": env_var,
+                        "profile": profile,
+                    }
+                )
 
     # Also treat compose environment URLs pointing to a service as config bindings for that key.
-    for key, host, val, ev_str in env_url_refs_from_services:
+    for key, host, val, ev_str, _svc_name in env_url_refs_from_services:
         epath, eline_s = ev_str.rsplit(":", 1)
         config_bindings_by_key.setdefault(key.lower(), []).append(
             {
@@ -1177,6 +1192,22 @@ def _collect_infra_boundaries(
                 "evidence": {"path": epath, "line": int(eline_s)},
             }
         )
+
+    for pb in pending_env_bindings:
+        key_l = pb["key"].lower()
+        env_l = pb["env_var"].lower()
+        if key_l == env_l:
+            continue
+        for eh in tuple(config_bindings_by_key.get(env_l, ())):
+            config_bindings_by_key.setdefault(key_l, []).append(
+                {
+                    "key": pb["key"],
+                    "host": eh["host"],
+                    "value": eh["value"],
+                    "profile": pb["profile"],
+                    "evidence": eh["evidence"],
+                }
+            )
 
     referenced_hosts = {b["host"] for b_list in config_bindings_by_key.values() for b in b_list}
 
@@ -1204,12 +1235,14 @@ def _collect_infra_boundaries(
     project_names = _stable_project_names(repo, infra_rows)
     owned_names = {name.strip().lower() for name in part_names} | project_names
 
-    def _is_owned_name(name: str) -> bool:
+    def _is_owned_name(name: str, *, allow_prefix: bool = True) -> bool:
         if not name:
             return False
         if name in owned_names:
             return True
-        return any(name.startswith(f"{project}-") for project in project_names)
+        if allow_prefix:
+            return any(name.startswith(f"{project}-") for project in project_names)
+        return False
 
     sidecar_map: dict[str, dict[str, Any]] = {}
     for svc in raw_services:
@@ -1218,11 +1251,11 @@ def _collect_infra_boundaries(
         if _is_repo_local_build(build_val, svc["file"]):
             continue
         if any(
-            _is_owned_name(candidate)
-            for candidate in (
-                sname.strip().lower(),
-                str(svc.get("container_name") or "").strip().lower(),
-                _image_basename(svc.get("image")).lower(),
+            _is_owned_name(candidate, allow_prefix=allow_prefix)
+            for candidate, allow_prefix in (
+                (sname.strip().lower(), True),
+                (str(svc.get("container_name") or "").strip().lower(), False),
+                (_image_basename(svc.get("image")).lower(), True),
             )
         ):
             continue
@@ -1244,10 +1277,11 @@ def _collect_infra_boundaries(
         hits = config_bindings_by_key.get(key.lower())
         if not hits:
             return None
-        # Default profile wins; fallback to first deterministic entry.
+        # Default profile and non-local hosts win; fallback to first deterministic entry.
         default_hits = [h for h in hits if h.get("profile") is None]
+        non_local = [h for h in (default_hits or hits) if h["host"] not in _LOCAL_HOSTS]
         chosen = sorted(
-            default_hits or hits,
+            non_local or default_hits or hits,
             key=lambda h: (h["evidence"]["path"], h["evidence"]["line"], h["host"]),
         )[0]
         return chosen
@@ -1364,7 +1398,7 @@ def _collect_infra_boundaries(
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
             prefix_l = prefix.lower() + "."
-            for ckey, blist in config_bindings_by_key.items():
+            for ckey in config_bindings_by_key:
                 if not ckey.startswith(prefix_l):
                     continue
                 suffix = ckey[len(prefix_l) :]
@@ -1373,13 +1407,11 @@ def _collect_infra_boundaries(
                     re.search(rf"\b(?:{re.escape(camel)}|{re.escape(suffix)})\b", ln)
                     for ln in lines
                 ):
-                    chosen = sorted(
-                        [b for b in blist if b.get("profile") is None] or blist,
-                        key=lambda h: (h["evidence"]["path"], h["evidence"]["line"]),
-                    )[0]
-                    file_host_bindings.setdefault(rel, []).append(
-                        (chosen["host"], ckey, 1, chosen["evidence"]["path"])
-                    )
+                    chosen = lookup_binding(ckey)
+                    if chosen:
+                        file_host_bindings.setdefault(rel, []).append(
+                            (chosen["host"], ckey, 1, chosen["evidence"]["path"])
+                        )
 
     # Split outbound ext:http candidates using symbol/file host bindings.
     remaining_candidates: list[dict[str, Any]] = []
@@ -1579,6 +1611,53 @@ def _collect_infra_boundaries(
                 }
             )
             already_linked_files.add((rel, sc["id"]))
+
+    # Emit Compose depends_on and environment: URL topology edges (confidence="config").
+    def _resolve_compose_target(name: str) -> str | None:
+        key = name.strip().lower()
+        if not key:
+            return None
+        if key in sidecars_by_host:
+            return sidecars_by_host[key]["id"]
+        if key in ds_by_service_name:
+            return ds_by_service_name[key]
+        ds_id = f"ds:{key}"
+        return ds_id if ds_id in boundaries else None
+
+    def _record_compose_topology_edge(target_id: str, fpath: str, line_no: int, kind: str) -> None:
+        if target_id.startswith("svc:"):
+            host_key = target_id[4:].lower()
+            if host_key in sidecars_by_host:
+                sidecars_by_host[host_key]["bound_by"].append({"path": fpath, "line": line_no})
+        elif target_id in boundaries:
+            boundaries[target_id]["evidence"].add(f"{fpath}:{line_no}")
+        sidecar_edges.append(
+            {
+                "source": f"file:{fpath}",
+                "target": target_id,
+                "kind": kind,
+                "file": fpath,
+                "line": line_no,
+                "confidence": "config",
+            }
+        )
+
+    for svc in raw_services:
+        svc_name_l = svc["name"].strip().lower()
+        for dep in svc.get("depends_on") or ():
+            if str(dep).strip().lower() == svc_name_l:
+                continue
+            target_id = _resolve_compose_target(str(dep))
+            if target_id:
+                _record_compose_topology_edge(target_id, svc["file"], svc["line"], "depends_on")
+
+    for _key, host, _val, ev_str, src_svc in env_url_refs_from_services:
+        if host.strip().lower() == src_svc.strip().lower():
+            continue
+        target_id = _resolve_compose_target(host)
+        if target_id:
+            epath, eline_s = ev_str.rsplit(":", 1)
+            _record_compose_topology_edge(target_id, epath, int(eline_s), "http_request")
 
     sidecars_list: list[dict[str, Any]] = []
     for sid in sorted(sidecar_map):
@@ -2091,7 +2170,10 @@ def build_graph(
     if (
         "ext:http" in boundaries
         and "ext:http" not in remaining_targets
-        and (sidecar_edges or any(c["target"].startswith("ext:host:") for c in boundary_candidates))
+        and (
+            any(e.get("source_fqname") for e in sidecar_edges)
+            or any(c["target"].startswith("ext:host:") for c in boundary_candidates)
+        )
     ):
         boundaries.pop("ext:http", None)
 
@@ -2248,7 +2330,7 @@ def build_graph(
         | {edge["source_fqname"] for edge in register_edges}
         | {edge["target_fqname"] for edge in register_edges}
         | {edge["caller_fqname"] for edge in wrapper_caller_edges}
-        | {edge["source_fqname"] for edge in sidecar_edges}
+        | {edge["source_fqname"] for edge in sidecar_edges if edge.get("source_fqname")}
         | {candidate["source_fqname"] for candidate in boundary_candidates}
         | set(dispatch_truncated)
     )
@@ -2494,16 +2576,17 @@ def build_graph(
 
     for sedge in sidecar_edges:
         tier = tier_by_file.get(sedge["file"], "tree-sitter")
-        for source in node_ids_for(sedge["source_fqname"]):
+        sources = [sedge["source"]] if sedge.get("source") else node_ids_for(sedge["source_fqname"])
+        for source in sources:
             add_edge(
                 {
                     "source": source,
                     "target": sedge["target"],
-                    "kind": "http_request",
+                    "kind": sedge.get("kind", "http_request"),
                     "file": sedge["file"],
                     "line": sedge["line"],
                     "tier": tier,
-                    "confidence": "heuristic",
+                    "confidence": sedge.get("confidence", "heuristic"),
                 }
             )
 

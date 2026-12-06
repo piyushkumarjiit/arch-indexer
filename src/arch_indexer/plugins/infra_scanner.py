@@ -73,7 +73,12 @@ class _ComposeLoader(yaml.SafeLoader):
 
 
 _SECRET_KEY_RE = re.compile(r"(?i)(password|secret|token|key)$")
-_ENV_DEFAULT_RE = re.compile(r"\$\{[^:}]+:-([^}]+)\}")
+_ENV_DEFAULT_RE = re.compile(r"\$\{[^:}]+:-?([^}]*)\}")
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-?[^}]*)?\}")
+_URL_CONFIG_KEY_RE = re.compile(
+    r"(?:(?:^|[._-])(?i:urls?|uris?|hosts?|addr(?:ess)?|endpoints?)"
+    r"|(?:Url|Uri|Host|Addr(?:ess)?|Endpoint))(?=$|[._-]|[A-Z])"
+)
 _HOST_PORT_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*):(\d{1,5})(?:/.*)?$")
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
@@ -83,8 +88,14 @@ def _is_secret_key(key: str) -> bool:
 
 
 def _unwrap_env_default(value: str) -> str:
-    """Resolve ``${VAR:-default}`` placeholders inside config values to their default."""
+    """Resolve ``${VAR:-default}`` and ``${VAR:default}`` placeholders to their default."""
     return _ENV_DEFAULT_RE.sub(lambda m: m.group(1), value).strip()
+
+
+def _extract_env_var(raw_value: str) -> str | None:
+    """Return the referenced ``ENV_VAR`` name from ``${ENV_VAR:...}`` if present."""
+    m = _ENV_VAR_RE.search(raw_value)
+    return m.group(1) if m else None
 
 
 def _extract_url_host(raw_value: str) -> tuple[str | None, str | None]:
@@ -868,48 +879,56 @@ class InfraScanner(LanguagePlugin):
                 infra_artifacts.extend(
                     _extract_spring_gateway_and_context_paths(rel_path, basename, content, lines)
                 )
+
+                def _append_binding(
+                    key: str, raw_val: str, line_no: int, prof: str | None, fpath: str = rel_path
+                ) -> None:
+                    if _is_secret_key(key):
+                        infra_artifacts.append(
+                            {
+                                "kind": "config",
+                                "file_path": fpath,
+                                "line": line_no,
+                                "summary_json": json.dumps(
+                                    {
+                                        "type": "config_binding",
+                                        "key": key,
+                                        "value": None,
+                                        "url_host": None,
+                                        "profile": prof,
+                                    }
+                                ),
+                            }
+                        )
+                        return
+                    norm_val, host = _extract_url_host(raw_val)
+                    env_var = _extract_env_var(raw_val)
+                    if host or _URL_CONFIG_KEY_RE.search(key):
+                        infra_artifacts.append(
+                            {
+                                "kind": "config",
+                                "file_path": fpath,
+                                "line": line_no,
+                                "summary_json": json.dumps(
+                                    {
+                                        "type": "config_binding",
+                                        "key": key,
+                                        "value": norm_val,
+                                        "url_host": host,
+                                        "env_var": env_var,
+                                        "profile": prof,
+                                    }
+                                ),
+                            }
+                        )
+
                 if basename.lower().endswith((".yml", ".yaml")):
                     prof_match = re.match(r"^application-([^.]+)\.ya?ml$", basename, re.IGNORECASE)
                     file_profile = prof_match.group(1) if prof_match else None
                     for flat, doc_profile in _flatten_yaml_with_lines(content):
                         eff_profile = doc_profile or file_profile
                         for key, (val, line_no) in sorted(flat.items()):
-                            if _is_secret_key(key):
-                                infra_artifacts.append(
-                                    {
-                                        "kind": "config",
-                                        "file_path": rel_path,
-                                        "line": line_no,
-                                        "summary_json": json.dumps(
-                                            {
-                                                "type": "config_binding",
-                                                "key": key,
-                                                "value": None,
-                                                "url_host": None,
-                                                "profile": eff_profile,
-                                            }
-                                        ),
-                                    }
-                                )
-                                continue
-                            norm_val, host = _extract_url_host(val)
-                            if host:
-                                infra_artifacts.append(
-                                    {
-                                        "kind": "config",
-                                        "file_path": rel_path,
-                                        "line": line_no,
-                                        "summary_json": json.dumps(
-                                            {
-                                                "type": "config_binding",
-                                                "key": key,
-                                                "value": norm_val,
-                                                "url_host": host,
-                                                "profile": eff_profile,
-                                            }
-                                        ),
-                                    }
-                                )
+                            _append_binding(key, val, line_no, eff_profile)
                 else:
                     prof_match = re.match(
                         r"^application-([^.]+)\.properties$", basename, re.IGNORECASE
@@ -931,42 +950,7 @@ class InfraScanner(LanguagePlugin):
                             key = key[7:].strip()
                         if not key:
                             continue
-                        if _is_secret_key(key):
-                            infra_artifacts.append(
-                                {
-                                    "kind": "config",
-                                    "file_path": rel_path,
-                                    "line": idx,
-                                    "summary_json": json.dumps(
-                                        {
-                                            "type": "config_binding",
-                                            "key": key,
-                                            "value": None,
-                                            "url_host": None,
-                                            "profile": eff_profile,
-                                        }
-                                    ),
-                                }
-                            )
-                            continue
-                        norm_val, host = _extract_url_host(val)
-                        if host:
-                            infra_artifacts.append(
-                                {
-                                    "kind": "config",
-                                    "file_path": rel_path,
-                                    "line": idx,
-                                    "summary_json": json.dumps(
-                                        {
-                                            "type": "config_binding",
-                                            "key": key,
-                                            "value": norm_val,
-                                            "url_host": host,
-                                            "profile": eff_profile,
-                                        }
-                                    ),
-                                }
-                            )
+                        _append_binding(key, val, idx, eff_profile)
 
             # 3. Terraform
             elif rel_path.endswith((".tf", ".hcl")):
