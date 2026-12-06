@@ -536,7 +536,7 @@ arch-indexer index <repo> \
   [--unit-timeout-sec 300] [--chunk-files 250] [--max-parallel-units 1] \
   [--docs-dir docs] [--auto-relocate-citations] [--include-tests] \
   [--module-depth N] [--viewer v2|v1] [--cache-dir <dir>] \
-  [--maven-arg=<arg>]... [--maven-online] [--maven-reactor] \
+  [--maven-arg=<arg>]... [--maven-online] [--maven-reactor | --no-maven-reactor] \
   [--gradle-arg=<arg>]... [--gradle-online]
 
 # 3. Local 0-overhead agent query CLI (reads <cache>/repos/<id>/index.db)

@@ -740,7 +740,7 @@ def run_index(
     cache_dir: str | Path | None = None,
     maven_args: Sequence[str] | None = None,
     maven_online: bool = False,
-    maven_reactor: bool = False,
+    maven_reactor: bool | None = False,
     gradle_args: Sequence[str] | None = None,
     gradle_online: bool = False,
 ) -> int:

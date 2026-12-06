@@ -1270,23 +1270,47 @@ class JavaPlugin(LanguagePlugin):
         self._prepare_maven_reactor(units, limits)
         self._prepare_gradle_reactors(units, limits)
 
+    def _find_maven_reactor_root(
+        self, repo_root: Path, maven_units: list[IndexUnit]
+    ) -> Path | None:
+        """Return the top-level or 1-level-nested Maven reactor root for ``maven_units``."""
+        from arch_indexer.core.maven import discover_maven_roots
+
+        resolved_repo = repo_root.resolve()
+        for candidate in discover_maven_roots(repo_root):
+            root_dir = repo_root if candidate == resolved_repo else repo_root / candidate.name
+            root_pom = root_dir / "pom.xml"
+            try:
+                is_reactor = "<modules>" in root_pom.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                is_reactor = False
+            if not is_reactor:
+                continue
+            unit_count = sum(
+                1
+                for unit in maven_units
+                if (unit.root_dir / str(unit.metadata["pom"])).resolve().is_relative_to(candidate)
+            )
+            if unit_count >= 2:
+                return root_dir
+        return None
+
     def _prepare_maven_reactor(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
-        """Optionally index the whole Maven reactor with one scip-java invocation."""
+        """Index a multi-module Maven reactor with one scip-java invocation unless disabled."""
         from arch_indexer.plugins.scip import scip_output_path
 
-        if not limits.get("maven_reactor"):
+        if "maven_reactor" not in limits:
+            return
+        maven_reactor = limits["maven_reactor"]
+        if maven_reactor is False:
             return
         maven_units = [u for u in units if u.metadata.get("pom")]
         if not maven_units:
             return
-        root_dir = maven_units[0].root_dir
-        root_pom = root_dir / "pom.xml"
-        try:
-            is_reactor = "<modules>" in root_pom.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            is_reactor = False
-        if len(maven_units) < 2 or not is_reactor:
-            _reactor_note("no multi-module root pom.xml; indexing each Maven module separately")
+        root_dir = self._find_maven_reactor_root(maven_units[0].root_dir, maven_units)
+        if root_dir is None:
+            if maven_reactor is True:
+                _reactor_note("no multi-module root pom.xml; indexing each Maven module separately")
             return
 
         tooling = self._tier1_tooling(root_dir, limits, build_tool="maven")
