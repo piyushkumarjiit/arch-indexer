@@ -615,7 +615,7 @@ _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 
 
 def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
-    """Return ``text`` up to the first ``//`` comment (and ``;`` if requested) outside quotes/backticks."""
+    """Return ``text`` up to the first ``//`` (and ``;`` if requested) outside quotes."""
     quote: str | None = None
     i = 0
     n = len(text)
@@ -629,9 +629,7 @@ def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
                 quote = None
         elif ch in ("'", '"', "`"):
             quote = ch
-        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
-            return text[:i]
-        elif stop_semicolon and ch == ";":
+        elif (ch == "/" and i + 1 < n and text[i + 1] == "/") or (stop_semicolon and ch == ";"):
             return text[:i]
         i += 1
     return text
