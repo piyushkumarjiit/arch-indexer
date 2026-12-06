@@ -35,6 +35,7 @@ from arch_indexer.core.maven import (
     MavenRequirement,
     compare_versions,
     detect_maven_requirement,
+    discover_maven_roots,
     parse_maven_version,
 )
 from arch_indexer.core.source_scope import is_fixture_path
@@ -2150,6 +2151,56 @@ def _gradle_launcher(
     return [runtime.gradle_cmd or "gradle"], env
 
 
+def _prime_maven_roots(
+    maven_roots: list[Path],
+    cache_dir: Path,
+    *,
+    fetch_runtime: bool,
+    maven_args: list[str] | None,
+    timeout_sec: int,
+) -> dict[str, Any]:
+    """Prime one or more discovered Maven roots in order, stopping on first failure."""
+    root_results: list[dict[str, Any]] = []
+    outputs: list[str] = []
+    first_failure: int | None = None
+    last_argv: list[str] = []
+    for root in maven_roots:
+        mvn_cmd, env = _maven_launcher(root, cache_dir, fetch_runtime)
+        argv = [*mvn_cmd, "-B", "-DskipTests", "clean", "install", *(maven_args or [])]
+        last_argv = argv
+        proc = subprocess.run(
+            argv,
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        outputs.append(out)
+        root_results.append(
+            {
+                "root": str(root),
+                "argv": argv,
+                "returncode": proc.returncode,
+                "output": out,
+            }
+        )
+        if proc.returncode != 0:
+            first_failure = proc.returncode
+            break
+    result: dict[str, Any] = {
+        "build_tool": "maven",
+        "argv": last_argv,
+        "returncode": first_failure if first_failure is not None else 0,
+        "output": "\n".join(outputs) if len(outputs) > 1 else (outputs[0] if outputs else ""),
+    }
+    if len(maven_roots) > 1:
+        result["roots"] = root_results
+    return result
+
+
 def prime_toolchain(
     repo_path: str | Path,
     cache_dir: str | Path | None = None,
@@ -2160,34 +2211,46 @@ def prime_toolchain(
 ) -> dict[str, Any]:
     """Prime the local Maven or Gradle cache so a later ``index --offline`` can build.
 
-    For Maven, runs the resolved Maven online with ``-B -DskipTests clean install``.
+    For Maven, discovers top-level or 1-level-nested Maven roots and runs the
+    resolved Maven online with ``-B -DskipTests clean install``.
     For Gradle, runs ``./gradlew`` or the resolved Gradle online with
     ``--no-daemon classes testClasses``.
     """
     repo = Path(repo_path).resolve()
     c_dir = get_cache_dir(cache_dir)
     if (repo / "pom.xml").is_file():
-        build_tool = "maven"
-        mvn_cmd, env = _maven_launcher(repo, c_dir, fetch_runtime)
-        argv = [*mvn_cmd, "-B", "-DskipTests", "clean", "install", *(maven_args or [])]
-    elif any((repo / name).is_file() for name in GRADLE_BUILD_FILES):
-        build_tool = "gradle"
+        return _prime_maven_roots(
+            [repo],
+            c_dir,
+            fetch_runtime=fetch_runtime,
+            maven_args=maven_args,
+            timeout_sec=timeout_sec,
+        )
+    if any((repo / name).is_file() for name in GRADLE_BUILD_FILES):
         gradle_cmd, env = _gradle_launcher(repo, c_dir, fetch_runtime)
         argv = [*gradle_cmd, "--no-daemon", "classes", "testClasses", *(gradle_args or [])]
-    else:
-        raise ValueError(f"No pom.xml or Gradle build file at the root of {repo}; nothing to prime")
-    proc = subprocess.run(
-        argv,
-        cwd=str(repo),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
-        check=False,
-    )
-    return {
-        "build_tool": build_tool,
-        "argv": argv,
-        "returncode": proc.returncode,
-        "output": (proc.stdout or "") + (proc.stderr or ""),
-    }
+        proc = subprocess.run(
+            argv,
+            cwd=str(repo),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        return {
+            "build_tool": "gradle",
+            "argv": argv,
+            "returncode": proc.returncode,
+            "output": (proc.stdout or "") + (proc.stderr or ""),
+        }
+    maven_roots = discover_maven_roots(repo)
+    if maven_roots:
+        return _prime_maven_roots(
+            maven_roots,
+            c_dir,
+            fetch_runtime=fetch_runtime,
+            maven_args=maven_args,
+            timeout_sec=timeout_sec,
+        )
+    raise ValueError(f"No pom.xml or Gradle build file at the root of {repo}; nothing to prime")

@@ -219,6 +219,35 @@ def _find_pom_files(repo: Path) -> list[Path]:
     return poms
 
 
+def discover_maven_roots(repo_path: str | Path | None) -> list[Path]:
+    """Discover top-level or 1-level-nested Maven root directories.
+
+    When a top-level ``pom.xml`` exists, returns ``[repo]`` so child modules
+    under a top-level reactor are not double-primed. Otherwise returns sorted
+    1-level subdirectories containing ``pom.xml``, skipping ``_SKIP_DIR_NAMES``.
+    """
+    if repo_path is None:
+        return []
+    repo = Path(repo_path)
+    if not repo.is_dir():
+        return []
+    repo = repo.resolve()
+    if (repo / "pom.xml").is_file():
+        return [repo]
+    try:
+        children = sorted(repo.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    return [
+        child
+        for child in children
+        if child.name not in _SKIP_DIR_NAMES
+        and not child.is_symlink()
+        and child.is_dir()
+        and (child / "pom.xml").is_file()
+    ]
+
+
 def _collect_properties(pom_texts: list[str]) -> dict[str, str]:
     properties: dict[str, str] = {}
     for text in pom_texts:
