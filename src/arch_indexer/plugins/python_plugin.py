@@ -1934,9 +1934,7 @@ class PythonPlugin(LanguagePlugin):
             if not is_test:
                 entrypoints.append(entry)
 
-        def resolve_symbol_fqname(
-            name_text: str, scopes: tuple[str, ...], *, default: str
-        ) -> str:
+        def resolve_symbol_fqname(name_text: str, scopes: tuple[str, ...], *, default: str) -> str:
             for alias in sorted(file_imports, key=len, reverse=True):
                 if name_text == alias or name_text.startswith(f"{alias}."):
                     return file_imports[alias] + name_text[len(alias) :]
