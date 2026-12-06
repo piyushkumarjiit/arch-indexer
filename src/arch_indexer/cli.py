@@ -28,6 +28,7 @@ from arch_indexer.config import (
     DEFAULT_MAX_SYMBOLS_PER_WORKER,
     DEFAULT_UNIT_TIMEOUT_SEC,
     RepoCachePaths,
+    config_override,
 )
 from arch_indexer.dataflow.runner import run_dataflow
 from arch_indexer.describe import (
@@ -148,19 +149,52 @@ class _ArchArgumentParser(argparse.ArgumentParser):
         return ns, extras
 
 
+def _add_config_subparsers(
+    target: argparse.ArgumentParser,
+    config_parent: argparse.ArgumentParser,
+    **kwargs: Any,
+) -> Any:
+    """Attach ``config_parent`` to every subparser registered on ``target``."""
+    sp = target.add_subparsers(**kwargs)
+    orig_add = sp.add_parser
+
+    def add_parser(name: str, **pkw: Any) -> argparse.ArgumentParser:
+        parents = list(pkw.pop("parents", ()))
+        parents.append(config_parent)
+        return orig_add(name, parents=parents, **pkw)
+
+    sp.add_parser = add_parser  # type: ignore[method-assign]
+    return sp
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI parser matching the full command surface in spec section 7.1."""
     parser = _ArchArgumentParser(
         prog="arch-indexer",
         description="Deterministic multi-language architecture indexer and doc generator.",
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="Path to .arch-indexer.toml override (or ARCH_INDEXER_CONFIG)",
+    )
+    config_parent = argparse.ArgumentParser(add_help=False)
+    config_parent.add_argument(
+        "--config",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="Path to .arch-indexer.toml override (or ARCH_INDEXER_CONFIG)",
+    )
+    subparsers = _add_config_subparsers(parser, config_parent, dest="command", required=True)
 
     # 1. toolchain
     toolchain_parser = subparsers.add_parser(
         "toolchain", help="Toolchain management (status & ensure)"
     )
-    toolchain_sub = toolchain_parser.add_subparsers(dest="toolchain_action", required=True)
+    toolchain_sub = _add_config_subparsers(
+        toolchain_parser, config_parent, dest="toolchain_action", required=True
+    )
     java_min = load_toolchain_manifest()["runtimes"]["java_min_version"]
 
     # toolchain status
@@ -397,7 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
             "from the nearest indexed ancestor"
         ),
     )
-    query_sub = query_parser.add_subparsers(dest="query_action", required=True)
+    query_sub = _add_config_subparsers(
+        query_parser, config_parent, dest="query_action", required=True
+    )
 
     # query def
     q_def = query_sub.add_parser("def", help="Find definition of a symbol")
@@ -698,7 +734,9 @@ def build_parser() -> argparse.ArgumentParser:
     describe_parser = subparsers.add_parser(
         "describe", help="Plan and validate plain-language descriptions"
     )
-    describe_sub = describe_parser.add_subparsers(dest="describe_action", required=True)
+    describe_sub = _add_config_subparsers(
+        describe_parser, config_parent, dest="describe_action", required=True
+    )
 
     desc_plan = describe_sub.add_parser(
         "plan", help="Plan bounded description packets for parts, groups, boundaries, and flows"
@@ -737,7 +775,9 @@ def build_parser() -> argparse.ArgumentParser:
     claims_parser = subparsers.add_parser(
         "verify-claims", help="Cross-model claim planning and verification gate"
     )
-    claims_sub = claims_parser.add_subparsers(dest="claims_action", required=True)
+    claims_sub = _add_config_subparsers(
+        claims_parser, config_parent, dest="claims_action", required=True
+    )
 
     claims_plan = claims_sub.add_parser(
         "plan", help="Extract footnoted claims and description claims with capped code spans"
@@ -820,7 +860,9 @@ def build_parser() -> argparse.ArgumentParser:
     trace_parser = subparsers.add_parser(
         "trace", help="Ingest OTLP or Jaeger traces into a runtime overlay"
     )
-    trace_sub = trace_parser.add_subparsers(dest="trace_action", required=True)
+    trace_sub = _add_config_subparsers(
+        trace_parser, config_parent, dest="trace_action", required=True
+    )
     trace_ingest = trace_sub.add_parser(
         "ingest", help="Join OTLP/Jaeger spans onto docs/arch bundle"
     )
@@ -999,10 +1041,16 @@ def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[
     literally named like an action still wins over the implicit ``.``.
     """
     tokens = list(sys.argv[1:] if argv is None else argv)
-    if len(tokens) >= 2 and tokens[0] == "query":
-        first = tokens[1]
+    idx = 0
+    if idx < len(tokens):
+        if tokens[idx] == "--config" and idx + 1 < len(tokens):
+            idx += 2
+        elif tokens[idx].startswith("--config="):
+            idx += 1
+    if idx + 1 < len(tokens) and tokens[idx] == "query":
+        first = tokens[idx + 1]
         if first in query_actions and not Path(first).is_dir():
-            return ["query", ".", *tokens[1:]]
+            return [*tokens[: idx + 1], ".", *tokens[idx + 1 :]]
     return tokens
 
 
@@ -1014,6 +1062,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(preprocessed)
     except SystemExit as e:
         return EXIT_OK if e.code in (0, None) else EXIT_ERROR
+
+    config_arg = getattr(args, "config", None)
+    if config_arg is not None:
+        cfg_file = Path(config_arg).expanduser()
+        if not cfg_file.exists():
+            sys.stderr.write(f"Error: config file not found: {config_arg}\n")
+            return EXIT_ERROR
+        if not cfg_file.is_file():
+            sys.stderr.write(f"Error: config path is not a file: {config_arg}\n")
+            return EXIT_ERROR
+
+    with config_override(config_arg):
+        return _dispatch_command(args, parser)
+
+
+def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Dispatch parsed CLI arguments to the selected subcommand."""
 
     # Execute implemented commands
     if args.command == "toolchain":

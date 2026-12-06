@@ -2,8 +2,46 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+_CONFIG_OVERRIDE_PATH: Path | None = None
+
+
+@contextmanager
+def config_override(path: Path | str | None) -> Iterator[None]:
+    """Temporarily override the repository ``.arch-indexer.toml`` path process-wide."""
+    global _CONFIG_OVERRIDE_PATH
+    prev = _CONFIG_OVERRIDE_PATH
+    _CONFIG_OVERRIDE_PATH = (
+        Path(path).expanduser().resolve() if path is not None and str(path) != "" else None
+    )
+    try:
+        yield
+    finally:
+        _CONFIG_OVERRIDE_PATH = prev
+
+
+def resolve_repo_config_path(repo_path: Path | str, config_path: Path | str | None = None) -> Path:
+    """Resolve the ``.arch-indexer.toml`` path for a repository.
+
+    Precedence:
+    1. Explicit ``config_path`` argument
+    2. Process-level ``config_override(...)`` (CLI ``--config``)
+    3. ``ARCH_INDEXER_CONFIG`` environment variable
+    4. ``<repo_path>/.arch-indexer.toml``
+    """
+    if config_path is not None and str(config_path) != "":
+        return Path(config_path).expanduser().resolve()
+    if _CONFIG_OVERRIDE_PATH is not None:
+        return _CONFIG_OVERRIDE_PATH
+    env_cfg = os.environ.get("ARCH_INDEXER_CONFIG")
+    if env_cfg:
+        return Path(env_cfg).expanduser().resolve()
+    return Path(repo_path) / ".arch-indexer.toml"
+
 
 # Default memory, timeout, and worker configuration values (spec section 4.4 & 7.1)
 DEFAULT_NODE_MAX_HEAP_MB: int = 2048

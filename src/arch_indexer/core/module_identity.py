@@ -24,7 +24,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from arch_indexer.core.config import DEFAULT_MAX_LINES_PER_WORKER, DEFAULT_MAX_SYMBOLS_PER_WORKER
+from arch_indexer.core.config import (
+    DEFAULT_MAX_LINES_PER_WORKER,
+    DEFAULT_MAX_SYMBOLS_PER_WORKER,
+    resolve_repo_config_path,
+)
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 
@@ -71,7 +75,7 @@ def load_module_options(repo_path: str | Path, depth: int | None = None) -> Modu
     """
     if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int) or depth < 1):
         raise ValueError("module depth must be a positive integer")
-    config_path = Path(repo_path) / REPO_CONFIG_NAME
+    config_path = resolve_repo_config_path(repo_path)
     cfg_depth: int | None = None
     path_map: dict[str, str] = {}
     if config_path.is_file():
