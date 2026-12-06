@@ -7,6 +7,7 @@ import fnmatch
 import importlib.resources
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -225,11 +226,27 @@ class ArchForbidRule:
 
 @dataclass(frozen=True)
 class ArchOptions:
-    """Configurable architecture lint rules from `.arch-indexer.toml` ``[arch]``."""
+    """Configurable architecture lint rules from ``.arch-indexer.toml`` ``[arch]``."""
 
     forbid: tuple[ArchForbidRule, ...] = ()
     ignore_dead_modules: tuple[str, ...] = ()
     ignore_orphan_entrypoints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SinkOverride:
+    """User-declared external sink or sidecar override from ``.arch-indexer.toml``."""
+
+    name: str
+    target: str
+    kind: str
+    service: str | None = None
+    label: str | None = None
+    config_keys: tuple[str, ...] = ()
+    env_vars: tuple[str, ...] = ()
+    hosts: tuple[str, ...] = ()
+    symbols: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -243,6 +260,8 @@ class RepoRuleConfig:
     viewer_options: ViewerOptions = field(default_factory=ViewerOptions)
     describe_options: DescribeOptions = field(default_factory=DescribeOptions)
     arch_options: ArchOptions = field(default_factory=ArchOptions)
+    external_sinks: tuple[SinkOverride, ...] = ()
+    sidecars: tuple[SinkOverride, ...] = ()
 
 
 def parse_forbid_rule(raw: str, *, origin: str = REPO_CONFIG_NAME) -> ArchForbidRule:
@@ -263,6 +282,184 @@ def _parse_string_list(raw: Any, label: str) -> tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(v, str) and v.strip() for v in raw):
         raise ValueError(f"{REPO_CONFIG_NAME}: {label} must be a list of non-empty strings")
     return tuple(v.strip() for v in raw)
+
+
+_SINK_MATCHER_KEYS = frozenset(
+    {
+        "config_key",
+        "config_keys",
+        "env_var",
+        "env_vars",
+        "host",
+        "hosts",
+        "symbol",
+        "symbols",
+        "file",
+        "files",
+    }
+)
+_EXTERNAL_SINK_KEYS = frozenset({"target", "label"}) | _SINK_MATCHER_KEYS
+_SIDECAR_KEYS = frozenset({"service", "target", "label"}) | _SINK_MATCHER_KEYS
+
+
+def _merge_matcher_values(
+    entry: Mapping[str, Any], singular: str, plural: str, ctx: str
+) -> tuple[str, ...]:
+    values: list[str] = []
+    if singular in entry:
+        raw = entry[singular]
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.{singular} must be a non-empty string")
+        values.append(raw.strip())
+    if plural in entry:
+        raw_list = entry[plural]
+        if not isinstance(raw_list, list) or not raw_list:
+            raise ValueError(
+                f"{REPO_CONFIG_NAME}: {ctx}.{plural} must be a non-empty list of strings"
+            )
+        for item in raw_list:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: {ctx}.{plural} must contain non-empty strings"
+                )
+            values.append(item.strip())
+    return tuple(dict.fromkeys(values))
+
+
+def _validate_sink_target(raw: Any, ctx: str, *, allow_ext: bool) -> tuple[str, str | None]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.target must be a non-empty string")
+    val = raw.strip()
+    if val.startswith("svc:"):
+        svc = val[4:].strip()
+        if not svc:
+            raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.target 'svc:' must include a service name")
+        return f"svc:{svc}", svc
+    if allow_ext and val.startswith("ext:"):
+        suffix = val[4:].strip()
+        if not suffix:
+            raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.target 'ext:' must include a sink name")
+        return f"ext:{suffix}", None
+    expected = "'svc:<name>' or 'ext:<name>'" if allow_ext else "'svc:<name>'"
+    raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.target {val!r} must start with {expected}")
+
+
+def parse_sink_overrides(raw_table: Any, *, section: str) -> tuple[SinkOverride, ...]:
+    """Parse and strictly validate ``[external_sinks]`` or ``[sidecars]`` overrides."""
+    if raw_table is None:
+        return ()
+    if not isinstance(raw_table, Mapping):
+        raise ValueError(f"{REPO_CONFIG_NAME}: [{section}] must be a table")
+    is_sidecar = section == "sidecars"
+    allowed_keys = _SIDECAR_KEYS if is_sidecar else _EXTERNAL_SINK_KEYS
+    kind = "sidecar" if is_sidecar else "external_sink"
+    overrides: list[SinkOverride] = []
+
+    for name, entry in sorted(raw_table.items()):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{REPO_CONFIG_NAME}: [{section}] keys must be non-empty strings")
+        key_name = name.strip()
+        ctx = f"[{section}.{key_name!r}]"
+
+        if isinstance(entry, str):
+            val = entry.strip()
+            if not val:
+                raise ValueError(f"{REPO_CONFIG_NAME}: {ctx} must not be empty")
+            if is_sidecar:
+                if val.startswith("svc:"):
+                    target, service = _validate_sink_target(val, ctx, allow_ext=False)
+                elif ":" in val:
+                    raise ValueError(
+                        f"{REPO_CONFIG_NAME}: {ctx} sidecar target {val!r} "
+                        "must be a service name or 'svc:<name>'"
+                    )
+                else:
+                    service = val
+                    target = f"svc:{val}"
+            else:
+                target, service = _validate_sink_target(val, ctx, allow_ext=True)
+            overrides.append(
+                SinkOverride(
+                    name=key_name,
+                    target=target,
+                    kind=kind,
+                    service=service,
+                    config_keys=(key_name,),
+                    env_vars=(key_name,),
+                    hosts=(key_name,),
+                )
+            )
+            continue
+
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"{REPO_CONFIG_NAME}: {ctx} must be a string or table")
+
+        unknown = set(entry) - allowed_keys
+        if unknown:
+            raise ValueError(
+                f"{REPO_CONFIG_NAME}: {ctx} unknown key(s): {', '.join(sorted(unknown))}"
+            )
+
+        if is_sidecar:
+            raw_svc = entry.get("service")
+            raw_tgt = entry.get("target")
+            svc_from_field: str | None = None
+            if raw_svc is not None:
+                if not isinstance(raw_svc, str) or not raw_svc.strip() or ":" in raw_svc:
+                    raise ValueError(
+                        f"{REPO_CONFIG_NAME}: {ctx}.service must be a non-empty service name"
+                    )
+                svc_from_field = raw_svc.strip()
+            svc_from_tgt: str | None = None
+            if raw_tgt is not None:
+                _, svc_from_tgt = _validate_sink_target(raw_tgt, ctx, allow_ext=False)
+            if svc_from_field and svc_from_tgt and svc_from_field != svc_from_tgt:
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: {ctx}.service ({svc_from_field!r}) "
+                    f"conflicts with target ({raw_tgt!r})"
+                )
+            service = svc_from_field or svc_from_tgt or key_name
+            target = f"svc:{service}"
+        else:
+            if "target" not in entry:
+                raise ValueError(f"{REPO_CONFIG_NAME}: {ctx} missing required 'target'")
+            target, service = _validate_sink_target(entry["target"], ctx, allow_ext=True)
+
+        label: str | None = None
+        if "label" in entry:
+            raw_label = entry["label"]
+            if not isinstance(raw_label, str) or not raw_label.strip():
+                raise ValueError(f"{REPO_CONFIG_NAME}: {ctx}.label must be a non-empty string")
+            label = raw_label.strip()
+
+        config_keys = _merge_matcher_values(entry, "config_key", "config_keys", ctx)
+        env_vars = _merge_matcher_values(entry, "env_var", "env_vars", ctx)
+        hosts = _merge_matcher_values(entry, "host", "hosts", ctx)
+        symbols = _merge_matcher_values(entry, "symbol", "symbols", ctx)
+        files = _merge_matcher_values(entry, "file", "files", ctx)
+
+        if not any((config_keys, env_vars, hosts, symbols, files)):
+            raise ValueError(
+                f"{REPO_CONFIG_NAME}: {ctx} must specify at least one matcher "
+                "(config_key, env_var, host, symbol, or file)"
+            )
+
+        overrides.append(
+            SinkOverride(
+                name=key_name,
+                target=target,
+                kind=kind,
+                service=service,
+                label=label,
+                config_keys=config_keys,
+                env_vars=env_vars,
+                hosts=hosts,
+                symbols=symbols,
+                files=files,
+            )
+        )
+
+    return tuple(overrides)
 
 
 def _slugify(text: str) -> str:
@@ -467,7 +664,8 @@ def load_builtin_entrypoint_rules() -> tuple[EntrypointRule, ...]:
 
 
 def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
-    """Load ``[[rule]]``, ``[boundaries]``, and ``[graph]`` from ``.arch-indexer.toml``.
+    """Load overrides (``[[rule]]``, ``[boundaries]``, ``[external_sinks]``,
+    ``[sidecars]``, ``[graph]``) from ``.arch-indexer.toml``.
 
     Never reads ``.arch-indexer.proposals.toml`` (spec §6.1: proposals require explicit
     human promotion into ``.arch-indexer.toml``).
@@ -642,6 +840,9 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
                     )
                 forbid_rules = [parse_forbid_rule(item) for item in raw_forbid]
 
+    sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
+    external_sinks = parse_sink_overrides(data.get("external_sinks"), section="external_sinks")
+
     return RepoRuleConfig(
         boundary_rules=tuple(boundary_rules),
         entrypoint_rules=tuple(entrypoint_rules),
@@ -654,6 +855,8 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
             ignore_dead_modules=ignore_dead_modules,
             ignore_orphan_entrypoints=ignore_orphan_entrypoints,
         ),
+        external_sinks=external_sinks,
+        sidecars=sidecars,
     )
 
 
