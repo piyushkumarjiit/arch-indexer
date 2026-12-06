@@ -1404,14 +1404,11 @@ def _eval_custom_fact_entrypoint_rule(
 def _resolve_http_context_handler(
     arg1: dict[str, Any],
     fpath: str,
-    fact: dict[str, Any],
     symbols: list[dict[str, Any]],
     real_by_file: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
-    if arg1.get("kind") == "inline_callable":
-        line = int(arg1["line"]) if arg1.get("line") else fact["line"]
-        col = arg1.get("col") if arg1.get("line") else fact.get("col")
-        return _enclosing_real_symbol(real_by_file, fpath, line, col)
+    if arg1.get("kind") != "ref":
+        return None
     ref_fq = arg1.get("ref_fqname") or ""
     if ref_fq:
         for s in symbols:
@@ -1419,12 +1416,10 @@ def _resolve_http_context_handler(
                 return s
     short = str(arg1.get("text") or "").rsplit("::", 1)[-1].rsplit(".", 1)[-1]
     if short:
-        for s in sorted(symbols, key=lambda x: x.get("file_path") != fpath):
-            if s.get("kind") in ("function", "method") and (
-                s.get("name") == short or str(s.get("fqname") or "").endswith("." + short)
-            ):
+        for s in real_by_file.get(fpath, []):
+            if s.get("name") == short or str(s.get("fqname") or "").endswith("." + short):
                 return s
-    return _enclosing_real_symbol(real_by_file, fpath, fact["line"], fact.get("col"))
+    return None
 
 
 def _infer_http_verbs(compares: list[dict[str, Any]], span_start: int, span_end: int) -> list[str]:
@@ -1502,23 +1497,30 @@ def _eval_http_context_rule(
         if not route.startswith("/") or args[1].get("kind") not in ("ref", "inline_callable"):
             continue
 
-        target_sym = _resolve_http_context_handler(args[1], fpath, fact, symbols, real_by_file)
-        if (
-            args[1].get("kind") == "inline_callable"
-            and args[1].get("line")
-            and args[1].get("end_line")
-        ):
-            span_start, span_end, comp_fpath = int(args[1]["line"]), int(args[1]["end_line"]), fpath
-        elif target_sym is not None:
-            span_start = int(target_sym["start_line"])
-            span_end = int(target_sym.get("end_line") or span_start)
-            comp_fpath = target_sym["file_path"]
+        resolved_sym = _resolve_http_context_handler(args[1], fpath, symbols, real_by_file)
+        if args[1].get("kind") == "inline_callable":
+            span_start = int(args[1].get("line") or fact["line"])
+            span_end = int(args[1].get("end_line") or fact.get("end_line") or span_start)
+            verbs = _infer_http_verbs(compares_by_file.get(fpath, []), span_start, span_end)
+            target_sym = _enclosing_real_symbol(
+                real_by_file,
+                fpath,
+                span_start,
+                args[1].get("col") if args[1].get("line") else fact.get("col"),
+            )
+        elif resolved_sym is not None:
+            span_start = int(resolved_sym["start_line"])
+            span_end = int(resolved_sym.get("end_line") or span_start)
+            verbs = _infer_http_verbs(
+                compares_by_file.get(resolved_sym["file_path"], []), span_start, span_end
+            )
+            target_sym = resolved_sym
         else:
-            span_start = span_end = int(fact["line"])
-            comp_fpath = fpath
+            verbs = ["ANY"]
+            target_sym = _enclosing_real_symbol(real_by_file, fpath, fact["line"], fact.get("col"))
 
         unit_id = (target_sym.get("unit_id") if target_sym else None) or file_unit.get(fpath)
-        for verb in _infer_http_verbs(compares_by_file.get(comp_fpath, []), span_start, span_end):
+        for verb in verbs:
             ep_id = f"ep:{verb}:{route}"
             dedup_key = (ep_id, fpath, int(fact["line"]), verb, route)
             if dedup_key in seen_keys:

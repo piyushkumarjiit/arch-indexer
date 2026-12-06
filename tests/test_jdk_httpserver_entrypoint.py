@@ -100,3 +100,51 @@ def test_paired_call_and_register_facts_deduplicate() -> None:
         rules, files=files, symbols=syms, symbol_relations=[], facts=facts
     )
     assert [e["id"] for e in out] == ["ep:ANY:/bootstrap"]
+
+
+def test_sibling_inline_lambdas_and_unresolved_ref_do_not_bleed_verbs(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "Bootstrap.java").write_text(
+        "package com.acme;\nimport com.sun.net.httpserver.*;\n"
+        "public class Bootstrap {\n"
+        "  public void start(HttpServer server, HttpHandler extHandler) {\n"
+        '    server.createContext("/health", ex -> { ex.close(); });\n'
+        '    server.createContext("/submit", ex -> {\n'
+        '      if (!"POST".equals(ex.getRequestMethod())) { return; }\n'
+        "    });\n"
+        '    server.createContext("/get", ex -> {\n'
+        '      if (!"GET".equals(ex.getRequestMethod())) { return; }\n'
+        "    });\n"
+        '    server.createContext("/ext", extHandler);\n'
+        '    server.createContext("/ext-ref", extHandler::handle);\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "OtherHandler.java").write_text(
+        "package com.acme;\nimport com.sun.net.httpserver.*;\n"
+        "public class OtherHandler {\n"
+        "  public void handle(HttpExchange ex) {\n"
+        '    if (!"DELETE".equals(ex.getRequestMethod())) { return; }\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    with IndexStore(next(cache.glob("**/index.db"))) as store:
+        ep_rows = store.get_entrypoint_records()
+    by_route = {r["route_or_trigger"]: [e for e in ep_rows if e["route_or_trigger"] == r["route_or_trigger"]] for r in ep_rows}
+    assert [e["id"] for e in by_route["/health"]] == ["ep:ANY:/health"]
+    assert [e["id"] for e in by_route["/submit"]] == ["ep:POST:/submit"]
+    assert [e["id"] for e in by_route["/get"]] == ["ep:GET:/get"]
+    assert [e["id"] for e in by_route["/ext"]] == ["ep:ANY:/ext"]
+    assert [e["id"] for e in by_route["/ext-ref"]] == ["ep:ANY:/ext-ref"]
+    assert not any(
+        (e["symbol_fqname"] or "").startswith("com.acme.OtherHandler")
+        for e in by_route["/ext-ref"]
+    )
