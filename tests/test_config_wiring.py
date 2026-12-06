@@ -434,6 +434,8 @@ def test_config_properties_getter_disambiguates_multi_property_bean(tmp_path: Pa
 
 
 def test_env_hosts_prefers_sidecar_over_later_localhost_override(tmp_path: Path) -> None:
+    # 1-hop bean so the P2-04b config table (not the P2-04a same-file @Value split) resolves it.
+    vp = "src/main/java/com/acme/VaultProperties.java"
     vc = "src/main/java/com/acme/VaultClient.java"
     graph = _build(
         tmp_path,
@@ -457,21 +459,41 @@ def test_env_hosts_prefers_sidecar_over_later_localhost_override(tmp_path: Path)
                 "infra",
                 "acme.vault.address=${ACME_VAULT_ADDR:http://localhost:8200}\n",
             ),
+            vp: (
+                "java",
+                "package com.acme;\n"
+                '@ConfigurationProperties(prefix = "acme.vault")\n'
+                "public class VaultProperties {\n"
+                "    private String address;\n"
+                "    public String getAddress() { return address; }\n"
+                "}\n",
+            ),
             vc: (
                 "java",
                 "package com.acme;\n"
                 "public class VaultClient {\n"
-                '    @Value("${acme.vault.address}")\n'
-                "    private String addr;\n"
+                "    private final VaultProperties props;\n"
+                "    public VaultClient(VaultProperties props) { this.props = props; }\n"
                 "    public void read() { http.send(); }\n"
                 "}\n",
             ),
         },
         [
+            ("com.acme.VaultProperties", "class", vp, 3, 6),
+            ("com.acme.VaultProperties.getAddress", "method", vp, 5, 5),
             ("com.acme.VaultClient", "class", vc, 2, 6),
             ("com.acme.VaultClient.read", "method", vc, 5, 5),
         ],
         [(vc, 5, "java.net.http.HttpClient.send")],
+        refs=[
+            {
+                "file_path": vc,
+                "line": 4,
+                "col": 24,
+                "symbol_fqname": "com.acme.VaultProperties",
+                "ref_kind": "type",
+            }
+        ],
     )
     edges = [e for e in graph["edges"] if e["source"] == "sym:com.acme.VaultClient.read"]
     assert any(e["target"] == "svc:vault" and e["confidence"] == "config" for e in edges)
