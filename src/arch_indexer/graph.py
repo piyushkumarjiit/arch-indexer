@@ -799,9 +799,7 @@ def _http_wrappers(
             ref_fq = str(arg.get("ref_fqname") or "")
             if ref_fq and ref_fq in literal_consts_by_fqname:
                 val = literal_consts_by_fqname[ref_fq]
-                resolved = resolve_url_expr(
-                    val, local_consts, imported_consts, helper_env=helpers
-                )
+                resolved = resolve_url_expr(val, local_consts, imported_consts, helper_env=helpers)
                 return resolved if resolved is not None else val
             return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
         if kind == "other":

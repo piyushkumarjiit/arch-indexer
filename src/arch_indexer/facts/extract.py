@@ -934,12 +934,14 @@ class _Extractor:
                 elif node.type == "binary_operator":
                     if _text(node.child_by_field_name("operator"), self.source) == "+":
                         raw = _text(node, self.source)
-            elif self.language == "typescript":
-                if node.type == "template_string":
-                    raw = _text(node, self.source)
-                elif node.type == "binary_expression":
-                    if _text(node.child_by_field_name("operator"), self.source) == "+":
-                        raw = _text(node, self.source)
+            elif self.language == "typescript" and (
+                node.type == "template_string"
+                or (
+                    node.type == "binary_expression"
+                    and _text(node.child_by_field_name("operator"), self.source) == "+"
+                )
+            ):
+                raw = _text(node, self.source)
             if raw is None:
                 return None
             resolved = resolve_url_expr(raw, local_consts, allow_unresolved=False)
