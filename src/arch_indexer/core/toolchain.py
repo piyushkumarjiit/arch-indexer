@@ -2218,10 +2218,9 @@ def prime_toolchain(
     """
     repo = Path(repo_path).resolve()
     c_dir = get_cache_dir(cache_dir)
-    maven_roots = discover_maven_roots(repo)
-    if maven_roots:
+    if (repo / "pom.xml").is_file():
         return _prime_maven_roots(
-            maven_roots,
+            [repo],
             c_dir,
             fetch_runtime=fetch_runtime,
             maven_args=maven_args,
@@ -2245,4 +2244,13 @@ def prime_toolchain(
             "returncode": proc.returncode,
             "output": (proc.stdout or "") + (proc.stderr or ""),
         }
+    maven_roots = discover_maven_roots(repo)
+    if maven_roots:
+        return _prime_maven_roots(
+            maven_roots,
+            c_dir,
+            fetch_runtime=fetch_runtime,
+            maven_args=maven_args,
+            timeout_sec=timeout_sec,
+        )
     raise ValueError(f"No pom.xml or Gradle build file at the root of {repo}; nothing to prime")

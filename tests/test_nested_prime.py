@@ -148,3 +148,41 @@ def test_discover_maven_roots_skips_excluded_and_deep_dirs(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="No pom.xml or Gradle build file"):
         prime_toolchain(repo, cache_dir=tmp_path / "cache")
+
+
+def test_discover_maven_roots_skips_symlinks(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+    (repo / "current").symlink_to(repo / "backend")
+    (repo / "ext").symlink_to(outside)
+
+    assert discover_maven_roots(repo) == [(repo / "backend").resolve()]
+
+
+def test_prime_toolchain_top_level_gradle_beats_nested_maven(tmp_path: Path) -> None:
+    repo = tmp_path / "gradle-with-examples"
+    (repo / "examples").mkdir(parents=True)
+    (repo / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+    (repo / "examples" / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain._gradle_launcher",
+            return_value=(["/usr/bin/gradle"], {"JAVA_HOME": "/fake/java"}),
+        ),
+        patch(
+            "arch_indexer.core.toolchain.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, "BUILD SUCCESSFUL\n", ""),
+        ) as sub_run,
+    ):
+        res = prime_toolchain(repo, cache_dir=tmp_path / "cache")
+
+    assert res["build_tool"] == "gradle"
+    assert res["returncode"] == 0
+    sub_run.assert_called_once()
+    assert sub_run.call_args.kwargs["cwd"] == str(repo.resolve())

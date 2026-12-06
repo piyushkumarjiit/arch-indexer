@@ -241,7 +241,10 @@ def discover_maven_roots(repo_path: str | Path | None) -> list[Path]:
     return [
         child
         for child in children
-        if child.name not in _SKIP_DIR_NAMES and child.is_dir() and (child / "pom.xml").is_file()
+        if child.name not in _SKIP_DIR_NAMES
+        and not child.is_symlink()
+        and child.is_dir()
+        and (child / "pom.xml").is_file()
     ]
 
 
