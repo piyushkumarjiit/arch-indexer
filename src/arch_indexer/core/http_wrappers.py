@@ -610,6 +610,89 @@ def detect_http_wrappers(
     return analysis["wrapper_defs"], analysis["wrapper_internal_sites"]
 
 
+_EXT_IN_REF_RE = re.compile(r"\.(?:[cm]?[jt]sx?)(?=\.|$)")
+_IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
+    """Return ``text`` up to the first ``//`` (and ``;`` if requested) outside quotes."""
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"', "`"):
+            quote = ch
+        elif (ch == "/" and i + 1 < n and text[i + 1] == "/") or (stop_semicolon and ch == ";"):
+            return text[:i]
+        i += 1
+    return text
+
+
+def _extract_local_var_rhs(
+    lines: Sequence[str], start_line: int, call_line: int, ident: str
+) -> str | None:
+    """Return RHS expression for nearest preceding ``const``/``let``/``var`` ``ident`` in span."""
+    decl_re = re.compile(rf"\b(?:const|let|var)\s+{re.escape(ident)}(?:\s*:\s*[^=;]+)?\s*=\s*")
+    lo = max(1, start_line)
+    hi = min(call_line, len(lines))
+    for ln_idx in range(hi - 1, lo - 2, -1):
+        line_text = lines[ln_idx]
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        clean_line = _slice_before_token(line_text)
+        m = decl_re.search(clean_line)
+        if not m:
+            continue
+        rest = clean_line[m.end() :].strip()
+        if not rest and ln_idx + 1 < hi:
+            next_stripped = lines[ln_idx + 1].strip()
+            if next_stripped and not next_stripped.startswith(("//", "/*", "*")):
+                rest = _slice_before_token(next_stripped).strip()
+        rhs = _slice_before_token(rest, stop_semicolon=True).strip()
+        if rhs:
+            return rhs
+    return None
+
+
+def _shared_dir_prefix_len(a: str, b: str) -> int:
+    pa = Path(a).parent.parts
+    pb = Path(b).parent.parts
+    n = 0
+    for xa, xb in zip(pa, pb, strict=False):
+        if xa != xb:
+            break
+        n += 1
+    return n
+
+
+def _wdef_module_segments(file_path: str) -> tuple[tuple[str, ...], ...]:
+    no_ext = Path(file_path).with_suffix("").as_posix()
+    segs = tuple(p for p in no_ext.split("/") if p)
+    if segs and segs[-1] == "index" and len(segs) > 1:
+        return (segs, segs[:-1])
+    return (segs,)
+
+
+def _nfq_module_segments(nfq: str, nt: str) -> tuple[str, ...]:
+    if ".default." in nfq:
+        mod_part = nfq.split(".default.", 1)[0]
+    elif nt and nfq.endswith(f".{nt}"):
+        mod_part = nfq[: -len(f".{nt}")]
+    else:
+        return ()
+    mod_part = _EXT_IN_REF_RE.sub("", mod_part)
+    raw_segs = mod_part.split("/") if "/" in mod_part else mod_part.split(".")
+    return tuple(s for s in raw_segs if s and s not in (".", "..") and not s.startswith(("@", "~")))
+
+
 def _http_wrappers(
     all_facts: list[dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
@@ -666,6 +749,32 @@ def _http_wrappers(
         for mp in _module_prefixes(wpath):
             obj_wrappers_by_fqname[f"{mp}.{wname}"] = wdef
 
+    def _matches_wdef_mod_segs(wdef: HttpWrapperDef, mod_segs: tuple[str, ...]) -> bool:
+        return any(
+            len(wsegs) >= len(mod_segs) and wsegs[-len(mod_segs) :] == mod_segs
+            for wsegs in _wdef_module_segments(wdef.file_path)
+        )
+
+    def _matches_wdef_imports(wdef: HttpWrapperDef, imports: set[str], obj_root: str) -> bool:
+        prefixes = _module_prefixes(wdef.file_path)
+        wsegs_list = _wdef_module_segments(wdef.file_path)
+        for imp in imports:
+            imp_norm = _EXT_IN_REF_RE.sub("", imp)
+            if any(imp_norm == f"{mp}.{obj_root}" for mp in prefixes):
+                return True
+            if "." not in imp_norm:
+                continue
+            imp_mod, imp_sym = imp_norm.rsplit(".", 1)
+            if imp_sym not in (obj_root, "default"):
+                continue
+            imp_segs = tuple(s for s in imp_mod.split(".") if s and not s.startswith(("@", "~")))
+            if imp_segs and any(
+                len(wsegs) >= len(imp_segs) and wsegs[-len(imp_segs) :] == imp_segs
+                for wsegs in wsegs_list
+            ):
+                return True
+        return False
+
     def _match_obj_wrapper(fact: Mapping[str, Any], fpath: str) -> HttpWrapperDef | None:
         nt = str(fact.get("name_text") or "").strip()
         if not nt:
@@ -673,24 +782,83 @@ def _http_wrappers(
         if (fpath, nt) in obj_wrapper_defs:
             return obj_wrapper_defs[(fpath, nt)]
         nfq = str(fact.get("name_fqname") or "").strip()
-        if nfq:
-            return obj_wrappers_by_fqname.get(nfq)
-        candidates = obj_wrappers_by_name.get(nt, ())
+        if nfq and nfq in obj_wrappers_by_fqname:
+            return obj_wrappers_by_fqname[nfq]
+        candidates = list(obj_wrappers_by_name.get(nt, ()))
+        if ".default." in nfq:
+            method = nfq.split(".default.", 1)[1]
+            if method:
+                seen = {(w.file_path, w.wrapper_name) for w in candidates}
+                for wdef in obj_wrapper_defs.values():
+                    if (
+                        wdef.wrapper_name.rsplit(".", 1)[-1] == method
+                        and (wdef.file_path, wdef.wrapper_name) not in seen
+                    ):
+                        candidates.append(wdef)
+                        seen.add((wdef.file_path, wdef.wrapper_name))
         if not candidates:
             return None
+        mod_segs = _nfq_module_segments(nfq, nt) if nfq else ()
         imports = import_refs_by_file.get(fpath, set())
-        if imports:
-            obj_root = nt.split(".", 1)[0]
-            imported = [
-                wdef
-                for wdef in candidates
-                if any(f"{mp}.{obj_root}" in imports for mp in _module_prefixes(wdef.file_path))
-            ]
-            if len(imported) == 1:
-                return imported[0]
-        return None
+        obj_root = nt.split(".", 1)[0]
+        matched = [
+            wdef
+            for wdef in candidates
+            if (mod_segs and _matches_wdef_mod_segs(wdef, mod_segs))
+            or (imports and _matches_wdef_imports(wdef, imports, obj_root))
+        ]
+        if not matched:
+            return None
+        if len(matched) == 1:
+            return matched[0]
+        best_len = max(_shared_dir_prefix_len(fpath, w.file_path) for w in matched)
+        if best_len == 0:
+            return None
+        best = [w for w in matched if _shared_dir_prefix_len(fpath, w.file_path) == best_len]
+        return best[0] if len(best) == 1 else None
 
-    def resolve_url_arg(arg: dict[str, Any], file_path: str) -> str | None:
+    file_lines_cache: dict[str, list[str] | None] = {}
+
+    def _get_file_lines(fpath: str) -> list[str] | None:
+        if repo is None:
+            return None
+        if fpath not in file_lines_cache:
+            abs_path = repo / fpath
+            try:
+                file_lines_cache[fpath] = abs_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+            except OSError:
+                file_lines_cache[fpath] = None
+        return file_lines_cache[fpath]
+
+    known_route_prefixes: set[str] = {"api"}
+    for ep in entrypoint_rows:
+        if ep.get("kind") == "api_call":
+            continue
+        ep_path = str(ep.get("route_or_trigger") or ep.get("path") or "").strip()
+        if ep_path.startswith("/") and len(ep_path) > 1:
+            first_seg = ep_path[1:].split("/", 1)[0].split("?", 1)[0].strip()
+            if first_seg and not first_seg.startswith("{") and first_seg.isalnum():
+                known_route_prefixes.add(first_seg)
+
+    def _normalize_relative_api_route(url_val: str) -> str:
+        if (
+            url_val
+            and not url_val.startswith(("/", "http://", "https://", "*/"))
+            and "/" in url_val
+        ):
+            first_seg = url_val.split("/", 1)[0].split("?", 1)[0]
+            if first_seg in known_route_prefixes:
+                return f"/{url_val}"
+        return url_val
+
+    def resolve_url_arg(
+        arg: dict[str, Any],
+        file_path: str,
+        enc: Mapping[str, Any] | None = None,
+        call_line: int = 0,
+    ) -> str | None:
         raw_txt = str(arg.get("text") or "").strip()
         kind = arg.get("kind")
         if kind == "literal":
@@ -702,14 +870,23 @@ def _http_wrappers(
         }
         helpers.update(imported_helpers_by_file.get(file_path, {}))
         helpers.update(prefix_fns_by_file.get(file_path, {}))
-        if kind == "ref":
-            ref_fq = str(arg.get("ref_fqname") or "")
-            if ref_fq and ref_fq in literal_consts_by_fqname:
-                val = literal_consts_by_fqname[ref_fq]
-                resolved = resolve_url_expr(val, local_consts, imported_consts, helper_env=helpers)
-                return resolved if resolved is not None else val
-            return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
-        if kind == "other":
+        if kind in ("ref", "other"):
+            if enc is not None and call_line > 0 and _IDENT_RE.fullmatch(raw_txt):
+                lines = _get_file_lines(file_path)
+                if lines is not None:
+                    rhs = _extract_local_var_rhs(lines, int(enc["start_line"]), call_line, raw_txt)
+                    if rhs is not None:
+                        return resolve_url_expr(
+                            rhs, local_consts, imported_consts, helper_env=helpers
+                        )
+            if kind == "ref":
+                ref_fq = str(arg.get("ref_fqname") or "")
+                if ref_fq and ref_fq in literal_consts_by_fqname:
+                    val = literal_consts_by_fqname[ref_fq]
+                    resolved = resolve_url_expr(
+                        val, local_consts, imported_consts, helper_env=helpers
+                    )
+                    return resolved if resolved is not None else val
             return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
         return None
 
@@ -742,9 +919,11 @@ def _http_wrappers(
         url_val: str | None = None
         for arg in args:
             if arg.get("pos") in matched_idxs:
-                url_val = resolve_url_arg(arg, fpath)
+                url_val = resolve_url_arg(arg, fpath, enc=enc, call_line=line)
                 if url_val:
                     break
+        if url_val:
+            url_val = _normalize_relative_api_route(url_val)
         if not url_val or not _is_valid_http_url_or_route(url_val):
             continue
         extra = _json_obj(fact.get("extra_json"))
