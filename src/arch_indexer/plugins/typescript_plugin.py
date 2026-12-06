@@ -113,7 +113,12 @@ def _enclosing_class_fqname(
     """Return ``{module_name}.{ClassName}`` if ``node`` is bound to a class ``this``."""
     cur = node.parent
     while cur is not None:
-        if cur.type in ("function_declaration", "function_expression"):
+        if cur.type in (
+            "function_declaration",
+            "function_expression",
+            "generator_function_declaration",
+            "generator_function",
+        ):
             return None
         if cur.type == "arrow_function":
             cur = cur.parent

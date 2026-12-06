@@ -172,12 +172,18 @@ def test_this_method_resolution_and_negative_controls(tmp_path: Path) -> None:
             "    function standalone() {\n"
             "      this.executeRun();\n"
             "    }\n"
+            "    function* genDecl() {\n"
+            "      this.executeRun();\n"
+            "    }\n"
+            "    const genExpr = function* () {\n"
+            "      this.executeRun();\n"
+            "    };\n"
             "    const obj = {\n"
             "      f() {\n"
             "        this.executeRun();\n"
             "      },\n"
             "    };\n"
-            "    return { standalone, obj };\n"
+            "    return { standalone, genDecl, genExpr, obj };\n"
             "  }\n"
             "  executeRun() {}\n"
             "}\n"
@@ -199,5 +205,9 @@ def test_this_method_resolution_and_negative_controls(tmp_path: Path) -> None:
     assert calls_by_line[6] == "src.cpaWatermarkService.CpaWatermarkService.executeRun"
     # Line 10: function declaration does not bind class `this`
     assert calls_by_line[10] == "this.executeRun"
-    # Line 14: object-literal method does not bind class `this`
-    assert calls_by_line[14] == "this.executeRun"
+    # Line 13: generator function declaration does not bind class `this`
+    assert calls_by_line[13] == "this.executeRun"
+    # Line 16: generator function expression does not bind class `this`
+    assert calls_by_line[16] == "this.executeRun"
+    # Line 20: object-literal method does not bind class `this`
+    assert calls_by_line[20] == "this.executeRun"
