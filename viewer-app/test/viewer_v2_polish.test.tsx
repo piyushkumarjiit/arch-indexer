@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { selectDiverseFlowIndex } from "../src/data/flows";
-import { DEFAULT_LAYERS, capNodesForView } from "../src/data/layers";
+import { capNodesForView } from "../src/data/layers";
 import { useViewerStore } from "../src/state/store";
 import type {
   FlowIndexEntry,
+  LayerFilter,
   OverviewData,
   PartChunk,
   SearchTuple,
@@ -579,10 +580,16 @@ describe("Viewer v2 polish (P3-05)", () => {
 
   it("buildPartGraph preserves ambiguous overview edge confidence and respects exactOnly; capNodesForView propagates ambiguous", () => {
     const { overview, chunks } = makeMultiPartOverview();
+    const layers: LayerFilter = {
+      control: true,
+      data: true,
+      integration: true,
+      runtime: true,
+    };
     const allConfidence = buildPartGraph("part:api", {
       overview,
       chunks,
-      layers: { ...DEFAULT_LAYERS },
+      layers,
       exactOnly: false,
       descriptions: null,
       runtime: null,
@@ -599,7 +606,7 @@ describe("Viewer v2 polish (P3-05)", () => {
     const exactOnlyGraph = buildPartGraph("part:api", {
       overview,
       chunks,
-      layers: { ...DEFAULT_LAYERS },
+      layers,
       exactOnly: true,
       descriptions: null,
       runtime: null,
@@ -611,11 +618,11 @@ describe("Viewer v2 polish (P3-05)", () => {
     });
     expect(exactOnlyGraph.edges.find((e) => e.target === "part:billing")).toBeUndefined();
 
-    const nodes: ViewNodeData[] = Array.from({ length: 22 }, (_, i) => ({
-      id: `n${i}`,
-      label: `Node ${i}`,
-      kind: "file",
-    }));
+    const nodes: ViewNodeData[] = [
+      { id: "n0", label: "Node 0", kind: "file" },
+      { id: "n20", label: "Node 20", kind: "file" },
+      { id: "n21", label: "Node 21", kind: "file" },
+    ];
     const foldEdges: ViewEdgeData[] = [
       {
         id: "n0->n20",
@@ -636,9 +643,11 @@ describe("Viewer v2 polish (P3-05)", () => {
         confidence: "ambiguous",
       },
     ];
-    const capped = capNodesForView(nodes, foldEdges, "test");
+    const capped = capNodesForView(nodes, foldEdges, "test", 2);
+    expect(capped.foldedCount).toBe(2);
     const mergedFoldEdge = capped.edges.find((e) => e.source === "n0");
     expect(mergedFoldEdge).toBeDefined();
+    expect(mergedFoldEdge!.target).toBe("fold:test");
     expect(mergedFoldEdge!.confidence).toBe("ambiguous");
   });
 });
