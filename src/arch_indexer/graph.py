@@ -27,7 +27,11 @@ from arch_indexer.core.boundaries import (  # noqa: F401
 )
 from arch_indexer.core.config_wiring import resolve_config_wired_sinks
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
-from arch_indexer.core.http_wrappers import _http_wrappers, _unquote_arg  # noqa: F401
+from arch_indexer.core.http_wrappers import (  # noqa: F401
+    _http_wrappers,
+    _unquote_arg,
+    detect_http_wrappers,
+)
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.symbol_roles import (
     NOISE_SIGNAL_ROLES,
@@ -1779,12 +1783,17 @@ def build_graph(
         include_tests,
     )
 
+    _, wrapper_internal_sites = detect_http_wrappers(
+        all_fact_rows,
+        symbols_by_file,
+        repo=repo,
+    )
     suppressed_http_sites = {
         (ep["file_path"], int(ep["line"]))
         for ep in entrypoint_rows
         if ep.get("kind") == "api_call"
         and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
-    }
+    } | wrapper_internal_sites
     boundaries, boundary_candidates = _collect_boundaries(
         ref_rows,
         unresolved_rows,
