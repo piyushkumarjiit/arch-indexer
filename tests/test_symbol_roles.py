@@ -159,3 +159,63 @@ def test_service_layer_detection_is_path_depth_independent() -> None:
     assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, role in cases}
     assert roles["services.billing.charge"][1] == "service layer"
     assert roles["app.services.util.reconcile"][1] == roles["services.billing.charge"][1]
+
+
+def test_record_suffix_interfaces_and_types_classify_as_dto_record() -> None:
+    cases = [
+        ("com.acme.AuditRecord", "interface", SymbolRole.DTO_RECORD),
+        ("com.acme.AuditRecord.requestId", "method", SymbolRole.DTO_RECORD),
+        ("web.LoggingConfigRecord", "type", SymbolRole.DTO_RECORD),
+    ]
+    symbols = [_sym(fq, kind) for fq, kind, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
+
+
+def test_nested_builders_in_dto_or_entity_classify_as_dto_record() -> None:
+    cases = [
+        ("com.acme.ApiCallEvent", "class", ["@Data"], SymbolRole.DTO_RECORD),
+        ("com.acme.ApiCallEvent.Builder", "class", [], SymbolRole.DTO_RECORD),
+        ("com.acme.ApiCallEvent.Builder.customerId", "method", [], SymbolRole.DTO_RECORD),
+        ("com.acme.CartItem", "class", ["@Entity"], SymbolRole.ENTITY),
+        ("com.acme.CartItem.CartItemBuilder", "class", [], SymbolRole.DTO_RECORD),
+        ("com.acme.CartItem.CartItemBuilder.quantity", "method", [], SymbolRole.DTO_RECORD),
+    ]
+    symbols = [_sym(fq, kind, decs=decs) for fq, kind, decs, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, role in cases}
+    assert (
+        roles["com.acme.ApiCallEvent.Builder"][1]
+        == "builder for dto_record container com.acme.ApiCallEvent"
+    )
+    assert (
+        roles["com.acme.CartItem.CartItemBuilder"][1]
+        == "builder for entity container com.acme.CartItem"
+    )
+
+
+def test_top_level_and_non_data_nested_builders_stay_other() -> None:
+    cases = [
+        ("com.acme.FooBuilder", "class", [], SymbolRole.OTHER),
+        ("com.acme.FooBuilder.compile", "method", [], SymbolRole.OTHER),
+        ("com.acme.DqlPlanBuilder", "interface", [], SymbolRole.OTHER),
+        ("com.acme.DqlPlanBuilder.build", "method", [], SymbolRole.OTHER),
+        ("com.acme.OrderService", "class", ["@Service"], SymbolRole.SERVICE),
+        ("com.acme.OrderService.Builder", "class", [], SymbolRole.OTHER),
+        ("com.acme.OrderService.Builder.configure", "method", [], SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, kind, decs=decs) for fq, kind, decs, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, role in cases}
+
+
+def test_behavioral_interface_stays_other() -> None:
+    cases = [
+        ("com.acme.ActionExecutionContext", "interface", SymbolRole.OTHER),
+        ("com.acme.ActionExecutionContext.actionId", "method", SymbolRole.OTHER),
+        ("com.acme.ActionExecutionContext.progress", "method", SymbolRole.OTHER),
+        ("com.acme.ActionExecutionContext.waitForConfirmation", "method", SymbolRole.OTHER),
+    ]
+    symbols = [_sym(fq, kind) for fq, kind, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
