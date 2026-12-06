@@ -89,7 +89,7 @@ arch-indexer/
 │   │   └── dist/                    # Pre-built v2 viewer app assets (checked in, rebuilt by `make viewer`)
 │   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
 │   ├── query.py                     # Fast local query commands over index.db
-│   ├── mcp/                         # Read-only MCP query handlers (core + flow_trace) over index.db & graph.json (not yet served)
+│   ├── mcp/                         # Read-only MCP query handlers (core + flow_trace + audit) over index.db & graph.json (not yet served)
 │   ├── reach.py                     # Reverse reachability from a target symbol back to entrypoints (query reach)
 │   ├── agent_guide.py               # Parser-checked coding-agent cheat sheet renderer (agent-guide)
 │   ├── known_symbols.py             # Known data-store & external-sink client symbol patterns

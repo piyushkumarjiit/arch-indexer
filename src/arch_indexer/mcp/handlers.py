@@ -12,6 +12,12 @@ from typing import Any
 from arch_indexer.core.graph_io import load_graph
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
+from arch_indexer.mcp.audit_handlers import (
+    ARCH_VIOLATIONS_SCHEMA,
+    DEAD_ROUTES_SCHEMA,
+    handle_architecture_violations,
+    handle_dead_routes,
+)
 from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
 from arch_indexer.query import (
     QueryError,
@@ -318,6 +324,8 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     FLOW_TRACE_SCHEMA,
+    ARCH_VIOLATIONS_SCHEMA,
+    DEAD_ROUTES_SCHEMA,
 ]
 
 
@@ -335,12 +343,15 @@ class ReadOnlyMcpHandlers:
         self._resolved_root: Path | None = None
         self._graph_cache: dict[str, Any] | None = None
         self._graph_key: tuple[Path, int, int] | None = None
+        self._arch_cache: tuple[tuple[Any, Any], dict[str, Any]] | None = None
         self._handlers: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
             "def": self._handle_def,
             "refs": self._handle_refs,
             "reach": self._handle_reach,
             "blast_radius": self._handle_blast_radius,
             "flow_trace": lambda args: handle_flow_trace(self, args),
+            "architecture_violations": lambda args: handle_architecture_violations(self, args),
+            "dead_routes": lambda args: handle_dead_routes(self, args),
         }
 
     def close(self) -> None:
