@@ -219,3 +219,43 @@ def test_behavioral_interface_stays_other() -> None:
     symbols = [_sym(fq, kind) for fq, kind, _ in cases]
     roles = classify_symbol_roles(symbols, [])
     assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, role in cases}
+
+
+def test_nested_builders_in_service_layer_dto_or_entity_classify_as_dto_record() -> None:
+    cases = [
+        ("com.acme.services.ApiCallEvent", "class", ["@Data"], "", SymbolRole.DTO_RECORD),
+        ("com.acme.services.ApiCallEvent.Builder", "class", [], "", SymbolRole.DTO_RECORD),
+        (
+            "com.acme.services.ApiCallEvent.Builder.customerId",
+            "method",
+            [],
+            "",
+            SymbolRole.DTO_RECORD,
+        ),
+        (
+            "com.acme.CartItem",
+            "class",
+            ["@Entity"],
+            "src/service/CartItem.java",
+            SymbolRole.ENTITY,
+        ),
+        (
+            "com.acme.CartItem.CartItemBuilder",
+            "class",
+            [],
+            "src/service/CartItem.java",
+            SymbolRole.DTO_RECORD,
+        ),
+        (
+            "com.acme.CartItem.CartItemBuilder.quantity",
+            "method",
+            [],
+            "src/service/CartItem.java",
+            SymbolRole.DTO_RECORD,
+        ),
+        ("com.acme.services.Tagged", "class", ["@Data"], "", SymbolRole.DTO_RECORD),
+        ("com.acme.services.Tagged.Builder", "class", ["@Service"], "", SymbolRole.SERVICE),
+    ]
+    symbols = [_sym(fq, kind, decs=decs, path=path) for fq, kind, decs, path, _ in cases]
+    roles = classify_symbol_roles(symbols, [])
+    assert {fq: roles[fq][0] for fq, *_ in cases} == {fq: role for fq, _, _, _, role in cases}

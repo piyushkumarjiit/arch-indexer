@@ -212,7 +212,7 @@ def classify_symbol_roles(
                 s, bases_by_source.get(fq, ()), http_targets, all_acc, True
             ) or (SymbolRole.OTHER, "default")
     for fq, s in container_syms.items():
-        if results[fq][0] != SymbolRole.OTHER:
+        if results[fq][0] != SymbolRole.OTHER and results[fq][1] != "service layer":
             continue
         c_fq = _find_container(fq, containers)
         if c_fq is not None and (c_role := results[c_fq][0]) in {
