@@ -150,7 +150,7 @@ _FN_SCOPE_TYPES = frozenset(
     }
 )
 _BLOCK_SCOPE_TYPES = frozenset(
-    {"statement_block", "for_statement", "for_in_statement", "catch_clause"}
+    {"statement_block", "switch_body", "for_statement", "for_in_statement", "catch_clause"}
 )
 _SCOPE_TYPES = _FN_SCOPE_TYPES | _BLOCK_SCOPE_TYPES
 
@@ -186,6 +186,23 @@ def _collect_declarators(decl_node: Node, source_bytes: bytes, out: set[str]) ->
             _collect_pattern_names(child.child_by_field_name("name"), source_bytes, out)
 
 
+def _collect_block_decls(children: list[Node], source_bytes: bytes, out: set[str]) -> None:
+    """Collect block-scoped and function/class declaration names from direct statement children."""
+    for child in children:
+        if child.type in ("lexical_declaration", "variable_declaration"):
+            _collect_declarators(child, source_bytes, out)
+        elif child.type in (
+            "function_declaration",
+            "generator_function_declaration",
+            "class_declaration",
+        ):
+            name_node = child.child_by_field_name("name")
+            if name_node is not None:
+                name = _get_node_text(name_node, source_bytes).strip()
+                if name:
+                    out.add(name)
+
+
 def _collect_hoisted_var_names(body: Node, source_bytes: bytes, out: set[str]) -> None:
     """Collect ``var`` bindings hoisted to the enclosing function without entering nested scopes."""
     stack: list[Node] = [body]
@@ -194,6 +211,10 @@ def _collect_hoisted_var_names(body: Node, source_bytes: bytes, out: set[str]) -
         if cur.type == "variable_declaration":
             _collect_declarators(cur, source_bytes, out)
             continue
+        if cur.type == "for_in_statement":
+            kind = cur.child_by_field_name("kind")
+            if kind is not None and kind.type == "var":
+                _collect_pattern_names(cur.child_by_field_name("left"), source_bytes, out)
         for child in cur.children:
             if child.type not in _FN_SCOPE_TYPES and child.type not in (
                 "class_declaration",
@@ -218,25 +239,18 @@ def _collect_scope_names(scope_node: Node, source_bytes: bytes) -> frozenset[str
         if body is not None:
             _collect_hoisted_var_names(body, source_bytes, names)
     elif stype == "statement_block":
-        for child in scope_node.children:
-            if child.type in ("lexical_declaration", "variable_declaration"):
-                _collect_declarators(child, source_bytes, names)
-            elif child.type in (
-                "function_declaration",
-                "generator_function_declaration",
-                "class_declaration",
-            ):
-                name_node = child.child_by_field_name("name")
-                if name_node is not None:
-                    name = _get_node_text(name_node, source_bytes).strip()
-                    if name:
-                        names.add(name)
+        _collect_block_decls(scope_node.children, source_bytes, names)
+    elif stype == "switch_body":
+        for clause in scope_node.children:
+            if clause.type in ("switch_case", "switch_default"):
+                _collect_block_decls(clause.children, source_bytes, names)
     elif stype == "for_statement":
         init = scope_node.child_by_field_name("initializer")
         if init is not None and init.type in ("lexical_declaration", "variable_declaration"):
             _collect_declarators(init, source_bytes, names)
     elif stype == "for_in_statement":
-        _collect_pattern_names(scope_node.child_by_field_name("left"), source_bytes, names)
+        if scope_node.child_by_field_name("kind") is not None:
+            _collect_pattern_names(scope_node.child_by_field_name("left"), source_bytes, names)
     elif stype == "catch_clause":
         _collect_pattern_names(scope_node.child_by_field_name("parameter"), source_bytes, names)
 

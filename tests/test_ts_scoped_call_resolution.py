@@ -131,3 +131,67 @@ def test_ts_lexical_shadowing_forms_and_jsx(tmp_path: Path) -> None:
     assert "src.shared.idx" not in calls
     assert "src.shared.hoisted" not in calls
     assert "src.shared.CompareModal" not in calls
+
+
+def test_ts_switch_case_lexical_scope_and_hoisted_for_in_var(tmp_path: Path) -> None:
+    files = {
+        "src/api.ts": (
+            "export function call() {}\n"
+            "export function fallback() {}\n"
+            "export function item() {}\n"
+            "export function key() {}\n"
+            "export function inner() {}\n"
+        ),
+        "src/dispatch.ts": (
+            "import { call, fallback, item, key, inner } from './api';\n"
+            "export function dispatchSwitch(m: string) {\n"
+            "  switch (m) {\n"
+            "    case 'a':\n"
+            "      const call = () => {};\n"
+            "      return call();\n"
+            "    default:\n"
+            "      function fallback() {}\n"
+            "      return fallback();\n"
+            "  }\n"
+            "}\n"
+            "export function dispatchBracedSwitch(m: string) {\n"
+            "  switch (m) {\n"
+            "    case 'a': {\n"
+            "      const call = () => {};\n"
+            "      return call();\n"
+            "    }\n"
+            "    case 'b':\n"
+            "      return call();\n"
+            "  }\n"
+            "}\n"
+            "export function dispatchForInVar(xs: any[], obj: Record<string, any>) {\n"
+            "  for (var item of xs) {\n"
+            "    var inner = () => {};\n"
+            "  }\n"
+            "  for (var key in obj) {}\n"
+            "  item();\n"
+            "  key();\n"
+            "  inner();\n"
+            "}\n"
+            "export function dispatchUnshadowed() {\n"
+            "  fallback();\n"
+            "  item();\n"
+            "  key();\n"
+            "  inner();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts(tmp_path, files)
+    assert res.success is True
+
+    calls = _calls_for(res, "src/dispatch.ts")
+    assert calls.count("src.api.call") == 1
+    assert calls.count("src.api.fallback") == 1
+    assert calls.count("src.api.item") == 1
+    assert calls.count("src.api.key") == 1
+    assert calls.count("src.api.inner") == 1
+    assert "call" in calls
+    assert "fallback" in calls
+    assert "item" in calls
+    assert "key" in calls
+    assert "inner" in calls
