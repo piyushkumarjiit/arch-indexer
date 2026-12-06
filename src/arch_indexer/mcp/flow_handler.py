@@ -138,6 +138,10 @@ def _match_route_entrypoints(
                 scored.append(((1, 1, 3.0), ep))
             continue
         route_segs = normalise_route(cand_route)
+        if len(route_segs) > len(call_segs):
+            # A query that is only the tail of a route (``/orders`` vs ``/api/orders``)
+            # must not match; prefixed queries (``/v2/api/orders``) still may.
+            continue
         if (sc := score(call_segs, route_segs)) is not None:
             rank = (0 if sc["weak"] else 1, 1 if len(call_segs) == len(route_segs) else 0, sc["s"])
             scored.append((rank, ep))
