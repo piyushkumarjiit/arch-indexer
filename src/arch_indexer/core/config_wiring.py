@@ -1,0 +1,547 @@
+"""Config-to-sink wiring for @Value, 1-hop @ConfigurationProperties, and env vars."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+_URL_LITERAL_RE = re.compile(
+    r"""https?://([A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?)(?:/[^\s'"`]*)?"""
+)
+_SPRING_VALUE_RE = re.compile(r"""@Value\(\s*["']\$\{([^:}]+)(?::[^}]*)?\}["']\s*\)""")
+_ENV_REF_RE = re.compile(
+    r"""(?:os\.environ(?:\.get)?\s*[\[(]\s*|os\.(?:getenv|Getenv|LookupEnv)\s*\(\s*|process\.env\.)['"]?([A-Za-z_][A-Za-z0-9_]*)"""
+)
+_CFG_PROPS_PREFIX_RE = re.compile(
+    r"""@ConfigurationProperties\(\s*(?:[^)]*?\b(?:prefix|value)\s*=\s*)?["']([^"']+)["']"""
+)
+_URL_KEY_HINT_RE = re.compile(r"(?:^|[._-])(url|uri|host|addr|address|endpoint)(?:$|[._-])", re.I)
+_URL_ENV_HINT_RE = re.compile(r"(?:_URL|_URI|_HOST|_ADDR|_ADDRESS|_ENDPOINT)$", re.I)
+_SPRING_MODIFIERS = frozenset(
+    {"private", "protected", "public", "static", "final", "volatile", "transient", "val", "var"}
+)
+_ENV_STMT_KW = frozenset({"return", "if", "elif", "while", "for", "assert", "raise", "yield"})
+_ENV_DECL_KW = frozenset(
+    {"const", "let", "var", "export", "final", "private", "public", "protected", "static"}
+)
+
+
+@dataclass(frozen=True)
+class ConfigSinkBinding:
+    """Resolved config property or env var binding for an HTTP sink."""
+
+    config_key: str
+    resolved_host: str | None
+    sidecar_service: str | None
+    evidence_file: str
+    evidence_line: int
+
+
+def _json_obj(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _extract_spring_ident(lines: Sequence[str], line_idx: int, match_end: int) -> str | None:
+    for raw in [lines[line_idx - 1][match_end:]] + list(lines[line_idx : line_idx + 2]):
+        stripped = re.sub(r"//.*$", "", raw)
+        cleaned = re.sub(r"^(?:\s*@[A-Za-z_][\w.]*(?:\([^()]*\))?)+", "", stripped).strip()
+        if not cleaned or cleaned.startswith("@"):
+            continue
+        m_end = re.search(r"[=;,){]", cleaned)
+        if m_end and m_end.group(0) == "(":
+            continue
+        decl = (cleaned[: m_end.start()] if m_end else cleaned).split(":", 1)[0]
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", decl)
+        return tokens[-1] if len(tokens) >= 2 and tokens[-1] not in _SPRING_MODIFIERS else None
+    return None
+
+
+def _extract_env_lhs_ident(line: str, env_start: int, file_path: str) -> str | None:
+    m = re.search(r"(?<![=!<>]):?=(?![=>])", line[:env_start])
+    if not m:
+        return None
+    lhs = line[: m.start()].strip()
+    if m.group(0) == "=" and ":" in lhs:
+        lhs = lhs.split(":", 1)[0].strip()
+    if not lhs or any(ch in lhs for ch in "()[]{},;\"'`") or lhs.split()[0] in _ENV_STMT_KW:
+        return None
+    if "." in lhs:
+        dm = re.fullmatch(r"(?:self|this)\.([A-Za-z_][A-Za-z0-9_]*)", lhs)
+        return dm.group(1) if dm else None
+    if file_path.endswith(".go"):
+        lhs = re.sub(r"^(?:var|const)\s+", "", lhs)
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", lhs)
+    tok = tokens[0] if (file_path.endswith(".go") and tokens) else (tokens[-1] if tokens else None)
+    return tok if tok and tok not in _ENV_DECL_KW else None
+
+
+def _build_config_table(
+    infra_rows: Sequence[Mapping[str, Any]],
+    sidecars_by_host: Mapping[str, dict[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], Any]:
+    env_hosts: dict[str, tuple[str, str, int]] = {}
+    raw_by_key: dict[str, list[dict[str, Any]]] = {}
+
+    for row in infra_rows:
+        summary = _json_obj(row.get("summary_json"))
+        if not isinstance(summary, dict):
+            continue
+        stype, fpath, line_no = (
+            summary.get("type"),
+            str(row.get("file_path") or ""),
+            int(row.get("line") or 0),
+        )
+        if stype == "service" and isinstance(summary.get("environment"), dict):
+            for ek, ev_val in summary["environment"].items():
+                if not isinstance(ev_val, str) or not ev_val:
+                    continue
+                unwrapped = re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev_val).strip()
+                m = _URL_LITERAL_RE.search(unwrapped)
+                if m and (parsed := urlparse(m.group(0))).hostname:
+                    env_hosts[str(ek).lower()] = (parsed.hostname.lower(), fpath, line_no)
+        elif stype == "config_binding":
+            key = str(summary.get("key") or "").strip()
+            if not key:
+                continue
+            host, env_var = summary.get("url_host"), summary.get("env_var")
+            raw_by_key.setdefault(key.lower(), []).append(
+                {
+                    "config_key": key,
+                    "host": str(host).lower() if isinstance(host, str) and host else None,
+                    "env_var": str(env_var) if isinstance(env_var, str) and env_var else None,
+                    "profile": summary.get("profile"),
+                    "evidence_file": fpath,
+                    "evidence_line": line_no,
+                }
+            )
+
+    bindings_by_key: dict[str, list[dict[str, Any]]] = {}
+    for k_l, entries in raw_by_key.items():
+        resolved: list[dict[str, Any]] = []
+        for e in entries:
+            host, ev_file, ev_line, env_var = (
+                e["host"],
+                e["evidence_file"],
+                e["evidence_line"],
+                e["env_var"],
+            )
+            if env_var:
+                env_l = env_var.lower()
+                if env_l in env_hosts:
+                    host, ev_file, ev_line = env_hosts[env_l]
+                elif env_l in raw_by_key and (not host or host in _LOCAL_HOSTS):
+                    for eh in raw_by_key[env_l]:
+                        if eh["host"]:
+                            host, ev_file, ev_line = (
+                                eh["host"],
+                                eh["evidence_file"],
+                                eh["evidence_line"],
+                            )
+                            break
+            resolved.append(
+                {
+                    "config_key": e["config_key"],
+                    "host": host,
+                    "profile": e["profile"],
+                    "evidence_file": ev_file,
+                    "evidence_line": ev_line,
+                }
+            )
+        bindings_by_key[k_l] = resolved
+
+    for env_l, (host, ev_file, ev_line) in env_hosts.items():
+        bindings_by_key.setdefault(
+            env_l,
+            [
+                {
+                    "config_key": env_l.upper(),
+                    "host": host,
+                    "profile": None,
+                    "evidence_file": ev_file,
+                    "evidence_line": ev_line,
+                }
+            ],
+        )
+
+    def best_binding(key: str) -> ConfigSinkBinding | None:
+        hits = bindings_by_key.get(key.lower())
+        if not hits:
+            return None
+        chosen = min(
+            hits,
+            key=lambda h: (
+                0 if (h["host"] and h["host"] in sidecars_by_host) else 1,
+                0 if (h["profile"] is None and h["host"] and h["host"] not in _LOCAL_HOSTS) else 1,
+                h["evidence_file"],
+                h["evidence_line"],
+                h["host"] or "",
+            ),
+        )
+        host = chosen["host"]
+        sc = sidecars_by_host.get(host) if host else None
+        return ConfigSinkBinding(
+            chosen["config_key"],
+            host,
+            sc["name"] if sc else None,
+            chosen["evidence_file"],
+            chosen["evidence_line"],
+        )
+
+    return bindings_by_key, best_binding
+
+
+def _top_classes(symbols: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    cls = [
+        s for s in symbols if s.get("kind") == "class" and s.get("start_line") and s.get("end_line")
+    ]
+    return [
+        c
+        for c in cls
+        if not any(
+            o is not c
+            and o["start_line"] <= c["start_line"] <= c["end_line"] <= o["end_line"]
+            and (o["start_line"], o["end_line"]) != (c["start_line"], c["end_line"])
+            for o in cls
+        )
+    ]
+
+
+def _enclosing_class(
+    symbols: Sequence[Mapping[str, Any]], sym: Mapping[str, Any] | None, line_no: int
+) -> Mapping[str, Any] | None:
+    s_start = sym.get("start_line") if sym else line_no
+    s_end = sym.get("end_line") if sym else line_no
+    for c in _top_classes(symbols):
+        if (s_start and s_end and c["start_line"] <= s_start <= s_end <= c["end_line"]) or (
+            c["start_line"] <= line_no <= c["end_line"]
+        ):
+            return c
+    return None
+
+
+def _is_single_client_file(symbols: Sequence[Mapping[str, Any]]) -> bool:
+    callables = [s for s in symbols if s.get("kind") in ("function", "method")]
+    top = _top_classes(symbols)
+    c0 = top[0] if len(top) == 1 else None
+    return len(callables) <= 1 or (
+        c0 is not None
+        and all(
+            s.get("start_line")
+            and s.get("end_line")
+            and c0["start_line"] <= s["start_line"] <= s["end_line"] <= c0["end_line"]
+            for s in callables
+        )
+    )
+
+
+def _discover_config_beans(
+    symbols_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
+    file_lines_by_path: Mapping[str, list[str]],
+    bindings_by_key: Mapping[str, list[dict[str, Any]]],
+    best_binding: Any,
+) -> tuple[dict[str, list[ConfigSinkBinding]], dict[str, list[str]]]:
+    bean_bindings: dict[str, list[ConfigSinkBinding]] = {}
+    bean_name_to_fqnames: dict[str, list[str]] = {}
+
+    for fpath, syms in symbols_by_file.items():
+        lines = file_lines_by_path.get(fpath)
+        classes = [s for s in syms if s.get("kind") == "class"]
+        if not lines or not classes:
+            continue
+        for idx, line in enumerate(lines, start=1):
+            pm = _CFG_PROPS_PREFIX_RE.search(line)
+            if not pm:
+                continue
+            cls_sym = next(
+                (
+                    c
+                    for c in classes
+                    if c.get("start_line")
+                    and c.get("end_line")
+                    and c["start_line"] <= idx <= c["end_line"]
+                ),
+                None,
+            )
+            if cls_sym is None:
+                following = [
+                    c for c in classes if c.get("start_line") and int(c["start_line"]) >= idx
+                ]
+                cls_sym = (
+                    min(following, key=lambda c: int(c["start_line"]))
+                    if following
+                    else (classes[0] if len(classes) == 1 else None)
+                )
+            if cls_sym is None:
+                continue
+            cls_text = "\n".join(
+                lines[
+                    max(0, int(cls_sym.get("start_line") or 1) - 1) : int(
+                        cls_sym.get("end_line") or len(lines)
+                    )
+                ]
+            )
+            prefix_l = pm.group(1).lower().rstrip(".") + "."
+            matched: list[ConfigSinkBinding] = []
+            for ckey in sorted(bindings_by_key):
+                if not ckey.startswith(prefix_l):
+                    continue
+                head = ckey[len(prefix_l) :].split(".")[0]
+                camel = re.sub(r"-([a-z0-9])", lambda m: m.group(1).upper(), head)
+                getter = f"get{camel[0].upper()}{camel[1:]}" if camel else ""
+                if (
+                    any(
+                        re.search(rf"\b{re.escape(t)}\b", cls_text)
+                        for t in (camel, getter, head)
+                        if t
+                    )
+                    and (b := best_binding(ckey)) is not None
+                ):
+                    matched.append(b)
+            if matched:
+                fq = str(cls_sym["fqname"])
+                bean_bindings[fq] = matched
+                bean_name_to_fqnames.setdefault(
+                    str(cls_sym.get("name") or fq.rsplit(".", 1)[-1]), []
+                ).append(fq)
+
+    return bean_bindings, bean_name_to_fqnames
+
+
+def _referenced_beans(
+    cand_file: str,
+    enclosing_cls: Mapping[str, Any] | None,
+    file_lines: Sequence[str],
+    bean_bindings: Mapping[str, list[ConfigSinkBinding]],
+    bean_name_to_fqnames: Mapping[str, list[str]],
+    refs_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
+    facts_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(fq: str) -> None:
+        if fq in bean_bindings and fq not in seen:
+            seen.add(fq)
+            found.append(fq)
+
+    c_start = int(enclosing_cls["start_line"]) if enclosing_cls else 1
+    c_end = int(enclosing_cls["end_line"]) if enclosing_cls else max(len(file_lines), 1)
+    for row in refs_by_file.get(cand_file, ()):
+        rline = int(row.get("line") or 0)
+        if enclosing_cls and rline and not (c_start <= rline <= c_end):
+            continue
+        sfq = str(row.get("symbol_fqname") or "")
+        _add(sfq if sfq in bean_bindings else sfq.rsplit(".", 1)[0])
+    for fact in facts_by_file.get(cand_file, ()):
+        _add(str(fact.get("name_text") or ""))
+    if file_lines:
+        scope_text = "\n".join(file_lines[max(0, c_start - 1) : c_end])
+        full_text = "\n".join(file_lines)
+        for bname, fqnames in bean_name_to_fqnames.items():
+            if not re.search(rf"\b{re.escape(bname)}\b", scope_text):
+                continue
+            for fq in fqnames:
+                if len(fqnames) == 1 or fq in full_text:
+                    _add(fq)
+    return found
+
+
+def resolve_config_wired_sinks(
+    boundary_candidates: list[dict[str, Any]],
+    symbols_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
+    infra_rows: Sequence[Mapping[str, Any]],
+    *,
+    repo: Path | None,
+    sidecars_by_host: Mapping[str, dict[str, Any]],
+    references: Sequence[Mapping[str, Any]] = (),
+    facts: Sequence[Mapping[str, Any]] = (),
+    overrides: Mapping[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Retarget ``ext:http`` candidates via @Value, 1-hop @ConfigurationProperties, and env vars."""
+    _ = overrides
+    bindings_by_key, best_binding = _build_config_table(infra_rows, sidecars_by_host)
+
+    file_lines_by_path: dict[str, list[str]] = {}
+    if repo is not None:
+        for rel in set(symbols_by_file) | {str(c.get("file") or "") for c in boundary_candidates}:
+            if rel and (full := repo / rel).is_file():
+                try:
+                    file_lines_by_path[rel] = full.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
+                except OSError:
+                    continue
+
+    bean_bindings, bean_name_to_fqnames = _discover_config_beans(
+        symbols_by_file, file_lines_by_path, bindings_by_key, best_binding
+    )
+    refs_by_file: dict[str, list[Mapping[str, Any]]] = {}
+    for row in references:
+        if fp := str(row.get("file_path") or ""):
+            refs_by_file.setdefault(fp, []).append(row)
+    facts_by_file: dict[str, list[Mapping[str, Any]]] = {}
+    for fact in facts:
+        if fp := str(fact.get("file_path") or ""):
+            facts_by_file.setdefault(fp, []).append(fact)
+    sym_by_fq = {
+        str(s["fqname"]): s for syms in symbols_by_file.values() for s in syms if s.get("fqname")
+    }
+
+    remaining: list[dict[str, Any]] = []
+    sidecar_edges: list[dict[str, Any]] = []
+    new_boundaries: dict[str, dict[str, Any]] = {}
+
+    for cand in boundary_candidates:
+        if cand.get("target") != "ext:http":
+            remaining.append(cand)
+            continue
+        cfile, cline, sfq = (
+            str(cand.get("file") or ""),
+            int(cand.get("line") or 0),
+            str(cand.get("source_fqname") or ""),
+        )
+        lines, syms, sym = (
+            file_lines_by_path.get(cfile, []),
+            symbols_by_file.get(cfile, ()),
+            sym_by_fq.get(sfq),
+        )
+        enclosing_cls = _enclosing_class(syms, sym, cline)
+        single_client = _is_single_client_file(syms)
+        s_start = int(sym["start_line"]) if sym and sym.get("start_line") else 0
+        s_end = int(sym["end_line"]) if sym and sym.get("end_line") else 0
+        method_body = (
+            "\n".join(lines[max(0, s_start - 1) : s_end]) if s_start and s_end and lines else ""
+        )
+        method_tokens = set(re.findall(r"\w+", method_body))
+
+        matched: list[ConfigSinkBinding] = []
+        for idx, line in enumerate(lines, start=1):
+            if enclosing_cls and not (
+                int(enclosing_cls["start_line"]) <= idx <= int(enclosing_cls["end_line"])
+            ):
+                continue
+            for vm in _SPRING_VALUE_RE.finditer(line):
+                prop_key = vm.group(1).strip()
+                ident = _extract_spring_ident(lines, idx, vm.end())
+                if not (
+                    single_client
+                    or (s_start and s_end and s_start <= idx <= s_end)
+                    or (ident and ident in method_tokens)
+                    or (prop_key in method_body)
+                ):
+                    continue
+                b = best_binding(prop_key)
+                if b is None and _URL_KEY_HINT_RE.search(prop_key):
+                    b = ConfigSinkBinding(prop_key, None, None, cfile, idx)
+                if b is not None:
+                    matched.append(b)
+            for em in _ENV_REF_RE.finditer(line):
+                env_var = em.group(1).strip()
+                ident = _extract_env_lhs_ident(line, em.start(), cfile)
+                if not (
+                    single_client
+                    or (s_start and s_end and s_start <= idx <= s_end)
+                    or (ident and ident in method_tokens)
+                ):
+                    continue
+                b = best_binding(env_var)
+                if b is None and _URL_ENV_HINT_RE.search(env_var):
+                    b = ConfigSinkBinding(env_var, None, None, cfile, idx)
+                if b is not None:
+                    matched.append(b)
+
+        bean_hits = [
+            b
+            for bean_fq in _referenced_beans(
+                cfile,
+                enclosing_cls,
+                lines,
+                bean_bindings,
+                bean_name_to_fqnames,
+                refs_by_file,
+                facts_by_file,
+            )
+            for b in bean_bindings[bean_fq]
+        ]
+        if len(bean_hits) > 1 and method_tokens:
+            specific = [
+                b
+                for b in bean_hits
+                if b.config_key.rsplit(".", 1)[-1] in method_tokens
+                or re.sub(
+                    r"-([a-z0-9])", lambda m: m.group(1).upper(), b.config_key.rsplit(".", 1)[-1]
+                )
+                in method_tokens
+            ]
+            if specific:
+                bean_hits = specific
+        matched.extend(bean_hits)
+
+        if not matched:
+            remaining.append(cand)
+            continue
+
+        chosen = min(
+            matched,
+            key=lambda b: (
+                0 if b.sidecar_service else 1,
+                0 if (b.resolved_host and b.resolved_host not in _LOCAL_HOSTS) else 1,
+                b.config_key,
+                b.evidence_file,
+                b.evidence_line,
+            ),
+        )
+        if chosen.sidecar_service and chosen.resolved_host in sidecars_by_host:
+            sc = sidecars_by_host[chosen.resolved_host]
+            sc["bound_by"].append({"path": cfile, "line": cline})
+            if chosen.evidence_file != sc["source"]["path"]:
+                sc["bound_by"].append({"path": chosen.evidence_file, "line": chosen.evidence_line})
+            sidecar_edges.append(
+                {
+                    "source_fqname": sfq,
+                    "target": sc["id"],
+                    "kind": "http_request",
+                    "file": cfile,
+                    "line": cline,
+                    "confidence": "config",
+                }
+            )
+        else:
+            bid = f"ext:cfg:{chosen.config_key}"
+            rec = new_boundaries.setdefault(
+                bid,
+                {
+                    "boundary": "sink",
+                    "kind": "http_api",
+                    "canonical": f"cfg:{chosen.config_key}",
+                    "label": chosen.config_key,
+                    "evidence": set(),
+                    "rule_ids": {"builtin:http"},
+                },
+            )
+            rec["evidence"].update(
+                {f"{cfile}:{cline}", f"{chosen.evidence_file}:{chosen.evidence_line}"}
+            )
+            remaining.append(
+                {
+                    **cand,
+                    "target": bid,
+                    "canonical": f"cfg:{chosen.config_key}",
+                    "confidence": "config",
+                }
+            )
+
+    return remaining, sidecar_edges, new_boundaries

@@ -25,6 +25,7 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _java_send_wrapper_candidates,
     _repository_stores,
 )
+from arch_indexer.core.config_wiring import resolve_config_wired_sinks
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.js_url import (
     _is_valid_http_url_or_route,
@@ -1050,10 +1051,11 @@ def _collect_infra_boundaries(
     list[dict[str, Any]],
     list[dict[str, Any]],
     list[dict[str, Any]],
+    dict[str, dict[str, Any]],
 ]:
     """Collect infra stores, sidecars (``svc:*``), outbound host splits, and sidecar edges.
 
-    Returns ``(infra_boundaries, sidecars_list, extra_sidecar_edges, remaining_candidates)``.
+    Returns ``(infra_boundaries, sidecars_list, extra_sidecar_edges, remaining, sidecars_by_host)``.
     """
     boundaries: dict[str, dict[str, Any]] = {}
     raw_services: list[dict[str, Any]] = []
@@ -1677,7 +1679,7 @@ def _collect_infra_boundaries(
             }
         )
 
-    return boundaries, sidecars_list, sidecar_edges, remaining_candidates
+    return boundaries, sidecars_list, sidecar_edges, remaining_candidates, sidecars_by_host
 
 
 def _register_edges(
@@ -2148,31 +2150,67 @@ def build_graph(
             module_by_file=module_by_file,
         )
     } - {"", root_part_name}
-    infra_boundaries, sidecars, sidecar_edges, boundary_candidates = _collect_infra_boundaries(
-        infra_rows,
-        file_rows,
-        all_fact_rows,
+    infra_boundaries, sidecars, sidecar_edges, boundary_candidates, sidecars_by_host = (
+        _collect_infra_boundaries(
+            infra_rows,
+            file_rows,
+            all_fact_rows,
+            boundary_candidates,
+            symbols_by_file,
+            symbols_by_fqname,
+            repo=repo,
+            part_names=sidecar_part_names,
+            rules=active_boundary_rules,
+        )
+    )
+    boundary_candidates, cfg_sidecar_edges, cfg_boundaries = resolve_config_wired_sinks(
         boundary_candidates,
         symbols_by_file,
-        symbols_by_fqname,
+        infra_rows,
         repo=repo,
-        part_names=sidecar_part_names,
-        rules=active_boundary_rules,
+        sidecars_by_host=sidecars_by_host,
+        references=ref_rows,
+        facts=all_fact_rows,
+        overrides=repo_config,
     )
-    for boundary_id, record in infra_boundaries.items():
-        merged = boundaries.setdefault(boundary_id, record)
-        merged["evidence"].update(record["evidence"])
-        merged.setdefault("rule_ids", set()).update(record.get("rule_ids", ()))
+    sidecar_edges.extend(cfg_sidecar_edges)
+    if cfg_sidecar_edges:
+        sidecars_by_id = {sc["id"]: sc for sc in sidecars}
+        for sc in sidecars_by_host.values():
+            dedup_bound: dict[tuple[str, int], dict[str, Any]] = {}
+            for ev in sc.get("bound_by", ()):
+                dedup_bound.setdefault((ev["path"], int(ev["line"])), ev)
+            if not dedup_bound:
+                continue
+            bound_sorted = sorted(dedup_bound.values(), key=lambda e: (e["path"], e["line"]))
+            if sc["id"] in sidecars_by_id:
+                sidecars_by_id[sc["id"]]["bound_by"] = bound_sorted
+            else:
+                entry = {
+                    "id": sc["id"],
+                    "name": sc["name"],
+                    "image": sc["image"],
+                    "source": sc["source"],
+                    "bound_by": bound_sorted,
+                }
+                sidecars_by_id[sc["id"]] = entry
+                sidecars.append(entry)
+        sidecars.sort(key=lambda s: s["id"])
+    for source_map in (infra_boundaries, cfg_boundaries):
+        for boundary_id, record in source_map.items():
+            merged = boundaries.setdefault(boundary_id, record)
+            merged["evidence"].update(record["evidence"])
+            merged.setdefault("rule_ids", set()).update(record.get("rule_ids", ()))
 
-    # Prune ext:http if every ext:http candidate was retargeted to a sidecar or ext:host:<host>
-    # and no other ext:http evidence remained from unbound files.
+    # Prune ext:http if every ext:http candidate was retargeted to a sidecar, ext:host:*,
+    # or ext:cfg:* and no other ext:http evidence remained from unbound files.
     remaining_targets = {c["target"] for c in boundary_candidates}
     if (
         "ext:http" in boundaries
         and "ext:http" not in remaining_targets
         and (
             any(e.get("source_fqname") for e in sidecar_edges)
-            or any(c["target"].startswith("ext:host:") for c in boundary_candidates)
+            or any(c["target"].startswith(("ext:host:", "ext:cfg:")) for c in boundary_candidates)
         )
     ):
         boundaries.pop("ext:http", None)
@@ -2596,16 +2634,17 @@ def build_graph(
         )
         tier = tier_by_file.get(candidate["file"], "tree-sitter")
         for source in node_ids_for(candidate["source_fqname"]):
-            add_edge(
-                {
-                    "source": source,
-                    "target": candidate["target"],
-                    "kind": edge_kind,
-                    "file": candidate["file"],
-                    "line": candidate["line"],
-                    "tier": tier,
-                }
-            )
+            edge_payload: dict[str, Any] = {
+                "source": source,
+                "target": candidate["target"],
+                "kind": edge_kind,
+                "file": candidate["file"],
+                "line": candidate["line"],
+                "tier": tier,
+            }
+            if candidate.get("confidence"):
+                edge_payload["confidence"] = candidate["confidence"]
+            add_edge(edge_payload)
 
     edges = sorted(
         _dedup_boundary_edges(edge_map.values()),
