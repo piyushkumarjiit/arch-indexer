@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
 from arch_indexer.core.toolchain import resolve_dataflow_engine
@@ -95,6 +96,7 @@ def _stitch_python_dispatches(
     interfile: bool,
     timeout_sec: int,
     cache_dir: str | Path | None,
+    scope_options: ScopeOptions | None = None,
 ) -> None:
     """Bridge indirect Python executor dispatches (e.g. ``run_in_executor``) in SARIF."""
     data = json.loads(sarif_path.read_text(encoding="utf-8"))
@@ -125,6 +127,8 @@ def _stitch_python_dispatches(
                     repo_path,
                 )
                 first_line = int((first_phys.get("region") or {}).get("startLine") or 1)
+                if not in_scope(first_file, False, scope_options=scope_options):
+                    continue
                 if not idx.match_entry(
                     first_file, first_line, idx.enclosing_fqname(first_file, first_line)
                 ):
@@ -157,7 +161,9 @@ def _stitch_python_dispatches(
                 dispatches.setdefault((callee, param_idx), []).append(locs)
                 target_files.add(first_file)
                 for sym in store.get_symbol_records():
-                    if sym["name"] == callee or sym["fqname"].endswith(f".{callee}"):
+                    if (sym["name"] == callee or sym["fqname"].endswith(f".{callee}")) and in_scope(
+                        sym["file_path"], False, scope_options=scope_options
+                    ):
                         target_files.add(sym["file_path"])
 
     if not dispatches:
@@ -216,6 +222,8 @@ def _stitch_python_dispatches(
                     str((h_phys.get("artifactLocation") or {}).get("uri") or ""),
                     repo_path,
                 )
+                if not in_scope(h_file, False, scope_options=scope_options):
+                    continue
                 h_line = int((h_phys.get("region") or {}).get("startLine") or 1)
                 h_sym = idx.enclosing_symbol(h_file, h_line)
                 h_name = str(h_sym["name"]) if h_sym else ""
@@ -239,6 +247,8 @@ def _select_target_entries(
     store: IndexStore,
     entries_filter: Sequence[str] | None,
     max_entries: int,
+    *,
+    scope_options: ScopeOptions | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Return ``(selected_entry_ids, languages, target_files)`` deterministically."""
     used_ids: set[str] = set()
@@ -247,7 +257,7 @@ def _select_target_entries(
         eid = _entrypoint_id_for_row(ep, used_ids)
         if eid is None:
             continue
-        if not in_scope(ep["file_path"], False):
+        if not in_scope(ep["file_path"], False, scope_options=scope_options):
             continue
         entry_items.append((eid, ep["file_path"]))
 
@@ -265,13 +275,15 @@ def _select_target_entries(
         {
             str(f["language"]).lower()
             for f in file_records
-            if str(f["language"]).lower() in _SUPPORTED_LANGS and in_scope(f["path"], False)
+            if str(f["language"]).lower() in _SUPPORTED_LANGS
+            and in_scope(f["path"], False, scope_options=scope_options)
         }
     )
     target_files = [
         str(f["path"])
         for f in file_records
-        if str(f["language"]).lower() in _SUPPORTED_LANGS and in_scope(f["path"], False)
+        if str(f["language"]).lower() in _SUPPORTED_LANGS
+        and in_scope(f["path"], False, scope_options=scope_options)
     ]
     return selected_ids, langs, target_files
 
@@ -310,8 +322,11 @@ def run_dataflow(
     if overview_path.is_file():
         overview = json.loads(overview_path.read_text(encoding="utf-8"))
 
+    scope_options = load_rule_overrides(repo_path).scope_options
     with IndexStore(cache_paths.index_db) as store:
-        selected_ids, langs, target_files = _select_target_entries(store, entries, max_entries)
+        selected_ids, langs, target_files = _select_target_entries(
+            store, entries, max_entries, scope_options=scope_options
+        )
         selected_set = set(selected_ids)
 
         if not selected_ids or not langs:
@@ -344,6 +359,7 @@ def run_dataflow(
                     interfile=interfile,
                     timeout_sec=timeout_sec,
                     cache_dir=cache_dir,
+                    scope_options=scope_options,
                 )
             rows = normalise_sarif(sarif_path, store, overview, repo_root=repo_path)
             tool_version = rows[0]["tool_version"] if rows else pinned_version
