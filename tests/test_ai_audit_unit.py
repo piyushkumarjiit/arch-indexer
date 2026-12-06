@@ -171,6 +171,65 @@ def test_run_ai_audit_graph_only_without_index_db(tmp_path: Path) -> None:
     ]
 
 
+def test_run_ai_audit_graph_only_internal_calls_wiring(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+
+    graph = {
+        "nodes": [
+            {
+                "id": "sym:backend.worker.run",
+                "kind": "symbol",
+                "file": "backend/worker.py",
+                "line": 5,
+            },
+            {
+                "id": "ep:POST:/api/internal",
+                "kind": "entrypoint",
+                "file": "backend/routes.py",
+                "line": 10,
+                "symbol": "called_internally",
+                "metadata": {
+                    "kind": "http",
+                    "method": "POST",
+                    "route": "/api/internal",
+                    "symbol_fqname": "backend.routes.called_internally",
+                },
+            },
+            {
+                "id": "ep:POST:/api/self",
+                "kind": "entrypoint",
+                "file": "backend/routes.py",
+                "line": 20,
+                "symbol": "recursive_only",
+                "metadata": {
+                    "kind": "http",
+                    "method": "POST",
+                    "route": "/api/self",
+                    "symbol_fqname": "backend.routes.recursive_only",
+                },
+            },
+        ],
+        "edges": [
+            {
+                "source": "sym:backend.worker.run",
+                "target": "ep:POST:/api/internal",
+                "kind": "calls",
+            },
+            {
+                "source": "ep:POST:/api/self",
+                "target": "ep:POST:/api/self",
+                "kind": "calls",
+            },
+        ],
+    }
+
+    report = run_ai_audit(graph, repo, cache_dir=cache_dir)
+    assert report["index_db_used"] is False
+    assert [r["route"] for r in report["unwired_handlers"]] == ["/api/self"]
+
+
 def test_run_ai_audit_with_index_db_wiring_signals(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

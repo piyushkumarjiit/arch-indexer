@@ -253,7 +253,17 @@ def _evaluate_audit(
         str(e["source"]) for e in edges if e.get("kind") == "http_request" and e.get("source")
     }
     be_linked = {
-        str(e["target"]) for e in edges if e.get("kind") == "http_request" and e.get("target")
+        str(e["target"])
+        for e in edges
+        if e.get("target")
+        and (
+            e.get("kind") == "http_request"
+            or (
+                e.get("kind") == "calls"
+                and e.get("source")
+                and str(e["source"]) != str(e["target"])
+            )
+        )
     }
 
     be_candidates = _collect_be_http_entrypoints(conn, graph, has_ep_table)
