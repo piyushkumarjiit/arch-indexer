@@ -9,9 +9,9 @@ import json
 import posixpath
 import sqlite3
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.parts import derive_parts
@@ -163,6 +163,53 @@ def _require_edge_evidence(edge: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _is_boundary_id(node_id: str) -> bool:
     return node_id.startswith(("ds:", "ext:", "svc:", "res:"))
+
+
+_T = TypeVar("_T")
+_BOUNDARY_CATEGORY_ORDER: tuple[str, ...] = ("ds", "ext", "svc", "res")
+
+
+def _boundary_category(node_id: str) -> str:
+    prefix = node_id.split(":", 1)[0]
+    return prefix if prefix in _BOUNDARY_CATEGORY_ORDER else "other"
+
+
+def diversify_by_category(
+    items: Sequence[_T],
+    category_fn: Callable[[_T], str],
+    limit: int | None = None,
+) -> list[_T]:
+    """Select items in deterministic round-robin order across boundary categories."""
+    buckets: dict[str, list[_T]] = {cat: [] for cat in _BOUNDARY_CATEGORY_ORDER}
+    other: list[_T] = []
+    for item in items:
+        cat = category_fn(item)
+        if cat in buckets:
+            buckets[cat].append(item)
+        else:
+            other.append(item)
+
+    result: list[_T] = []
+    active = [cat for cat in _BOUNDARY_CATEGORY_ORDER if buckets[cat]]
+    idx = 0
+    while active and (limit is None or len(result) < limit):
+        next_active: list[str] = []
+        for cat in active:
+            if limit is not None and len(result) >= limit:
+                break
+            bucket = buckets[cat]
+            if idx < len(bucket):
+                result.append(bucket[idx])
+            if idx + 1 < len(bucket):
+                next_active.append(cat)
+        active = next_active
+        idx += 1
+
+    for item in other:
+        if limit is not None and len(result) >= limit:
+            break
+        result.append(item)
+    return result
 
 
 def synthesize_resource_edges(
@@ -423,7 +470,11 @@ def build_flows(
                         queue.append(nxt)
 
         if reached_boundaries:
-            targets = sorted(reached_boundaries)[:_MAX_FLOWS_PER_ENTRY]
+            targets = diversify_by_category(
+                sorted(reached_boundaries),
+                _boundary_category,
+                limit=_MAX_FLOWS_PER_ENTRY,
+            )
             for idx, bid in enumerate(targets, start=1):
                 steps = _build_flow_steps(bid, entry_id, parent, entry_step)
                 end_reason = "resource" if bid.startswith("res:") else "boundary"
@@ -732,6 +783,14 @@ def build_bundle(
             raise ValueError(f"Overview edge must never reference sym: ids: {oe!r}")
 
     flows = build_flows(graph, parts=parts)
+    diversified_flows = diversify_by_category(
+        flows,
+        lambda fl: (
+            _boundary_category(fl["ends_at"])
+            if fl["end_reason"] in ("boundary", "resource")
+            else "other"
+        ),
+    )
     flow_index = [
         {
             "id": fl["id"],
@@ -741,7 +800,7 @@ def build_bundle(
             "ends_at": fl["ends_at"],
             "end_reason": fl["end_reason"],
         }
-        for fl in flows
+        for fl in diversified_flows
     ]
 
     # Partition files, nodes, edges, and flows into part chunks

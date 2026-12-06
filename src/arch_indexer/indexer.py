@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sys
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -770,8 +772,10 @@ def run_index(
 
     repo_config = load_rule_overrides(target_repo)
     scope_options = repo_config.scope_options
+    phase_timings: dict[str, float] = {}
 
     # Discover units across plugins
+    t_phase = time.perf_counter()
     all_units: list[tuple[Any, IndexUnit]] = []
     for plugin in plugins:
         units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
@@ -785,8 +789,10 @@ def run_index(
                 if not u.files:
                     continue
             all_units.append((plugin, u))
+    phase_timings["discover"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     # Load previous unit/file/symbol state without modifying index.db yet
+    t_phase = time.perf_counter()
     (
         needs_clear,
         incremental_available,
@@ -849,6 +855,7 @@ def run_index(
         "files": repo_files,
         "file_records": files_by_language,
     }
+    phase_timings["plan"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     limits = {
         "node_max_heap_mb": node_max_heap_mb,
@@ -863,6 +870,7 @@ def run_index(
         "gradle_online": gradle_online,
         "include_tests": include_tests,
     }
+    t_phase = time.perf_counter()
     for plugin in plugins:
         changed_plugin_units = [
             plan.unit for plan in unit_plans if plan.plugin is plugin and plan.action == "full_unit"
@@ -906,9 +914,11 @@ def run_index(
                     f"({tier1_res.reason}) and --offline --strict-tier1 was requested\n"
                 )
                 return EXIT_TOOLCHAIN_MISSING
+    phase_timings["tier1_scip"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     # Phase 2b: Apply purges and upserts serially in deterministic all_units order
     with IndexStore(cache_paths.index_db) as store:
+        t_phase = time.perf_counter()
         if needs_clear:
             store.clear_all()
         else:
@@ -1111,14 +1121,18 @@ def run_index(
                 True,
                 scope_options=scope_options,
             )
+        phase_timings["persist_and_rules"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
+        t_phase = time.perf_counter()
         synth_rows = build_synthetic_symbols(file_recs, existing_eps)
         store.replace_synthetic_symbols(synth_rows)
         _populate_call_edges_and_roles(
             store, symbol_recs, rel_recs, existing_eps, ref_recs, synth_rows
         )
+        phase_timings["call_edges"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
         # Spec 6.1/6.3/7.1: deterministic graph.json plus the self-contained viewer.
+        t_phase = time.perf_counter()
         graph = build_graph(
             store,
             target_repo,
@@ -1155,8 +1169,10 @@ def run_index(
                     }
                 )
         store.replace_resources(flat_resources)
+        phase_timings["graph"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
         # Spec 5.1: snapshot the freshly indexed tables and diff them against state.json.
+        t_phase = time.perf_counter()
         previous_state = read_json(cache_paths.state_json)
         previous = None if force_full else RepoSnapshot.from_state(previous_state)
         current = RepoSnapshot.from_store(
@@ -1184,6 +1200,7 @@ def run_index(
         from arch_indexer.describe import update_descriptions_staleness
 
         update_descriptions_staleness(target_repo, docs_dir=docs_dir, store=store)
+        phase_timings["bundle"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
@@ -1199,6 +1216,8 @@ def run_index(
             module_depth=module_depth,
             scope_options=scope_options,
         )
+        master_index["phase_timings"] = dict(phase_timings)
+        store.set_meta("phase_timings_json", json.dumps(phase_timings, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
 
     # Test files stay in state.json (they are indexed for references), but they must not

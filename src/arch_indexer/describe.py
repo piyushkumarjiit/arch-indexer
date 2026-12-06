@@ -39,6 +39,7 @@ from typing import Any, TextIO
 from arch_indexer.bundle import build_flows
 from arch_indexer.checks.citations import _split_lines
 from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
+from arch_indexer.core.bundle import _boundary_category, diversify_by_category
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.masking import (
     _REDACTED as _REDACTED,
@@ -294,7 +295,15 @@ def _rank_top_flows(overview: Mapping[str, Any], top_flows: int) -> list[dict[st
             str(fl.get("id") or ""),
         ),
     )
-    return ranked[:top_flows]
+    return diversify_by_category(
+        ranked,
+        lambda fl: (
+            _boundary_category(str(fl.get("ends_at") or ""))
+            if fl.get("end_reason") in ("boundary", "resource")
+            else "other"
+        ),
+        limit=top_flows,
+    )
 
 
 def _target_context_for_node(
