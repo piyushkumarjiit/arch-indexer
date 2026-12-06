@@ -527,6 +527,7 @@ export function App() {
           descriptions={descriptions}
           runtime={runtime}
           dataflow={dataflow}
+          searchIndex={searchIndex}
           onClose={closeInspector}
           onSelectNode={(id) => void navigateToNodeId(id)}
           onDrillNode={(node) => {

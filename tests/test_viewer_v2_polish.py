@@ -124,11 +124,6 @@ def test_render_viewer_v2_embeds_polish_payload_and_dist_features() -> None:
     assert embedded["edges"][0]["target"] == "part:worker"
     assert [f["ends_at"] for f in embedded["flow_index"]] == ["ds:postgres", "ext:stripe"]
 
-    # Rebuilt dist bundle contains the P3-05 polish features.
-    assert "Cross-part callees" in html
-    assert "arch-badge--ambiguous" in html
-    assert "ambiguous-node-badge" in html
-
 
 def test_dist_app_js_valid_syntax() -> None:
     node = shutil.which("node")

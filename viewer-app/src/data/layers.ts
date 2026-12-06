@@ -225,6 +225,9 @@ export function capNodesForView(
       existing.count += e.count;
       existing.isDataflow = Boolean(existing.isDataflow || e.isDataflow);
       existing.runtimeOnly = Boolean(existing.runtimeOnly && e.runtimeOnly);
+      if (e.confidence === "ambiguous") {
+        existing.confidence = "ambiguous";
+      }
       if (e.evidence && existing.evidence) {
         const seen = new Set(existing.evidence.map((ev) => `${ev.file}:${ev.line}`));
         for (const ev of e.evidence) {

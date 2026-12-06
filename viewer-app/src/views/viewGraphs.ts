@@ -497,6 +497,7 @@ export function buildPartGraph(
 
   const edgeMap = new Map<string, ViewEdgeData>();
   for (const oe of overview.edges) {
+    if (!passesConfidenceFilter(oe.confidence, exactOnly)) continue;
     const { kinds, kindCounts, count } = filterKindsByLayers(oe.kinds, layers);
     if (kinds.length === 0 || count <= 0) continue;
 
@@ -519,6 +520,7 @@ export function buildPartGraph(
         kinds,
         kindCounts,
         count,
+        confidence: oe.confidence,
         evidence: oe.evidence_sample,
         label: count > 1 ? `${kinds.join(", ")} (${count})` : kinds.join(", "),
       });

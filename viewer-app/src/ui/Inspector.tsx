@@ -11,6 +11,7 @@ import type {
   OverviewData,
   PartChunk,
   RuntimeOverlayData,
+  SearchTuple,
   ViewEdgeData,
   ViewNodeData,
 } from "../types/bundle";
@@ -42,12 +43,28 @@ function computeCrossPartCallees(
   node: ViewNodeData,
   overview: OverviewData | null,
   chunks: Record<string, PartChunk>,
+  searchIndex?: SearchTuple[] | null,
 ): CrossPartCallee[] {
   if (!overview) return [];
 
   const partNameById = new Map(overview.parts.map((p) => [p.id, p.name]));
+  const boundaryIds = new Set(overview.boundaries.map((b) => b.id));
+  const isBoundaryTarget = (id: string): boolean =>
+    boundaryIds.has(id) ||
+    id.startsWith("ds:") ||
+    id.startsWith("ext:") ||
+    id.startsWith("svc:") ||
+    id.startsWith("res:");
+
   const nodePartMap = new Map<string, string>();
   const labelMap = new Map<string, string>();
+  if (searchIndex) {
+    for (const tuple of searchIndex) {
+      const [id, label, , partId] = tuple;
+      if (label) labelMap.set(id, label);
+      if (partId) nodePartMap.set(id, partId);
+    }
+  }
   for (const p of overview.parts) {
     nodePartMap.set(p.id, p.id);
     labelMap.set(p.id, p.name);
@@ -58,8 +75,11 @@ function computeCrossPartCallees(
   }
   const groupNodeIds = new Set<string>();
   const fileNodeIds = new Set<string>();
-  const targetFilePath =
-    node.filePath ?? (node.id.startsWith("file:") ? node.id.slice(5) : undefined);
+  const isFileNode =
+    node.kind === "file" || node.kind === "infra_file" || node.id.startsWith("file:");
+  const targetFilePath = isFileNode
+    ? (node.filePath ?? (node.id.startsWith("file:") ? node.id.slice(5) : undefined))
+    : undefined;
 
   for (const [pid, chunk] of Object.entries(chunks)) {
     const chunkPartId = chunk.part_id || pid;
@@ -92,8 +112,9 @@ function computeCrossPartCallees(
     kinds: Iterable<string>,
     isAmbiguous: boolean,
   ) => {
-    const targetPartId = nodePartMap.get(targetId);
-    if (!targetPartId || targetPartId === currentPartId) return;
+    if (isBoundaryTarget(targetId)) return;
+    const targetPartId = nodePartMap.get(targetId) ?? "";
+    if (targetPartId === currentPartId) return;
     let entry = agg.get(targetId);
     if (!entry) {
       entry = { targetPartId, kinds: new Set(), hasAmbiguous: false };
@@ -103,10 +124,14 @@ function computeCrossPartCallees(
     if (isAmbiguous) entry.hasAmbiguous = true;
   };
 
-  if (node.id === currentPartId) {
+  if (node.id === currentPartId || node.kind === "group") {
     for (const oe of overview.edges) {
-      const srcPart = nodePartMap.get(oe.source) ?? oe.source;
-      if (srcPart !== currentPartId) continue;
+      if (node.id === currentPartId) {
+        const srcPart = nodePartMap.get(oe.source) ?? oe.source;
+        if (srcPart !== currentPartId) continue;
+      } else if (oe.source !== node.id) {
+        continue;
+      }
       addTarget(oe.target, Object.keys(oe.kinds), oe.confidence === "ambiguous");
     }
   }
@@ -130,7 +155,9 @@ function computeCrossPartCallees(
       targetId,
       targetLabel: labelMap.get(targetId) ?? targetId,
       targetPartId: info.targetPartId,
-      targetPartName: partNameById.get(info.targetPartId) ?? info.targetPartId,
+      targetPartName: info.targetPartId
+        ? (partNameById.get(info.targetPartId) ?? info.targetPartId)
+        : "other part",
       kinds: Array.from(info.kinds).sort(),
       hasAmbiguous: info.hasAmbiguous,
     }))
@@ -211,6 +238,7 @@ export function Inspector({
   descriptions,
   runtime,
   dataflow,
+  searchIndex,
   onClose,
   onSelectNode,
   onDrillNode,
@@ -226,6 +254,7 @@ export function Inspector({
   descriptions: DescriptionsData | null;
   runtime: RuntimeOverlayData | null;
   dataflow: DataflowData | null;
+  searchIndex?: SearchTuple[] | null;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
   onDrillNode?: (node: ViewNodeData) => void;
@@ -408,7 +437,12 @@ export function Inspector({
 
   const incoming = visibleEdges.filter((e) => e.target === resolvedNode.id);
   const outgoing = visibleEdges.filter((e) => e.source === resolvedNode.id);
-  const crossPartCallees = computeCrossPartCallees(resolvedNode, overview, chunks);
+  const crossPartCallees = computeCrossPartCallees(
+    resolvedNode,
+    overview,
+    chunks,
+    searchIndex,
+  );
 
   const rawFlowsThrough: Array<{
     id: string;

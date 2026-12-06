@@ -2,17 +2,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { selectDiverseFlowIndex } from "../src/data/flows";
+import { DEFAULT_LAYERS, capNodesForView } from "../src/data/layers";
 import { useViewerStore } from "../src/state/store";
 import type {
   FlowIndexEntry,
   OverviewData,
   PartChunk,
+  SearchTuple,
   ViewEdgeData,
   ViewNodeData,
 } from "../src/types/bundle";
 import { Inspector } from "../src/ui/Inspector";
 import { GraphCanvas } from "../src/views/GraphCanvas";
 import { OverviewView } from "../src/views/Overview";
+import { buildPartGraph } from "../src/views/viewGraphs";
 
 class ResizeObserverMock {
   observe() {}
@@ -414,5 +417,228 @@ describe("Viewer v2 polish (P3-05)", () => {
     const edgeBadge = container.querySelector('[data-testid="ambiguous-edge-badge"]');
     expect(edgeBadge).not.toBeNull();
     expect(edgeBadge!.textContent).toBe("ambiguous");
+  });
+
+  it("Inspector does not leak sibling symbol cross-part callees from the same file", async () => {
+    const { overview, chunks } = makeMultiPartOverview();
+    chunks["part:api"].nodes.push({
+      id: "sym:api.routes.list_orders",
+      kind: "function",
+      label: "list_orders",
+      module_id: "mod:api",
+      file: "api/routes.py",
+      line: 25,
+      tier: "scip",
+      confidence: "exact",
+      evidence: [{ file: "api/routes.py", line: 25, source: "scip" }],
+    });
+
+    const selectedNode: ViewNodeData = {
+      id: "sym:api.routes.list_orders",
+      label: "list_orders",
+      kind: "function",
+      partId: "part:api",
+      groupId: "mod:api",
+      filePath: "api/routes.py",
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <Inspector
+          open
+          overview={overview}
+          chunks={chunks}
+          selectedNode={selectedNode}
+          selectedEdge={null}
+          visibleEdges={[]}
+          descriptions={null}
+          runtime={null}
+          dataflow={null}
+          onClose={() => {}}
+          onSelectNode={() => {}}
+          onStartFlow={() => {}}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="cross-part-callees-section"]')).toBeNull();
+  });
+
+  it("Inspector lists unloaded cross-part callees (and group overview edges) while excluding boundaries", async () => {
+    const { overview, chunks } = makeMultiPartOverview();
+    const onlyApiChunks: Record<string, PartChunk> = {
+      "part:api": {
+        ...chunks["part:api"],
+        edges: [
+          ...chunks["part:api"].edges,
+          {
+            source: "sym:api.routes.create_order",
+            target: "ds:postgres",
+            kind: "writes",
+            file: "api/routes.py",
+            line: 12,
+            confidence: "exact",
+            evidence: [{ file: "api/routes.py", line: 12, source: "scip" }],
+          },
+        ],
+      },
+    };
+    const searchIndex: SearchTuple[] = [
+      ["sym:billing.charge.bill", "bill", "function", "part:billing"],
+    ];
+
+    const selectedSymbol: ViewNodeData = {
+      id: "sym:api.routes.create_order",
+      label: "create_order",
+      kind: "function",
+      partId: "part:api",
+      groupId: "mod:api",
+      filePath: "api/routes.py",
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <Inspector
+          open
+          overview={overview}
+          chunks={onlyApiChunks}
+          selectedNode={selectedSymbol}
+          selectedEdge={null}
+          visibleEdges={[]}
+          descriptions={null}
+          runtime={null}
+          dataflow={null}
+          searchIndex={searchIndex}
+          onClose={() => {}}
+          onSelectNode={() => {}}
+          onStartFlow={() => {}}
+        />,
+      );
+    });
+
+    const section = container.querySelector('[data-testid="cross-part-callees-section"]');
+    expect(section).not.toBeNull();
+    expect(section!.textContent).toContain("Cross-part callees (1)");
+    expect(section!.textContent).toContain("bill");
+    expect(section!.textContent).toContain("billing");
+    expect(section!.textContent).not.toContain("Postgres");
+
+    // Also verify group-level overview.edges when inspecting a group node without chunk edges.
+    const groupOverview: OverviewData = {
+      ...overview,
+      edges: [
+        {
+          source: "mod:api",
+          target: "mod:billing",
+          kinds: { calls: 1 },
+          confidence: "ambiguous",
+          evidence_sample: [{ file: "api/routes.py", line: 15, source: "tree-sitter" }],
+        },
+      ],
+    };
+    const selectedGroup: ViewNodeData = {
+      id: "mod:api",
+      label: "api",
+      kind: "group",
+      partId: "part:api",
+      groupId: "mod:api",
+    };
+
+    await act(async () => {
+      root!.render(
+        <Inspector
+          open
+          overview={groupOverview}
+          chunks={{}}
+          selectedNode={selectedGroup}
+          selectedEdge={null}
+          visibleEdges={[]}
+          descriptions={null}
+          runtime={null}
+          dataflow={null}
+          onClose={() => {}}
+          onSelectNode={() => {}}
+          onStartFlow={() => {}}
+        />,
+      );
+    });
+
+    const groupSection = container.querySelector('[data-testid="cross-part-callees-section"]');
+    expect(groupSection).not.toBeNull();
+    expect(groupSection!.textContent).toContain("billing");
+    expect(groupSection!.textContent).toContain("ambiguous");
+  });
+
+  it("buildPartGraph preserves ambiguous overview edge confidence and respects exactOnly; capNodesForView propagates ambiguous", () => {
+    const { overview, chunks } = makeMultiPartOverview();
+    const allConfidence = buildPartGraph("part:api", {
+      overview,
+      chunks,
+      layers: { ...DEFAULT_LAYERS },
+      exactOnly: false,
+      descriptions: null,
+      runtime: null,
+      dataflow: null,
+      activeFlow: null,
+      flowStepIndex: 0,
+      activeTrace: null,
+      traceSpanIndex: 0,
+    });
+    const billingEdge = allConfidence.edges.find((e) => e.target === "part:billing");
+    expect(billingEdge).toBeDefined();
+    expect(billingEdge!.confidence).toBe("ambiguous");
+
+    const exactOnlyGraph = buildPartGraph("part:api", {
+      overview,
+      chunks,
+      layers: { ...DEFAULT_LAYERS },
+      exactOnly: true,
+      descriptions: null,
+      runtime: null,
+      dataflow: null,
+      activeFlow: null,
+      flowStepIndex: 0,
+      activeTrace: null,
+      traceSpanIndex: 0,
+    });
+    expect(exactOnlyGraph.edges.find((e) => e.target === "part:billing")).toBeUndefined();
+
+    const nodes: ViewNodeData[] = Array.from({ length: 22 }, (_, i) => ({
+      id: `n${i}`,
+      label: `Node ${i}`,
+      kind: "file",
+    }));
+    const foldEdges: ViewEdgeData[] = [
+      {
+        id: "n0->n20",
+        source: "n0",
+        target: "n20",
+        kinds: ["calls"],
+        label: "calls",
+        count: 1,
+        confidence: "exact",
+      },
+      {
+        id: "n0->n21",
+        source: "n0",
+        target: "n21",
+        kinds: ["calls"],
+        label: "calls",
+        count: 1,
+        confidence: "ambiguous",
+      },
+    ];
+    const capped = capNodesForView(nodes, foldEdges, "test");
+    const mergedFoldEdge = capped.edges.find((e) => e.source === "n0");
+    expect(mergedFoldEdge).toBeDefined();
+    expect(mergedFoldEdge!.confidence).toBe("ambiguous");
   });
 });
