@@ -305,7 +305,9 @@ def _build_config_table(
 
 def _top_classes(symbols: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     cls = [
-        s for s in symbols if s.get("kind") == "class" and s.get("start_line") and s.get("end_line")
+        s
+        for s in symbols
+        if s.get("kind") in ("class", "record") and s.get("start_line") and s.get("end_line")
     ]
     return [
         c
@@ -369,7 +371,7 @@ def _discover_config_beans(
 
     for fpath, syms in symbols_by_file.items():
         lines = file_lines_by_path.get(fpath)
-        classes = [s for s in syms if s.get("kind") == "class"]
+        classes = [s for s in syms if s.get("kind") in ("class", "record")]
         if not lines or not classes:
             continue
         for idx, line in enumerate(lines, start=1):
@@ -425,6 +427,132 @@ def _discover_config_beans(
                 ).append(fq)
 
     return bean_bindings, bean_name_to_fqnames, bean_prefixes
+
+
+def _is_bean_factory_method(sym: Mapping[str, Any], lines: Sequence[str]) -> bool:
+    decs = _json_obj(sym.get("decorators_json"))
+    if isinstance(decs, list) and any(re.search(r"@?Bean\b", str(d)) for d in decs):
+        return True
+    s_line = int(sym.get("start_line") or 0)
+    if s_line <= 0:
+        return False
+    window = lines[max(0, s_line - 4) : s_line]
+    return any(re.search(r"@Bean\b", ln) for ln in window)
+
+
+def _resolve_java_target_fq(
+    cls_ref: str,
+    pkg: str,
+    imported_fq_by_name: Mapping[str, str],
+    star_pkgs: Sequence[str],
+    class_fqs: set[str],
+    class_by_name: Mapping[str, list[str]],
+) -> str | None:
+    if "." in cls_ref and cls_ref in class_fqs:
+        return cls_ref
+    simple = cls_ref.rsplit(".", 1)[-1]
+    if simple in imported_fq_by_name and imported_fq_by_name[simple] in class_fqs:
+        return imported_fq_by_name[simple]
+    if pkg and f"{pkg}.{simple}" in class_fqs:
+        return f"{pkg}.{simple}"
+    for spkg in star_pkgs:
+        if f"{spkg}.{simple}" in class_fqs:
+            return f"{spkg}.{simple}"
+    candidates = class_by_name.get(simple, ())
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _discover_bean_factory_bindings(
+    symbols_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
+    file_lines_by_path: Mapping[str, Sequence[str]],
+    bean_bindings: Mapping[str, list[ConfigSinkBinding]],
+    best_binding: Any,
+    override_keys: Sequence[str],
+) -> dict[str, list[ConfigSinkBinding]]:
+    """Propagate @Value / @ConfigurationProperties from @Bean factories to returned classes."""
+    class_fqs: set[str] = set()
+    class_by_name: dict[str, list[str]] = {}
+    for syms in symbols_by_file.values():
+        for s in syms:
+            if s.get("kind") in ("class", "record") and s.get("fqname"):
+                fq = str(s["fqname"])
+                class_fqs.add(fq)
+                class_by_name.setdefault(str(s.get("name") or fq.rsplit(".", 1)[-1]), []).append(fq)
+
+    bean_by_name: dict[str, list[str]] = {}
+    for fq in bean_bindings:
+        bean_by_name.setdefault(fq.rsplit(".", 1)[-1], []).append(fq)
+
+    factory_bindings: dict[str, list[ConfigSinkBinding]] = {}
+    for fpath, syms in symbols_by_file.items():
+        if not fpath.endswith((".java", ".kt")):
+            continue
+        lines = file_lines_by_path.get(fpath)
+        if not lines:
+            continue
+
+        pkg = ""
+        imported_fq: dict[str, str] = {}
+        star_pkgs: list[str] = []
+        for ln in lines:
+            if not pkg and (pm := re.match(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;?", ln)):
+                pkg = pm.group(1)
+            elif im := re.match(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;?", ln):
+                imp = im.group(1)
+                if imp.endswith(".*"):
+                    star_pkgs.append(imp[:-2])
+                else:
+                    imported_fq[imp.rsplit(".", 1)[-1]] = imp
+
+        full_text = "\n".join(lines)
+        for sym in syms:
+            if sym.get("kind") not in ("method", "function"):
+                continue
+            s_line, e_line = int(sym.get("start_line") or 0), int(sym.get("end_line") or 0)
+            if not (s_line and e_line) or not _is_bean_factory_method(sym, lines):
+                continue
+
+            span_lines = lines[max(0, s_line - 1) : e_line]
+            span_text = "\n".join(span_lines)
+            matched: list[ConfigSinkBinding] = []
+
+            for offset, ln in enumerate(span_lines):
+                abs_line = max(1, s_line) + offset
+                for vm in _SPRING_VALUE_RE.finditer(ln):
+                    prop_key = vm.group(1).strip()
+                    b = best_binding(prop_key)
+                    if b is None and (
+                        (_URL_KEY_HINT_RE.search(prop_key) and not _SECRET_KEY_RE.search(prop_key))
+                        or _matches_any_pattern(override_keys, prop_key)
+                    ):
+                        b = ConfigSinkBinding(prop_key, None, None, fpath, abs_line)
+                    if b is not None:
+                        matched.append(b)
+
+            for bname, fqnames in bean_by_name.items():
+                if not re.search(rf"\b{re.escape(bname)}\b", span_text):
+                    continue
+                for fq in fqnames:
+                    if (
+                        len(fqnames) == 1
+                        or imported_fq.get(bname) == fq
+                        or (pkg and f"{pkg}.{bname}" == fq)
+                        or fq in full_text
+                    ):
+                        matched.extend(bean_bindings[fq])
+
+            if not matched:
+                continue
+            for nm in re.finditer(
+                r"\breturn\s+new\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(?:<[^>]*>)?\s*\(", span_text
+            ):
+                target_fq = _resolve_java_target_fq(
+                    nm.group(1), pkg, imported_fq, star_pkgs, class_fqs, class_by_name
+                )
+                if target_fq:
+                    factory_bindings.setdefault(target_fq, []).extend(matched)
+
+    return factory_bindings
 
 
 def _referenced_beans(
@@ -499,6 +627,9 @@ def resolve_config_wired_sinks(
 
     bean_bindings, bean_name_to_fqnames, bean_prefixes = _discover_config_beans(
         symbols_by_file, file_lines_by_path, bindings_by_key, best_binding
+    )
+    factory_bindings = _discover_bean_factory_bindings(
+        symbols_by_file, file_lines_by_path, bean_bindings, best_binding, override_keys
     )
     refs_by_file: dict[str, list[Mapping[str, Any]]] = {}
     for row in references:
@@ -622,6 +753,9 @@ def resolve_config_wired_sinks(
                 if leaf_specific:
                     bean_hits = leaf_specific
         matched.extend(b for _, b in bean_hits)
+        target_cls_fq = str(enclosing_cls["fqname"]) if enclosing_cls else sfq.rsplit(".", 1)[0]
+        if target_cls_fq in factory_bindings:
+            matched.extend(factory_bindings[target_cls_fq])
 
         override_matched = (
             [*matched, ConfigSinkBinding("", cand_host, None, cfile, cline)]

@@ -100,6 +100,20 @@ _REVERSE_DOMAIN_TLDS = REVERSE_DOMAIN_TLDS
 _URL_LITERAL_RE = re.compile(
     r"""https?://([A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?)(?:/[^\s'"`]*)?"""
 )
+_DS_URL_RE = re.compile(
+    r"(?:jdbc:(postgresql|postgres|mysql|mariadb|oracle|sqlserver)|(postgresql|postgres|redis|mongodb))://([A-Za-z0-9][A-Za-z0-9._-]*)",
+    re.I,
+)
+_DS_URL_SPECS: dict[str, tuple[str, str, str]] = {
+    "postgresql": ("sql", "postgres", "PostgreSQL"),
+    "postgres": ("sql", "postgres", "PostgreSQL"),
+    "mysql": ("sql", "mysql", "MySQL"),
+    "mariadb": ("sql", "mariadb", "MariaDB"),
+    "oracle": ("sql", "oracle", "Oracle"),
+    "sqlserver": ("sql", "sqlserver", "SQL Server"),
+    "redis": ("cache", "redis", "Redis"),
+    "mongodb": ("nosql", "mongodb", "MongoDB"),
+}
 _SPRING_VALUE_RE = re.compile(r"""@Value\(\s*["']\$\{([^:}]+)(?::[^}]*)?\}["']\s*\)""")
 _ENV_REF_RE = re.compile(
     r"""(?:os\.environ(?:\.get)?\s*[\[(]\s*|os\.(?:getenv|Getenv|LookupEnv)\s*\(\s*|process\.env\.)['"]?([A-Za-z_][A-Za-z0-9_]*)"""
@@ -766,6 +780,9 @@ def _collect_infra_boundaries(
     config_bindings_by_key: dict[str, list[dict[str, Any]]] = {}
     pending_env_bindings: list[dict[str, Any]] = []
     env_url_refs_from_services: list[tuple[str, str, str, str, str]] = []
+    env_ds_refs_from_services: list[tuple[str, str, int]] = []
+    compose_services_by_file: dict[str, set[str]] = {}
+    config_binding_rows: list[tuple[str, int, str]] = []
 
     def add_boundary(
         boundary: str,
@@ -831,6 +848,9 @@ def _collect_infra_boundaries(
 
         if stype == "service" and summary.get("service"):
             svc_name = str(summary["service"])
+            compose_services_by_file.setdefault(row["file_path"], set()).add(
+                svc_name.strip().lower()
+            )
             if img_boundary_id is not None:
                 ds_by_service_name.setdefault(svc_name.lower(), img_boundary_id)
             env_dict = summary.get("environment") or {}
@@ -846,6 +866,14 @@ def _collect_infra_boundaries(
                         if parsed.hostname:
                             env_url_refs_from_services.append(
                                 (str(ek), parsed.hostname.lower(), m.group(0), evidence, svc_name)
+                            )
+                    m_ds = _DS_URL_RE.search(unwrapped)
+                    if m_ds:
+                        scheme = (m_ds.group(1) or m_ds.group(2)).lower()
+                        if spec := _DS_URL_SPECS.get(scheme):
+                            ds_bid = add_boundary("datastore", *spec, evidence)
+                            env_ds_refs_from_services.append(
+                                (ds_bid, row["file_path"], int(row["line"]))
                             )
             if classified_img is None:
                 raw_services.append(
@@ -863,6 +891,8 @@ def _collect_infra_boundaries(
 
         if stype == "config_binding":
             key = str(summary.get("key") or "")
+            if key:
+                config_binding_rows.append((row["file_path"], int(row["line"]), key))
             host = summary.get("url_host")
             val = summary.get("value")
             profile = summary.get("profile")
@@ -1349,10 +1379,17 @@ def _collect_infra_boundaries(
 
     for svc in raw_services:
         svc_name_l = svc["name"].strip().lower()
-        for dep in svc.get("depends_on") or ():
-            if str(dep).strip().lower() == svc_name_l:
+        deps = [str(dep).strip().lower() for dep in (svc.get("depends_on") or ())]
+        if svc_name_l in sidecars_by_host:
+            same_file_svcs = compose_services_by_file.get(svc["file"], set())
+            if any(dep != svc_name_l and dep in same_file_svcs for dep in deps):
+                _record_compose_topology_edge(
+                    sidecars_by_host[svc_name_l]["id"], svc["file"], svc["line"], "depends_on"
+                )
+        for dep in deps:
+            if dep == svc_name_l:
                 continue
-            target_id = _resolve_compose_target(str(dep))
+            target_id = _resolve_compose_target(dep)
             if target_id:
                 _record_compose_topology_edge(target_id, svc["file"], svc["line"], "depends_on")
 
@@ -1363,6 +1400,35 @@ def _collect_infra_boundaries(
         if target_id:
             epath, eline_s = ev_str.rsplit(":", 1)
             _record_compose_topology_edge(target_id, epath, int(eline_s), "http_request")
+
+    seen_ds_env: set[tuple[str, str, int]] = set()
+    for ds_bid, fpath, line_no in env_ds_refs_from_services:
+        if (ds_bid, fpath, line_no) in seen_ds_env:
+            continue
+        seen_ds_env.add((ds_bid, fpath, line_no))
+        _record_compose_topology_edge(ds_bid, fpath, line_no, "depends_on")
+
+    seen_cfg_svc: set[tuple[str, str]] = set()
+    for cfg_file, cfg_line, key in config_binding_rows:
+        if cfg_file in compose_services_by_file:
+            continue
+        for b in config_bindings_by_key.get(key.lower(), ()):
+            host = str(b.get("host") or "").lower()
+            sc = sidecars_by_host.get(host)
+            if sc is not None and (cfg_file, sc["id"]) not in seen_cfg_svc:
+                seen_cfg_svc.add((cfg_file, sc["id"]))
+                if not sc["bound_by"]:
+                    sc["bound_by"].append({"path": cfg_file, "line": cfg_line})
+                sidecar_edges.append(
+                    {
+                        "source": f"file:{cfg_file}",
+                        "target": sc["id"],
+                        "kind": "depends_on",
+                        "file": cfg_file,
+                        "line": cfg_line,
+                        "confidence": "config",
+                    }
+                )
 
     sidecars_list: list[dict[str, Any]] = []
     for sid in sorted(sidecar_map):
@@ -1877,9 +1943,13 @@ def build_graph(
             rules=active_boundary_rules,
         )
     )
+    config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
+    for sym in symbol_rows:
+        if sym.get("kind") == "record":
+            config_symbols_by_file.setdefault(sym["file_path"], []).append(sym)
     boundary_candidates, cfg_sidecar_edges, cfg_boundaries = resolve_config_wired_sinks(
         boundary_candidates,
-        symbols_by_file,
+        config_symbols_by_file,
         infra_rows,
         repo=repo,
         sidecars_by_host=sidecars_by_host,
