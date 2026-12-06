@@ -502,9 +502,7 @@ def _resolve_polyglot_sidecar_links(
         lines = file_cache.lines(csvc["file"])
         for ek, ev in env.items():
             unwrapped = (
-                re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev).strip()
-                if isinstance(ev, str)
-                else ""
+                re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev).strip() if isinstance(ev, str) else ""
             )
             m = _URL_RE.search(unwrapped) if unwrapped else None
             if not m:

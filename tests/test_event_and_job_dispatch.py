@@ -55,7 +55,8 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
                 "    public void onOrder(OrderCreatedEvent event) {}\n"
                 "    @EventListener\n"
                 "    public void onPaymentFailed(PaymentFailedEvent event) {}\n"
-                "    @EventListener(classes = {OrderCreatedEvent.class, PaymentFailedEvent.class})\n"
+                "    @EventListener(classes = "
+                "{OrderCreatedEvent.class, PaymentFailedEvent.class})\n"
                 "    public void onAny(Object event) {}\n"
                 "}\n"
             ),
@@ -122,7 +123,8 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
                 '        jobService.submit("ORDER.PROCESS", docId);\n'
                 "    }\n"
                 "    public void triggerInline(String docId) {\n"
-                '        jobService.submit(new JobSubmissionRequest("LSQM.DOCUMENT.SUMMARIZE", docId));\n'
+                "        jobService.submit(new JobSubmissionRequest("
+                '"LSQM.DOCUMENT.SUMMARIZE", docId));\n'
                 "    }\n"
                 "}\n"
             ),
