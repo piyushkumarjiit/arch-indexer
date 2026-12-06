@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { diversifyFlows, shortFlowTarget } from "../data/flows";
 import { layerForEdgeKind } from "../data/layers";
 import type {
   ChunkFileRow,
@@ -10,6 +11,7 @@ import type {
   OverviewData,
   PartChunk,
   RuntimeOverlayData,
+  SearchTuple,
   ViewEdgeData,
   ViewNodeData,
 } from "../types/bundle";
@@ -26,6 +28,140 @@ export { ALLOWED_EDITOR_URL_SCHEMES, buildEditorHref };
 
 function formatEvidenceCitation(ev: Evidence): string {
   return `${ev.file}:${ev.line}`;
+}
+
+interface CrossPartCallee {
+  targetId: string;
+  targetLabel: string;
+  targetPartId: string;
+  targetPartName: string;
+  kinds: string[];
+  hasAmbiguous: boolean;
+}
+
+function computeCrossPartCallees(
+  node: ViewNodeData,
+  overview: OverviewData | null,
+  chunks: Record<string, PartChunk>,
+  searchIndex?: SearchTuple[] | null,
+): CrossPartCallee[] {
+  if (!overview) return [];
+
+  const partNameById = new Map(overview.parts.map((p) => [p.id, p.name]));
+  const boundaryIds = new Set(overview.boundaries.map((b) => b.id));
+  const isBoundaryTarget = (id: string): boolean =>
+    boundaryIds.has(id) ||
+    id.startsWith("ds:") ||
+    id.startsWith("ext:") ||
+    id.startsWith("svc:") ||
+    id.startsWith("res:");
+
+  const nodePartMap = new Map<string, string>();
+  const labelMap = new Map<string, string>();
+  if (searchIndex) {
+    for (const tuple of searchIndex) {
+      const [id, label, , partId] = tuple;
+      if (label) labelMap.set(id, label);
+      if (partId) nodePartMap.set(id, partId);
+    }
+  }
+  for (const p of overview.parts) {
+    nodePartMap.set(p.id, p.id);
+    labelMap.set(p.id, p.name);
+  }
+  for (const g of overview.groups) {
+    nodePartMap.set(g.id, g.part_id);
+    labelMap.set(g.id, g.name);
+  }
+  const groupNodeIds = new Set<string>();
+  const fileNodeIds = new Set<string>();
+  const isFileNode =
+    node.kind === "file" || node.kind === "infra_file" || node.id.startsWith("file:");
+  const targetFilePath = isFileNode
+    ? (node.filePath ?? (node.id.startsWith("file:") ? node.id.slice(5) : undefined))
+    : undefined;
+
+  for (const [pid, chunk] of Object.entries(chunks)) {
+    const chunkPartId = chunk.part_id || pid;
+    for (const f of chunk.files) {
+      nodePartMap.set(`file:${f.path}`, chunkPartId);
+    }
+    for (const cn of chunk.nodes) {
+      const resolvedPart =
+        overview.groups.find((g) => g.id === cn.module_id)?.part_id ?? chunkPartId;
+      nodePartMap.set(cn.id, resolvedPart);
+      labelMap.set(cn.id, cn.label);
+      if (node.kind === "group" && cn.module_id === node.id) {
+        groupNodeIds.add(cn.id);
+      }
+      if (targetFilePath && cn.file === targetFilePath) {
+        fileNodeIds.add(cn.id);
+      }
+    }
+  }
+
+  const currentPartId = node.partId ?? nodePartMap.get(node.id);
+  if (!currentPartId) return [];
+
+  const agg = new Map<
+    string,
+    { targetPartId: string; kinds: Set<string>; hasAmbiguous: boolean }
+  >();
+  const addTarget = (
+    targetId: string,
+    kinds: Iterable<string>,
+    isAmbiguous: boolean,
+  ) => {
+    if (isBoundaryTarget(targetId)) return;
+    const targetPartId = nodePartMap.get(targetId) ?? "";
+    if (targetPartId === currentPartId) return;
+    let entry = agg.get(targetId);
+    if (!entry) {
+      entry = { targetPartId, kinds: new Set(), hasAmbiguous: false };
+      agg.set(targetId, entry);
+    }
+    for (const k of kinds) entry.kinds.add(k);
+    if (isAmbiguous) entry.hasAmbiguous = true;
+  };
+
+  if (node.id === currentPartId || node.kind === "group") {
+    for (const oe of overview.edges) {
+      if (node.id === currentPartId) {
+        const srcPart = nodePartMap.get(oe.source) ?? oe.source;
+        if (srcPart !== currentPartId) continue;
+      } else if (oe.source !== node.id) {
+        continue;
+      }
+      addTarget(oe.target, Object.keys(oe.kinds), oe.confidence === "ambiguous");
+    }
+  }
+
+  const isPartInspect = node.id === currentPartId;
+  for (const chunk of Object.values(chunks)) {
+    for (const ce of chunk.edges) {
+      const matchesSource =
+        ce.source === node.id ||
+        (isPartInspect && nodePartMap.get(ce.source) === currentPartId) ||
+        (node.kind === "group" && groupNodeIds.has(ce.source)) ||
+        (Boolean(targetFilePath) &&
+          (ce.file === targetFilePath || fileNodeIds.has(ce.source)));
+      if (!matchesSource) continue;
+      addTarget(ce.target, [ce.kind], ce.confidence === "ambiguous");
+    }
+  }
+
+  return Array.from(agg.entries())
+    .map(([targetId, info]) => ({
+      targetId,
+      targetLabel: labelMap.get(targetId) ?? targetId,
+      targetPartId: info.targetPartId,
+      targetPartName: info.targetPartId
+        ? (partNameById.get(info.targetPartId) ?? info.targetPartId)
+        : "other part",
+      kinds: Array.from(info.kinds).sort(),
+      hasAmbiguous: info.hasAmbiguous,
+    }))
+    .sort((a, b) => a.targetId.localeCompare(b.targetId));
 }
 
 function resolveFallbackNode(
@@ -102,6 +238,7 @@ export function Inspector({
   descriptions,
   runtime,
   dataflow,
+  searchIndex,
   onClose,
   onSelectNode,
   onDrillNode,
@@ -117,6 +254,7 @@ export function Inspector({
   descriptions: DescriptionsData | null;
   runtime: RuntimeOverlayData | null;
   dataflow: DataflowData | null;
+  searchIndex?: SearchTuple[] | null;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
   onDrillNode?: (node: ViewNodeData) => void;
@@ -203,7 +341,10 @@ export function Inspector({
                 );
               })}
               {selectedEdge.confidence && (
-                <span className={`arch-badge arch-badge--${selectedEdge.confidence}`}>
+                <span
+                  className={`arch-badge arch-badge--${selectedEdge.confidence}`}
+                  data-testid={selectedEdge.confidence === "ambiguous" ? "ambiguous-edge-badge" : undefined}
+                >
                   {selectedEdge.confidence === "heuristic" ? "approx (heuristic)" : selectedEdge.confidence}
                 </span>
               )}
@@ -296,11 +437,12 @@ export function Inspector({
 
   const incoming = visibleEdges.filter((e) => e.target === resolvedNode.id);
   const outgoing = visibleEdges.filter((e) => e.source === resolvedNode.id);
-
-  const shortFlowTarget = (endsAt: string): string => {
-    const parts = endsAt.split(":");
-    return parts[parts.length - 1] || endsAt;
-  };
+  const crossPartCallees = computeCrossPartCallees(
+    resolvedNode,
+    overview,
+    chunks,
+    searchIndex,
+  );
 
   const rawFlowsThrough: Array<{
     id: string;
@@ -346,13 +488,19 @@ export function Inspector({
     }
   }
 
+  const diverseFlowsThrough = diversifyFlows(
+    rawFlowsThrough,
+    (fl) => fl.entryId,
+    (fl) => fl.endsAt,
+  );
+
   const shortTargetCounts = new Map<string, number>();
-  for (const fl of rawFlowsThrough) {
+  for (const fl of diverseFlowsThrough) {
     const shortKey = `${fl.entryId}\0${shortFlowTarget(fl.endsAt)}`;
     shortTargetCounts.set(shortKey, (shortTargetCounts.get(shortKey) ?? 0) + 1);
   }
 
-  const flowsThrough = rawFlowsThrough.map((fl) => {
+  const flowsThrough = diverseFlowsThrough.map((fl) => {
     const stepLabel = `${fl.stepCount} ${fl.stepCount === 1 ? "step" : "steps"}`;
     const hasTarget = Boolean(fl.endsAt && fl.endsAt !== fl.entryId);
     const shortTgt = shortFlowTarget(fl.endsAt);
@@ -627,6 +775,9 @@ export function Inspector({
                 >
                   <span>&larr; {e.source}</span>
                   <span className="arch-badge">{e.kinds.join(", ")}</span>
+                  {e.confidence === "ambiguous" && (
+                    <span className="arch-badge arch-badge--ambiguous">ambiguous</span>
+                  )}
                 </button>
               ))
             )}
@@ -648,11 +799,41 @@ export function Inspector({
                 >
                   <span>&rarr; {e.target}</span>
                   <span className="arch-badge">{e.kinds.join(", ")}</span>
+                  {e.confidence === "ambiguous" && (
+                    <span className="arch-badge arch-badge--ambiguous">ambiguous</span>
+                  )}
                 </button>
               ))
             )}
           </div>
         </div>
+
+        {crossPartCallees.length > 0 && (
+          <div className="arch-detail-block" data-testid="cross-part-callees-section">
+            <div className="arch-detail-label">
+              Cross-part callees ({crossPartCallees.length})
+            </div>
+            <div className="arch-links-list">
+              {crossPartCallees.map((callee) => (
+                <button
+                  key={callee.targetId}
+                  type="button"
+                  className="arch-link-item"
+                  onClick={() => onSelectNode(callee.targetId)}
+                >
+                  <span>&rarr; {callee.targetLabel}</span>
+                  <span className="arch-tag-row">
+                    <span className="arch-badge">{callee.targetPartName}</span>
+                    <span className="arch-badge">{callee.kinds.join(", ")}</span>
+                    {callee.hasAmbiguous && (
+                      <span className="arch-badge arch-badge--ambiguous">ambiguous</span>
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {flowsThrough.length > 0 && (
           <div className="arch-detail-block">

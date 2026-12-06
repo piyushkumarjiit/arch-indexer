@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { selectDiverseFlowIndex, shortFlowTarget } from "../data/flows";
 import { useViewerStore } from "../state/store";
 import { GraphCanvas } from "./GraphCanvas";
 import { buildOverviewGraph } from "./viewGraphs";
@@ -44,6 +45,11 @@ export function OverviewView() {
     });
   }, [overview, chunks, layers, exactOnly, runtime, dataflow, descriptions, activeFlow, flowStepIndex, activeTrace, traceSpanIndex]);
 
+  const diverseFlows = useMemo(
+    () => (overview ? selectDiverseFlowIndex(overview.flow_index, 4) : []),
+    [overview],
+  );
+
   if (!overview) return null;
 
   const totalFiles = overview.tier_summary.total_files;
@@ -77,19 +83,30 @@ export function OverviewView() {
             <span className="arch-stat-lbl">Folded (300 cap)</span>
           </div>
         )}
-        {overview.flow_index.length > 0 && (
-          <div className="arch-summary-flows">
+        {diverseFlows.length > 0 && (
+          <div className="arch-summary-flows" data-testid="overview-flow-pills">
             <span className="arch-toolbar-label">Flows:</span>
-            {overview.flow_index.slice(0, 4).map((fl) => (
-              <button
-                key={fl.id}
-                type="button"
-                className="arch-chip"
-                onClick={() => void startFlow(fl.id, fl.part_id)}
-              >
-                {fl.entry_id} ({fl.step_count})
-              </button>
-            ))}
+            {diverseFlows.map((fl) => {
+              const hasTarget = Boolean(fl.ends_at && fl.ends_at !== fl.entry_id);
+              const label = hasTarget
+                ? `${fl.entry_id} -> ${shortFlowTarget(fl.ends_at)} (${fl.step_count})`
+                : `${fl.entry_id} (${fl.step_count})`;
+              return (
+                <button
+                  key={fl.id}
+                  type="button"
+                  className="arch-chip"
+                  title={
+                    hasTarget
+                      ? `${fl.entry_id} -> ${fl.ends_at} (${fl.step_count})`
+                      : `${fl.entry_id} (${fl.step_count})`
+                  }
+                  onClick={() => void startFlow(fl.id, fl.part_id)}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

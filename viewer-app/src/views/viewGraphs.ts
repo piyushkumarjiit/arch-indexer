@@ -107,6 +107,9 @@ function mergeEdgeIntoMap(
   existing.kindCounts = mergedCounts;
   existing.count += edge.count;
   existing.isDataflow = Boolean(existing.isDataflow || edge.isDataflow);
+  if (edge.confidence === "ambiguous") {
+    existing.confidence = "ambiguous";
+  }
   if (existing.evidence && edge.evidence) {
     for (const ev of edge.evidence) {
       if (existing.evidence.length >= 3) break;
@@ -301,6 +304,7 @@ export function buildOverviewGraph(opts: ViewBuildOptions): ViewGraphInput {
   const edgeMap = new Map<string, ViewEdgeData>();
 
   for (const oe of overview.edges as OverviewEdge[]) {
+    if (!passesConfidenceFilter(oe.confidence, exactOnly)) continue;
     const src = groupToPart.get(oe.source) ?? oe.source;
     const tgt = groupToPart.get(oe.target) ?? oe.target;
     if (src === tgt) continue;
@@ -314,6 +318,7 @@ export function buildOverviewGraph(opts: ViewBuildOptions): ViewGraphInput {
       kindCounts,
       label: count > 1 ? `${kinds.join(", ")} (${count})` : kinds.join(", "),
       count,
+      confidence: oe.confidence,
       evidence: oe.evidence_sample,
     };
     mergeEdgeIntoMap(edgeMap, edge);
@@ -492,6 +497,7 @@ export function buildPartGraph(
 
   const edgeMap = new Map<string, ViewEdgeData>();
   for (const oe of overview.edges) {
+    if (!passesConfidenceFilter(oe.confidence, exactOnly)) continue;
     const { kinds, kindCounts, count } = filterKindsByLayers(oe.kinds, layers);
     if (kinds.length === 0 || count <= 0) continue;
 
@@ -514,6 +520,7 @@ export function buildPartGraph(
         kinds,
         kindCounts,
         count,
+        confidence: oe.confidence,
         evidence: oe.evidence_sample,
         label: count > 1 ? `${kinds.join(", ")} (${count})` : kinds.join(", "),
       });

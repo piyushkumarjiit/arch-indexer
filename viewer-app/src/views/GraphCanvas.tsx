@@ -1,5 +1,5 @@
 import "@xyflow/react/dist/style.css";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -8,10 +8,15 @@ import {
   Position,
   ReactFlow,
   ViewportPortal,
+  getViewportForBounds,
+  useNodesInitialized,
+  useOptionsStore,
   useReactFlow,
+  useViewportStore,
   type Edge,
   type Node,
   type NodeProps,
+  type Rect,
 } from "@xyflow/react";
 import { edgeStrokeColor } from "../data/layers";
 import {
@@ -160,6 +165,11 @@ function ArchNodeCard({ data, selected }: NodeProps<Node<ViewNodeData & Record<s
           {data.confidence === "heuristic" && (
             <span className="arch-badge arch-badge--heuristic">approx</span>
           )}
+          {data.confidence === "ambiguous" && (
+            <span className="arch-badge arch-badge--ambiguous" data-testid="ambiguous-node-badge">
+              ambiguous
+            </span>
+          )}
           {data.descriptionStale && (
             <span className="arch-badge arch-badge--stale">stale</span>
           )}
@@ -215,27 +225,107 @@ const nodeTypes = {
   archCard: ArchNodeCard,
 };
 
+const BASE_MIN_ZOOM = 0.01;
+const FIT_VIEW_PADDING = 0.12;
+
+// Zoom needed to fit every node in the canvas. Very tall layouts (e.g. a hub
+// part calling hundreds of parts, which ELK stacks into one layer) need less
+// than BASE_MIN_ZOOM, so the canvas minZoom is lowered for that view instead of
+// leaving cards outside the fit.
+function zoomToFitBounds(bounds: Rect | null, width: number, height: number): number {
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0 || width <= 0 || height <= 0) {
+    return BASE_MIN_ZOOM;
+  }
+  return getViewportForBounds(bounds, width, height, 0, 2, FIT_VIEW_PADDING).zoom;
+}
+
+function layoutBounds(layout: LayoutResult): Rect | null {
+  if (layout.nodes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of layout.nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.width);
+    maxY = Math.max(maxY, n.y + n.height);
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
 function FitViewOnLayout({
   viewKey,
   layout,
+  nodeCount,
+  onMinZoom,
 }: {
   viewKey: string;
   layout: LayoutResult | null;
+  nodeCount: number;
+  onMinZoom: (minZoom: number) => void;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, getNodes, getNodesBounds } = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  const minZoom = useOptionsStore((s) => s.minZoom);
   useEffect(() => {
     if (!layout) return;
+    const nodes = getNodes();
+    const bounds =
+      nodesInitialized && nodes.length > 0 ? getNodesBounds(nodes) : layoutBounds(layout);
+    onMinZoom(Math.min(BASE_MIN_ZOOM, zoomToFitBounds(bounds, width, height)));
+  }, [layout, width, height, nodesInitialized, nodeCount, getNodes, getNodesBounds, onMinZoom]);
+  // Fit once per view/layout, again once node sizes are first measured, and
+  // again if the fit-driven minZoom drops. Selecting a node rebuilds the node
+  // objects, which briefly flips nodesInitialized; that must not re-fit and
+  // throw away the user's pan/zoom.
+  const lastFit = useRef<{
+    layout: LayoutResult;
+    viewKey: string;
+    nodeCount: number;
+    measured: boolean;
+    minZoom: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!layout) return;
+    const prev = lastFit.current;
+    const sameView =
+      prev !== null &&
+      prev.layout === layout &&
+      prev.viewKey === viewKey &&
+      prev.nodeCount === nodeCount;
+    const needsFit =
+      !sameView || (nodesInitialized && !prev.measured) || minZoom < prev.minZoom;
+    if (!needsFit) return;
     let cancelled = false;
-    const rafId = requestAnimationFrame(() => {
-      if (!cancelled) {
-        void fitView({ padding: 0.12, duration: 0 });
-      }
+    let innerRafId = 0;
+    const outerRafId = requestAnimationFrame(() => {
+      innerRafId = requestAnimationFrame(() => {
+        if (!cancelled) {
+          lastFit.current = {
+            layout,
+            viewKey,
+            nodeCount,
+            measured: nodesInitialized || (sameView && prev.measured),
+            minZoom,
+          };
+          void fitView({
+            padding: FIT_VIEW_PADDING,
+            duration: 0,
+            includeHiddenNodes: false,
+            minZoom,
+          });
+        }
+      });
     });
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      cancelAnimationFrame(outerRafId);
+      if (innerRafId) cancelAnimationFrame(innerRafId);
     };
-  }, [fitView, viewKey, layout]);
+  }, [fitView, viewKey, layout, nodesInitialized, nodeCount, minZoom]);
   return null;
 }
 
@@ -267,6 +357,7 @@ export function GraphCanvas({
     result: LayoutResult;
   } | null>(null);
   const layout = layoutState && layoutState.key === viewKey ? layoutState.result : null;
+  const [minZoom, setMinZoom] = useState(BASE_MIN_ZOOM);
 
   useEffect(() => {
     let cancelled = false;
@@ -341,12 +432,18 @@ export function GraphCanvas({
     return edges.map((e) => {
       const isSelected = e.id === selectedEdgeId;
       const stroke = isSelected ? "#facc15" : edgeStrokeColor(e, layers);
+      const isAmbiguous = e.confidence === "ambiguous";
+      const label = isAmbiguous
+        ? e.label
+          ? `${e.label} · ambiguous`
+          : "ambiguous"
+        : e.label;
       return {
         id: e.id,
         source: e.source,
         target: e.target,
-        label: e.label,
-        labelShowBg: Boolean(e.label),
+        label,
+        labelShowBg: Boolean(label),
         labelBgPadding: [4, 2] as [number, number],
         labelBgBorderRadius: 4,
         labelBgStyle: {
@@ -369,7 +466,12 @@ export function GraphCanvas({
         style: {
           stroke,
           strokeWidth: e.highlighted || isSelected ? 2.5 : 1.5,
-          strokeDasharray: e.runtimeOnly || e.isDataflow ? "5 4" : undefined,
+          strokeDasharray:
+            e.runtimeOnly || e.isDataflow
+              ? "5 4"
+              : e.confidence === "ambiguous"
+                ? "3 3"
+                : undefined,
           opacity: e.dimmed ? 0.25 : 1,
         },
       };
@@ -397,7 +499,7 @@ export function GraphCanvas({
           edges={rfEdges}
           nodeTypes={nodeTypes}
           fitView
-          minZoom={0.15}
+          minZoom={minZoom}
           maxZoom={2}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -409,7 +511,12 @@ export function GraphCanvas({
           }}
           onEdgeClick={(_ev, edge) => onSelectEdge(edge.id)}
         >
-          <FitViewOnLayout viewKey={viewKey} layout={layout} />
+          <FitViewOnLayout
+            viewKey={viewKey}
+            layout={layout}
+            nodeCount={rfNodes.length}
+            onMinZoom={setMinZoom}
+          />
           {swimlanes.length > 0 && (
             <ViewportPortal>
               <div className="arch-swimlane-layer" aria-hidden="true">

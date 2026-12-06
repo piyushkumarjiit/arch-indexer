@@ -91,6 +91,7 @@ export function App() {
   const setRuntimeOverlay = useViewerStore((s) => s.setRuntimeOverlay);
   const openSearch = useViewerStore((s) => s.openSearch);
   const closeSearch = useViewerStore((s) => s.closeSearch);
+  const ensureSearchIndex = useViewerStore((s) => s.ensureSearchIndex);
   const toggleRecentBoard = useViewerStore((s) => s.toggleRecentBoard);
   const goToBreadcrumb = useViewerStore((s) => s.goToBreadcrumb);
   const goUp = useViewerStore((s) => s.goUp);
@@ -113,6 +114,12 @@ export function App() {
   const navigateToNodeId = useViewerStore((s) => s.navigateToNodeId);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Cross-part callee rows resolve entrypoint labels and parts from the search
+  // index, so load it as soon as the Inspector is shown.
+  useEffect(() => {
+    if (inspectorOpen && overview) void ensureSearchIndex();
+  }, [inspectorOpen, overview, ensureSearchIndex]);
 
   useEffect(() => {
     const initial = readEmbeddedOverview();
@@ -527,6 +534,7 @@ export function App() {
           descriptions={descriptions}
           runtime={runtime}
           dataflow={dataflow}
+          searchIndex={searchIndex}
           onClose={closeInspector}
           onSelectNode={(id) => void navigateToNodeId(id)}
           onDrillNode={(node) => {
