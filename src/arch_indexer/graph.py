@@ -26,6 +26,7 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _repository_stores,
 )
 from arch_indexer.core.config_wiring import resolve_config_wired_sinks
+from arch_indexer.core.dispatch_events import resolve_event_job_and_sidecar_dispatches
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.http_wrappers import (  # noqa: F401
     _analyze_http_wrappers,
@@ -2010,6 +2011,27 @@ def build_graph(
         file_info,
         scan_packages,
     )
+    pre_dispatch_targets = {
+        str(c["target"])
+        for c in boundary_candidates
+        if str(c.get("target") or "").startswith(("ext:host:", "ext:cfg:"))
+    }
+    dispatch_event_edges, polyglot_sidecar_edges, boundary_candidates = (
+        resolve_event_job_and_sidecar_dispatches(
+            all_fact_rows=all_fact_rows,
+            entrypoint_rows=entrypoint_rows,
+            entrypoint_nodes=entrypoint_nodes,
+            symbols_by_file=symbols_by_file,
+            symbols_by_fqname=symbols_by_fqname,
+            infra_rows=infra_rows,
+            boundary_candidates=boundary_candidates,
+            repo=repo,
+        )
+    )
+    sidecar_edges.extend(polyglot_sidecar_edges)
+    remaining_dispatch_targets = {str(c.get("target") or "") for c in boundary_candidates}
+    for bid in pre_dispatch_targets - remaining_dispatch_targets:
+        boundaries.pop(bid, None)
 
     # HTTP wrappers & FE -> BE route linking.
     wrapper_calls, wrapper_caller_edges = _http_wrappers(
@@ -2088,6 +2110,8 @@ def build_graph(
         | {edge["target_fqname"] for edge in implements_edges}
         | {edge["source_fqname"] for edge in register_edges}
         | {edge["target_fqname"] for edge in register_edges}
+        | {edge["source_fqname"] for edge in dispatch_event_edges}
+        | {edge["target_fqname"] for edge in dispatch_event_edges}
         | {edge["caller_fqname"] for edge in wrapper_caller_edges}
         | {edge["source_fqname"] for edge in sidecar_edges if edge.get("source_fqname")}
         | {candidate["source_fqname"] for candidate in boundary_candidates}
@@ -2301,6 +2325,25 @@ def build_graph(
                 "confidence": "heuristic",
             }
         )
+
+    for dedge in dispatch_event_edges:
+        tier = tier_by_file.get(dedge["file"], "tree-sitter")
+        role_meta = _call_role_meta(dedge["target_fqname"]) if dedge["kind"] == "calls" else None
+        for source in node_ids_for(dedge["source_fqname"]):
+            for target in node_ids_for(dedge["target_fqname"]):
+                if source != target:
+                    edge_payload: dict[str, Any] = {
+                        "source": source,
+                        "target": target,
+                        "kind": dedge["kind"],
+                        "file": dedge["file"],
+                        "line": dedge["line"],
+                        "tier": tier,
+                        "confidence": dedge["confidence"],
+                    }
+                    if role_meta is not None:
+                        edge_payload["metadata"] = dict(role_meta)
+                    add_edge(edge_payload)
 
     for wc_edge in wrapper_caller_edges:
         tier = tier_by_file.get(wc_edge["file"], "tree-sitter")
