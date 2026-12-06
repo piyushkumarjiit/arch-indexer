@@ -225,7 +225,7 @@ const nodeTypes = {
   archCard: ArchNodeCard,
 };
 
-const BASE_MIN_ZOOM = 0.05;
+const BASE_MIN_ZOOM = 0.01;
 const FIT_VIEW_PADDING = 0.12;
 
 // Zoom needed to fit every node in the canvas. Very tall layouts (e.g. a hub
@@ -311,7 +311,12 @@ function FitViewOnLayout({
             measured: nodesInitialized || (sameView && prev.measured),
             minZoom,
           };
-          void fitView({ padding: FIT_VIEW_PADDING, duration: 0, includeHiddenNodes: false });
+          void fitView({
+            padding: FIT_VIEW_PADDING,
+            duration: 0,
+            includeHiddenNodes: false,
+            minZoom,
+          });
         }
       });
     });

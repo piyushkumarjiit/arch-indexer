@@ -66,6 +66,7 @@ export interface ViewerStoreState {
   setRuntimeOverlay: (overlay: RuntimeOverlayData | null) => void;
   ensurePartLoaded: (partId: string) => Promise<PartChunk | null>;
   openSearch: () => Promise<void>;
+  ensureSearchIndex: () => Promise<void>;
   closeSearch: () => void;
   toggleRecentBoard: (open?: boolean) => void;
 
@@ -357,13 +358,16 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
 
   openSearch: async () => {
     set({ searchOpen: true });
-    if (get().searchIndex === null) {
-      try {
-        const entries = await loadSearchIndex();
-        set({ searchIndex: entries });
-      } catch {
-        set({ searchIndex: [] });
-      }
+    await get().ensureSearchIndex();
+  },
+
+  ensureSearchIndex: async () => {
+    if (get().searchIndex !== null) return;
+    try {
+      const entries = await loadSearchIndex();
+      set({ searchIndex: entries });
+    } catch {
+      set({ searchIndex: [] });
     }
   },
 

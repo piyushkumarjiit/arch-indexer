@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { selectDiverseFlowIndex } from "../src/data/flows";
 import { capNodesForView } from "../src/data/layers";
+import { App } from "../src/App";
 import { useViewerStore } from "../src/state/store";
 import type {
   FlowIndexEntry,
@@ -345,7 +346,7 @@ describe("Viewer v2 polish (P3-05)", () => {
     expect(onSelectNode).toHaveBeenCalledWith("sym:billing.charge.bill");
   });
 
-  it("GraphCanvas and Edge Inspector render explicit ambiguous badges and 0.05 minZoom", async () => {
+  it("GraphCanvas and Edge Inspector render explicit ambiguous badges and 0.01 minZoom", async () => {
     const nodes: ViewNodeData[] = [
       {
         id: "n1",
@@ -649,5 +650,71 @@ describe("Viewer v2 polish (P3-05)", () => {
     expect(mergedFoldEdge).toBeDefined();
     expect(mergedFoldEdge!.target).toBe("fold:test");
     expect(mergedFoldEdge!.confidence).toBe("ambiguous");
+  });
+
+  it("App loads the search index for the Inspector so cross-part callees show resolved labels without opening search", async () => {
+    const { overview, chunks } = makeMultiPartOverview();
+    // An entrypoint in another part that no loaded chunk describes: only the
+    // search index (tuple: id, label, kind, part_id) knows its label and part.
+    chunks["part:api"].edges.push({
+      source: "sym:api.routes.create_order",
+      target: "ep:POST:/charge",
+      kind: "calls",
+      file: "api/routes.py",
+      line: 20,
+      confidence: "exact",
+      evidence: [{ file: "api/routes.py", line: 20, source: "scip" }],
+    });
+
+    // Intercept JSONP <script> injection (the bundle's file:// loading boundary).
+    const requested: HTMLScriptElement[] = [];
+    const realAppend = document.head.appendChild.bind(document.head);
+    const appendSpy = vi.spyOn(document.head, "appendChild").mockImplementation(((node: Node) => {
+      if (node instanceof HTMLScriptElement) {
+        requested.push(node);
+        return node;
+      }
+      return realAppend(node);
+    }) as typeof document.head.appendChild);
+    const searchRequests = () => requested.filter((s) => s.src.endsWith("search.js"));
+
+    window.__ARCH_OVERVIEW__ = overview;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      await act(async () => {
+        root!.render(<App />);
+      });
+      expect(useViewerStore.getState().searchOpen).toBe(false);
+      expect(searchRequests()).toHaveLength(0);
+
+      await act(async () => {
+        useViewerStore.setState({ chunks });
+        useViewerStore.getState().selectNode("part:api", false);
+      });
+      expect(useViewerStore.getState().searchOpen).toBe(false);
+      expect(searchRequests()).toHaveLength(1);
+
+      await act(async () => {
+        window.__ARCH_SEARCH__!([["ep:POST:/charge", "POST /charge", "entrypoint", "part:billing"]]);
+        searchRequests()[0].onload?.(new Event("load"));
+      });
+
+      const section = await vi.waitFor(() => {
+        const el = container!.querySelector('[data-testid="cross-part-callees-section"]');
+        if (!el?.textContent?.includes("POST /charge")) throw new Error("callee label not resolved");
+        return el;
+      });
+      const row = Array.from(section.querySelectorAll("button.arch-link-item")).find((b) =>
+        b.textContent?.includes("POST /charge"),
+      );
+      expect(row).toBeDefined();
+      expect(row!.textContent).toContain("billing");
+      expect(row!.textContent).not.toContain("other part");
+    } finally {
+      appendSpy.mockRestore();
+      delete window.__ARCH_OVERVIEW__;
+    }
   });
 });
