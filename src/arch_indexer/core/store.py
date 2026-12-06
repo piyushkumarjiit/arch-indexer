@@ -5,7 +5,10 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from arch_indexer.core.rule_engine import ScopeOptions
 
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.module_identity import REVERSE_DOMAIN_TLDS
@@ -1190,7 +1193,12 @@ class IndexStore:
             cursor = self.conn.execute("DELETE FROM entrypoints WHERE rule_id IS NOT NULL")
         return int(cursor.rowcount or 0)
 
-    def get_summary(self, *, include_tests: bool | None = None) -> dict[str, Any]:
+    def get_summary(
+        self,
+        *,
+        include_tests: bool | None = None,
+        scope_options: ScopeOptions | None = None,
+    ) -> dict[str, Any]:
         """Collect index summary metrics.
 
         ``include_tests=None`` reports the raw index tables. When a boolean is passed, the
@@ -1203,7 +1211,7 @@ class IndexStore:
         include_test_rows = bool(include_tests)
 
         def keep(path: str) -> bool:
-            return not scoped or in_scope(path, include_test_rows)
+            return not scoped or in_scope(path, include_test_rows, scope_options=scope_options)
 
         cursor = self.conn.cursor()
 
@@ -1262,9 +1270,14 @@ class IndexStore:
             "units": self.get_unit_records(),
         }
 
-    def format_summary(self, *, include_tests: bool | None = None) -> str:
+    def format_summary(
+        self,
+        *,
+        include_tests: bool | None = None,
+        scope_options: ScopeOptions | None = None,
+    ) -> str:
         """Format the index summary line plus each unit's tier and fallback detail."""
-        summary = self.get_summary(include_tests=include_tests)
+        summary = self.get_summary(include_tests=include_tests, scope_options=scope_options)
         breakdown_parts = [
             f"{lang}: {count} [{tier}]" for lang, tier, count in summary["files_breakdown"]
         ]

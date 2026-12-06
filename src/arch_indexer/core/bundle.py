@@ -15,7 +15,7 @@ from typing import Any
 
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.parts import derive_parts
-from arch_indexer.core.rule_engine import load_rule_overrides
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.core.source_scope import filter_rows
 from arch_indexer.viewer.renderer import safe_json_embed
 
@@ -873,6 +873,7 @@ def export_bundle(
     parts: list[dict[str, Any]] | None = None,
     delta: Mapping[str, Any] | None = None,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Any]:
     """Write ``docs/arch/overview.json``, ``chunks/*.js``, ``search.js``, ``vendor/``, and stubs."""
     repo = Path(repo_path)
@@ -885,6 +886,7 @@ def export_bundle(
     chunks_dir.mkdir(parents=True, exist_ok=True)
 
     repo_cfg = load_rule_overrides(repo)
+    effective_scope = scope_options if scope_options is not None else repo_cfg.scope_options
     docstrings: dict[str, str] = {}
     file_rows: list[dict[str, Any]] = []
     infra_rows: list[dict[str, Any]] = []
@@ -909,6 +911,7 @@ def export_bundle(
             ],
             include_tests,
             key="path",
+            scope_options=effective_scope,
         )
         infra_rows = filter_rows(
             [
@@ -919,10 +922,12 @@ def export_bundle(
                 ).fetchall()
             ],
             include_tests,
+            scope_options=effective_scope,
         )
         entry_rows = filter_rows(
             list_entrypoints(store.conn),
             include_tests,
+            scope_options=effective_scope,
         )
 
     if not file_rows:

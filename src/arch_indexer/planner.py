@@ -20,6 +20,7 @@ from arch_indexer.config import (
     RepoCachePaths,
 )
 from arch_indexer.core.entrypoints import count_entrypoints_by_file
+from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.graph import (
     _REVERSE_DOMAIN_TLDS,
     _SOURCE_ROOTS,
@@ -156,6 +157,7 @@ def build_master_index(
     *,
     include_tests: bool = False,
     module_depth: int | None = None,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Any]:
     """Generate master-index.json: compact deterministic summary for agents (SPEC 2.2, 4.3).
 
@@ -163,11 +165,18 @@ def build_master_index(
     ``include_tests`` is set (trial gap S5).
     """
     target_repo = Path(repo_path).resolve()
-    file_rows = filter_rows(store.get_file_records(), include_tests, key="path")
+    effective_scope = scope_options
+    if effective_scope is None:
+        effective_scope = load_rule_overrides(target_repo).scope_options
+    file_rows = filter_rows(
+        store.get_file_records(), include_tests, key="path", scope_options=effective_scope
+    )
     cursor = store.conn.cursor()
     cursor.execute("SELECT file_path, COUNT(*) FROM symbols GROUP BY file_path")
     symbols_by_file = {
-        row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     }
     modules_list, module_by_file, _tier_by_file = _build_modules(
         file_rows, load_module_options(target_repo, module_depth), symbols_by_file
@@ -176,16 +185,22 @@ def build_master_index(
     entrypoints_by_file = {
         fp: cnt
         for fp, cnt in count_entrypoints_by_file(store.conn).items()
-        if in_scope(fp, include_tests)
+        if in_scope(fp, include_tests, scope_options=effective_scope)
     }
 
     cursor.execute('SELECT file_path, COUNT(*) FROM "references" GROUP BY file_path')
     references_by_file = {
-        row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     }
 
     cursor.execute("SELECT file_path, COUNT(*) FROM infra_artifacts GROUP BY file_path")
-    infra_by_file = {row[0]: row[1] for row in cursor.fetchall() if in_scope(row[0], include_tests)}
+    infra_by_file = {
+        row[0]: row[1]
+        for row in cursor.fetchall()
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
+    }
 
     cursor.execute(
         "SELECT file_path, line, raw_symbol, language FROM unresolved_refs "
@@ -199,7 +214,7 @@ def build_master_index(
             "raw_symbol": row[2],
         }
         for row in cursor.fetchall()
-        if in_scope(row[0], include_tests)
+        if in_scope(row[0], include_tests, scope_options=effective_scope)
     ]
 
     cursor.execute("SELECT COUNT(*) FROM files")
@@ -442,12 +457,19 @@ def extract_delta_slice(
     module_paths: Mapping[str, str] | None = None,
     *,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Any]:
     """Extract the subset of index-delta.json relevant to a packet."""
     is_first_run = bool(delta.get("is_first_run", False))
-    target_files: set[str] = {f for f in cited_files if in_scope(f, include_tests)}
+    target_files: set[str] = {
+        f for f in cited_files if in_scope(f, include_tests, scope_options=scope_options)
+    }
     for mod in assigned_modules:
-        target_files.update(f for f in module_files.get(mod, []) if in_scope(f, include_tests))
+        target_files.update(
+            f
+            for f in module_files.get(mod, [])
+            if in_scope(f, include_tests, scope_options=scope_options)
+        )
 
     if not target_files and not assigned_modules:
         return {
@@ -467,7 +489,7 @@ def extract_delta_slice(
     deleted_files = sorted(
         f
         for f in delta.get("deleted_files", [])
-        if in_scope(f, include_tests)
+        if in_scope(f, include_tests, scope_options=scope_options)
         and (
             f in target_files
             or any(_file_belongs_to_module(f, mod, specific_paths) for mod in assigned_modules)
@@ -653,6 +675,7 @@ def _build_packet_for_sections(
     graph: dict[str, Any],
     *,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
     parts: Sequence[Mapping[str, Any]] | None = None,
     mod_to_part_id: Mapping[str, str] | None = None,
     overview: Mapping[str, Any] | None = None,
@@ -693,6 +716,7 @@ def _build_packet_for_sections(
         cited_files,
         module_paths=module_paths,
         include_tests=include_tests,
+        scope_options=scope_options,
     )
     d_diagrams = resolve_packet_diagram_ids(
         section_ids,
@@ -815,6 +839,7 @@ def run_plan(
 
     # pack/document only the files that shaped graph.json and master-index.json (gap S5)
     include_tests = bool(graph.get("include_tests", False))
+    scope_options = load_rule_overrides(target_repo).scope_options
 
     # Read delta and state if present
     delta = read_json(cache_paths.index_delta_json) or {}
@@ -902,7 +927,11 @@ def run_plan(
             continue
         raw_modules = [str(m) for m in entry.get("modules", [])]
         cited_files = sorted(
-            set(str(f) for f in entry.get("cited_files", []) if in_scope(str(f), include_tests))
+            set(
+                str(f)
+                for f in entry.get("cited_files", [])
+                if in_scope(str(f), include_tests, scope_options=scope_options)
+            )
         )
         resolved_modules: set[str] = set()
         for raw_mod in raw_modules:
@@ -1030,6 +1059,7 @@ def run_plan(
                             p_cited,
                             module_paths=module_paths,
                             include_tests=include_tests,
+                            scope_options=scope_options,
                         )
                         d_diagrams = resolve_packet_diagram_ids(
                             [sec.sec_id],
@@ -1090,6 +1120,7 @@ def run_plan(
                         cited_by_mod.get(m, []),
                         module_paths=module_paths,
                         include_tests=include_tests,
+                        scope_options=scope_options,
                     )
                     d_diagrams = resolve_packet_diagram_ids(
                         [sec.sec_id],
@@ -1144,6 +1175,7 @@ def run_plan(
                     [],
                     module_paths=module_paths,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                 )
                 d_diagrams = resolve_packet_diagram_ids(
                     ["design-sec2"],
@@ -1194,6 +1226,7 @@ def run_plan(
                     [],
                     module_paths=module_paths,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                 )
                 d_diagrams = resolve_packet_diagram_ids(
                     [sec.sec_id], slice_mods, sec.diagram_ids, graph, parts=diagram_parts
@@ -1235,6 +1268,7 @@ def run_plan(
                     module_paths,
                     graph,
                     include_tests=include_tests,
+                    scope_options=scope_options,
                     parts=diagram_parts,
                     mod_to_part_id=mod_to_part_id,
                     overview=overview if isinstance(overview, Mapping) else None,
@@ -1258,6 +1292,7 @@ def run_plan(
                 module_paths,
                 graph,
                 include_tests=include_tests,
+                scope_options=scope_options,
                 parts=diagram_parts,
                 mod_to_part_id=mod_to_part_id,
                 overview=overview if isinstance(overview, Mapping) else None,

@@ -34,6 +34,7 @@ from arch_indexer.core.http_wrappers import (  # noqa: F401
     _unquote_arg,
 )
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
+from arch_indexer.core.rule_engine import ScopeOptions
 from arch_indexer.core.symbol_roles import (
     NOISE_SIGNAL_ROLES,
     SymbolRole,
@@ -1691,6 +1692,7 @@ def build_graph(
         else ()
     )
     dispatch_fanout_cap = repo_config.graph_options.dispatch_fanout_cap
+    scope_options = repo_config.scope_options
 
     all_file_rows = _row_dicts(
         store,
@@ -1702,7 +1704,7 @@ def build_graph(
             store,
             "SELECT path, language, module, tier, line_count, unit_id FROM files ORDER BY path",
         )
-    file_rows = filter_rows(all_file_rows, include_tests, key="path")
+    file_rows = filter_rows(all_file_rows, include_tests, key="path", scope_options=scope_options)
     eco_by_file = {
         row["path"]: row.get("ecosystem") or ecosystem_for_language(row.get("language"))
         for row in all_file_rows
@@ -1725,6 +1727,7 @@ def build_graph(
             "decorators_json FROM symbols ORDER BY file_path, start_line, fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     synthetic_rows = filter_rows(
         _row_dicts(
@@ -1733,6 +1736,7 @@ def build_graph(
             "FROM synthetic_symbols ORDER BY file_path, start_line, fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     symbol_relations = filter_rows(
         _row_dicts(
@@ -1741,6 +1745,7 @@ def build_graph(
             "FROM symbol_relations ORDER BY source_fqname, kind, target_fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     all_fact_rows = filter_rows(
@@ -1751,6 +1756,7 @@ def build_graph(
             "FROM facts ORDER BY file_path, line, col, kind, name_text",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     reference_rows = filter_rows(
@@ -1760,6 +1766,7 @@ def build_graph(
             'FROM "references" ORDER BY file_path, line, col',
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     symbols_by_fqname = {row["fqname"]: row for row in symbol_rows}
@@ -1775,6 +1782,7 @@ def build_graph(
             order_by="file_path, line, kind, name, method, route_or_trigger",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     # Evaluate TOML entrypoint rules cleanly even when callers populate store directly in tests.
@@ -1788,6 +1796,7 @@ def build_graph(
             existing_entrypoints=entrypoint_rows,
             references=reference_rows,
             include_tests=include_tests,
+            scope_options=scope_options,
         )
         if evaluate_rules
         else []
@@ -1841,6 +1850,7 @@ def build_graph(
             'FROM "references" ORDER BY file_path, line, col, symbol_fqname, ref_kind',
         ),
         include_tests,
+        scope_options=scope_options,
     )
     unresolved_rows = filter_rows(
         _row_dicts(
@@ -1849,6 +1859,7 @@ def build_graph(
             "FROM unresolved_refs ORDER BY file_path, line, raw_symbol",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     module_dependencies = _module_dependencies(
         ref_rows, unresolved_rows, file_rows, module_by_file, symbols_by_fqname
@@ -1862,6 +1873,7 @@ def build_graph(
             "ORDER BY file_path, line, kind",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     wrapper_analysis = _analyze_http_wrappers(
@@ -2612,6 +2624,7 @@ def export_graph_artifacts(
     include_tests: bool = False,
     viewer: str = "v2",
     delta: dict[str, Any] | None = None,
+    scope_options: ScopeOptions | None = None,
 ) -> dict[str, Path]:
     """Write ``docs/graph.json``, ``docs/flow-viewer.html``, ``docs/arch/`` bundle & deps."""
     repo = Path(repo_path)
@@ -2621,6 +2634,9 @@ def export_graph_artifacts(
     viewer_file = target / "flow-viewer.html"
     graph_file.write_text(graph_to_json(graph), encoding="utf-8")
 
+    repo_cfg = load_rule_overrides(repo)
+    effective_scope = scope_options if scope_options is not None else repo_cfg.scope_options
+
     bundle_result = export_bundle(
         repo,
         target,
@@ -2628,6 +2644,7 @@ def export_graph_artifacts(
         store=store,
         delta=delta,
         include_tests=include_tests,
+        scope_options=effective_scope,
     )
     if viewer != "v1" and has_viewer_v2_dist():
         viewer_file.write_text(render_viewer_v2(bundle_result["overview"]), encoding="utf-8")
@@ -2638,7 +2655,6 @@ def export_graph_artifacts(
     arch_dir.mkdir(parents=True, exist_ok=True)
     deps_file = arch_dir / "dependencies.json"
 
-    repo_cfg = load_rule_overrides(repo)
     active_rules = merge_boundary_rules(load_builtin_boundary_rules(), repo_cfg.boundary_rules)
     try:
         repo_files = get_repo_files(repo, include_tests=include_tests) if repo.is_dir() else []
@@ -2660,6 +2676,7 @@ def export_graph_artifacts(
                 "WHERE kind = 'import' ORDER BY file_path, line",
             ),
             include_tests,
+            scope_options=effective_scope,
         )
         unresolved = filter_rows(
             _row_dicts(
@@ -2668,6 +2685,7 @@ def export_graph_artifacts(
                 "ORDER BY file_path, line, raw_symbol",
             ),
             include_tests,
+            scope_options=effective_scope,
         )
     else:
         file_eco = {}

@@ -10,14 +10,18 @@ declaration file, so the planner and the graph share one answer.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from arch_indexer.core.rule_engine import ScopeOptions
 
 # Directory names whose whole subtree is test code.
-TEST_DIR_NAMES = frozenset({"test", "tests", "__tests__"})
+TEST_DIR_NAMES = frozenset({"test", "tests", "__tests__", "e2e"})
 
 # Directory names whose whole subtree is test fixture data.
 FIXTURE_DIR_NAMES = frozenset({"__fixtures__"})
@@ -123,17 +127,128 @@ def is_tool_config_file(path: str) -> bool:
     return name.endswith((".d.ts", ".d.mts", ".d.cts")) or name.startswith(TOOL_CONFIG_PREFIXES)
 
 
-def in_scope(path: str, include_tests: bool) -> bool:
+def _normalize_rel_path(path: str) -> str:
+    norm = str(path).replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _is_under_dir(rel_path: str, root_dir: str) -> bool:
+    if root_dir in ("", "."):
+        return True
+    return rel_path == root_dir or rel_path.startswith(f"{root_dir}/")
+
+
+def _has_glob_meta(pattern: str) -> bool:
+    return any(ch in pattern for ch in ("*", "?", "["))
+
+
+def _match_glob_parts(path_parts: tuple[str, ...], pat_parts: tuple[str, ...]) -> bool:
+    m, n = len(path_parts), len(pat_parts)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for j in range(1, n + 1):
+        if pat_parts[j - 1] == "**":
+            dp[j] = dp[j - 1]
+    for i in range(1, m + 1):
+        new_dp = [False] * (n + 1)
+        for j in range(1, n + 1):
+            pat_seg = pat_parts[j - 1]
+            if pat_seg == "**":
+                new_dp[j] = new_dp[j - 1] or dp[j]
+            elif fnmatch.fnmatchcase(path_parts[i - 1], pat_seg):
+                new_dp[j] = dp[j - 1]
+        dp = new_dp
+    return dp[n]
+
+
+def _matches_scope_glob(rel_path: str, pattern: str) -> bool:
+    pat = pattern.replace("\\", "/").strip().removeprefix("./")
+    if not pat:
+        return False
+    if pat.endswith("/**"):
+        prefix = pat[:-3].rstrip("/")
+        if not prefix:
+            return True
+        if not _has_glob_meta(prefix):
+            return _is_under_dir(rel_path, prefix)
+    if "/" not in pat and not _has_glob_meta(pat):
+        return _is_under_dir(rel_path, pat)
+    if pat.endswith("/") and not _has_glob_meta(pat):
+        return _is_under_dir(rel_path, pat.rstrip("/"))
+    if not _has_glob_meta(pat):
+        return _is_under_dir(rel_path, pat.rstrip("/"))
+    if "/" not in pat and fnmatch.fnmatchcase(rel_path, pat):
+        return True
+    norm_pat = f"{pat}**" if pat.endswith("/") else pat
+    path_parts = tuple(p for p in rel_path.split("/") if p)
+    pat_parts = tuple(p for p in norm_pat.split("/") if p)
+    return _match_glob_parts(path_parts, pat_parts)
+
+
+def _matches_any_glob(path: str, patterns: Iterable[str]) -> bool:
+    norm = _normalize_rel_path(path)
+    if not norm:
+        return False
+    return any(_matches_scope_glob(norm, pattern) for pattern in patterns)
+
+
+def _has_dir_segment(path: str, dir_name: str) -> bool:
+    parts = PurePosixPath(_normalize_rel_path(path)).parts
+    if len(parts) < 2:
+        return False
+    return any(part.lower() == dir_name for part in parts[:-1])
+
+
+def is_excluded_by_scope(path: str, scope_options: ScopeOptions | None = None) -> bool:
+    """Whether ``path`` is excluded by ``[scope]`` rules or default ``e2e/`` exclusion."""
+    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+        return False
+    if scope_options is not None and _matches_any_glob(path, scope_options.exclude_globs):
+        return True
+    if (
+        scope_options is not None
+        and scope_options.exclude_scripts
+        and _has_dir_segment(path, "scripts")
+    ):
+        return True
+    return _has_dir_segment(path, "e2e")
+
+
+def in_scope(
+    path: str,
+    include_tests: bool,
+    scope_options: ScopeOptions | None = None,
+) -> bool:
     """Whether a path may shape architecture outputs under the current scope."""
+    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+        return True
+    if is_excluded_by_scope(path, scope_options):
+        return False
     return include_tests or not is_test_path(path)
+
+
+def in_scope_for_entrypoints(
+    path: str,
+    include_tests: bool,
+    scope_options: ScopeOptions | None = None,
+) -> bool:
+    """Whether a path may contribute rule-based entrypoints under the current scope."""
+    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+        return True
+    if is_excluded_by_scope(path, scope_options):
+        return False
+    return include_tests or not is_test_path_for_entrypoints(path)
 
 
 def filter_rows(
     rows: Iterable[dict[str, Any]],
     include_tests: bool,
     key: str = "file_path",
+    scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Keep only rows whose ``key`` path belongs in architecture outputs."""
-    if include_tests:
-        return list(rows)
-    return [row for row in rows if in_scope(str(row[key]), include_tests)]
+    return [
+        row for row in rows if in_scope(str(row[key]), include_tests, scope_options=scope_options)
+    ]

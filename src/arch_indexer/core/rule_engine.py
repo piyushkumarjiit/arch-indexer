@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.packages import canonical_root, root_head
-from arch_indexer.core.source_scope import is_test_path_for_entrypoints
+from arch_indexer.core.source_scope import in_scope_for_entrypoints
 
 REPO_CONFIG_NAME = ".arch-indexer.toml"
 PROPOSALS_CONFIG_NAME = ".arch-indexer.proposals.toml"  # Never auto-loaded (spec §6.1).
@@ -250,6 +250,15 @@ class SinkOverride:
 
 
 @dataclass(frozen=True)
+class ScopeOptions:
+    """Repository-level ``[scope]`` exclusions and inclusions from ``.arch-indexer.toml``."""
+
+    exclude_globs: tuple[str, ...] = ()
+    include_globs: tuple[str, ...] = ()
+    exclude_scripts: bool = False
+
+
+@dataclass(frozen=True)
 class RepoRuleConfig:
     """Overrides loaded from a repository `.arch-indexer.toml`."""
 
@@ -260,6 +269,7 @@ class RepoRuleConfig:
     viewer_options: ViewerOptions = field(default_factory=ViewerOptions)
     describe_options: DescribeOptions = field(default_factory=DescribeOptions)
     arch_options: ArchOptions = field(default_factory=ArchOptions)
+    scope_options: ScopeOptions = field(default_factory=ScopeOptions)
     external_sinks: tuple[SinkOverride, ...] = ()
     sidecars: tuple[SinkOverride, ...] = ()
 
@@ -840,6 +850,21 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
                     )
                 forbid_rules = [parse_forbid_rule(item) for item in raw_forbid]
 
+    exclude_globs: tuple[str, ...] = ()
+    include_globs: tuple[str, ...] = ()
+    exclude_scripts = False
+    raw_scope = data.get("scope")
+    if raw_scope is not None:
+        if not isinstance(raw_scope, dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [scope] must be a table")
+        exclude_globs = _parse_string_list(raw_scope.get("exclude_globs"), "scope.exclude_globs")
+        include_globs = _parse_string_list(raw_scope.get("include_globs"), "scope.include_globs")
+        if "exclude_scripts" in raw_scope:
+            raw_exclude_scripts = raw_scope["exclude_scripts"]
+            if not isinstance(raw_exclude_scripts, bool):
+                raise ValueError(f"{REPO_CONFIG_NAME}: scope.exclude_scripts must be a boolean")
+            exclude_scripts = raw_exclude_scripts
+
     sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
     external_sinks = parse_sink_overrides(data.get("external_sinks"), section="external_sinks")
 
@@ -854,6 +879,11 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
             forbid=tuple(forbid_rules),
             ignore_dead_modules=ignore_dead_modules,
             ignore_orphan_entrypoints=ignore_orphan_entrypoints,
+        ),
+        scope_options=ScopeOptions(
+            exclude_globs=exclude_globs,
+            include_globs=include_globs,
+            exclude_scripts=exclude_scripts,
         ),
         external_sinks=external_sinks,
         sidecars=sidecars,
@@ -1218,13 +1248,14 @@ def _eval_route_literal_rule(
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Server-scoped route-literal entrypoint discovery from ``compare`` facts."""
     # Identify excluded files (tests, frontend extensions, or files importing react/vue/svelte).
     excluded_files: set[str] = {
         f["file_path"]
         for f in files
-        if (not include_tests and is_test_path_for_entrypoints(f["file_path"]))
+        if not in_scope_for_entrypoints(f["file_path"], include_tests, scope_options=scope_options)
         or f["file_path"].lower().endswith(_FRONTEND_EXTS)
     }
     for fact in facts:
@@ -1652,12 +1683,13 @@ def _eval_http_context_rule(
     facts: list[dict[str, Any]],
     *,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate JDK ``HttpServer.createContext(route, handler)`` entrypoint rules."""
     excluded = {
         f["file_path"]
         for f in files
-        if not include_tests and is_test_path_for_entrypoints(f["file_path"])
+        if not in_scope_for_entrypoints(f["file_path"], include_tests, scope_options=scope_options)
     }
     file_unit = {f["file_path"]: f.get("unit_id") for f in files}
     real_by_file: dict[str, list[dict[str, Any]]] = {}
@@ -1761,6 +1793,7 @@ def evaluate_entrypoint_rules(
     http_wrapper_fqnames: set[str] | None = None,
     references: list[dict[str, Any]] | None = None,
     include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Run TOML entrypoint rules and return newly discovered entrypoint rows."""
     existing_ids = {ep.get("id") for ep in (existing_entrypoints or ()) if ep.get("id")}
@@ -1788,6 +1821,7 @@ def evaluate_entrypoint_rules(
                 http_wrapper_fqnames=http_wrapper_fqnames,
                 references=references,
                 include_tests=include_tests,
+                scope_options=scope_options,
             )
         elif m.get("rule") == "http-context-register":
             rows = _eval_http_context_rule(
@@ -1796,6 +1830,7 @@ def evaluate_entrypoint_rules(
                 symbols,
                 facts,
                 include_tests=include_tests,
+                scope_options=scope_options,
             )
         else:
             rows = _eval_custom_fact_entrypoint_rule(rule, files, symbols, facts)

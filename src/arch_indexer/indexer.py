@@ -42,12 +42,13 @@ from arch_indexer.plugins.java_plugin import JavaPlugin
 from arch_indexer.plugins.python_plugin import PythonPlugin
 from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
 from arch_indexer.rule_engine import (
+    ScopeOptions,
     evaluate_entrypoint_rules,
     load_builtin_entrypoint_rules,
     load_rule_overrides,
     merge_entrypoint_rules,
 )
-from arch_indexer.source_scope import in_scope
+from arch_indexer.source_scope import filter_rows, in_scope, is_excluded_by_scope
 from arch_indexer.storage.state import (
     Delta,
     RepoSnapshot,
@@ -162,23 +163,61 @@ def _sync_drifted_diagrams(
     return DiagramSync(updated_docs=updated_docs, repaired=repaired, stale=stale)
 
 
-def _scoped_delta(delta: Delta, include_tests: bool) -> Delta:
-    if include_tests:
-        return delta
+def _rel_posix(path: Path, repo_root: Path) -> str:
+    try:
+        return path.relative_to(repo_root).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+
+def _scoped_delta(
+    delta: Delta,
+    include_tests: bool,
+    scope_options: ScopeOptions | None = None,
+) -> Delta:
     return Delta(
         is_first_run=delta.is_first_run,
-        added_files=[p for p in delta.added_files if in_scope(p, include_tests)],
-        modified_files=[p for p in delta.modified_files if in_scope(p, include_tests)],
-        deleted_files=[p for p in delta.deleted_files if in_scope(p, include_tests)],
-        added_symbols=[s for s in delta.added_symbols if in_scope(s["file_path"], include_tests)],
+        added_files=[
+            p for p in delta.added_files if in_scope(p, include_tests, scope_options=scope_options)
+        ],
+        modified_files=[
+            p
+            for p in delta.modified_files
+            if in_scope(p, include_tests, scope_options=scope_options)
+        ],
+        deleted_files=[
+            p
+            for p in delta.deleted_files
+            if in_scope(p, include_tests, scope_options=scope_options)
+        ],
+        added_symbols=[
+            s
+            for s in delta.added_symbols
+            if in_scope(s["file_path"], include_tests, scope_options=scope_options)
+        ],
         modified_symbols=[
-            s for s in delta.modified_symbols if in_scope(s["file_path"], include_tests)
+            s
+            for s in delta.modified_symbols
+            if in_scope(s["file_path"], include_tests, scope_options=scope_options)
         ],
-        moved_symbols=[s for s in delta.moved_symbols if in_scope(s["file_path"], include_tests)],
+        moved_symbols=[
+            s
+            for s in delta.moved_symbols
+            if in_scope(s["file_path"], include_tests, scope_options=scope_options)
+        ],
         deleted_symbols=[
-            s for s in delta.deleted_symbols if in_scope(s["file_path"], include_tests)
+            s
+            for s in delta.deleted_symbols
+            if in_scope(s["file_path"], include_tests, scope_options=scope_options)
         ],
-        purely_moved_files=[p for p in delta.purely_moved_files if in_scope(p, include_tests)],
+        purely_moved_files=[
+            p
+            for p in delta.purely_moved_files
+            if in_scope(p, include_tests, scope_options=scope_options)
+        ],
     )
 
 
@@ -729,11 +768,22 @@ def run_index(
         InfraScanner(),
     ]
 
+    repo_config = load_rule_overrides(target_repo)
+    scope_options = repo_config.scope_options
+
     # Discover units across plugins
     all_units: list[tuple[Any, IndexUnit]] = []
     for plugin in plugins:
         units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
         for u in units:
+            if u.files:
+                u.files = [
+                    f
+                    for f in u.files
+                    if not is_excluded_by_scope(_rel_posix(f, target_repo), scope_options)
+                ]
+                if not u.files:
+                    continue
             all_units.append((plugin, u))
 
     # Load previous unit/file/symbol state without modifying index.db yet
@@ -975,30 +1025,54 @@ def run_index(
                 indexed_at_commit=head_commit,
             )
 
-        repo_config = load_rule_overrides(target_repo)
         all_entry_rules = merge_entrypoint_rules(
             load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
         )
         store.purge_rule_entrypoints()
-        file_recs = store.get_file_records()
-        existing_eps = store.get_entrypoint_records()
-        symbol_recs = store.get_symbol_records()
-        rel_recs = store.get_symbol_relation_records()
-        fact_recs = [
-            dict(r)
-            for r in store.conn.execute(
-                "SELECT kind, file_path, line, col, end_line, enclosing_fqname, "
-                "name_text, name_fqname, receiver_text, args_json, extra_json "
-                "FROM facts ORDER BY file_path, line, col, kind"
-            ).fetchall()
-        ]
-        ref_recs = [
-            dict(r)
-            for r in store.conn.execute(
-                "SELECT symbol_fqname, file_path, line, col, ref_kind "
-                'FROM "references" ORDER BY file_path, line, col, symbol_fqname'
-            ).fetchall()
-        ]
+        file_recs = filter_rows(
+            store.get_file_records(),
+            True,
+            key="path",
+            scope_options=scope_options,
+        )
+        existing_eps = filter_rows(
+            store.get_entrypoint_records(),
+            True,
+            scope_options=scope_options,
+        )
+        symbol_recs = filter_rows(
+            store.get_symbol_records(),
+            True,
+            scope_options=scope_options,
+        )
+        rel_recs = filter_rows(
+            store.get_symbol_relation_records(),
+            True,
+            scope_options=scope_options,
+        )
+        fact_recs = filter_rows(
+            [
+                dict(r)
+                for r in store.conn.execute(
+                    "SELECT kind, file_path, line, col, end_line, enclosing_fqname, "
+                    "name_text, name_fqname, receiver_text, args_json, extra_json "
+                    "FROM facts ORDER BY file_path, line, col, kind"
+                ).fetchall()
+            ],
+            True,
+            scope_options=scope_options,
+        )
+        ref_recs = filter_rows(
+            [
+                dict(r)
+                for r in store.conn.execute(
+                    "SELECT symbol_fqname, file_path, line, col, ref_kind "
+                    'FROM "references" ORDER BY file_path, line, col, symbol_fqname'
+                ).fetchall()
+            ],
+            True,
+            scope_options=scope_options,
+        )
         # Exclude api_call frontend_callers from rule-based HTTP entry discovery;
         # real wrappers are already identified in graph.py.
         new_entries = evaluate_entrypoint_rules(
@@ -1010,6 +1084,7 @@ def run_index(
             existing_entrypoints=existing_eps,
             references=ref_recs,
             include_tests=include_tests,
+            scope_options=scope_options,
         )
         if new_entries:
             store.insert_unit_data(
@@ -1031,7 +1106,11 @@ def run_index(
                     for ep in new_entries
                 ]
             )
-            existing_eps = store.get_entrypoint_records()
+            existing_eps = filter_rows(
+                store.get_entrypoint_records(),
+                True,
+                scope_options=scope_options,
+            )
 
         synth_rows = build_synthetic_symbols(file_recs, existing_eps)
         store.replace_synthetic_symbols(synth_rows)
@@ -1086,7 +1165,7 @@ def run_index(
             previous_files=previous.files if previous is not None else None,
         )
         full_delta = compute_delta(previous, current)
-        delta = _scoped_delta(full_delta, include_tests)
+        delta = _scoped_delta(full_delta, include_tests, scope_options=scope_options)
 
         export_graph_artifacts(
             target_repo,
@@ -1099,6 +1178,7 @@ def run_index(
                 "changed_files": delta.modified_files,
                 "new_files": delta.added_files,
             },
+            scope_options=scope_options,
         )
 
         from arch_indexer.describe import update_descriptions_staleness
@@ -1107,13 +1187,17 @@ def run_index(
 
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
-        print(store.format_summary(include_tests=include_tests))
+        print(store.format_summary(include_tests=include_tests, scope_options=scope_options))
 
         # Spec 5.3: deleted files are purged from every table (already done before build_graph,
         # kept here idempotently).
         store.purge_files(full_delta.deleted_files)
         master_index = build_master_index(
-            store, target_repo, include_tests=include_tests, module_depth=module_depth
+            store,
+            target_repo,
+            include_tests=include_tests,
+            module_depth=module_depth,
+            scope_options=scope_options,
         )
         store.set_meta("created_at_commit", head_commit)
 
@@ -1122,7 +1206,7 @@ def run_index(
     module_by_file = {
         path: record["module"]
         for path, record in current.files.items()
-        if record.get("module") and in_scope(path, include_tests)
+        if record.get("module") and in_scope(path, include_tests, scope_options=scope_options)
     }
     relocate_enabled = auto_relocate_citations and not delta.is_first_run and delta.is_move_only()
 
