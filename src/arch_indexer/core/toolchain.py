@@ -234,6 +234,36 @@ def is_config_binding_file(rel_path: str) -> bool:
     return any(fnmatch.fnmatch(basename, pat) for pat in _CONFIG_PATTERNS)
 
 
+_GATEWAY_CONFIG_BASENAMES = (
+    "vite.config.js",
+    "vite.config.ts",
+    "vite.config.mjs",
+    "vite.config.cjs",
+    "next.config.js",
+    "next.config.mjs",
+    "next.config.ts",
+    "next.config.cjs",
+)
+
+
+def is_gateway_config_file(rel_path: str, full_path: Path | None = None) -> bool:
+    """Return True if ``rel_path`` is an nginx, Vite, or Next.js gateway/proxy config."""
+    basename = os.path.basename(rel_path).lower()
+    if basename in _GATEWAY_CONFIG_BASENAMES:
+        return True
+    if basename.endswith((".conf", ".conf.template")):
+        if "nginx" in rel_path.replace("\\", "/").lower():
+            return True
+        if full_path is not None:
+            try:
+                with full_path.open("r", encoding="utf-8", errors="replace") as handle:
+                    head = handle.read(8192)
+                return "proxy_pass" in head and "location" in head
+            except OSError:
+                return False
+    return False
+
+
 def is_infra_file(rel_path: str, *, full_path: Path | None = None) -> bool:
     """Return True if a repository-relative path matches infrastructure artifact patterns."""
     basename = os.path.basename(rel_path)
@@ -247,6 +277,7 @@ def is_infra_file(rel_path: str, *, full_path: Path | None = None) -> bool:
         or fnmatch.fnmatch(rel_path, ".github/workflows/*.yaml")
         or is_sql_migration_file(rel_path)
         or is_config_binding_file(rel_path)
+        or is_gateway_config_file(rel_path, full_path=full_path)
     ):
         return True
     if full_path is not None and rel_path.lower().endswith((".yml", ".yaml")):

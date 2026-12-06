@@ -204,6 +204,7 @@ class _LazyFactReverseIndex:
     def __init__(self, conn: sqlite3.Connection, *, include_tests: bool, tables: set[str]) -> None:
         self.conn, self.include_tests = conn, include_tests
         self.has_facts, self.has_synth = "facts" in tables, "synthetic_symbols" in tables
+        self.has_infra = "infra_artifacts" in tables
         self._callers: dict[str, Any] = {}
         self._reg_by_ref: dict[str, list[tuple[int, str, int, str]]] | None = None
         self._http_rev: dict[str, list[Edge]] | None = None
@@ -429,8 +430,20 @@ class _LazyFactReverseIndex:
                 }
                 for ep in self._http_eps
             ]
+            gateway_routes = (
+                [
+                    {"summary_json": summary_json}
+                    for file_path, summary_json in self.conn.execute(
+                        "SELECT file_path, summary_json FROM infra_artifacts "
+                        "WHERE kind = 'gateway_route' ORDER BY file_path, line"
+                    ).fetchall()
+                    if in_scope(file_path, self.include_tests)
+                ]
+                if self.has_infra
+                else ()
+            )
             rev: dict[str, list[Edge]] = {}
-            for lk in link_calls(api_calls, http_entries):
+            for lk in link_calls(api_calls, http_entries, gateway_routes=gateway_routes):
                 src, tgt = lk["source"], lk["target"]
                 fp, ln = lk["metadata"]["file_path"], lk["metadata"]["line"]
                 if src and src != tgt and in_scope(fp, self.include_tests):

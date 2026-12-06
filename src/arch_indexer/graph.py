@@ -2235,6 +2235,7 @@ def build_graph(
         plugin_api_calls,
         http_entries_for_link,
         manifest_dirs=manifest_dirs or None,
+        gateway_routes=[r for r in infra_rows if r.get("kind") == "gateway_route"],
     )
 
     participants = (

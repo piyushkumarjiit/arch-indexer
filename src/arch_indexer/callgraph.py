@@ -327,7 +327,21 @@ def build_call_graph(
             if ep["kind"] == "http" and ep.get("symbol_fqname")
         ]
         if api_calls and http_entries:
-            for link in link_calls(api_calls, http_entries):
+            gateway_routes = (
+                [
+                    r
+                    for r in _rows_as_dicts(
+                        conn.execute(
+                            "SELECT kind, file_path, line, summary_json FROM infra_artifacts "
+                            "WHERE kind = 'gateway_route' ORDER BY file_path, line"
+                        )
+                    )
+                    if in_scope(r["file_path"], include_tests)
+                ]
+                if "infra_artifacts" in tables
+                else ()
+            )
+            for link in link_calls(api_calls, http_entries, gateway_routes=gateway_routes):
                 add_edge(
                     link["source"],
                     link["target"],

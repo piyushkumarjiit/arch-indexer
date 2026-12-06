@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.toolchain import (
     get_repo_files,
     is_config_binding_file,
+    is_gateway_config_file,
     is_infra_file,
     is_k8s_manifest_content,
     is_sql_migration_file,
@@ -183,6 +185,383 @@ def _flatten_yaml_with_lines(content: str) -> list[tuple[dict[str, tuple[str, in
                 break
         docs.append((flat, profile))
     return docs
+
+
+_CONTEXT_PATH_KEYS = (
+    ("server", "servlet", "context-path"),
+    ("server", "context-path"),
+    ("spring", "webflux", "base-path"),
+)
+_SPRING_ENV_FALLBACK_RE = re.compile(r"\$\{[^:}]+:-?([^}]+)\}")
+_NGINX_LOC_RE = re.compile(r"(?m)\blocation\s+(?:(=|\^~|~\*?)\s+)?([^\s{]+)\s*\{")
+_NGINX_PROXY_PASS_RE = re.compile(r"\bproxy_pass\s+(https?://[^\s;]+)\s*;")
+_NGINX_REWRITE_RE = re.compile(
+    r"\brewrite\s+(\S+)\s+(\S+)(?:\s+(?:last|break|redirect|permanent))?\s*;"
+)
+_REGEX_META_RE = re.compile(r"[(\[.*+?$|\\]")
+
+
+def _unwrap_spring_env(value: str) -> str:
+    return _SPRING_ENV_FALLBACK_RE.sub(lambda m: m.group(1), value).strip().strip("\"'")
+
+
+def _norm_prefix(raw: str) -> str:
+    cleaned = raw.strip().strip("\"'")
+    for suffix in ("/**", "/*"):
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[: -len(suffix)]
+    cleaned = cleaned.strip()
+    if not cleaned or cleaned == "/":
+        return "/"
+    return ("/" + cleaned.lstrip("/")).rstrip("/") or "/"
+
+
+def _prefix_from_regex(pattern: str) -> str:
+    stripped = pattern.strip().lstrip("^")
+    head = _REGEX_META_RE.split(stripped, maxsplit=1)[0]
+    if (
+        head != stripped
+        and not head.endswith("/")
+        and not stripped[len(head) :].startswith(("$", "(/"))
+    ):
+        head = head.rsplit("/", 1)[0]
+    return _norm_prefix(head or "/")
+
+
+def _derive_service_root(rel_path: str) -> str:
+    norm = rel_path.replace("\\", "/")
+    if "/src/main/resources/" in norm:
+        return norm.split("/src/main/resources/", 1)[0].strip("/")
+    if norm.startswith("src/main/resources/"):
+        return ""
+    return posixpath.dirname(norm).strip("/")
+
+
+def _extract_braced_block(text: str, start: int) -> tuple[str, int]:
+    depth = 1
+    pos = start
+    quote: str | None = None
+    n = len(text)
+    while pos < n and depth > 0:
+        ch = text[pos]
+        if quote is not None:
+            if ch == "\\":
+                pos += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        pos += 1
+    if depth == 0:
+        return text[start : pos - 1], pos
+    return text[start:], n
+
+
+def _target_service_from_uri(raw_uri: str) -> str | None:
+    resolved = _unwrap_spring_env(raw_uri)
+    if not resolved:
+        return None
+    if resolved.startswith("lb://"):
+        return resolved[5:].split("/", 1)[0].split(":", 1)[0].strip().lower() or None
+    if _URL_SCHEME_RE.match(resolved):
+        parsed = urlparse(resolved)
+        return parsed.hostname.lower() if parsed.hostname else None
+    return None
+
+
+def _gateway_artifact(
+    rel_path: str,
+    line: int,
+    *,
+    type_: str,
+    source_kind: str,
+    prefix: str,
+    strip_prefix: int = 0,
+    rewrite_regex: str | None = None,
+    replacement: str | None = None,
+    target_service: str | None = None,
+    service_root: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": "gateway_route",
+        "file_path": rel_path,
+        "line": line,
+        "summary_json": json.dumps(
+            {
+                "type": type_,
+                "source_kind": source_kind,
+                "prefix": prefix,
+                "strip_prefix": strip_prefix,
+                "rewrite_regex": rewrite_regex,
+                "replacement": replacement,
+                "target_service": target_service,
+                "service_root": service_root,
+            }
+        ),
+    }
+
+
+def _yaml_get(doc: dict[str, Any], path: tuple[str, ...]) -> Any:
+    cur: Any = doc
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
+def _extract_spring_gateway_and_context_paths(
+    rel_path: str,
+    basename: str,
+    content: str,
+    lines: list[str],
+) -> list[dict[str, Any]]:
+    artifacts: list[dict[str, Any]] = []
+    lower = basename.lower()
+    if not lower.startswith("application"):
+        return artifacts
+    service_root = _derive_service_root(rel_path)
+
+    if lower.endswith((".yml", ".yaml")):
+        try:
+            docs = list(yaml.load_all(content, Loader=_ComposeLoader))
+        except yaml.YAMLError:
+            return artifacts
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            for key_path in _CONTEXT_PATH_KEYS:
+                val = _yaml_get(doc, key_path)
+                if isinstance(val, str):
+                    resolved = _unwrap_spring_env(val)
+                    if resolved and not resolved.startswith("${"):
+                        artifacts.append(
+                            _gateway_artifact(
+                                rel_path,
+                                1,
+                                type_="context_path",
+                                source_kind="spring_context_path",
+                                prefix=_norm_prefix(resolved),
+                                service_root=service_root,
+                            )
+                        )
+                    break
+
+            gw = _yaml_get(doc, ("spring", "cloud", "gateway"))
+            if not isinstance(gw, dict):
+                continue
+            route_lists = [gw.get("routes"), _yaml_get(gw, ("mvc", "routes"))]
+            for routes in route_lists:
+                if not isinstance(routes, list):
+                    continue
+                for route in routes:
+                    if not isinstance(route, dict):
+                        continue
+                    target_service = (
+                        _target_service_from_uri(str(route["uri"])) if route.get("uri") else None
+                    )
+                    paths: list[str] = []
+                    for pred in route.get("predicates") or []:
+                        if isinstance(pred, str) and "=" in pred:
+                            pname, parg = pred.split("=", 1)
+                            if pname.strip().lower() == "path":
+                                paths.extend(_norm_prefix(p) for p in parg.split(",") if p.strip())
+                        elif isinstance(pred, dict) and str(pred.get("name", "")).lower() == "path":
+                            args = pred.get("args")
+                            if isinstance(args, dict):
+                                for v in args.values():
+                                    paths.extend(
+                                        _norm_prefix(p) for p in str(v).split(",") if p.strip()
+                                    )
+                    strip_prefix = 0
+                    rewrite_regex: str | None = None
+                    replacement: str | None = None
+                    for flt in route.get("filters") or []:
+                        if isinstance(flt, str) and "=" in flt:
+                            fname, farg = flt.split("=", 1)
+                            fl = fname.strip().lower()
+                            if fl == "stripprefix" and farg.strip().isdigit():
+                                strip_prefix = int(farg.strip())
+                            elif fl == "rewritepath" and "," in farg:
+                                rx, rep = farg.split(",", 1)
+                                rewrite_regex, replacement = rx.strip(), rep.strip()
+                        elif isinstance(flt, dict):
+                            fl = str(flt.get("name", "")).lower()
+                            args = flt.get("args") or {}
+                            if fl == "stripprefix" and isinstance(args, dict):
+                                for v in args.values():
+                                    if str(v).strip().isdigit():
+                                        strip_prefix = int(str(v).strip())
+                            elif fl == "rewritepath" and isinstance(args, dict):
+                                rx = str(args.get("regexp", "")).strip()
+                                rep = str(args.get("replacement", "")).strip()
+                                if rx and rep:
+                                    rewrite_regex, replacement = rx, rep
+                    if not paths and rewrite_regex:
+                        paths = [_prefix_from_regex(rewrite_regex)]
+                    for pfx in paths:
+                        artifacts.append(
+                            _gateway_artifact(
+                                rel_path,
+                                1,
+                                type_="gateway_route",
+                                source_kind="spring_gateway",
+                                prefix=pfx,
+                                strip_prefix=strip_prefix,
+                                rewrite_regex=rewrite_regex,
+                                replacement=replacement,
+                                target_service=target_service,
+                            )
+                        )
+    elif lower.endswith(".properties"):
+        flat_keys = {".".join(k) for k in _CONTEXT_PATH_KEYS}
+        for idx, raw_line in enumerate(lines, start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(("#", "!")):
+                continue
+            sep = "=" if "=" in stripped else (":" if ":" in stripped else None)
+            if not sep:
+                continue
+            key, val = stripped.split(sep, 1)
+            if key.strip() in flat_keys:
+                resolved = _unwrap_spring_env(val)
+                if resolved and not resolved.startswith("${"):
+                    artifacts.append(
+                        _gateway_artifact(
+                            rel_path,
+                            idx,
+                            type_="context_path",
+                            source_kind="spring_context_path",
+                            prefix=_norm_prefix(resolved),
+                            service_root=service_root,
+                        )
+                    )
+    return artifacts
+
+
+def _extract_gateway_config_artifacts(
+    rel_path: str,
+    basename: str,
+    content: str,
+) -> list[dict[str, Any]]:
+    artifacts: list[dict[str, Any]] = []
+    lower = basename.lower()
+
+    if lower.endswith((".conf", ".conf.template")):
+        cleaned = re.sub(r"#[^\n]*", "", content)
+        for m in _NGINX_LOC_RE.finditer(cleaned):
+            loc_raw = m.group(2).strip()
+            line_no = cleaned[: m.start()].count("\n") + 1
+            block, _ = _extract_braced_block(cleaned, m.end())
+            pm = _NGINX_PROXY_PASS_RE.search(block)
+            if not pm:
+                continue
+            parsed = urlparse(pm.group(1))
+            target_service = parsed.hostname.lower() if parsed.hostname else None
+            if m.group(1) in ("~", "~*"):
+                prefix = _prefix_from_regex(loc_raw)
+            else:
+                prefix = _norm_prefix(loc_raw.lstrip("^~="))
+            rw = _NGINX_REWRITE_RE.search(block)
+            rewrite_regex = rw.group(1) if rw else None
+            replacement = rw.group(2) if rw else None
+            strip_prefix = 0
+            if not rewrite_regex and parsed.path:
+                segs = [s for s in prefix.split("/") if s]
+                strip_prefix = len(segs)
+                if parsed.path.strip("/"):
+                    replacement = _norm_prefix(parsed.path)
+            artifacts.append(
+                _gateway_artifact(
+                    rel_path,
+                    line_no,
+                    type_="gateway_route",
+                    source_kind="nginx",
+                    prefix=prefix,
+                    strip_prefix=strip_prefix,
+                    rewrite_regex=rewrite_regex,
+                    replacement=replacement,
+                    target_service=target_service,
+                )
+            )
+    elif lower.startswith("vite.config."):
+        pm = re.search(r"\bproxy\s*:\s*\{", content)
+        if pm:
+            block, _ = _extract_braced_block(content, pm.end())
+            entry_re = re.compile(r"""['"]([^'"]+)['"]\s*:\s*(?:\{|['"](https?://[^'"]+)['"])""")
+            pos = 0
+            while True:
+                em = entry_re.search(block, pos)
+                if not em:
+                    break
+                raw_key = em.group(1)
+                prefix = (
+                    _prefix_from_regex(raw_key)
+                    if raw_key.startswith("^")
+                    else _norm_prefix(raw_key)
+                )
+                line_no = content[: pm.end() + em.start()].count("\n") + 1
+                direct = em.group(2)
+                if direct is not None:
+                    body = None
+                    pos = em.end()
+                else:
+                    body, pos = _extract_braced_block(block, em.end())
+                target_url = direct
+                strip_prefix = 0
+                if body is not None:
+                    tm = re.search(r"""\btarget\s*:\s*['"](https?://[^'"]+)['"]""", body)
+                    target_url = tm.group(1) if tm else None
+                    if re.search(r"\brewrite\s*:", body):
+                        strip_prefix = len([s for s in prefix.split("/") if s])
+                target_service = _target_service_from_uri(target_url) if target_url else None
+                artifacts.append(
+                    _gateway_artifact(
+                        rel_path,
+                        line_no,
+                        type_="gateway_route",
+                        source_kind="vite",
+                        prefix=prefix,
+                        strip_prefix=strip_prefix,
+                        target_service=target_service,
+                    )
+                )
+    elif lower.startswith("next.config."):
+        for rm in re.finditer(
+            r"""\{[^{}]*\bsource\s*:\s*['"]([^'"]+)['"][^{}]*\bdestination\s*:\s*['"]([^'"]+)['"][^{}]*\}""",
+            content,
+        ):
+            src, dst = rm.group(1), rm.group(2)
+            line_no = content[: rm.start()].count("\n") + 1
+            prefix = _norm_prefix(re.sub(r"/:[^/]+$", "", src))
+            target_service = _target_service_from_uri(dst)
+            segs = [s for s in prefix.split("/") if s]
+            dst_path = urlparse(_unwrap_spring_env(dst)).path.rstrip("/")
+            strip_prefix = 0
+            replacement: str | None = None
+            if re.search(r"/:[^/]+$", dst_path):
+                strip_prefix = len(segs)
+                dst_prefix = re.sub(r"/:[^/]+$", "", dst_path)
+                if dst_prefix.strip("/"):
+                    replacement = _norm_prefix(dst_prefix)
+            artifacts.append(
+                _gateway_artifact(
+                    rel_path,
+                    line_no,
+                    type_="gateway_route",
+                    source_kind="nextjs",
+                    prefix=prefix,
+                    strip_prefix=strip_prefix,
+                    replacement=replacement,
+                    target_service=target_service,
+                )
+            )
+    return artifacts
 
 
 class InfraScanner(LanguagePlugin):
@@ -486,6 +865,9 @@ class InfraScanner(LanguagePlugin):
 
             # 2c. Config scan (application*.{yml,yaml,properties}, .env.example, *.env.sample)
             elif is_config_binding_file(rel_path):
+                infra_artifacts.extend(
+                    _extract_spring_gateway_and_context_paths(rel_path, basename, content, lines)
+                )
                 if basename.lower().endswith((".yml", ".yaml")):
                     prof_match = re.match(r"^application-([^.]+)\.ya?ml$", basename, re.IGNORECASE)
                     file_profile = prof_match.group(1) if prof_match else None
@@ -707,6 +1089,12 @@ class InfraScanner(LanguagePlugin):
                         "line": 1,
                         "summary_json": json.dumps({"type": "workflow", "name": wf_name}),
                     }
+                )
+
+            # 7. Gateway / reverse-proxy configs (nginx, Vite, Next.js)
+            elif is_gateway_config_file(rel_path, full_path=full_path):
+                infra_artifacts.extend(
+                    _extract_gateway_config_artifacts(rel_path, basename, content)
                 )
 
         return IndexResult(
