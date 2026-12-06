@@ -336,7 +336,8 @@ def test_db_fallback_enforces_wildcard_cap_and_literal_guard(tmp_path: Path) -> 
     assert any("documents/{param}/{action}" in msg for msg in cli_report["limitations"])
     cli_unwired = {r["route"] for r in cli_report["unwired_handlers"]}
     assert "/api/users" in cli_unwired
-    assert {f"/api/v1/solutions/lsqm/documents/{{objectId}}/act{i}" for i in range(6)} <= cli_unwired
+    doc_actions = {f"/api/v1/solutions/lsqm/documents/{{objectId}}/act{i}" for i in range(6)}
+    assert doc_actions <= cli_unwired
     assert "/api/orders" not in cli_unwired
     assert not ({f"/api/v1/solutions/lsqm/sources/s{i}" for i in range(3)} & cli_unwired)
 
@@ -351,7 +352,9 @@ def test_db_fallback_enforces_wildcard_cap_and_literal_guard(tmp_path: Path) -> 
     assert mcp_unwired == cli_unwired
 
 
-def test_db_fallback_exact_parameterized_routes_match_without_wildcard_rescue(tmp_path: Path) -> None:
+def test_db_fallback_exact_parameterized_routes_match_without_wildcard_rescue(
+    tmp_path: Path,
+) -> None:
     repo, cache_dir = tmp_path / "dbexact", tmp_path / "cache"
     repo.mkdir()
     store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
