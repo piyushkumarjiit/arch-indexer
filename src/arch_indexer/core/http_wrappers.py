@@ -621,18 +621,20 @@ def _http_wrappers(
     reference_rows: list[dict[str, Any]] | None = None,
     include_tests: bool = False,
     repo: Path | None = None,
+    analysis: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Detect in-repo JS/TS HTTP client wrappers and emit synthetic ``fe:`` caller entries/edges."""
-    analysis = _analyze_http_wrappers(
-        all_facts,
-        symbols_by_file,
-        symbols_by_fqname,
-        rules,
-        classifier=classifier,
-        reference_rows=reference_rows,
-        include_tests=include_tests,
-        repo=repo,
-    )
+    if analysis is None:
+        analysis = _analyze_http_wrappers(
+            all_facts,
+            symbols_by_file,
+            symbols_by_fqname,
+            rules,
+            classifier=classifier,
+            reference_rows=reference_rows,
+            include_tests=include_tests,
+            repo=repo,
+        )
     wrapper_params: dict[str, set[int]] = analysis["wrapper_params"]
     obj_wrapper_defs: dict[tuple[str, str], HttpWrapperDef] = analysis["obj_wrapper_defs"]
     if not wrapper_params and not obj_wrapper_defs:
