@@ -139,6 +139,130 @@ def _enclosing_class_fqname(
     return None
 
 
+_FN_SCOPE_TYPES = frozenset(
+    {
+        "function_declaration",
+        "function_expression",
+        "generator_function_declaration",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    }
+)
+_BLOCK_SCOPE_TYPES = frozenset(
+    {"statement_block", "for_statement", "for_in_statement", "catch_clause"}
+)
+_SCOPE_TYPES = _FN_SCOPE_TYPES | _BLOCK_SCOPE_TYPES
+
+
+def _collect_pattern_names(node: Node | None, source_bytes: bytes, out: set[str]) -> None:
+    """Collect bound identifier names from a TS/JS destructuring or parameter pattern."""
+    if node is None:
+        return
+    ntype = node.type
+    if ntype in ("identifier", "shorthand_property_identifier_pattern"):
+        name = _get_node_text(node, source_bytes).strip()
+        if name:
+            out.add(name)
+        return
+    if ntype == "pair_pattern":
+        _collect_pattern_names(node.child_by_field_name("value"), source_bytes, out)
+        return
+    if ntype in ("assignment_pattern", "object_assignment_pattern"):
+        _collect_pattern_names(node.child_by_field_name("left"), source_bytes, out)
+        return
+    if ntype in ("required_parameter", "optional_parameter"):
+        _collect_pattern_names(node.child_by_field_name("pattern"), source_bytes, out)
+        return
+    if ntype in ("rest_pattern", "object_pattern", "array_pattern"):
+        for child in node.children:
+            _collect_pattern_names(child, source_bytes, out)
+
+
+def _collect_declarators(decl_node: Node, source_bytes: bytes, out: set[str]) -> None:
+    """Collect bound names from all ``variable_declarator`` children of a declaration."""
+    for child in decl_node.children:
+        if child.type == "variable_declarator":
+            _collect_pattern_names(child.child_by_field_name("name"), source_bytes, out)
+
+
+def _collect_hoisted_var_names(body: Node, source_bytes: bytes, out: set[str]) -> None:
+    """Collect ``var`` bindings hoisted to the enclosing function without entering nested scopes."""
+    stack: list[Node] = [body]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "variable_declaration":
+            _collect_declarators(cur, source_bytes, out)
+            continue
+        for child in cur.children:
+            if child.type not in _FN_SCOPE_TYPES and child.type not in (
+                "class_declaration",
+                "class",
+            ):
+                stack.append(child)
+
+
+def _collect_scope_names(scope_node: Node, source_bytes: bytes) -> frozenset[str]:
+    """Collect locally declared identifiers directly owned by ``scope_node``."""
+    names: set[str] = set()
+    stype = scope_node.type
+
+    if stype in _FN_SCOPE_TYPES:
+        params = scope_node.child_by_field_name("parameters")
+        if params is not None:
+            for child in params.children:
+                _collect_pattern_names(child, source_bytes, names)
+        else:
+            _collect_pattern_names(scope_node.child_by_field_name("parameter"), source_bytes, names)
+        body = scope_node.child_by_field_name("body")
+        if body is not None:
+            _collect_hoisted_var_names(body, source_bytes, names)
+    elif stype == "statement_block":
+        for child in scope_node.children:
+            if child.type in ("lexical_declaration", "variable_declaration"):
+                _collect_declarators(child, source_bytes, names)
+            elif child.type in (
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+            ):
+                name_node = child.child_by_field_name("name")
+                if name_node is not None:
+                    name = _get_node_text(name_node, source_bytes).strip()
+                    if name:
+                        names.add(name)
+    elif stype == "for_statement":
+        init = scope_node.child_by_field_name("initializer")
+        if init is not None and init.type in ("lexical_declaration", "variable_declaration"):
+            _collect_declarators(init, source_bytes, names)
+    elif stype == "for_in_statement":
+        _collect_pattern_names(scope_node.child_by_field_name("left"), source_bytes, names)
+    elif stype == "catch_clause":
+        _collect_pattern_names(scope_node.child_by_field_name("parameter"), source_bytes, names)
+
+    return frozenset(names)
+
+
+def _is_locally_shadowed(
+    node: Node,
+    ident: str,
+    scope_cache: dict[int, frozenset[str]],
+    source_bytes: bytes,
+) -> bool:
+    """Return True if ``ident`` is declared in an enclosing local scope of ``node``."""
+    cur = node.parent
+    while cur is not None and cur.type != "program":
+        if cur.type in _SCOPE_TYPES:
+            names = scope_cache.get(cur.id)
+            if names is None:
+                names = _collect_scope_names(cur, source_bytes)
+                scope_cache[cur.id] = names
+            if ident in names:
+                return True
+        cur = cur.parent
+    return False
+
+
 def _resolve_symbol_ref(
     text: str,
     module_name: str,
@@ -148,8 +272,12 @@ def _resolve_symbol_ref(
     known_names: dict[str, str],
     *,
     case_insensitive_import: bool = False,
+    shadowed: bool = False,
 ) -> str:
     """Resolve a callee or JSX component name against imports and known symbols."""
+    if shadowed:
+        return text
+
     for alias in sorted(file_imports, key=len, reverse=True):
         if text == alias or text.startswith(f"{alias}."):
             return file_imports[alias] + text[len(alias) :]
@@ -965,6 +1093,7 @@ class TypeScriptPlugin(LanguagePlugin):
         bound_names: set[str] = set()
         express_receivers: set[str] = set()
         this_fields: dict[str, str] = {}
+        scope_cache: dict[int, frozenset[str]] = {}
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
@@ -1095,6 +1224,8 @@ class TypeScriptPlugin(LanguagePlugin):
                         and jsx_text not in ("Fragment", "React.Fragment")
                         and not ("." not in jsx_text and jsx_text[0].islower())
                     ):
+                        head = jsx_text.split(".", 1)[0]
+                        shadowed = _is_locally_shadowed(node, head, scope_cache, source_bytes)
                         target_fqname = _resolve_symbol_ref(
                             jsx_text,
                             module_name,
@@ -1102,6 +1233,7 @@ class TypeScriptPlugin(LanguagePlugin):
                             bound_names,
                             known_fqnames,
                             known_names,
+                            shadowed=shadowed,
                         )
                         tok = callee_token_node(name_node)
                         references.append(
@@ -1149,6 +1281,10 @@ class TypeScriptPlugin(LanguagePlugin):
                             )
                 elif fn_node:
                     fn_text = _get_node_text(fn_node, source_bytes).strip()
+                    head = fn_text.split(".", 1)[0]
+                    shadowed = head != "this" and _is_locally_shadowed(
+                        node, head, scope_cache, source_bytes
+                    )
                     target_fqname = _resolve_symbol_ref(
                         fn_text,
                         module_name,
@@ -1157,6 +1293,7 @@ class TypeScriptPlugin(LanguagePlugin):
                         known_fqnames,
                         known_names,
                         case_insensitive_import=True,
+                        shadowed=shadowed,
                     )
 
                     if target_fqname == fn_text and fn_text.startswith("this."):
