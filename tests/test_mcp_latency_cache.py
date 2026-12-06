@@ -274,45 +274,56 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
         )
         assert idx_edges == base_edges == expected_edges
 
-        # Verify cold vs warm dispatch results are identical across tools and match the seeded oracle.
+        # Verify cold vs warm dispatch results are identical across tools and
+        # match the seeded oracle.
         dispatch_cases = [
             (
                 "blast_radius",
                 {"file_or_symbol": "app.svc.save_order"},
-                lambda r: r["impacted_modules"] == ["mod:api", "mod:svc"]
-                and r["impacted_boundaries"] == expected_bounds,
+                lambda r: (
+                    r["impacted_modules"] == ["mod:api", "mod:svc"]
+                    and r["impacted_boundaries"] == expected_bounds
+                ),
             ),
             (
                 "blast_radius",
                 {"file_or_symbol": "src/svc/order_svc.py"},
-                lambda r: r["impacted_modules"] == ["mod:api", "mod:svc"]
-                and r["impacted_boundaries"] == expected_bounds,
+                lambda r: (
+                    r["impacted_modules"] == ["mod:api", "mod:svc"]
+                    and r["impacted_boundaries"] == expected_bounds
+                ),
             ),
             (
                 "flow_trace",
                 {"route_or_symbol": "POST /api/orders"},
-                lambda r: r["found"] is True
-                and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
-                and r["boundaries"] == expected_bounds,
+                lambda r: (
+                    r["found"] is True
+                    and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
+                    and r["boundaries"] == expected_bounds
+                ),
             ),
             (
                 "flow_trace",
                 {"route_or_symbol": "app.svc.save_order"},
-                lambda r: r["found"] is True
-                and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
-                and r["boundaries"] == expected_bounds,
+                lambda r: (
+                    r["found"] is True
+                    and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
+                    and r["boundaries"] == expected_bounds
+                ),
             ),
             (
                 "dead_routes",
                 {"include_infra": False},
-                lambda r: r["summary"]["dead_fe_routes"] == 1
-                and r["summary"]["unwired_be_routes"] == 0,
+                lambda r: (
+                    r["summary"]["dead_fe_routes"] == 1 and r["summary"]["unwired_be_routes"] == 0
+                ),
             ),
             (
                 "dead_routes",
                 {"include_infra": True},
-                lambda r: r["summary"]["dead_fe_routes"] == 1
-                and r["summary"]["unwired_be_routes"] == 1,
+                lambda r: (
+                    r["summary"]["dead_fe_routes"] == 1 and r["summary"]["unwired_be_routes"] == 1
+                ),
             ),
         ]
         for tool, args, check in dispatch_cases:
