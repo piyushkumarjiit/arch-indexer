@@ -26,3 +26,7 @@ Use `arch-indexer query` (`<repo>` is optional inside an indexed repo; add `--js
 ## Don'ts
 - Do not read `docs/graph.json` or `docs/arch/**` (viewer/doc bundles, not query inputs).
 - Do not run `arch-indexer index` unless asked; `<repo>` is optional inside an indexed repo.
+
+## MCP & audit
+- Local read-only stdio MCP server: `arch-indexer mcp --repo <path>`
+- Advisory AI-code audit: `arch-indexer check-arch <repo> --ai-audit`

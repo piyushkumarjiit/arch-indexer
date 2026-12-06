@@ -89,11 +89,52 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
   [--judges 1] [--max-partial 0.05] [--format text|json]
 ```
 
+### MCP Server Setup
+
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, and `dead_routes`.
+
+- **Claude Code** (`claude mcp add` or `.mcp.json` at repo root):
+
+```json
+{
+  "mcpServers": {
+    "arch-indexer": {
+      "command": "arch-indexer",
+      "args": ["mcp", "--repo", "/path/to/repo"]
+    }
+  }
+}
+```
+
+- **Cursor** (`.cursor/mcp.json` in the workspace or `~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "arch-indexer": {
+      "command": "arch-indexer",
+      "args": ["mcp", "--repo", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+- **Generic stdio MCP client** (pass `--docs-dir` / `--cache-dir` if non-default):
+
+```bash
+arch-indexer mcp --repo /path/to/repo --docs-dir docs
+```
+
 ### Validation Gates
 
 - **`check-citations`**: Parses footnote references (``[^n]: `file_path:line` — `symbol` ``) in `docs/DESIGN.md` and `docs/USER_GUIDE.md` (or specific files passed with `--file`). Verifies that each cited file exists within the repository, line numbers are in range, and symbols match definitions in `index.db` or literal line tokens. Detects dangling footnote references, duplicate definitions, format errors, drifted symbols (`SYMBOL_DRIFTED_TO:<line>`), and, in `docs/DESIGN.md`, technical sections that carry body text but no citations (`UNCITED_SECTION`). In both documents a required `SECTION` block — one without the `:exempt` flag — whose content is only headings, comments, fenced code or footnote definitions fails with `EMPTY_SECTION`.
 - **`check-mermaid`**: Pure-Python static validator for fenced ```` ```mermaid ```` diagram blocks in documentation. Verifies diagram declaration headers (`flowchart`, `graph`, `sequenceDiagram`, `classDiagram`, `erDiagram`, `stateDiagram-v2`), non-empty bodies, balanced `subgraph`/`end` blocks and delimiters, balanced `sequenceDiagram` blocks (`loop`, `alt`/`else`, `opt`, `par`/`and`, `rect`, `critical`/`option`, `break`, `box` each closed by `end`), node ID characters, edge arrows, and `AUTO-DIAGRAM` markers. When `docs/graph.json` exists, each `AUTO-DIAGRAM` block must exactly equal the diagram regenerated from that graph, and every deterministic diagram the graph produces must have a block in `docs/DESIGN.md`; edits or missing blocks fail with exit `3`. `--cache-dir` is accepted and validated, and fails with exit `1` when the path exists but is not a directory.
-- **`check-arch`**: Deterministic architecture linter over `docs/graph.json` (plus `docs/arch/overview.json` when present) and `.arch-indexer.toml`. Reports module dependency cycles (each strongly connected component summarised once, ignoring callback `registers` edges), non-infra modules unreachable from any entrypoint or frontend caller (following call edges, module-level imports and Vite `index.html` entry roots, and ignoring tool config, data-only and `__init__`-only modules), inbound entrypoints with no incoming or outgoing edges, and violations of `[arch.rules] forbid` / `--forbid` rules (for example `"part:ui -> ds:postgres"`). Exits `0` when clean, `3` on any violation (narrow this with `--fail-on rules|sccs`, or report without failing via `--fail-on none` / `--advisory`), and `1` when `docs/graph.json` is missing, config/rules are malformed or `--cache-dir` is not a directory; supports `--format text` and `--format json` for CI fitness functions. `--ai-audit` adds advisory AI-code audit diagnostics (frontend routes with no backend handler and backend handlers nothing calls) and drops forbidden-dependency violations backed only by noise edges (see [section 8.6 of the spec](docs/SPEC.md)).
+- **`check-arch`**: Deterministic architecture linter over `docs/graph.json` (plus `docs/arch/overview.json` when present) and `.arch-indexer.toml`. Reports module dependency cycles (each strongly connected component summarised once, ignoring callback `registers` edges), non-infra modules unreachable from any entrypoint or frontend caller (following call edges, module-level imports and Vite `index.html` entry roots, and ignoring tool config, data-only and `__init__`-only modules), inbound entrypoints with no incoming or outgoing edges, and violations of `[arch.rules] forbid` / `--forbid` rules (for example `"part:ui -> ds:postgres"`). Exits `0` when clean, `3` on any violation (narrow this with `--fail-on rules|sccs`, or report without failing via `--fail-on none` / `--advisory`), and `1` when `docs/graph.json` is missing, config/rules are malformed or `--cache-dir` is not a directory; supports `--format text` and `--format json` for CI fitness functions. `--ai-audit` adds advisory AI-code audit diagnostics (frontend routes with no backend handler and backend handlers nothing calls) and drops forbidden-dependency violations backed only by noise edges (see [section 8.6 of the spec](docs/SPEC.md)):
+
+  ```bash
+  arch-indexer check-arch /path/to/repo --ai-audit --format json
+  # Advisory JSON includes ai_audit.{dead_fe_routes,unwired_handlers,summary} (with summary.filtered_noise_violations)
+  ```
 - **`describe check`**: Validates `docs/arch/descriptions.json` against `docs/arch/overview.json` and the indexed code, then writes its viewer twin `docs/arch/descriptions.js` on success. It enforces the bounded summary/details lengths, fresh-or-stale status, a non-empty in-repo citation inside the described entity's own files, span hashes for fresh entries, the flow title/step contract, and the plain-language jargon lint (with `[describe] allow_jargon` exemptions), and rejects keys for files, endpoints and symbols. Errors fail with exit `3`; see [section 8.4 of the spec](docs/SPEC.md).
 - **`verify-claims gate`**: Gates `docs/DESIGN.md`, `docs/USER_GUIDE.md` and the descriptions against independent judge verdicts from one or more JSONL files. It refuses a judge from the writer model's family and any model name it cannot map unless `--writer-family`/`--judge-family` declares that family (every row needs an explicit `judge_model`), requires the requested number of distinct judges and a verdict for every planned claim, rejects duplicate verdicts from one judge for a claim, writes `verified_by` back into `docs/arch/descriptions.json` for judged entries, and fails with exit `3` on any claim contradicted or on a partial-plus-bad-citation rate above `--max-partial`. See [section 8.5 of the spec](docs/SPEC.md).
 
