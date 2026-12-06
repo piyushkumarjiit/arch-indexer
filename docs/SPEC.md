@@ -13,7 +13,7 @@ A thin Firstmate skill invokes `arch-indexer` and instructs the Firstmate orches
 - **Footnoted traceability**: every technical claim cites `file:line` and symbol name in footnotes or a references block so prose remains clean.
 - **No LLM-authored graphs or diagrams**: graph JSON, Mermaid diagrams, and the interactive viewer are generated strictly by deterministic code.
 - **Network isolation**: only toolchain installation and priming (`arch-indexer toolchain ensure` and `arch-indexer toolchain prime`, including the automatic ensure that `arch-indexer index` runs unless `--offline` is passed), the explicit `index --maven-online` / `index --gradle-online` opt-ins, and the read-only Jaeger `/api/v3/traces` GET that `trace ingest --jaeger` or `serve --jaeger` performs against the URL the user supplies may access the network. Indexing with `--offline`, the default Maven `-o`, and the default Gradle `--offline`, querying, planning, diagram rendering, assembly, and validation run 100% offline.
-- **No MCP servers**: all agent lookups use the local `arch-indexer query` CLI.
+- **No MCP servers by default (optional local stdio MCP server)**: agent lookups use the local `arch-indexer query` CLI, or the optional, zero-network, strictly read-only local stdio MCP server (`arch-indexer mcp --repo <path>`) over persisted `index.db` and `graph.json` (zero network listeners, zero LLM calls).
 - **Memory-safe on 7 GB RAM hosts (~5 GB free)**: bounded, configurable Node/JVM heap limits and per-package indexing units.
 - **No target dependency installation by default**: target projects (including heavy GPU/ML Python repos or private-artifact Maven repos) are never `pip install`ed or forced to fetch private dependencies; unresolved references are recorded rather than failing the run. The only exceptions are the explicit, opt-in `arch-indexer toolchain prime`, which runs the target's own Maven `clean install` or Gradle `classes testClasses` online to prepare offline Java indexing, and `index --maven-online` / `index --gradle-online`, which drop Maven's `-o` / Gradle's `--offline` for that run.
 - **No volatile caches in target git repositories**: SQLite indexes, raw `.scip` files, and work caches live outside the target repo in a tool-local cache directory.
@@ -89,7 +89,7 @@ arch-indexer/
 │   │   └── dist/                    # Pre-built v2 viewer app assets (checked in, rebuilt by `make viewer`)
 │   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
 │   ├── query.py                     # Fast local query commands over index.db
-│   ├── mcp/                         # Read-only MCP query handlers (core + flow_trace + audit) over index.db & graph.json (not yet served)
+│   ├── mcp/                         # Read-only local stdio MCP server & query handlers (core + flow_trace + audit + server.py) over index.db & graph.json
 │   ├── reach.py                     # Reverse reachability from a target symbol back to entrypoints (query reach)
 │   ├── agent_guide.py               # Parser-checked coding-agent cheat sheet renderer (agent-guide)
 │   ├── known_symbols.py             # Known data-store & external-sink client symbol patterns
@@ -623,6 +623,9 @@ arch-indexer serve <repo> [--docs-dir docs] [--host 127.0.0.1] [--port 8765] \
 
 # 12. Coding-agent cheat sheet (deterministic, <= 40 lines, exit 0)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
+
+# 13. Optional local, read-only stdio MCP server (§1 design principles)
+arch-indexer mcp [--repo <path>] [--docs-dir docs] [--cache-dir <dir>]
 ```
 
 > [!NOTE] Amendment: `assemble --diagrams`, `assemble --remove-slice` and path resolution
@@ -633,6 +636,8 @@ arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 `serve` serves the docs directory over HTTP with GET/HEAD only (POST, PUT, DELETE and PATCH return `405`), binds `127.0.0.1:8765` by default (`--port 0` picks a free port), and prints the bound `/flow-viewer.html` URL. Request paths are percent-decoded and normalised before the overlay-path and file checks, so `/./`, `//` and `sub/../` spellings of a live overlay serve the in-memory overlay instead of a stale file on disk; a path that escapes the docs directory returns `404` and a NUL byte returns `400`. `serve` opens `index.db` read-only (SQLite `mode=ro`), as does `trace ingest`, so a live refresh never writes the index. Runtime overlay responses carry `Cache-Control: no-store`. With `--jaeger` and `--service` it refreshes the overlay in memory every `--poll-interval` seconds (default `15`) without writing files, serves it at `arch/runtime-overlay.v1.{json,js}` with `X-Arch-Overlay-Status: fresh|stale`, and answers `503` until a first refresh succeeds.
 
 `agent-guide` prints a deterministic <= 40-line coding-agent cheat sheet to stdout and exits `0`. Its header reports the tool version and, when `--repo` is passed, the indexed `meta.created_at_commit` and the in-scope `files` count (respecting the stored `meta.include_tests` scope), or states that no index exists and how to build it. Its recipes are generated from an internal table checked against the active CLI parser so unimplemented commands or flags are omitted, and the same body is shipped as `skills/arch-indexer-coding/SKILL.md` (both are kept identical, without the header, by `tests/test_agent_guide.py`).
+
+`mcp` runs a stateless MCP server over stdio: it reads newline-delimited JSON-RPC 2.0 messages from stdin until EOF, writes one response line per request to stdout, and exits `0`. It answers `initialize`, `ping`, `tools/list` and `tools/call` for the read-only tools `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations` and `dead_routes`, which read the persisted `index.db` and `<docs-dir>/graph.json` of `--repo` (default: the current directory). It opens no network listener and makes no LLM calls.
 
 ### 7.2 Exit Codes
 All callers (CI pipelines, shell scripts, Firstmate orchestrators) must handle exit code `2` as a **non-error signal**:
