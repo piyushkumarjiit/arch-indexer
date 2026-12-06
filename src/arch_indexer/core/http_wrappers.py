@@ -614,13 +614,13 @@ _EXT_IN_REF_RE = re.compile(r"\.(?:[cm]?[jt]sx?)(?=\.|$)")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 
 
-def _split_top_level_semicolon(expr: str) -> str:
-    """Return ``expr`` up to the first top-level ``;`` outside quotes/backticks."""
+def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
+    """Return ``text`` up to the first ``//`` comment (and ``;`` if requested) outside quotes/backticks."""
     quote: str | None = None
     i = 0
-    n = len(expr)
+    n = len(text)
     while i < n:
-        ch = expr[i]
+        ch = text[i]
         if quote is not None:
             if ch == "\\" and i + 1 < n:
                 i += 2
@@ -629,10 +629,12 @@ def _split_top_level_semicolon(expr: str) -> str:
                 quote = None
         elif ch in ("'", '"', "`"):
             quote = ch
-        elif ch == ";":
-            return expr[:i].strip()
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            return text[:i]
+        elif stop_semicolon and ch == ";":
+            return text[:i]
         i += 1
-    return expr.strip()
+    return text
 
 
 def _extract_local_var_rhs(
@@ -644,13 +646,19 @@ def _extract_local_var_rhs(
     hi = min(call_line, len(lines))
     for ln_idx in range(hi - 1, lo - 2, -1):
         line_text = lines[ln_idx]
-        m = decl_re.search(line_text)
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        clean_line = _slice_before_token(line_text)
+        m = decl_re.search(clean_line)
         if not m:
             continue
-        rest = line_text[m.end() :].strip()
+        rest = clean_line[m.end() :].strip()
         if not rest and ln_idx + 1 < hi:
-            rest = lines[ln_idx + 1].strip()
-        rhs = _split_top_level_semicolon(rest)
+            next_stripped = lines[ln_idx + 1].strip()
+            if next_stripped and not next_stripped.startswith(("//", "/*", "*")):
+                rest = _slice_before_token(next_stripped).strip()
+        rhs = _slice_before_token(rest, stop_semicolon=True).strip()
         if rhs:
             return rhs
     return None
@@ -753,7 +761,7 @@ def _http_wrappers(
         prefixes = _module_prefixes(wdef.file_path)
         wsegs_list = _wdef_module_segments(wdef.file_path)
         for imp in imports:
-            imp_norm = _EXT_IN_REF_RE.sub(".", imp)
+            imp_norm = _EXT_IN_REF_RE.sub("", imp)
             if any(imp_norm == f"{mp}.{obj_root}" for mp in prefixes):
                 return True
             if "." not in imp_norm:
@@ -779,14 +787,17 @@ def _http_wrappers(
         if nfq and nfq in obj_wrappers_by_fqname:
             return obj_wrappers_by_fqname[nfq]
         candidates = list(obj_wrappers_by_name.get(nt, ()))
-        if not candidates and ".default." in nfq:
+        if ".default." in nfq:
             method = nfq.split(".default.", 1)[1]
             if method:
-                candidates = [
-                    wdef
-                    for wdef in obj_wrapper_defs.values()
-                    if wdef.wrapper_name.rsplit(".", 1)[-1] == method
-                ]
+                seen = {(w.file_path, w.wrapper_name) for w in candidates}
+                for wdef in obj_wrapper_defs.values():
+                    if (
+                        wdef.wrapper_name.rsplit(".", 1)[-1] == method
+                        and (wdef.file_path, wdef.wrapper_name) not in seen
+                    ):
+                        candidates.append(wdef)
+                        seen.add((wdef.file_path, wdef.wrapper_name))
         if not candidates:
             return None
         mod_segs = _nfq_module_segments(nfq, nt) if nfq else ()
@@ -827,7 +838,7 @@ def _http_wrappers(
     for ep in entrypoint_rows:
         if ep.get("kind") == "api_call":
             continue
-        ep_path = str(ep.get("path") or "").strip()
+        ep_path = str(ep.get("route_or_trigger") or ep.get("path") or "").strip()
         if ep_path.startswith("/") and len(ep_path) > 1:
             first_seg = ep_path[1:].split("/", 1)[0].split("?", 1)[0].strip()
             if first_seg and not first_seg.startswith("{") and first_seg.isalnum():
@@ -861,23 +872,23 @@ def _http_wrappers(
         }
         helpers.update(imported_helpers_by_file.get(file_path, {}))
         helpers.update(prefix_fns_by_file.get(file_path, {}))
-        if kind == "ref":
-            ref_fq = str(arg.get("ref_fqname") or "")
-            if ref_fq and ref_fq in literal_consts_by_fqname:
-                val = literal_consts_by_fqname[ref_fq]
-                resolved = resolve_url_expr(val, local_consts, imported_consts, helper_env=helpers)
-                return resolved if resolved is not None else val
         if kind in ("ref", "other"):
             if enc is not None and call_line > 0 and _IDENT_RE.fullmatch(raw_txt):
                 lines = _get_file_lines(file_path)
                 if lines is not None:
                     rhs = _extract_local_var_rhs(lines, int(enc["start_line"]), call_line, raw_txt)
                     if rhs is not None:
-                        resolved_local = resolve_url_expr(
+                        return resolve_url_expr(
                             rhs, local_consts, imported_consts, helper_env=helpers
                         )
-                        if resolved_local is not None:
-                            return resolved_local
+            if kind == "ref":
+                ref_fq = str(arg.get("ref_fqname") or "")
+                if ref_fq and ref_fq in literal_consts_by_fqname:
+                    val = literal_consts_by_fqname[ref_fq]
+                    resolved = resolve_url_expr(
+                        val, local_consts, imported_consts, helper_env=helpers
+                    )
+                    return resolved if resolved is not None else val
             return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
         return None
 

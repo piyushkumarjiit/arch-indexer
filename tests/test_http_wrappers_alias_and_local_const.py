@@ -240,3 +240,120 @@ def test_unrelated_package_does_not_cross_link_wrapper(tmp_path: Path) -> None:
     )
     assert wcalls == []
     assert wedges == []
+
+
+def test_default_export_different_local_name_and_extension_import(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "app-a" / "common").mkdir(parents=True)
+    (repo / "app-a" / "services").mkdir(parents=True)
+    (repo / "app-b" / "other").mkdir(parents=True)
+
+    (repo / "app-a" / "common" / "ApiClient.ts").write_text(
+        "const request = (method: string, url: string) => fetch(url, { method });\n"
+        "const http = {\n"
+        "  post: (url: string) => request('POST', url),\n"
+        "};\n"
+        "export default http;\n",
+        encoding="utf-8",
+    )
+    (repo / "app-b" / "other" / "OtherClient.ts").write_text(
+        "const send = (method: string, url: string) => fetch(url, { method });\n"
+        "export const apiClient = {\n"
+        "  post: (url: string) => send('POST', url),\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    (repo / "app-a" / "services" / "OrderService.ts").write_text(
+        "import apiClient from '@/common/ApiClient.ts';\n"
+        "\n"
+        "export function createOrder() {\n"
+        "  return apiClient.post('/api/orders');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    files = [
+        repo / "app-a" / "common" / "ApiClient.ts",
+        repo / "app-b" / "other" / "OtherClient.ts",
+        repo / "app-a" / "services" / "OrderService.ts",
+    ]
+    facts, symbols_by_file, symbols_by_fq, entrypoints, references = _index_ts_files(
+        repo, "default_name", files
+    )
+
+    wcalls, wedges = _http_wrappers(
+        facts,
+        symbols_by_file,
+        symbols_by_fq,
+        entrypoints,
+        None,
+        reference_rows=references,
+        repo=repo,
+    )
+    assert len(wcalls) == 1
+    assert wcalls[0]["path"] == "/api/orders"
+    assert wcalls[0]["wrapper_fqname"] == "app-a.common.ApiClient.http.post"
+    assert len(wedges) == 1
+
+
+def test_local_const_shadows_module_const_ignores_comments_and_uses_route_or_trigger(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "web").mkdir(parents=True)
+
+    (repo / "web" / "ApiClient.ts").write_text(
+        "const send = (method: string, url: string) => fetch(url, { method });\n"
+        "export const apiClient = {\n"
+        "  get: (url: string) => send('GET', url),\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    (repo / "web" / "Service.ts").write_text(
+        "import { apiClient } from './ApiClient';\n"
+        "\n"
+        "const url = '/api/default';\n"
+        "\n"
+        "export function getShadowed() {\n"
+        "  const url = '/api/local'; // trailing comment\n"
+        "  // const url = '/api/commented-out';\n"
+        "  /* const url = '/api/block-commented'; */\n"
+        "  return apiClient.get(url);\n"
+        "}\n"
+        "\n"
+        "export function getCustomPrefix() {\n"
+        "  const ep = 'v1/orders';\n"
+        "  return apiClient.get(ep);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    files = [repo / "web" / "ApiClient.ts", repo / "web" / "Service.ts"]
+    facts, symbols_by_file, symbols_by_fq, entrypoints, references = _index_ts_files(
+        repo, "shadow_comments", files
+    )
+    entrypoints.append(
+        {
+            "kind": "http_endpoint",
+            "name": "listOrders",
+            "method": "GET",
+            "route_or_trigger": "/v1/orders",
+            "file_path": "backend/orders.py",
+            "line": 10,
+        }
+    )
+
+    wcalls, _ = _http_wrappers(
+        facts,
+        symbols_by_file,
+        symbols_by_fq,
+        entrypoints,
+        None,
+        reference_rows=references,
+        repo=repo,
+    )
+    by_caller = {c["caller_fqname"]: c["path"] for c in wcalls}
+    assert by_caller == {
+        "web.Service.getShadowed": "/api/local",
+        "web.Service.getCustomPrefix": "/v1/orders",
+    }
