@@ -55,6 +55,8 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
                 "    public void onOrder(OrderCreatedEvent event) {}\n"
                 "    @EventListener\n"
                 "    public void onPaymentFailed(PaymentFailedEvent event) {}\n"
+                "    @EventListener(classes = {OrderCreatedEvent.class, PaymentFailedEvent.class})\n"
+                "    public void onAny(Object event) {}\n"
                 "}\n"
             ),
         },
@@ -70,6 +72,9 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
     on_payment_node = next(
         n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onPaymentFailed"
     )
+    on_any_node = next(
+        n for n in graph["nodes"] if n["kind"] == "entrypoint" and n["symbol"] == "onAny"
+    )
 
     pub_targets = {
         e["target"]
@@ -77,6 +82,7 @@ def test_spring_event_listener_dispatch_and_negative_control(tmp_path: Path) -> 
         if e["source"] == create_node["id"] and e["kind"] == "publishes"
     }
     assert on_order_node["id"] in pub_targets
+    assert on_any_node["id"] in pub_targets
     assert on_payment_node["id"] not in pub_targets
     assert not any(
         e["target"] == on_payment_node["id"] and e["kind"] == "publishes"
@@ -115,6 +121,9 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
                 "    public void triggerDirect(String docId) {\n"
                 '        jobService.submit("ORDER.PROCESS", docId);\n'
                 "    }\n"
+                "    public void triggerInline(String docId) {\n"
+                '        jobService.submit(new JobSubmissionRequest("LSQM.DOCUMENT.SUMMARIZE", docId));\n'
+                "    }\n"
                 "}\n"
             ),
             "app/src/main/java/demo/LsqmDocumentSummarizeJobExecutor.java": (
@@ -144,6 +153,7 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
     by_sym = {n["symbol"]: n["id"] for n in graph["nodes"]}
     summary_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerSummary"]
     direct_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerDirect"]
+    inline_ctrl = by_sym["demo.LsqmDocumentSummaryController.triggerInline"]
     summary_exec = by_sym["demo.LsqmDocumentSummarizeJobExecutor.execute"]
     order_handler = by_sym["demo.OrderProcessJobHandler.handle"]
     unused_exec = by_sym.get("demo.UnusedJobExecutor.execute")
@@ -151,6 +161,11 @@ def test_async_job_id_dispatch_direct_and_one_hop_constructor(tmp_path: Path) ->
     edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
     assert (summary_ctrl, summary_exec, "calls") in edges
     assert (direct_ctrl, order_handler, "calls") in edges
+    assert (inline_ctrl, summary_exec, "calls") in edges
+    for e in graph["edges"]:
+        if e["kind"] == "calls" and e["source"] in (summary_ctrl, direct_ctrl, inline_ctrl):
+            assert "target_role" in e.get("metadata", {})
+            assert "signal" in e.get("metadata", {})
     if unused_exec is not None:
         assert not any(e["target"] == unused_exec for e in graph["edges"])
 
@@ -229,6 +244,9 @@ def test_polyglot_http_sidecar_links_compose_and_java_client(tmp_path: Path) -> 
         graph = build_graph(store, repo)
 
     assert "svc:whisper" not in {s["id"] for s in graph["sidecars"]}
+    assert not any(
+        s["id"].startswith(("ext:host:", "ext:cfg:")) for s in graph["unlinked_external_sinks"]
+    )
 
     health_ep = next(
         n
@@ -248,3 +266,44 @@ def test_polyglot_http_sidecar_links_compose_and_java_client(tmp_path: Path) -> 
     assert ("file:compose.yaml", health_ep["id"], "http_request") in edges
     assert ("file:compose.yaml", transcribe_ep["id"], "http_request") in edges
     assert (client_node["id"], transcribe_ep["id"], "http_request") in edges
+
+
+def test_polyglot_sidecar_compose_placeholder_url_path(tmp_path: Path) -> None:
+    graph = _index_repo(
+        tmp_path,
+        {
+            "compose.yaml": (
+                "services:\n"
+                "  app:\n"
+                "    build: .\n"
+                "    environment:\n"
+                '      ACP_VOICE_SIDECAR_URL: "${ACP_VOICE_SIDECAR_URL:-http://whisper:8000/transcribe}"\n'
+                "  whisper:\n"
+                "    build:\n"
+                "      context: ./whisper\n"
+            ),
+            "whisper/app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                '@app.post("/transcribe")\n'
+                "def transcribe():\n"
+                '    return {"text": ""}\n'
+                '@app.post("/other")\n'
+                "def other():\n"
+                '    return {"text": ""}\n'
+            ),
+        },
+    )
+    transcribe_ep = next(
+        n
+        for n in graph["nodes"]
+        if n["kind"] == "entrypoint" and n["metadata"].get("route") == "/transcribe"
+    )
+    other_ep = next(
+        n
+        for n in graph["nodes"]
+        if n["kind"] == "entrypoint" and n["metadata"].get("route") == "/other"
+    )
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert ("file:compose.yaml", transcribe_ep["id"], "http_request") in edges
+    assert ("file:compose.yaml", other_ep["id"], "http_request") not in edges

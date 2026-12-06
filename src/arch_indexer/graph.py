@@ -2011,6 +2011,11 @@ def build_graph(
         file_info,
         scan_packages,
     )
+    pre_dispatch_targets = {
+        str(c["target"])
+        for c in boundary_candidates
+        if str(c.get("target") or "").startswith(("ext:host:", "ext:cfg:"))
+    }
     dispatch_event_edges, polyglot_sidecar_edges, boundary_candidates = (
         resolve_event_job_and_sidecar_dispatches(
             all_fact_rows=all_fact_rows,
@@ -2024,6 +2029,9 @@ def build_graph(
         )
     )
     sidecar_edges.extend(polyglot_sidecar_edges)
+    remaining_dispatch_targets = {str(c.get("target") or "") for c in boundary_candidates}
+    for bid in pre_dispatch_targets - remaining_dispatch_targets:
+        boundaries.pop(bid, None)
 
     # HTTP wrappers & FE -> BE route linking.
     wrapper_calls, wrapper_caller_edges = _http_wrappers(
@@ -2320,20 +2328,22 @@ def build_graph(
 
     for dedge in dispatch_event_edges:
         tier = tier_by_file.get(dedge["file"], "tree-sitter")
+        role_meta = _call_role_meta(dedge["target_fqname"]) if dedge["kind"] == "calls" else None
         for source in node_ids_for(dedge["source_fqname"]):
             for target in node_ids_for(dedge["target_fqname"]):
                 if source != target:
-                    add_edge(
-                        {
-                            "source": source,
-                            "target": target,
-                            "kind": dedge["kind"],
-                            "file": dedge["file"],
-                            "line": dedge["line"],
-                            "tier": tier,
-                            "confidence": dedge["confidence"],
-                        }
-                    )
+                    edge_payload: dict[str, Any] = {
+                        "source": source,
+                        "target": target,
+                        "kind": dedge["kind"],
+                        "file": dedge["file"],
+                        "line": dedge["line"],
+                        "tier": tier,
+                        "confidence": dedge["confidence"],
+                    }
+                    if role_meta is not None:
+                        edge_payload["metadata"] = dict(role_meta)
+                    add_edge(edge_payload)
 
     for wc_edge in wrapper_caller_edges:
         tier = tier_by_file.get(wc_edge["file"], "tree-sitter")

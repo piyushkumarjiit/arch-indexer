@@ -129,9 +129,14 @@ def _resolve_event_listener_edges(
     for row in entrypoint_rows:
         if row.get("kind") != "event":
             continue
-        trig = (row.get("route_or_trigger") or "").strip()
+        trig_raw = (row.get("route_or_trigger") or "").strip()
         fq = row.get("symbol_fqname") or ""
-        if trig and fq:
+        if not trig_raw or not fq:
+            continue
+        for trig in trig_raw.split(","):
+            trig = trig.strip()
+            if not trig:
+                continue
             by_fq.setdefault(trig, []).append(fq)
             by_simple.setdefault(trig.rsplit(".", 1)[-1], []).append(fq)
     if not by_fq:
@@ -193,6 +198,26 @@ def _resolve_arg_str(
         return const_by_fq[ref_fq]
     txt = (arg.get("text") or "").strip()
     return const_by_file_name.get((file_path, txt)) if txt else None
+
+
+def _resolve_ctor_job_id(
+    call_facts: Sequence[Mapping[str, Any]],
+    fallback_text: str,
+    ctype: str | None,
+    file_path: str,
+    const_by_fq: Mapping[str, str],
+    const_by_file_name: Mapping[tuple[str, str], str],
+) -> str | None:
+    for cf in call_facts:
+        if ctype and cf.get("name_text") != ctype:
+            continue
+        cargs = _json_list(cf.get("args_json"))
+        if cargs and isinstance(cargs[0], dict):
+            job_id = _resolve_arg_str(cargs[0], file_path, const_by_fq, const_by_file_name)
+            if job_id:
+                return job_id
+    m = re.search(r"""new\s+[A-Za-z_][\w.<>]*\s*\(\s*["']([^"']+)["']""", fallback_text)
+    return m.group(1) if m else None
 
 
 def _resolve_job_dispatch_edges(
@@ -291,28 +316,31 @@ def _resolve_job_dispatch_edges(
 
         job_id = _resolve_arg_str(args[0], fpath, const_by_fq, const_by_file_name)
         if job_id is None:
-            var_name = (args[0].get("text") or "").strip()
-            if re.fullmatch(r"[A-Za-z_]\w*", var_name):
+            arg_text = (args[0].get("text") or "").strip()
+            if re.fullmatch(r"[A-Za-z_]\w*", arg_text):
                 lines = file_cache.lines(fpath)
                 cln, ctype = _find_local_var_ctor(
-                    lines, int(caller.get("start_line") or 1), line, var_name
+                    lines, int(caller.get("start_line") or 1), line, arg_text
                 )
                 if cln is not None:
-                    for cf in calls_by_fl.get((fpath, cln), ()):
-                        if ctype and cf.get("name_text") != ctype:
-                            continue
-                        cargs = _json_list(cf.get("args_json"))
-                        if cargs and isinstance(cargs[0], dict):
-                            job_id = _resolve_arg_str(
-                                cargs[0], fpath, const_by_fq, const_by_file_name
-                            )
-                            if job_id:
-                                break
-                    if job_id is None and 1 <= cln <= len(lines):
-                        m = re.search(
-                            r"""new\s+[A-Za-z_][\w.<>]*\s*\(\s*["']([^"']+)["']""", lines[cln - 1]
-                        )
-                        job_id = m.group(1) if m else None
+                    job_id = _resolve_ctor_job_id(
+                        calls_by_fl.get((fpath, cln), ()),
+                        lines[cln - 1] if 1 <= cln <= len(lines) else "",
+                        ctype,
+                        fpath,
+                        const_by_fq,
+                        const_by_file_name,
+                    )
+            elif m_new := _NEW_EXPR_RE.search(arg_text):
+                ctype = m_new.group(1).split("<", 1)[0]
+                job_id = _resolve_ctor_job_id(
+                    calls_by_fl.get((fpath, line), ()),
+                    arg_text,
+                    ctype,
+                    fpath,
+                    const_by_fq,
+                    const_by_file_name,
+                )
 
         for tgt_fq in handlers.get(job_id or "", ()):
             key = (caller["fqname"], tgt_fq, fpath, line)
@@ -462,7 +490,12 @@ def _resolve_polyglot_sidecar_links(
             continue
         lines = file_cache.lines(csvc["file"])
         for ek, ev in env.items():
-            m = _URL_RE.search(ev) if isinstance(ev, str) else None
+            unwrapped = (
+                re.sub(r"\$\{[^:}]+:-?([^}]*)\}", r"\1", ev).strip()
+                if isinstance(ev, str)
+                else ""
+            )
+            m = _URL_RE.search(unwrapped) if unwrapped else None
             if not m:
                 continue
             host = m.group(1).lower()
