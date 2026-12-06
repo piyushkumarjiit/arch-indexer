@@ -331,8 +331,19 @@ def _resolve_job_dispatch_edges(
                         const_by_fq,
                         const_by_file_name,
                     )
-            elif m_new := _NEW_EXPR_RE.search(arg_text):
-                ctype = m_new.group(1).split("<", 1)[0]
+            elif (args[0].get("ctor") and args[0].get("ref_fqname")) or _NEW_EXPR_RE.search(
+                arg_text
+            ):
+                # Tree-sitter fact args strip whitespace ("newFoo(...)"), so prefer the
+                # extractor's ctor marker + resolved type over re-parsing the text.
+                m_new = _NEW_EXPR_RE.search(arg_text)
+                ctype = (
+                    str(args[0]["ref_fqname"]).rsplit(".", 1)[-1]
+                    if args[0].get("ctor") and args[0].get("ref_fqname")
+                    else m_new.group(1).split("<", 1)[0]
+                    if m_new
+                    else None
+                )
                 job_id = _resolve_ctor_job_id(
                     calls_by_fl.get((fpath, line), ()),
                     arg_text,
