@@ -6,7 +6,7 @@ directory).
 
 - Upstream repository: https://github.com/open-telemetry/opentelemetry-proto
 - Pinned release tag: `v1.7.0` (matching `opentelemetry-proto==1.37.0`)
-- Runtime compatibility: `protobuf==5.29.3` (generated with Protobuf Python 5.26.1)
+- Runtime compatibility: `protobuf==5.29.6` (generated with Protobuf Python 5.26.1)
 
 ## Included proto files
 
