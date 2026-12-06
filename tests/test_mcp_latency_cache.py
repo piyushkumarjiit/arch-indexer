@@ -216,8 +216,9 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
             set(),
             graph_index=handlers.get_graph_index(),
         )
+        expected_bounds = [{"id": "ds:orders_db", "name": "orders_db", "kind": "sql"}]
         assert idx_mods == base_mods == ["mod:svc"]
-        assert idx_bounds == base_bounds
+        assert idx_bounds == base_bounds == expected_bounds
 
         # Verify _collect_graph_edges matches with and without graph_index.
         base_edges = flow_handler._collect_graph_edges(
@@ -236,20 +237,89 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
             False,
             graph_index=handlers.get_graph_index(),
         )
-        assert idx_edges == base_edges
+        expected_edges = (
+            [
+                {
+                    "id": "fe:createOrder",
+                    "label": "createOrder",
+                    "file": "web/app.ts",
+                    "line": 5,
+                    "method": "POST",
+                    "route": "/api/orders",
+                    "target_entrypoint": "ep:create_order",
+                }
+            ],
+            [
+                {
+                    "direction": "frontend",
+                    "caller": "fe:createOrder",
+                    "callee": "ep:create_order",
+                    "file_path": "web/app.ts",
+                    "line": 5,
+                    "edge_kind": "http_request",
+                    "depth": 0,
+                }
+            ],
+            [
+                {
+                    "direction": "boundary",
+                    "caller": "sym:save_order",
+                    "callee": "ds:orders_db",
+                    "file_path": "src/svc/order_svc.py",
+                    "line": 22,
+                    "edge_kind": "db_write",
+                    "depth": None,
+                }
+            ],
+        )
+        assert idx_edges == base_edges == expected_edges
 
-        # Verify cold vs warm dispatch results are identical across tools.
-        for tool, args in [
-            ("blast_radius", {"file_or_symbol": "app.svc.save_order"}),
-            ("blast_radius", {"file_or_symbol": "src/svc/order_svc.py"}),
-            ("flow_trace", {"route_or_symbol": "POST /api/orders"}),
-            ("flow_trace", {"route_or_symbol": "app.svc.save_order"}),
-            ("dead_routes", {"include_infra": False}),
-            ("dead_routes", {"include_infra": True}),
-        ]:
+        # Verify cold vs warm dispatch results are identical across tools and match the seeded oracle.
+        dispatch_cases = [
+            (
+                "blast_radius",
+                {"file_or_symbol": "app.svc.save_order"},
+                lambda r: r["impacted_modules"] == ["mod:svc"]
+                and r["impacted_boundaries"] == expected_bounds,
+            ),
+            (
+                "blast_radius",
+                {"file_or_symbol": "src/svc/order_svc.py"},
+                lambda r: r["impacted_modules"] == ["mod:svc"]
+                and r["impacted_boundaries"] == expected_bounds,
+            ),
+            (
+                "flow_trace",
+                {"route_or_symbol": "POST /api/orders"},
+                lambda r: r["found"] is True
+                and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
+                and r["boundaries"] == expected_bounds,
+            ),
+            (
+                "flow_trace",
+                {"route_or_symbol": "app.svc.save_order"},
+                lambda r: r["found"] is True
+                and [c["id"] for c in r["frontend_callers"]] == ["fe:createOrder"]
+                and r["boundaries"] == expected_bounds,
+            ),
+            (
+                "dead_routes",
+                {"include_infra": False},
+                lambda r: r["summary"]["dead_fe_routes"] == 1
+                and r["summary"]["unwired_be_routes"] == 0,
+            ),
+            (
+                "dead_routes",
+                {"include_infra": True},
+                lambda r: r["summary"]["dead_fe_routes"] == 1
+                and r["summary"]["unwired_be_routes"] == 1,
+            ),
+        ]
+        for tool, args, check in dispatch_cases:
             first = handlers.dispatch(tool, args)
             second = handlers.dispatch(tool, args)
             assert first == second
+            assert check(first), f"Oracle check failed for {tool}({args}): {first}"
     finally:
         handlers.close()
 
