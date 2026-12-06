@@ -118,7 +118,7 @@ url = "https://github.com/joernio/joern/releases/download/v4.0.693/joern-cli-mac
 sha256 = "d61852a1e73d2076ad3f4efc38c887859be549610e1a16cd3632ab0e87803e3c"
 
 [python_packages.protobuf]
-version = "5.29.3"
+version = "5.29.6"
 purpose = "Parse index.scip binary directly (no scip CLI needed)"
 
 [python_packages.tree-sitter]
