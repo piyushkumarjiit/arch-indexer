@@ -623,6 +623,9 @@ arch-indexer serve <repo> [--docs-dir docs] [--host 127.0.0.1] [--port 8765] \
 
 # 12. Coding-agent cheat sheet (deterministic, <= 40 lines, exit 0)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
+
+# 13. Optional local, read-only stdio MCP server (§1 design principles)
+arch-indexer mcp [--repo <path>] [--docs-dir docs] [--cache-dir <dir>]
 ```
 
 > [!NOTE] Amendment: `assemble --diagrams`, `assemble --remove-slice` and path resolution
@@ -633,6 +636,8 @@ arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 `serve` serves the docs directory over HTTP with GET/HEAD only (POST, PUT, DELETE and PATCH return `405`), binds `127.0.0.1:8765` by default (`--port 0` picks a free port), and prints the bound `/flow-viewer.html` URL. Request paths are percent-decoded and normalised before the overlay-path and file checks, so `/./`, `//` and `sub/../` spellings of a live overlay serve the in-memory overlay instead of a stale file on disk; a path that escapes the docs directory returns `404` and a NUL byte returns `400`. `serve` opens `index.db` read-only (SQLite `mode=ro`), as does `trace ingest`, so a live refresh never writes the index. Runtime overlay responses carry `Cache-Control: no-store`. With `--jaeger` and `--service` it refreshes the overlay in memory every `--poll-interval` seconds (default `15`) without writing files, serves it at `arch/runtime-overlay.v1.{json,js}` with `X-Arch-Overlay-Status: fresh|stale`, and answers `503` until a first refresh succeeds.
 
 `agent-guide` prints a deterministic <= 40-line coding-agent cheat sheet to stdout and exits `0`. Its header reports the tool version and, when `--repo` is passed, the indexed `meta.created_at_commit` and the in-scope `files` count (respecting the stored `meta.include_tests` scope), or states that no index exists and how to build it. Its recipes are generated from an internal table checked against the active CLI parser so unimplemented commands or flags are omitted, and the same body is shipped as `skills/arch-indexer-coding/SKILL.md` (both are kept identical, without the header, by `tests/test_agent_guide.py`).
+
+`mcp` runs a stateless MCP server over stdio: it reads newline-delimited JSON-RPC 2.0 messages from stdin until EOF, writes one response line per request to stdout, and exits `0`. It answers `initialize`, `ping`, `tools/list` and `tools/call` for the read-only tools `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations` and `dead_routes`, which read the persisted `index.db` and `<docs-dir>/graph.json` of `--repo` (default: the current directory). It opens no network listener and makes no LLM calls.
 
 ### 7.2 Exit Codes
 All callers (CI pipelines, shell scripts, Firstmate orchestrators) must handle exit code `2` as a **non-error signal**:
