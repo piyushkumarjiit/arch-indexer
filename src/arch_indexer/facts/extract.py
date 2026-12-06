@@ -931,9 +931,11 @@ class _Extractor:
                 elif node.type == "concatenated_string":
                     if node.named_children:
                         raw = " + ".join(_text(c, self.source) for c in node.named_children)
-                elif node.type == "binary_operator":
-                    if _text(node.child_by_field_name("operator"), self.source) == "+":
-                        raw = _text(node, self.source)
+                elif (
+                    node.type == "binary_operator"
+                    and _text(node.child_by_field_name("operator"), self.source) == "+"
+                ):
+                    raw = _text(node, self.source)
             elif self.language == "typescript" and (
                 node.type == "template_string"
                 or (
