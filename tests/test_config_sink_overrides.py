@@ -217,3 +217,146 @@ def test_invalid_toml_override_schema_raises_value_error(tmp_path: Path, toml_te
     (repo / ".arch-indexer.toml").write_text(toml_text, encoding="utf-8")
     with pytest.raises(ValueError):
         load_rule_overrides(repo)
+
+
+def test_sidecar_host_override_beats_infra_host_split_e2e(tmp_path: Path) -> None:
+    files = {
+        "src/BillingClient.java": (
+            "java",
+            "class BillingClient {\n"
+            '  @Value("${acme.billing.url}")\n'
+            "  private String url;\n"
+            '  void charge() { restTemplate.postForObject(url + "/charge", null, String.class); }\n'
+            "}\n",
+        ),
+        "src/InlineClient.java": (
+            "java",
+            "class InlineClient {\n"
+            '  void ping() { restTemplate.getForObject("https://inline.internal/health", String.class); }\n'
+            "}\n",
+        ),
+        "application.yml": (
+            "infra",
+            "acme:\n  billing:\n    url: https://billing.internal\n",
+        ),
+    }
+    syms = [
+        ("com.acme.BillingClient", "class", "src/BillingClient.java", 1, 5),
+        ("com.acme.BillingClient.charge", "method", "src/BillingClient.java", 4, 4),
+        ("com.acme.InlineClient", "class", "src/InlineClient.java", 1, 3),
+        ("com.acme.InlineClient.ping", "method", "src/InlineClient.java", 2, 2),
+    ]
+    urefs = [
+        ("src/BillingClient.java", 4, "java.net.http.HttpClient.send"),
+        ("src/InlineClient.java", 2, "java.net.http.HttpClient.send"),
+    ]
+    toml = (
+        '[sidecars.billing]\nhost = "billing.internal"\n'
+        '[sidecars.inline]\nhost = "inline.internal"\n'
+    )
+    graph = _build_repo_graph(tmp_path, "host_override_repo", files, syms, urefs, toml)
+    assert any(
+        e["source"] == "sym:com.acme.BillingClient.charge"
+        and e["target"] == "svc:billing"
+        and e["confidence"] == "config"
+        for e in graph["edges"]
+    )
+    assert any(
+        e["source"] == "sym:com.acme.InlineClient.ping"
+        and e["target"] == "svc:inline"
+        and e["confidence"] == "config"
+        for e in graph["edges"]
+    )
+    unlinked_ids = {s["id"] for s in graph["unlinked_external_sinks"]}
+    assert "ext:host:billing.internal" not in unlinked_ids
+    assert "ext:host:inline.internal" not in unlinked_ids
+    assert "ext:http" not in unlinked_ids
+
+
+def test_custom_ext_target_override_prunes_ext_http_e2e(tmp_path: Path) -> None:
+    files = {
+        "src/OtdsRestClient.java": (
+            "java",
+            "class OtdsRestClient {\n"
+            "  void authenticate(OtdsConnection conn) {\n"
+            '    httpClient.post(conn.getBaseUrl() + "/oauth/token");\n'
+            "  }\n"
+            "}\n",
+        ),
+    }
+    syms = [
+        ("com.acme.OtdsRestClient", "class", "src/OtdsRestClient.java", 1, 5),
+        ("com.acme.OtdsRestClient.authenticate", "method", "src/OtdsRestClient.java", 2, 4),
+    ]
+    urefs = [("src/OtdsRestClient.java", 3, "java.net.http.HttpClient.send")]
+    toml = (
+        "[external_sinks.otds]\n"
+        'target = "ext:otds"\n'
+        'label = "OTDS Identity"\n'
+        'symbol = "*OtdsRestClient*"\n'
+    )
+    graph = _build_repo_graph(tmp_path, "custom_ext_repo", files, syms, urefs, toml)
+    edges = [e for e in graph["edges"] if e["target"] == "ext:otds"]
+    assert len(edges) == 1
+    assert edges[0]["confidence"] == "config"
+    assert "ext:http" not in {s["id"] for s in graph["unlinked_external_sinks"]}
+
+
+def test_override_matches_spring_value_env_var_and_secret_cfg_prop_e2e(tmp_path: Path) -> None:
+    files = {
+        "src/VoiceClient.java": (
+            "java",
+            "class VoiceClient {\n"
+            '  @Value("${VOICE_SIDECAR}")\n'
+            "  private String endpoint;\n"
+            '  void call() { restTemplate.getForObject(endpoint + "/health", String.class); }\n'
+            "}\n",
+        ),
+        "src/BillingProps.java": (
+            "java",
+            '@ConfigurationProperties(prefix = "acme.billing")\n'
+            "class BillingProps {\n"
+            "  private String apiKey;\n"
+            "  public String getApiKey() { return apiKey; }\n"
+            "}\n",
+        ),
+        "src/SecretClient.java": (
+            "java",
+            "class SecretClient {\n"
+            "  private BillingProps props;\n"
+            '  void send() { restTemplate.getForObject(props.getApiKey(), String.class); }\n'
+            "}\n",
+        ),
+        "application.yml": (
+            "infra",
+            'acme:\n  billing:\n    api-key: ""\n',
+        ),
+    }
+    syms = [
+        ("com.acme.VoiceClient", "class", "src/VoiceClient.java", 1, 5),
+        ("com.acme.VoiceClient.call", "method", "src/VoiceClient.java", 4, 4),
+        ("com.acme.BillingProps", "class", "src/BillingProps.java", 2, 5),
+        ("com.acme.SecretClient", "class", "src/SecretClient.java", 1, 4),
+        ("com.acme.SecretClient.send", "method", "src/SecretClient.java", 3, 3),
+    ]
+    urefs = [
+        ("src/VoiceClient.java", 4, "java.net.http.HttpClient.send"),
+        ("src/SecretClient.java", 3, "java.net.http.HttpClient.send"),
+    ]
+    toml = (
+        '[sidecars.voice]\nenv_var = "VOICE_SIDECAR"\n'
+        '[external_sinks.billing]\ntarget = "svc:billing"\nconfig_key = "acme.billing.api-key"\n'
+    )
+    graph = _build_repo_graph(tmp_path, "env_secret_repo", files, syms, urefs, toml)
+    assert any(
+        e["source"] == "sym:com.acme.VoiceClient.call"
+        and e["target"] == "svc:voice"
+        and e["confidence"] == "config"
+        for e in graph["edges"]
+    )
+    assert any(
+        e["source"] == "sym:com.acme.SecretClient.send"
+        and e["target"] == "svc:billing"
+        and e["confidence"] == "config"
+        for e in graph["edges"]
+    )

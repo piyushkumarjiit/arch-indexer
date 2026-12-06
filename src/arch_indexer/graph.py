@@ -1903,12 +1903,19 @@ def build_graph(
     # Prune ext:http if every ext:http candidate was retargeted to a sidecar, ext:host:*,
     # or ext:cfg:* and no other ext:http evidence remained from unbound files.
     remaining_targets = {c["target"] for c in boundary_candidates}
+    for bid in list(infra_boundaries):
+        if bid.startswith("ext:host:") and bid not in remaining_targets:
+            boundaries.pop(bid, None)
     if (
         "ext:http" in boundaries
         and "ext:http" not in remaining_targets
         and (
             any(e.get("source_fqname") for e in sidecar_edges)
-            or any(c["target"].startswith(("ext:host:", "ext:cfg:")) for c in boundary_candidates)
+            or any(
+                c["target"].startswith(("ext:host:", "ext:cfg:"))
+                or c["target"] in cfg_boundaries
+                for c in boundary_candidates
+            )
         )
     ):
         boundaries.pop("ext:http", None)

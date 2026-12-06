@@ -216,6 +216,7 @@ def _build_config_table(
                     "profile": summary.get("profile"),
                     "evidence_file": fpath,
                     "evidence_line": line_no,
+                    "is_overridden": is_overridden,
                 }
             )
 
@@ -224,7 +225,7 @@ def _build_config_table(
         resolved: list[dict[str, Any]] = []
         for e in entries:
             is_secret = bool(_SECRET_KEY_RE.search(e["config_key"]))
-            if e["host"] or not is_secret:
+            if e["host"] or not is_secret or e.get("is_overridden"):
                 resolved.append(
                     {
                         "config_key": e["config_key"],
@@ -478,12 +479,11 @@ def resolve_config_wired_sinks(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Retarget ``ext:http`` candidates via overrides, @Value, @ConfigurationProperties, & env."""
     sink_overrides = _extract_sink_overrides(overrides)
-    override_config_keys = tuple(k for ov in sink_overrides for k in ov.config_keys)
-    override_env_vars = tuple(k for ov in sink_overrides for k in ov.env_vars)
+    override_keys = tuple(k for ov in sink_overrides for k in (*ov.config_keys, *ov.env_vars))
     bindings_by_key, best_binding, env_vars_by_key = _build_config_table(
         infra_rows,
         sidecars_by_host,
-        override_keys=override_config_keys + override_env_vars,
+        override_keys=override_keys,
     )
 
     file_lines_by_path: dict[str, list[str]] = {}
@@ -517,9 +517,12 @@ def resolve_config_wired_sinks(
     new_boundaries: dict[str, dict[str, Any]] = {}
 
     for cand in boundary_candidates:
-        if cand.get("target") != "ext:http":
+        target = str(cand.get("target") or "")
+        is_ext_host = target.startswith("ext:host:")
+        if (target != "ext:http" and not is_ext_host) or (is_ext_host and not sink_overrides):
             remaining.append(cand)
             continue
+        cand_host = target[len("ext:host:") :].lower() if is_ext_host else None
         cfile, cline, sfq = (
             str(cand.get("file") or ""),
             int(cand.get("line") or 0),
@@ -561,7 +564,7 @@ def resolve_config_wired_sinks(
                 b = best_binding(prop_key)
                 if b is None and (
                     (_URL_KEY_HINT_RE.search(prop_key) and not _SECRET_KEY_RE.search(prop_key))
-                    or _matches_any_pattern(override_config_keys, prop_key)
+                    or _matches_any_pattern(override_keys, prop_key)
                 ):
                     b = ConfigSinkBinding(prop_key, None, None, cfile, idx)
                 if b is not None:
@@ -579,7 +582,7 @@ def resolve_config_wired_sinks(
                 b = best_binding(env_var)
                 if b is None and (
                     (_URL_ENV_HINT_RE.search(env_var) and not _SECRET_KEY_RE.search(env_var))
-                    or _matches_any_pattern(override_env_vars, env_var)
+                    or _matches_any_pattern(override_keys, env_var)
                 ):
                     b = ConfigSinkBinding(env_var, None, None, cfile, idx)
                 if b is not None:
@@ -620,7 +623,14 @@ def resolve_config_wired_sinks(
                     bean_hits = leaf_specific
         matched.extend(b for _, b in bean_hits)
 
-        ov, ov_binding = _match_sink_override(sink_overrides, sfq, cfile, matched, env_vars_by_key)
+        override_matched = (
+            [*matched, ConfigSinkBinding("", cand_host, None, cfile, cline)]
+            if cand_host
+            else matched
+        )
+        ov, ov_binding = _match_sink_override(
+            sink_overrides, sfq, cfile, override_matched, env_vars_by_key
+        )
         if ov is not None:
             if ov.target.startswith("svc:"):
                 svc_name = ov.service or ov.target[4:]
@@ -677,7 +687,7 @@ def resolve_config_wired_sinks(
                 )
             continue
 
-        if not matched:
+        if is_ext_host or not matched:
             remaining.append(cand)
             continue
 
