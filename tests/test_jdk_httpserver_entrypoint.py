@@ -138,13 +138,17 @@ def test_sibling_inline_lambdas_and_unresolved_ref_do_not_bleed_verbs(tmp_path: 
     )
     with IndexStore(next(cache.glob("**/index.db"))) as store:
         ep_rows = store.get_entrypoint_records()
-    by_route = {r["route_or_trigger"]: [e for e in ep_rows if e["route_or_trigger"] == r["route_or_trigger"]] for r in ep_rows}
+    by_route = {
+        r["route_or_trigger"]: [
+            e for e in ep_rows if e["route_or_trigger"] == r["route_or_trigger"]
+        ]
+        for r in ep_rows
+    }
     assert [e["name"] for e in by_route["/health"]] == ["ANY /health"]
     assert [e["name"] for e in by_route["/submit"]] == ["POST /submit"]
     assert [e["name"] for e in by_route["/get"]] == ["GET /get"]
     assert [e["name"] for e in by_route["/ext"]] == ["ANY /ext"]
     assert [e["name"] for e in by_route["/ext-ref"]] == ["ANY /ext-ref"]
     assert not any(
-        (e["symbol_fqname"] or "").startswith("com.acme.OtherHandler")
-        for e in by_route["/ext-ref"]
+        (e["symbol_fqname"] or "").startswith("com.acme.OtherHandler") for e in by_route["/ext-ref"]
     )
