@@ -922,20 +922,31 @@ class _Extractor:
             val = _string_literal_value(node, self.source, self.language)
             if val is not None or node is None:
                 return val
-            if self.language == "python" and node.type in (
-                "string",
-                "concatenated_string",
-                "binary_operator",
-            ):
-                raw = _text(node, self.source)
-                if node.type == "string" and not raw.lstrip().lower().startswith("f"):
-                    return None
-                return resolve_url_expr(raw, local_consts)
-            if self.language == "typescript" and node.type in (
-                "template_string",
-                "binary_expression",
-            ):
-                return resolve_url_expr(_text(node, self.source), local_consts)
+            raw: str | None = None
+            if self.language == "python":
+                if node.type == "string":
+                    cand = _text(node, self.source)
+                    if cand.lstrip().lower().startswith("f"):
+                        raw = cand
+                elif node.type == "concatenated_string":
+                    if node.named_children:
+                        raw = " + ".join(_text(c, self.source) for c in node.named_children)
+                elif node.type == "binary_operator":
+                    if _text(node.child_by_field_name("operator"), self.source) == "+":
+                        raw = _text(node, self.source)
+            elif self.language == "typescript":
+                if node.type == "template_string":
+                    raw = _text(node, self.source)
+                elif node.type == "binary_expression":
+                    if _text(node.child_by_field_name("operator"), self.source) == "+":
+                        raw = _text(node, self.source)
+            if raw is None:
+                return None
+            resolved = resolve_url_expr(raw, local_consts, allow_unresolved=False)
+            if resolved is not None:
+                return resolved
+            if resolve_url_expr(raw, local_consts) is not None:
+                return raw
             return None
 
         def scan_container(container: Node, class_names: list[str]) -> None:

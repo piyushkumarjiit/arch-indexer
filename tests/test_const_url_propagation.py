@@ -11,7 +11,8 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Parser
 
 from arch_indexer.cli import main
-from arch_indexer.core.js_url import resolve_url_expr
+from arch_indexer.core.js_url import _is_valid_http_url_or_route, resolve_url_expr
+from arch_indexer.core.route_link import normalise_route
 from arch_indexer.facts import extract_facts
 from arch_indexer.graph import _http_wrappers, load_graph
 
@@ -55,6 +56,21 @@ def test_resolve_url_expr_templates_concat_and_helpers() -> None:
         resolve_url_expr('f"{MODEL_URL}/predict"', local) == "https://models.example.com/v1/predict"
     )
     assert resolve_url_expr("unknownVar", local) is None
+    assert resolve_url_expr('"/api/v1/" + id + "/orders"', {}) == "/api/v1/{id}/orders"
+    assert resolve_url_expr("`${BASE}` + `/orders`", {"BASE": "/api/v1"}) == "/api/v1/orders"
+    assert resolve_url_expr('f"{BASE}" + "/orders"', {"BASE": "/api/v1"}) == "/api/v1/orders"
+    assert resolve_url_expr('"/api/%s" % "v1"', {}) is None
+    assert (
+        resolve_url_expr(
+            'API_ROOT + SEP + VERSION + SEP + "items"',
+            {"API_ROOT": "https://api.example.com", "SEP": "/", "VERSION": "v1"},
+        )
+        == "https://api.example.com/v1/items"
+    )
+    assert _is_valid_http_url_or_route("{dynamicBase}/orders")
+    jobs_url = resolve_url_expr("`/api/v1/jobs${status ? '?status=...' : ''}`", {})
+    assert jobs_url is not None and _is_valid_http_url_or_route(jobs_url)
+    assert normalise_route(jobs_url) == ["api", "v1", "jobs"]
 
 
 def test_extract_facts_ts_and_python_url_consts_and_prefix_helper() -> None:
@@ -84,6 +100,8 @@ def test_extract_facts_ts_and_python_url_consts_and_prefix_helper() -> None:
         'BASE_URL = "https://models.example.com"\n'
         'MODEL_URL = f"{BASE_URL}/v1"\n'
         'ALT_URL = BASE_URL + "/v2"\n'
+        'CONCAT_URL = "https://models.example.com" "/v3"\n'
+        'FMT_URL = "/api/%s" % "v1"\n'
     )
     py_facts = [
         f
@@ -94,6 +112,8 @@ def test_extract_facts_ts_and_python_url_consts_and_prefix_helper() -> None:
     assert py_by_name["BASE_URL"] == "https://models.example.com"
     assert py_by_name["MODEL_URL"] == "https://models.example.com/v1"
     assert py_by_name["ALT_URL"] == "https://models.example.com/v2"
+    assert py_by_name["CONCAT_URL"] == "https://models.example.com/v3"
+    assert "FMT_URL" not in py_by_name
 
 
 def test_http_wrappers_resolve_1hop_import_and_template_prefix_helper() -> None:
@@ -102,9 +122,13 @@ def test_http_wrappers_resolve_1hop_import_and_template_prefix_helper() -> None:
     orders_code = (
         'import { API_BASE } from "./config";\n'
         'import { apiRequest } from "./http";\n'
+        "const ORDERS_URL = `${API_BASE}/orders`;\n"
         "const endpoint = (domain: string) => `/api/v1/setup/managed-configurations/${domain}`;\n"
         "export function loadOrders() {\n"
-        "  return apiRequest(`${API_BASE}/orders`);\n"
+        "  return apiRequest(ORDERS_URL);\n"
+        "}\n"
+        "export function loadOrdersTpl() {\n"
+        "  return apiRequest(`${API_BASE}/orders-tpl`);\n"
         "}\n"
         "export function revealConfig(domain: string) {\n"
         "  return apiRequest(`${endpoint(domain)}/reveal`);\n"
@@ -133,15 +157,23 @@ def test_http_wrappers_resolve_1hop_import_and_template_prefix_helper() -> None:
                 "kind": "function",
                 "file_path": "fe/orders.ts",
                 "start_line": 4,
-                "end_line": 6,
+                "end_line": 7,
+            },
+            {
+                "fqname": "fe.orders.loadOrdersTpl",
+                "name": "loadOrdersTpl",
+                "kind": "function",
+                "file_path": "fe/orders.ts",
+                "start_line": 8,
+                "end_line": 10,
             },
             {
                 "fqname": "fe.orders.revealConfig",
                 "name": "revealConfig",
                 "kind": "function",
                 "file_path": "fe/orders.ts",
-                "start_line": 7,
-                "end_line": 9,
+                "start_line": 11,
+                "end_line": 13,
             },
         ],
     }
@@ -156,14 +188,21 @@ def test_http_wrappers_resolve_1hop_import_and_template_prefix_helper() -> None:
         },
         {
             "file_path": "fe/orders.ts",
-            "line": 5,
+            "line": 6,
             "col": 9,
             "symbol_fqname": "fe.http.apiRequest",
             "ref_kind": "call",
         },
         {
             "file_path": "fe/orders.ts",
-            "line": 8,
+            "line": 9,
+            "col": 9,
+            "symbol_fqname": "fe.http.apiRequest",
+            "ref_kind": "call",
+        },
+        {
+            "file_path": "fe/orders.ts",
+            "line": 12,
             "col": 9,
             "symbol_fqname": "fe.http.apiRequest",
             "ref_kind": "call",
@@ -179,6 +218,7 @@ def test_http_wrappers_resolve_1hop_import_and_template_prefix_helper() -> None:
     )
     routes = {c["path"] for c in wrapper_calls}
     assert "/api/v1/orders" in routes
+    assert "/api/v1/orders-tpl" in routes
     assert "/api/v1/setup/managed-configurations/{domain}/reveal" in routes
 
 

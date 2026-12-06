@@ -633,7 +633,6 @@ def _http_wrappers(
         call_refs_by_point.setdefault((rpath_s, int(rline), int(rcol)), []).append(str(rfq))
 
     # Map literal constants and prefix helper functions (e.g. `lsqmApi = (p='') => '/api/...${p}'`).
-    literal_consts: dict[tuple[str, str], str] = {}
     literal_consts_by_file: dict[str, dict[str, str]] = {}
     literal_consts_by_fqname: dict[str, str] = {}
     prefix_fns_by_file: dict[str, dict[str, str | tuple[str, str]]] = {}
@@ -659,7 +658,6 @@ def _http_wrappers(
             if fq:
                 prefix_fns_by_fqname[fq] = spec
         else:
-            literal_consts[(fpath, name)] = val
             literal_consts_by_file.setdefault(fpath, {})[name] = val
             if fq:
                 literal_consts_by_fqname[fq] = val
@@ -800,7 +798,11 @@ def _http_wrappers(
         if kind == "ref":
             ref_fq = str(arg.get("ref_fqname") or "")
             if ref_fq and ref_fq in literal_consts_by_fqname:
-                return literal_consts_by_fqname[ref_fq]
+                val = literal_consts_by_fqname[ref_fq]
+                resolved = resolve_url_expr(
+                    val, local_consts, imported_consts, helper_env=helpers
+                )
+                return resolved if resolved is not None else val
             return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
         if kind == "other":
             return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
