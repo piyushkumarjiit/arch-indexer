@@ -176,7 +176,7 @@ def test_configuration_properties_prefers_non_local_compose_host_over_localhost(
         "package com.acme;\n"
         "import org.springframework.boot.context.properties.ConfigurationProperties;\n"
         "import java.net.http.HttpClient;\n"
-        "@ConfigurationProperties(prefix = \"acme.vault\")\n"
+        '@ConfigurationProperties(prefix = "acme.vault")\n'
         "public class VaultClient {\n"
         "    private String address;\n"
         "    public String fetch() {\n"
