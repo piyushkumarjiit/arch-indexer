@@ -103,3 +103,96 @@ def test_compose_depends_on_and_environment_url_topology_edges(tmp_path: Path) -
     targets = {e["target"] for e in config_edges}
     assert "ds:postgres" in targets
     assert "svc:vault" in targets
+
+
+def test_self_referential_env_binding_does_not_loop(tmp_path: Path) -> None:
+    repo = tmp_path / "selfref"
+    (repo / "src" / "main" / "resources").mkdir(parents=True)
+    (repo / "src" / "main" / "resources" / "application.properties").write_text(
+        "API_URL=${API_URL:-http://localhost:8080}\n",
+        encoding="utf-8",
+    )
+    (repo / ".env.example").write_text(
+        "API_URL=${API_URL:-http://localhost:8080}\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+    graph = load_graph(repo / "docs" / "graph.json")
+    assert isinstance(graph["nodes"], list)
+
+
+def test_compose_self_url_and_self_depends_on_do_not_promote_orphan_sidecar(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "selfurl"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (repo / "compose.yaml").write_text(
+        "services:\n"
+        "  vault:\n"
+        "    image: hashicorp/vault:1.18\n"
+        "    depends_on:\n"
+        "      - vault\n"
+        "    environment:\n"
+        "      VAULT_API_ADDR: http://vault:8200\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    assert {s["id"] for s in graph["sidecars"]} == set()
+    assert not any(e["target"] == "svc:vault" for e in graph["edges"])
+
+
+def test_configuration_properties_prefers_non_local_compose_host_over_localhost(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "cfgprops"
+    java_dir = repo / "src" / "main" / "java" / "com" / "acme"
+    res_dir = repo / "src" / "main" / "resources"
+    java_dir.mkdir(parents=True)
+    res_dir.mkdir(parents=True)
+
+    (res_dir / "application.properties").write_text(
+        "acme.vault.address=${ACME_VAULT_ADDR:http://localhost:8200}\n",
+        encoding="utf-8",
+    )
+    (repo / "docker-compose.yml").write_text(
+        "services:\n"
+        "  app:\n"
+        "    build: .\n"
+        "    environment:\n"
+        "      ACME_VAULT_ADDR: http://vault:8200\n"
+        "  vault:\n"
+        "    image: hashicorp/vault:1.18\n",
+        encoding="utf-8",
+    )
+    (java_dir / "VaultClient.java").write_text(
+        "package com.acme;\n"
+        "import org.springframework.boot.context.properties.ConfigurationProperties;\n"
+        "import java.net.http.HttpClient;\n"
+        "@ConfigurationProperties(prefix = \"acme.vault\")\n"
+        "public class VaultClient {\n"
+        "    private String address;\n"
+        "    public String fetch() {\n"
+        "        return HttpClient.newHttpClient().toString() + address;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+
+    graph = load_graph(repo / "docs" / "graph.json")
+    vault_sidecars = [s for s in graph["sidecars"] if s["id"] == "svc:vault"]
+    assert len(vault_sidecars) == 1
+    bound_paths = {b["path"] for b in vault_sidecars[0]["bound_by"]}
+    assert "src/main/java/com/acme/VaultClient.java" in bound_paths

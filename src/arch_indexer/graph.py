@@ -1194,8 +1194,12 @@ def _collect_infra_boundaries(
         )
 
     for pb in pending_env_bindings:
-        for eh in config_bindings_by_key.get(pb["env_var"].lower(), ()):
-            config_bindings_by_key.setdefault(pb["key"].lower(), []).append(
+        key_l = pb["key"].lower()
+        env_l = pb["env_var"].lower()
+        if key_l == env_l:
+            continue
+        for eh in tuple(config_bindings_by_key.get(env_l, ())):
+            config_bindings_by_key.setdefault(key_l, []).append(
                 {
                     "key": pb["key"],
                     "host": eh["host"],
@@ -1394,7 +1398,7 @@ def _collect_infra_boundaries(
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
             prefix_l = prefix.lower() + "."
-            for ckey, blist in config_bindings_by_key.items():
+            for ckey in config_bindings_by_key:
                 if not ckey.startswith(prefix_l):
                     continue
                 suffix = ckey[len(prefix_l) :]
@@ -1403,13 +1407,11 @@ def _collect_infra_boundaries(
                     re.search(rf"\b(?:{re.escape(camel)}|{re.escape(suffix)})\b", ln)
                     for ln in lines
                 ):
-                    chosen = sorted(
-                        [b for b in blist if b.get("profile") is None] or blist,
-                        key=lambda h: (h["evidence"]["path"], h["evidence"]["line"]),
-                    )[0]
-                    file_host_bindings.setdefault(rel, []).append(
-                        (chosen["host"], ckey, 1, chosen["evidence"]["path"])
-                    )
+                    chosen = lookup_binding(ckey)
+                    if chosen:
+                        file_host_bindings.setdefault(rel, []).append(
+                            (chosen["host"], ckey, 1, chosen["evidence"]["path"])
+                        )
 
     # Split outbound ext:http candidates using symbol/file host bindings.
     remaining_candidates: list[dict[str, Any]] = []
@@ -1641,12 +1643,17 @@ def _collect_infra_boundaries(
         )
 
     for svc in raw_services:
+        svc_name_l = svc["name"].strip().lower()
         for dep in svc.get("depends_on") or ():
+            if str(dep).strip().lower() == svc_name_l:
+                continue
             target_id = _resolve_compose_target(str(dep))
             if target_id:
                 _record_compose_topology_edge(target_id, svc["file"], svc["line"], "depends_on")
 
-    for _key, host, _val, ev_str, _src_svc in env_url_refs_from_services:
+    for _key, host, _val, ev_str, src_svc in env_url_refs_from_services:
+        if host.strip().lower() == src_svc.strip().lower():
+            continue
         target_id = _resolve_compose_target(host)
         if target_id:
             epath, eline_s = ev_str.rsplit(":", 1)
