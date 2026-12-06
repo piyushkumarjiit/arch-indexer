@@ -505,3 +505,106 @@ def test_v20_readonly_schema_compatibility(tmp_path: Path) -> None:
         assert handlers.dispatch("blast_radius", {"file_or_symbol": "app.fn"})["found"] is True
     finally:
         handlers.close()
+
+
+def test_blast_radius_includes_entrypoint_sourced_boundaries(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files(
+            [_f("src/api/orders.py", "api", "a1"), _f("src/svc/order_svc.py", "svc", "a2")]
+        )
+        store.insert_symbols(
+            [
+                _sym(
+                    "app.api.orders.create_order",
+                    "create_order",
+                    "function",
+                    "src/api/orders.py",
+                    10,
+                    "b1",
+                ),
+                _sym(
+                    "app.svc.OrderService.process",
+                    "process",
+                    "method",
+                    "src/svc/order_svc.py",
+                    12,
+                    "b2",
+                ),
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "method": "POST",
+                    "route_or_trigger": "/api/orders",
+                    "symbol_fqname": "app.api.orders.create_order",
+                    "file_path": "src/api/orders.py",
+                    "line": 10,
+                    "name": "create_order",
+                }
+            ]
+        )
+        store.replace_call_edges(
+            [
+                _edge(
+                    "app.api.orders.create_order",
+                    "app.svc.OrderService.process",
+                    "src/api/orders.py",
+                    15,
+                )
+            ]
+        )
+    finally:
+        store.close()
+
+    graph_dir = repo / "docs"
+    graph_dir.mkdir(parents=True)
+    graph_payload = {
+        "schema_version": "1.2",
+        "files": [
+            {"path": "src/api/orders.py", "module_id": "mod:api"},
+            {"path": "src/svc/order_svc.py", "module_id": "mod:svc"},
+        ],
+        "nodes": [
+            {
+                "id": "ep:POST:/api/orders",
+                "kind": "entrypoint",
+                "symbol": "create_order",
+                "file": "src/api/orders.py",
+                "line": 10,
+                "module_id": "mod:api",
+            },
+            {
+                "id": "svc:order",
+                "kind": "service",
+                "symbol": "app.svc.OrderService.process",
+                "file": "src/svc/order_svc.py",
+                "line": 12,
+                "module_id": "mod:svc",
+            },
+        ],
+        "edges": [
+            {
+                "source": "ep:POST:/api/orders",
+                "target": "ext:stripe.com",
+                "kind": "http_request",
+                "file": "src/api/orders.py",
+                "line": 18,
+            }
+        ],
+        "external_sinks": [
+            {"id": "ext:stripe.com", "kind": "external", "label": "stripe.com"}
+        ],
+    }
+    (graph_dir / "graph.json").write_text(json.dumps(graph_payload), encoding="utf-8")
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("blast_radius", {"file_or_symbol": "app.svc.OrderService.process"})
+        assert [b["id"] for b in res["impacted_boundaries"]] == ["ext:stripe.com"]
+    finally:
+        handlers.close()

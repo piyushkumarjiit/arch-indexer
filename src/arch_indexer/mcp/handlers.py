@@ -193,6 +193,7 @@ def _collect_graph_impact(
     fqs: set[str],
     impacted_files: set[str],
     match_files: set[str],
+    eps: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[str], list[dict[str, Any]]]:
     f2m = {
         str(f["path"]): str(f["module_id"])
@@ -222,10 +223,23 @@ def _collect_graph_impact(
         for rec in graph.get(key, [])
         if isinstance(rec, Mapping) and rec.get("id")
     }
-    node_ids: set[str] = set()
+    ep_ids = {str(ep["id"]) for ep in eps if ep.get("id") is not None}
+    ep_locs = {
+        (str(ep["file_path"]), int(ep["line"]))
+        for ep in eps
+        if ep.get("file_path") and ep.get("line") is not None
+    }
+    node_ids: set[str] = set(ep_ids)
     for node in graph.get("nodes", []):
-        if isinstance(node, Mapping) and (
-            node.get("symbol") in fqs or node.get("file") in match_files
+        if not isinstance(node, Mapping):
+            continue
+        n_line = node.get("line")
+        n_loc = (str(node["file"]), int(n_line)) if node.get("file") and n_line is not None else None
+        if (
+            node.get("symbol") in fqs
+            or node.get("file") in match_files
+            or node.get("id") in ep_ids
+            or (n_loc is not None and n_loc in ep_locs)
         ):
             if node.get("id"):
                 node_ids.add(str(node["id"]))
@@ -585,7 +599,7 @@ class ReadOnlyMcpHandlers:
             ),
         )
         mods, bounds = _collect_graph_impact(
-            store.conn, self.load_graph(), fq_set, file_set, match_files
+            store.conn, self.load_graph(), fq_set, file_set, match_files, eps
         )
         roles = _fetch_symbol_roles(store.conn, fqs)
         return {
