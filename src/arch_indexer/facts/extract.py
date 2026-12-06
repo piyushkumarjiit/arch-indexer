@@ -33,6 +33,7 @@ import tree_sitter_python as tspython
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Query
 
+from arch_indexer.core.js_url import resolve_url_expr
 from arch_indexer.core.packages import canonical_root
 from arch_indexer.facts.columns import LineColumns
 
@@ -882,6 +883,7 @@ class _Extractor:
     def _literal_const_facts(self, root: Node) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         seen: set[tuple[str, int]] = set()
+        local_consts: dict[str, str] = {}
 
         def emit_const(
             node: Node,
@@ -897,6 +899,8 @@ class _Extractor:
             if key in seen:
                 return
             seen.add(key)
+            if not scope_names and not extra:
+                local_consts[name] = value
             payload: dict[str, Any] = {
                 "value": value,
                 "scope": "class" if scope_names else "module",
@@ -914,6 +918,41 @@ class _Extractor:
                 )
             )
 
+        def _const_rhs_value(node: Node | None) -> str | None:
+            val = _string_literal_value(node, self.source, self.language)
+            if val is not None or node is None:
+                return val
+            raw: str | None = None
+            if self.language == "python":
+                if node.type == "string":
+                    cand = _text(node, self.source)
+                    if cand.lstrip().lower().startswith("f"):
+                        raw = cand
+                elif node.type == "concatenated_string":
+                    if node.named_children:
+                        raw = " + ".join(_text(c, self.source) for c in node.named_children)
+                elif (
+                    node.type == "binary_operator"
+                    and _text(node.child_by_field_name("operator"), self.source) == "+"
+                ):
+                    raw = _text(node, self.source)
+            elif self.language == "typescript" and (
+                node.type == "template_string"
+                or (
+                    node.type == "binary_expression"
+                    and _text(node.child_by_field_name("operator"), self.source) == "+"
+                )
+            ):
+                raw = _text(node, self.source)
+            if raw is None:
+                return None
+            resolved = resolve_url_expr(raw, local_consts, allow_unresolved=False)
+            if resolved is not None:
+                return resolved
+            if resolve_url_expr(raw, local_consts) is not None:
+                return raw
+            return None
+
         def scan_container(container: Node, class_names: list[str]) -> None:
             for child in container.named_children:
                 if self.language == "python":
@@ -924,7 +963,7 @@ class _Extractor:
                         left = stmt.child_by_field_name("left")
                         right = stmt.child_by_field_name("right")
                         if left is not None and left.type == "identifier":
-                            val = _string_literal_value(right, self.source, self.language)
+                            val = _const_rhs_value(right)
                             if val is not None:
                                 emit_const(stmt, _text(left, self.source), val, class_names)
                     elif stmt.type == "class_definition" and not class_names:
@@ -947,18 +986,22 @@ class _Extractor:
                                 and vname.type == "identifier"
                                 and val_node is not None
                             ):
-                                val = _string_literal_value(val_node, self.source, self.language)
+                                val = _const_rhs_value(val_node)
                                 if val is not None:
                                     emit_const(decl, _text(vname, self.source), val, class_names)
                                 elif val_node.type == "arrow_function":
-                                    prefix_info = self._extract_ts_prefix_fn(val_node)
+                                    prefix_info = self._extract_ts_prefix_fn(val_node, local_consts)
                                     if prefix_info is not None:
+                                        prefix, suffix = prefix_info
+                                        extra: dict[str, Any] = {"prefix_fn": True}
+                                        if suffix:
+                                            extra["suffix"] = suffix
                                         emit_const(
                                             decl,
                                             _text(vname, self.source),
-                                            prefix_info,
+                                            prefix,
                                             class_names,
-                                            extra={"prefix_fn": True},
+                                            extra=extra,
                                         )
                     elif (
                         stmt.type in ("class_declaration", "abstract_class_declaration")
@@ -1015,19 +1058,36 @@ class _Extractor:
         scan_container(root, [])
         return out
 
-    def _extract_ts_prefix_fn(self, arrow_node: Node) -> str | None:
+    def _extract_ts_prefix_fn(
+        self, arrow_node: Node, local_consts: dict[str, str] | None = None
+    ) -> tuple[str, str] | None:
         """Detect simple URL prefix helpers like ``(p = '') => `/api/v1/lsqm${p}` ``."""
         body = arrow_node.child_by_field_name("body")
+        if body is not None and body.type == "statement_block":
+            rets = [c for c in body.named_children if c.type == "return_statement"]
+            body = rets[0].named_children[0] if len(rets) == 1 and rets[0].named_children else None
         if body is None or body.type != "template_string":
             return None
+        param_name: str | None = None
         params_node = arrow_node.child_by_field_name("parameters")
-        if params_node is None or len(params_node.named_children) != 1:
+        if params_node is not None and len(params_node.named_children) == 1:
+            p0 = params_node.named_children[0]
+            pname_node = p0.child_by_field_name("pattern") or p0.child_by_field_name("name") or p0
+            param_name = _text(pname_node, self.source)
+        elif arrow_node.child_by_field_name("parameter") is not None:
+            param_name = _text(arrow_node.child_by_field_name("parameter"), self.source)
+        if not param_name:
             return None
         raw = _text(body, self.source)
-        match = re.match(r"^`(/[^`$]*)\$\{([A-Za-z_]\w*)\}`$", raw)
+        if local_consts and raw.startswith("`") and raw.endswith("`"):
+            # Substitute any known local_consts while preserving ${param_name}.
+            for cname, cval in local_consts.items():
+                if cname != param_name:
+                    raw = raw.replace(f"${{{cname}}}", cval)
+        match = re.match(rf"^`(/[^`$]*)\$\{{{re.escape(param_name)}\}}([^`$]*)`$", raw)
         if not match:
             return None
-        return match.group(1)
+        return match.group(1), match.group(2)
 
     def _inherits_facts(self, root: Node) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
