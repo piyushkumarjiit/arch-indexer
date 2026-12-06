@@ -62,6 +62,8 @@ FRAMEWORK_FACTORIES = {
     "click.core.Group": "click",
     "typer.Typer": "typer",
     "typer.main.Typer": "typer",
+    "starlette.applications.Starlette": "starlette",
+    "starlette.Starlette": "starlette",
 }
 # The ``click`` module itself is a valid receiver for ``@click.command()``/``@click.group()``.
 CLICK_MODULE = "click_module"
@@ -76,7 +78,9 @@ RECEIVER_CLI_ATTRS = {
     "click": frozenset({"command", "group"}),
     "typer": frozenset({"command"}),
 }
-ROUTE_LIKE_ATTRS = HTTP_VERB_ATTRS | {"route", "api_route", "command", "group"}
+ASGI_LIFECYCLE_KINDS = frozenset({"fastapi", "starlette"})
+LIFECYCLE_EVENTS = frozenset({"startup", "shutdown"})
+ROUTE_LIKE_ATTRS = HTTP_VERB_ATTRS | {"route", "api_route", "command", "group", "on_event"}
 ROUTER_MOUNT_ATTRS = frozenset({"include_router", "register_blueprint"})
 
 # FastAPI security scheme classes; ``Depends(x)`` is auth only when ``x`` resolves to one.
@@ -298,16 +302,24 @@ def _get_call_kwarg_string(
     )
 
 
-def _first_positional_string_arg(call_node: Node, source_bytes: bytes) -> str | None:
-    """Return the first positional string literal argument of a call, if any."""
+def _nth_positional_arg(call_node: Node, index: int) -> Node | None:
+    """Return the ``index``-th (0-based) positional argument AST node of a call, if any."""
     args = call_node.child_by_field_name("arguments")
     if args is None:
         return None
+    pos = 0
     for child in args.named_children:
-        if child.type in ("keyword_argument", "dictionary_splat", "list_splat"):
+        if child.type in ("keyword_argument", "dictionary_splat", "list_splat", "comment"):
             continue
-        return _extract_string_literal(child, source_bytes)
+        if pos == index:
+            return child
+        pos += 1
     return None
+
+
+def _first_positional_string_arg(call_node: Node, source_bytes: bytes) -> str | None:
+    """Return the first positional string literal argument of a call, if any."""
+    return _extract_string_literal(_nth_positional_arg(call_node, 0), source_bytes)
 
 
 def _extract_pyproject_scripts(
@@ -1922,6 +1934,18 @@ class PythonPlugin(LanguagePlugin):
             if not is_test:
                 entrypoints.append(entry)
 
+        def resolve_symbol_fqname(name_text: str, scopes: tuple[str, ...], *, default: str) -> str:
+            for alias in sorted(file_imports, key=len, reverse=True):
+                if name_text == alias or name_text.startswith(f"{alias}."):
+                    return file_imports[alias] + name_text[len(alias) :]
+            for cur_scope in scopes:
+                local_fqname = f"{cur_scope}.{name_text}" if cur_scope else name_text
+                if local_fqname in known_fqnames:
+                    return local_fqname
+            if name_text.split(".", 1)[0] not in bound_names and name_text in known_names:
+                return known_names[name_text]
+            return default
+
         def record_import(raw_symbol: str, local_name: str, line: int, col: int) -> None:
             """Store an import as a reference when it is internal, else as unresolved."""
             target = translate(raw_symbol)
@@ -1947,12 +1971,20 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
 
-        stack: list[tuple[Node, str, str | None, int]] = [(root, module_name, None, 1)]
+        stack: list[tuple[Node, str, tuple[str, ...], str | None, int]] = [
+            (root, module_name, (module_name,), None, 1)
+        ]
         while stack:
-            node, scope, enclosing_func_fq, enclosing_func_line = stack.pop()
+            node, scope, lexical_scopes, enclosing_func_fq, enclosing_func_line = stack.pop()
             child_scope = scope
+            child_lexical_scopes = lexical_scopes
             child_func_fq = enclosing_func_fq
             child_func_line = enclosing_func_line
+            lookup_scopes = (
+                (scope, *lexical_scopes)
+                if enclosing_func_fq is None and scope != lexical_scopes[0]
+                else lexical_scopes
+            )
 
             # 1. Imports
             if node.type == "import_statement":
@@ -2057,8 +2089,6 @@ class PythonPlugin(LanguagePlugin):
                     fn_text = _get_node_text(fn_node, source_bytes).strip()
                     line = node.start_point[0] + 1
                     col = node.start_point[1]
-                    target_fqname = fn_text
-
                     _, _, called_attr = fn_text.rpartition(".")
                     if is_argument_parser(fn_text):
                         parser_constructed = True
@@ -2075,16 +2105,7 @@ class PythonPlugin(LanguagePlugin):
                                 (node, subcmd, enclosing_func_fq, enclosing_func_line)
                             )
 
-                    for alias in sorted(file_imports, key=len, reverse=True):
-                        if fn_text == alias or fn_text.startswith(f"{alias}."):
-                            target_fqname = file_imports[alias] + fn_text[len(alias) :]
-                            break
-                    else:
-                        local_fqname = f"{module_name}.{fn_text}"
-                        if local_fqname in known_fqnames:
-                            target_fqname = local_fqname
-                        elif fn_text.split(".", 1)[0] not in bound_names and fn_text in known_names:
-                            target_fqname = known_names[fn_text]
+                    target_fqname = resolve_symbol_fqname(fn_text, lookup_scopes, default=fn_text)
 
                     references.append(
                         {
@@ -2105,6 +2126,66 @@ class PythonPlugin(LanguagePlugin):
                         references,
                         record_mount=False,
                     )
+
+                    if fn_node.type in ("identifier", "attribute"):
+                        callee_text = re.sub(r"\s+", "", fn_text)
+                        if resolver.factory_kind(module_name, callee_text) in ASGI_LIFECYCLE_KINDS:
+                            lifespan_node = _get_call_kwarg(node, source_bytes, ("lifespan",))
+                            if lifespan_node is not None and lifespan_node.type in (
+                                "identifier",
+                                "attribute",
+                            ):
+                                ident = _get_node_text(lifespan_node, source_bytes).strip()
+                                add_entrypoint(
+                                    {
+                                        "kind": "event",
+                                        "name": ident,
+                                        "method": None,
+                                        "route_or_trigger": "lifespan",
+                                        "file_path": rel_path,
+                                        "line": lifespan_node.start_point[0] + 1,
+                                        "symbol_fqname": resolve_symbol_fqname(
+                                            ident, lookup_scopes, default=f"{module_name}.{ident}"
+                                        ),
+                                        "auth_symbols_json": "[]",
+                                    }
+                                )
+                        elif called_attr == "add_event_handler" and fn_node.type == "attribute":
+                            obj_node = fn_node.child_by_field_name("object")
+                            if obj_node is not None:
+                                recv = re.sub(r"\s+", "", _get_node_text(obj_node, source_bytes))
+                                if (
+                                    resolver.receiver_kind(module_name, recv)
+                                    in ASGI_LIFECYCLE_KINDS
+                                ):
+                                    ev = _first_positional_string_arg(
+                                        node, source_bytes
+                                    ) or _get_call_kwarg_string(node, source_bytes, ("event_type",))
+                                    handler_node = _get_call_kwarg(
+                                        node, source_bytes, ("func",)
+                                    ) or _nth_positional_arg(node, 1)
+                                    if (
+                                        ev in LIFECYCLE_EVENTS
+                                        and handler_node is not None
+                                        and handler_node.type in ("identifier", "attribute")
+                                    ):
+                                        ident = _get_node_text(handler_node, source_bytes).strip()
+                                        add_entrypoint(
+                                            {
+                                                "kind": "event",
+                                                "name": ident,
+                                                "method": None,
+                                                "route_or_trigger": f"on_event:{ev}",
+                                                "file_path": rel_path,
+                                                "line": handler_node.start_point[0] + 1,
+                                                "symbol_fqname": resolve_symbol_fqname(
+                                                    ident,
+                                                    lookup_scopes,
+                                                    default=f"{module_name}.{ident}",
+                                                ),
+                                                "auth_symbols_json": "[]",
+                                            }
+                                        )
 
             # 3. Entrypoint detection
             # 3a. Decorated functions (FastAPI, Flask, click, typer). A decorator is an
@@ -2161,6 +2242,27 @@ class PythonPlugin(LanguagePlugin):
                                 dependency_refs,
                             ):
                                 add_entrypoint(entry)
+                        elif (
+                            attr == "on_event"
+                            and kind in ASGI_LIFECYCLE_KINDS
+                            and call_node is not None
+                        ):
+                            ev = _first_positional_string_arg(
+                                call_node, source_bytes
+                            ) or _get_call_kwarg_string(call_node, source_bytes, ("event_type",))
+                            if ev in LIFECYCLE_EVENTS:
+                                add_entrypoint(
+                                    {
+                                        "kind": "event",
+                                        "name": func_name,
+                                        "method": None,
+                                        "route_or_trigger": f"on_event:{ev}",
+                                        "file_path": rel_path,
+                                        "line": func_line,
+                                        "symbol_fqname": func_fqname,
+                                        "auth_symbols_json": "[]",
+                                    }
+                                )
                         elif attr in RECEIVER_CLI_ATTRS.get(kind, ()):
                             cmd_name = (
                                 (
@@ -2211,6 +2313,7 @@ class PythonPlugin(LanguagePlugin):
                 if name_node is not None:
                     child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
                     if node.type == "function_definition":
+                        child_lexical_scopes = (child_scope, *lexical_scopes)
                         child_func_fq = child_scope
                         child_func_line = node.start_point[0] + 1
                     else:
@@ -2218,7 +2321,7 @@ class PythonPlugin(LanguagePlugin):
                         child_func_line = 1
 
             stack.extend(
-                (child, child_scope, child_func_fq, child_func_line)
+                (child, child_scope, child_lexical_scopes, child_func_fq, child_func_line)
                 for child in reversed(node.children)
             )
 
@@ -2243,7 +2346,7 @@ class PythonPlugin(LanguagePlugin):
                     "route_or_trigger": "argparse",
                     "file_path": rel_path,
                     "line": fn_line if fn_fq else (call_n.start_point[0] + 1),
-                    "symbol_fqname": fn_fq or module_name,
+                    "symbol_fqname": fn_fq,
                     "auth_symbols_json": "[]",
                 }
             )
@@ -2261,7 +2364,7 @@ class PythonPlugin(LanguagePlugin):
                         "route_or_trigger": subcmd,
                         "file_path": rel_path,
                         "line": call_n.start_point[0] + 1,
-                        "symbol_fqname": fn_fq or module_name,
+                        "symbol_fqname": fn_fq,
                         "auth_symbols_json": "[]",
                     }
                 )
