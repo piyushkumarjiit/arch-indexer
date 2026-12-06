@@ -73,10 +73,20 @@ def _parse_roles(raw: Any) -> set[str] | None:
     return parts
 
 
+def _has_table(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(r["name"] == column for r in conn.execute(f'PRAGMA table_info("{table}")'))
+
+
 def _fetch_symbol_roles(conn: sqlite3.Connection, fqs: Sequence[str]) -> dict[str, dict[str, str]]:
     unique = sorted({fq for fq in fqs if fq})
-    tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbol_roles'")
-    if not unique or tbl.fetchone() is None:
+    if not unique or not _has_table(conn, "symbol_roles"):
         return {}
     ph = ", ".join("?" for _ in unique)
     rows = conn.execute(
@@ -85,7 +95,7 @@ def _fetch_symbol_roles(conn: sqlite3.Connection, fqs: Sequence[str]) -> dict[st
     return {r["fqname"]: {"role": r["role"], "reason": r["reason"]} for r in rows}
 
 
-def _bfs_call_edges(
+def _bfs_single_direction(
     conn: sqlite3.Connection,
     seeds: Sequence[str],
     direction: str,
@@ -96,43 +106,33 @@ def _bfs_call_edges(
     depths = {seed: 0 for seed in sorted(set(seeds))}
     frontier = sorted(depths)
     edges_out: list[dict[str, Any]] = []
-    seen_edges: set[tuple[str, str, str, str, int]] = set()
+    seen_edges: set[tuple[str, str, str, int]] = set()
     cols = "caller_fqname, callee_fqname, file_path, line, edge_kind"
+    key_col = "caller_fqname" if direction == "forward" else "callee_fqname"
 
     for depth in range(1, max_depth + 1):
         if not frontier or len(depths) >= limit:
             break
         ph = ", ".join("?" for _ in frontier)
-        queries = []
-        if direction in ("forward", "both"):
-            queries.append(
-                ("forward", f"SELECT {cols} FROM call_edges WHERE caller_fqname IN ({ph})")
-            )
-        if direction in ("backward", "both"):
-            queries.append(
-                ("backward", f"SELECT {cols} FROM call_edges WHERE callee_fqname IN ({ph})")
-            )
-
+        sql = f"SELECT {cols} FROM call_edges WHERE {key_col} IN ({ph})"
         candidates = sorted(
             (
-                ed,
                 r["caller_fqname"],
                 r["callee_fqname"],
                 r["file_path"],
                 int(r["line"]),
                 r["edge_kind"] or "call",
             )
-            for ed, sql in queries
             for r in conn.execute(sql, frontier)
             if in_scope(r["file_path"], include_tests)
         )
         next_nodes: set[str] = set()
-        for ed, caller, callee, fp, ln, kind in candidates:
-            if (ed, caller, callee, fp, ln) not in seen_edges:
-                seen_edges.add((ed, caller, callee, fp, ln))
+        for caller, callee, fp, ln, kind in candidates:
+            if (caller, callee, fp, ln) not in seen_edges:
+                seen_edges.add((caller, callee, fp, ln))
                 edges_out.append(
                     {
-                        "direction": ed,
+                        "direction": direction,
                         "caller": caller,
                         "callee": callee,
                         "file_path": fp,
@@ -141,55 +141,102 @@ def _bfs_call_edges(
                         "depth": depth,
                     }
                 )
-            nb = callee if ed == "forward" else caller
+            nb = callee if direction == "forward" else caller
             if nb not in depths and len(depths) < limit:
                 depths[nb] = depth
                 next_nodes.add(nb)
         frontier = sorted(next_nodes)
+    return depths, edges_out
+
+
+def _bfs_call_edges(
+    conn: sqlite3.Connection,
+    seeds: Sequence[str],
+    direction: str,
+    max_depth: int,
+    include_tests: bool,
+    limit: int,
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    base_depths = {seed: 0 for seed in sorted(set(seeds))}
+    if not base_depths or not _has_table(conn, "call_edges"):
+        return base_depths, []
+    dirs = ("forward", "backward") if direction == "both" else (direction,)
+    depths: dict[str, int] = {}
+    edges_out: list[dict[str, Any]] = []
+    for d in dirs:
+        d_depths, d_edges = _bfs_single_direction(
+            conn, list(base_depths), d, max_depth, include_tests, limit
+        )
+        for fq, depth in d_depths.items():
+            if fq not in depths or depth < depths[fq]:
+                depths[fq] = depth
+        edges_out.extend(d_edges)
+    if len(depths) > limit:
+        kept = sorted(depths, key=lambda n: (depths[n], n))[:limit]
+        depths = {fq: depths[fq] for fq in kept}
+    edges_out.sort(
+        key=lambda e: (
+            e["depth"],
+            e["direction"],
+            e["caller"],
+            e["callee"],
+            e["file_path"],
+            e["line"],
+        )
+    )
     return depths, edges_out[:limit]
 
 
 def _collect_graph_impact(
-    conn: sqlite3.Connection, graph: Mapping[str, Any], fqs: set[str], files: set[str]
+    conn: sqlite3.Connection,
+    graph: Mapping[str, Any],
+    fqs: set[str],
+    impacted_files: set[str],
+    match_files: set[str],
 ) -> tuple[list[str], list[dict[str, Any]]]:
     f2m = {
-        str(f["path"]): str(f["module"])
+        str(f["path"]): str(f["module_id"])
         for f in graph.get("files", [])
-        if isinstance(f, Mapping) and f.get("path") and f.get("module")
+        if isinstance(f, Mapping) and f.get("path") and f.get("module_id")
     }
-    mods = {f2m[fp] for fp in files if fp in f2m}
-    if not mods and files:
-        ph = ", ".join("?" for _ in files)
+    mods = {f2m[fp] for fp in impacted_files if fp in f2m}
+    if not mods and impacted_files:
+        ph = ", ".join("?" for _ in impacted_files)
         mods = {
             r["module"]
             for r in conn.execute(
                 f"SELECT module FROM files WHERE path IN ({ph}) AND module IS NOT NULL",
-                sorted(files),
+                sorted(impacted_files),
             )
         }
 
     bounds = {
         str(rec["id"]): dict(rec)
-        for key in ("data_stores", "external_sinks", "unlinked_external_sinks")
+        for key in (
+            "data_stores",
+            "external_sinks",
+            "unlinked_external_sinks",
+            "resources",
+            "sidecars",
+        )
         for rec in graph.get(key, [])
         if isinstance(rec, Mapping) and rec.get("id")
     }
     node_ids: set[str] = set()
     for node in graph.get("nodes", []):
         if isinstance(node, Mapping) and (
-            (node.get("fqname") or node.get("symbol_fqname")) in fqs
-            or (node.get("file") or node.get("file_path")) in files
+            node.get("symbol") in fqs or node.get("file") in match_files
         ):
             if node.get("id"):
                 node_ids.add(str(node["id"]))
-            if node.get("module"):
-                mods.add(str(node["module"]))
+            if node.get("module_id"):
+                mods.add(str(node["module_id"]))
 
     hits: dict[str, dict[str, Any]] = {}
     for edge in graph.get("edges", []):
         if isinstance(edge, Mapping):
             src, tgt = str(edge.get("source") or ""), str(edge.get("target") or "")
-            if (src in node_ids or edge.get("file") in files) and (
+            if (src in node_ids or edge.get("file") in match_files) and (
                 tgt in bounds or tgt.startswith(_BOUNDARY_PREFIXES)
             ):
                 hits[tgt] = bounds.get(tgt, {"id": tgt})
@@ -378,17 +425,27 @@ class ReadOnlyMcpHandlers:
                 "references": [],
                 "suggestions": list(exc.suggestions),
             }
+        if ref_roles is not None and total > len(refs):
+            refs, total = query_refs(
+                store.conn, symbol, limit=total, include_tests=include_tests, kind=eff_kind
+            )
 
         fqs = sorted({r["symbol_fqname"] for r in refs if r.get("symbol_fqname")})
-        role_map: dict[tuple[str, str, int, int], str | None] = {}
-        if fqs:
+        role_map: dict[tuple[str, str, int, int, str], str | None] = {}
+        if fqs and _has_column(store.conn, "references", "ref_role"):
             ph = ", ".join("?" for _ in fqs)
             sql = (
-                'SELECT symbol_fqname, file_path, line, col, ref_role FROM "references" '
+                'SELECT symbol_fqname, file_path, line, col, ref_kind, ref_role FROM "references" '
                 f"WHERE symbol_fqname IN ({ph})"
             )
             role_map = {
-                (r["symbol_fqname"], r["file_path"], int(r["line"]), int(r["col"])): r["ref_role"]
+                (
+                    r["symbol_fqname"],
+                    r["file_path"],
+                    int(r["line"]),
+                    int(r["col"]),
+                    r["ref_kind"],
+                ): r["ref_role"]
                 for r in store.conn.execute(sql, fqs)
             }
 
@@ -396,7 +453,13 @@ class ReadOnlyMcpHandlers:
         for ref in refs:
             item = dict(ref)
             item["ref_role"] = role_map.get(
-                (ref["symbol_fqname"], ref["file_path"], int(ref["line"]), int(ref["col"]))
+                (
+                    ref["symbol_fqname"],
+                    ref["file_path"],
+                    int(ref["line"]),
+                    int(ref["col"]),
+                    ref["ref_kind"],
+                )
             )
             if ref_roles is None or (item["ref_role"] or "").lower() in ref_roles:
                 enriched.append(item)
@@ -505,6 +568,7 @@ class ReadOnlyMcpHandlers:
         files = sorted(seed_files | set(sym_files.values()))
 
         fq_set, file_set = set(fqs), set(files)
+        match_files = seed_files if is_file else set()
         eps = sorted(
             [
                 dict(r)
@@ -512,7 +576,7 @@ class ReadOnlyMcpHandlers:
                     "SELECT id, kind, method, route_or_trigger, symbol_fqname, file_path, line "
                     "FROM entrypoints"
                 )
-                if (r["symbol_fqname"] in fq_set) or (is_file and r["file_path"] in file_set)
+                if (r["symbol_fqname"] in fq_set) or (r["file_path"] in match_files)
             ],
             key=lambda e: (
                 e.get("file_path") or "",
@@ -520,7 +584,9 @@ class ReadOnlyMcpHandlers:
                 str(e.get("id") or ""),
             ),
         )
-        mods, bounds = _collect_graph_impact(store.conn, self.load_graph(), fq_set, file_set)
+        mods, bounds = _collect_graph_impact(
+            store.conn, self.load_graph(), fq_set, file_set, match_files
+        )
         roles = _fetch_symbol_roles(store.conn, fqs)
         return {
             "target": target,

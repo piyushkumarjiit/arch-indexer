@@ -163,31 +163,31 @@ def _seed_synthetic_repo(tmp_path: Path, *, docs_dir: str = "docs") -> tuple[Pat
     graph_payload = {
         "schema_version": "1.2",
         "files": [
-            {"path": "src/api/orders.py", "module": "mod:api"},
-            {"path": "src/svc/order_svc.py", "module": "mod:svc"},
-            {"path": "src/repo/order_repo.py", "module": "mod:repo"},
+            {"path": "src/api/orders.py", "module_id": "mod:api"},
+            {"path": "src/svc/order_svc.py", "module_id": "mod:svc"},
+            {"path": "src/repo/order_repo.py", "module_id": "mod:repo"},
         ],
         "nodes": [
             {
                 "id": "ep:POST:/api/orders",
                 "kind": "entrypoint",
-                "fqname": "app.api.orders.create_order",
+                "symbol": "create_order",
                 "file": "src/api/orders.py",
-                "module": "mod:api",
+                "module_id": "mod:api",
             },
             {
                 "id": "svc:order",
                 "kind": "service",
-                "fqname": "app.svc.OrderService.process",
+                "symbol": "app.svc.OrderService.process",
                 "file": "src/svc/order_svc.py",
-                "module": "mod:svc",
+                "module_id": "mod:svc",
             },
             {
                 "id": "repo:order",
                 "kind": "service",
-                "fqname": "app.repo.OrderRepo.save",
+                "symbol": "app.repo.OrderRepo.save",
                 "file": "src/repo/order_repo.py",
-                "module": "mod:repo",
+                "module_id": "mod:repo",
             },
         ],
         "edges": [
@@ -207,6 +207,8 @@ def _seed_synthetic_repo(tmp_path: Path, *, docs_dir: str = "docs") -> tuple[Pat
                 "evidence": ["src/repo/order_repo.py:12"],
             }
         ],
+        "resources": [],
+        "sidecars": [],
     }
     (graph_dir / "graph.json").write_text(json.dumps(graph_payload), encoding="utf-8")
     return repo, cache_dir
@@ -333,5 +335,173 @@ def test_graph_cache_invalidation_and_warm_latency(tmp_path: Path) -> None:
             handlers.dispatch(tool, args)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert elapsed_ms < 50.0, f"4 warm calls took {elapsed_ms:.2f} ms"
+    finally:
+        handlers.close()
+
+
+def test_reach_both_does_not_zigzag_or_duplicate(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files([_f("src/app.py", "app", "s1")])
+        store.insert_symbols(
+            [
+                _sym("app.a", "a", "function", "src/app.py", 1, "h1"),
+                _sym("app.b", "b", "function", "src/app.py", 10, "h2"),
+                _sym("app.c", "c", "function", "src/app.py", 20, "h3"),
+            ]
+        )
+        store.replace_call_edges(
+            [
+                _edge("app.a", "app.b", "src/app.py", 3),
+                _edge("app.a", "app.c", "src/app.py", 4),
+            ]
+        )
+    finally:
+        store.close()
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("reach", {"target": "app.b", "direction": "both", "max_depth": 2})
+        assert {n["fqname"] for n in res["nodes"]} == {"app.a", "app.b"}
+        assert len(res["edges"]) == 1
+        assert res["edges"][0]["direction"] == "backward"
+        assert (res["edges"][0]["caller"], res["edges"][0]["callee"]) == ("app.a", "app.b")
+    finally:
+        handlers.close()
+
+
+def test_blast_radius_does_not_overattribute_shared_files_and_loads_sidecars(
+    tmp_path: Path,
+) -> None:
+    repo, cache_dir = _seed_synthetic_repo(tmp_path)
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_symbols(
+            [
+                _sym("app.api.orders.health", "health", "function", "src/api/orders.py", 40, "b4"),
+                _sym(
+                    "app.repo.OrderRepo.helper",
+                    "helper",
+                    "method",
+                    "src/repo/order_repo.py",
+                    30,
+                    "b5",
+                ),
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "id": "ep:GET:/health",
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/health",
+                    "symbol_fqname": "app.api.orders.health",
+                    "file_path": "src/api/orders.py",
+                    "line": 40,
+                    "name": "health",
+                }
+            ]
+        )
+    finally:
+        store.close()
+
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["edges"].append(
+        {
+            "source": "svc:order",
+            "target": "svc:redis",
+            "kind": "depends_on",
+            "file": "src/svc/order_svc.py",
+            "line": 15,
+        }
+    )
+    graph["sidecars"] = [{"id": "svc:redis", "name": "redis", "image": "redis:7"}]
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        helper_res = handlers.dispatch(
+            "blast_radius", {"file_or_symbol": "app.repo.OrderRepo.helper"}
+        )
+        assert helper_res["impacted_boundaries"] == []
+        assert helper_res["impacted_entrypoints"] == []
+
+        file_res = handlers.dispatch("blast_radius", {"file_or_symbol": "src/repo/order_repo.py"})
+        assert [e["route_or_trigger"] for e in file_res["impacted_entrypoints"]] == ["/api/orders"]
+        assert {b["id"]: b for b in file_res["impacted_boundaries"]}["svc:redis"][
+            "image"
+        ] == "redis:7"
+    finally:
+        handlers.close()
+
+
+def test_refs_large_ref_role_and_colocated_ref_kind(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files([_f("src/a.py", "a", "s1"), _f("src/b.py", "b", "s2")])
+        store.insert_symbols([_sym("app.a.Target", "Target", "class", "src/a.py", 1, "h1")])
+        refs = [_ref("app.a.Target", "src/b.py", i + 1, "type", "type_ref") for i in range(510)]
+        refs.append(_ref("app.a.Target", "src/b.py", 1, "call", "constructor_call"))
+        store.insert_references(refs)
+    finally:
+        store.close()
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        ctor = handlers.dispatch("refs", {"symbol": "app.a.Target", "ref_role": "constructor_call"})
+        assert ctor["total"] == 1
+        assert ctor["references"][0]["ref_kind"] == "call"
+
+        typed = handlers.dispatch(
+            "refs", {"symbol": "app.a.Target", "ref_role": "type_ref", "limit": 5}
+        )
+        assert typed["total"] == 510
+        assert typed["returned"] == 5
+    finally:
+        handlers.close()
+
+
+def test_v20_readonly_schema_compatibility(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    db_path = cache_dir / "repos" / get_repo_cache_id(repo) / "index.db"
+    store = IndexStore(db_path)
+    try:
+        store.insert_files([_f("src/app.py", "app", "s1")])
+        store.insert_symbols([_sym("app.fn", "fn", "function", "src/app.py", 1, "h1")])
+        store.insert_references([_ref("app.fn", "src/app.py", 8, "call", "direct_call")])
+        store.conn.executescript(
+            """
+            UPDATE meta SET value = '2.1' WHERE key = 'schema_version';
+            DROP TABLE call_edges;
+            DROP TABLE symbol_roles;
+            CREATE TABLE references_v21 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol_fqname TEXT NOT NULL,
+                file_path TEXT NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL,
+                ref_kind TEXT NOT NULL
+            );
+            INSERT INTO references_v21 (id, symbol_fqname, file_path, line, col, ref_kind)
+            SELECT id, symbol_fqname, file_path, line, col, ref_kind FROM "references";
+            DROP TABLE "references";
+            ALTER TABLE references_v21 RENAME TO "references";
+            """
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        assert handlers.dispatch("def", {"symbol": "app.fn"})["definitions"][0]["symbol_role"] == "other"
+        refs_res = handlers.dispatch("refs", {"symbol": "app.fn"})
+        assert refs_res["total"] == 1 and refs_res["references"][0]["ref_role"] is None
+        assert handlers.dispatch("reach", {"target": "app.fn"})["edges"] == []
+        assert handlers.dispatch("blast_radius", {"file_or_symbol": "app.fn"})["found"] is True
     finally:
         handlers.close()
