@@ -1691,6 +1691,7 @@ def build_graph(
         else ()
     )
     dispatch_fanout_cap = repo_config.graph_options.dispatch_fanout_cap
+    scope_options = repo_config.scope_options
 
     all_file_rows = _row_dicts(
         store,
@@ -1702,7 +1703,7 @@ def build_graph(
             store,
             "SELECT path, language, module, tier, line_count, unit_id FROM files ORDER BY path",
         )
-    file_rows = filter_rows(all_file_rows, include_tests, key="path")
+    file_rows = filter_rows(all_file_rows, include_tests, key="path", scope_options=scope_options)
     eco_by_file = {
         row["path"]: row.get("ecosystem") or ecosystem_for_language(row.get("language"))
         for row in all_file_rows
@@ -1725,6 +1726,7 @@ def build_graph(
             "decorators_json FROM symbols ORDER BY file_path, start_line, fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     synthetic_rows = filter_rows(
         _row_dicts(
@@ -1733,6 +1735,7 @@ def build_graph(
             "FROM synthetic_symbols ORDER BY file_path, start_line, fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     symbol_relations = filter_rows(
         _row_dicts(
@@ -1741,6 +1744,7 @@ def build_graph(
             "FROM symbol_relations ORDER BY source_fqname, kind, target_fqname",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     all_fact_rows = filter_rows(
@@ -1751,6 +1755,7 @@ def build_graph(
             "FROM facts ORDER BY file_path, line, col, kind, name_text",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     reference_rows = filter_rows(
@@ -1760,6 +1765,7 @@ def build_graph(
             'FROM "references" ORDER BY file_path, line, col',
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     symbols_by_fqname = {row["fqname"]: row for row in symbol_rows}
@@ -1775,6 +1781,7 @@ def build_graph(
             order_by="file_path, line, kind, name, method, route_or_trigger",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     # Evaluate TOML entrypoint rules cleanly even when callers populate store directly in tests.
@@ -1841,6 +1848,7 @@ def build_graph(
             'FROM "references" ORDER BY file_path, line, col, symbol_fqname, ref_kind',
         ),
         include_tests,
+        scope_options=scope_options,
     )
     unresolved_rows = filter_rows(
         _row_dicts(
@@ -1849,6 +1857,7 @@ def build_graph(
             "FROM unresolved_refs ORDER BY file_path, line, raw_symbol",
         ),
         include_tests,
+        scope_options=scope_options,
     )
     module_dependencies = _module_dependencies(
         ref_rows, unresolved_rows, file_rows, module_by_file, symbols_by_fqname
@@ -1862,6 +1871,7 @@ def build_graph(
             "ORDER BY file_path, line, kind",
         ),
         include_tests,
+        scope_options=scope_options,
     )
 
     wrapper_analysis = _analyze_http_wrappers(
@@ -2660,6 +2670,7 @@ def export_graph_artifacts(
                 "WHERE kind = 'import' ORDER BY file_path, line",
             ),
             include_tests,
+            scope_options=repo_cfg.scope_options,
         )
         unresolved = filter_rows(
             _row_dicts(
@@ -2668,6 +2679,7 @@ def export_graph_artifacts(
                 "ORDER BY file_path, line, raw_symbol",
             ),
             include_tests,
+            scope_options=repo_cfg.scope_options,
         )
     else:
         file_eco = {}

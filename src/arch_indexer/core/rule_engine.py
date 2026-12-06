@@ -250,6 +250,15 @@ class SinkOverride:
 
 
 @dataclass(frozen=True)
+class ScopeOptions:
+    """Repository-level ``[scope]`` exclusions and inclusions from ``.arch-indexer.toml``."""
+
+    exclude_globs: tuple[str, ...] = ()
+    include_globs: tuple[str, ...] = ()
+    exclude_scripts: bool = False
+
+
+@dataclass(frozen=True)
 class RepoRuleConfig:
     """Overrides loaded from a repository `.arch-indexer.toml`."""
 
@@ -260,6 +269,7 @@ class RepoRuleConfig:
     viewer_options: ViewerOptions = field(default_factory=ViewerOptions)
     describe_options: DescribeOptions = field(default_factory=DescribeOptions)
     arch_options: ArchOptions = field(default_factory=ArchOptions)
+    scope_options: ScopeOptions = field(default_factory=ScopeOptions)
     external_sinks: tuple[SinkOverride, ...] = ()
     sidecars: tuple[SinkOverride, ...] = ()
 
@@ -840,6 +850,21 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
                     )
                 forbid_rules = [parse_forbid_rule(item) for item in raw_forbid]
 
+    exclude_globs: tuple[str, ...] = ()
+    include_globs: tuple[str, ...] = ()
+    exclude_scripts = False
+    raw_scope = data.get("scope")
+    if raw_scope is not None:
+        if not isinstance(raw_scope, dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [scope] must be a table")
+        exclude_globs = _parse_string_list(raw_scope.get("exclude_globs"), "scope.exclude_globs")
+        include_globs = _parse_string_list(raw_scope.get("include_globs"), "scope.include_globs")
+        if "exclude_scripts" in raw_scope:
+            raw_exclude_scripts = raw_scope["exclude_scripts"]
+            if not isinstance(raw_exclude_scripts, bool):
+                raise ValueError(f"{REPO_CONFIG_NAME}: scope.exclude_scripts must be a boolean")
+            exclude_scripts = raw_exclude_scripts
+
     sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
     external_sinks = parse_sink_overrides(data.get("external_sinks"), section="external_sinks")
 
@@ -854,6 +879,11 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
             forbid=tuple(forbid_rules),
             ignore_dead_modules=ignore_dead_modules,
             ignore_orphan_entrypoints=ignore_orphan_entrypoints,
+        ),
+        scope_options=ScopeOptions(
+            exclude_globs=exclude_globs,
+            include_globs=include_globs,
+            exclude_scripts=exclude_scripts,
         ),
         external_sinks=external_sinks,
         sidecars=sidecars,
