@@ -497,8 +497,16 @@ def test_bean_factory_resolves_wildcard_import_with_ambiguous_class_name(tmp_pat
             ),
         ],
         [
-            ("src/main/java/com/acme/vault/CustomVaultClient.java", 5, "java.net.http.HttpClient.send"),
-            ("src/main/java/com/other/vault/CustomVaultClient.java", 5, "java.net.http.HttpClient.send"),
+            (
+                "src/main/java/com/acme/vault/CustomVaultClient.java",
+                5,
+                "java.net.http.HttpClient.send",
+            ),
+            (
+                "src/main/java/com/other/vault/CustomVaultClient.java",
+                5,
+                "java.net.http.HttpClient.send",
+            ),
         ],
     )
     http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
@@ -509,8 +517,7 @@ def test_bean_factory_resolves_wildcard_import_with_ambiguous_class_name(tmp_pat
         for e in http_edges
     )
     assert not any(
-        e["source"] == "sym:com.other.vault.CustomVaultClient.fetch"
-        and e["target"] == "svc:vault"
+        e["source"] == "sym:com.other.vault.CustomVaultClient.fetch" and e["target"] == "svc:vault"
         for e in http_edges
     )
 
@@ -583,7 +590,13 @@ def test_conditional_on_bean_decorator_is_not_treated_as_bean_factory(tmp_path: 
                 None,
             ),
         ],
-        [("src/main/java/com/acme/vault/NonFactoryClient.java", 5, "java.net.http.HttpClient.send")],
+        [
+            (
+                "src/main/java/com/acme/vault/NonFactoryClient.java",
+                5,
+                "java.net.http.HttpClient.send",
+            )
+        ],
     )
     http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
     assert any(
