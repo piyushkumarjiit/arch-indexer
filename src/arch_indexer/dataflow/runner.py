@@ -96,6 +96,7 @@ def _stitch_python_dispatches(
     interfile: bool,
     timeout_sec: int,
     cache_dir: str | Path | None,
+    scope_options: ScopeOptions | None = None,
 ) -> None:
     """Bridge indirect Python executor dispatches (e.g. ``run_in_executor``) in SARIF."""
     data = json.loads(sarif_path.read_text(encoding="utf-8"))
@@ -126,6 +127,8 @@ def _stitch_python_dispatches(
                     repo_path,
                 )
                 first_line = int((first_phys.get("region") or {}).get("startLine") or 1)
+                if not in_scope(first_file, False, scope_options=scope_options):
+                    continue
                 if not idx.match_entry(
                     first_file, first_line, idx.enclosing_fqname(first_file, first_line)
                 ):
@@ -158,7 +161,9 @@ def _stitch_python_dispatches(
                 dispatches.setdefault((callee, param_idx), []).append(locs)
                 target_files.add(first_file)
                 for sym in store.get_symbol_records():
-                    if sym["name"] == callee or sym["fqname"].endswith(f".{callee}"):
+                    if (
+                        sym["name"] == callee or sym["fqname"].endswith(f".{callee}")
+                    ) and in_scope(sym["file_path"], False, scope_options=scope_options):
                         target_files.add(sym["file_path"])
 
     if not dispatches:
@@ -217,6 +222,8 @@ def _stitch_python_dispatches(
                     str((h_phys.get("artifactLocation") or {}).get("uri") or ""),
                     repo_path,
                 )
+                if not in_scope(h_file, False, scope_options=scope_options):
+                    continue
                 h_line = int((h_phys.get("region") or {}).get("startLine") or 1)
                 h_sym = idx.enclosing_symbol(h_file, h_line)
                 h_name = str(h_sym["name"]) if h_sym else ""
@@ -352,6 +359,7 @@ def run_dataflow(
                     interfile=interfile,
                     timeout_sec=timeout_sec,
                     cache_dir=cache_dir,
+                    scope_options=scope_options,
                 )
             rows = normalise_sarif(sarif_path, store, overview, repo_root=repo_path)
             tool_version = rows[0]["tool_version"] if rows else pinned_version

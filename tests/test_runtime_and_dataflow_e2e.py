@@ -354,3 +354,167 @@ def test_dataflow_runner_honors_scope_exclusions(
     result = runner.run_dataflow(repo, engine="opengrep", cache_dir=cache)
     assert result["edge_count"] == 0
     assert captured_targets == ["app.py"]
+
+
+def test_dataflow_dispatch_stitch_honors_scope_exclusions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "dispatch_scoped_repo"
+    repo.mkdir()
+    (repo / "app.py").write_text(
+        "import asyncio\n"
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        "def run_worker(q: str) -> str:\n"
+        "    return q\n"
+        "@app.post('/dispatch')\n"
+        "async def dispatch_ep(q: str):\n"
+        "    loop = asyncio.get_running_loop()\n"
+        "    return await loop.run_in_executor(None, run_worker, q)\n",
+        encoding="utf-8",
+    )
+    (repo / "ignored").mkdir()
+    (repo / "ignored" / "extra.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        "def run_worker(q: str) -> str:\n"
+        "    return q\n"
+        "@app.post('/ignored-dispatch')\n"
+        "async def ignored_ep(q: str):\n"
+        "    return q\n",
+        encoding="utf-8",
+    )
+    (repo / "e2e").mkdir()
+    (repo / "e2e" / "smoke.py").write_text(
+        "def run_worker(q: str) -> str:\n" "    return q\n",
+        encoding="utf-8",
+    )
+    (repo / ".arch-indexer.toml").write_text(
+        '[scope]\nexclude_globs = ["ignored/**"]\n',
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+
+    dispatch_sarif = tmp_path / "dispatch.sarif"
+    dispatch_sarif.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "tool": {"driver": {"name": "Opengrep", "semanticVersion": "2.1.0", "rules": []}},
+                        "results": [
+                            {
+                                "ruleId": "arch-dataflow.internal.python-dispatch",
+                                "codeFlows": [
+                                    {
+                                        "threadFlows": [
+                                            {
+                                                "locations": [
+                                                    {
+                                                        "location": {
+                                                            "physicalLocation": {
+                                                                "artifactLocation": {"uri": "app.py"},
+                                                                "region": {
+                                                                    "startLine": 7,
+                                                                    "snippet": {"text": "q"},
+                                                                },
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "location": {
+                                                            "physicalLocation": {
+                                                                "artifactLocation": {"uri": "app.py"},
+                                                                "region": {
+                                                                    "startLine": 9,
+                                                                    "snippet": {
+                                                                        "text": "loop.run_in_executor(None, run_worker, q)"
+                                                                    },
+                                                                },
+                                                            }
+                                                        }
+                                                    },
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ],
+                            },
+                            {
+                                "ruleId": "arch-dataflow.internal.python-dispatch",
+                                "codeFlows": [
+                                    {
+                                        "threadFlows": [
+                                            {
+                                                "locations": [
+                                                    {
+                                                        "location": {
+                                                            "physicalLocation": {
+                                                                "artifactLocation": {
+                                                                    "uri": "ignored/extra.py"
+                                                                },
+                                                                "region": {
+                                                                    "startLine": 6,
+                                                                    "snippet": {"text": "q"},
+                                                                },
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "location": {
+                                                            "physicalLocation": {
+                                                                "artifactLocation": {
+                                                                    "uri": "ignored/extra.py"
+                                                                },
+                                                                "region": {
+                                                                    "startLine": 7,
+                                                                    "snippet": {
+                                                                        "text": "loop.run_in_executor(None, run_worker, q)"
+                                                                    },
+                                                                },
+                                                            }
+                                                        }
+                                                    },
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    helper_sarif = tmp_path / "helper.sarif"
+    helper_sarif.write_text(json.dumps({"version": "2.1.0", "runs": []}), encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_run_opengrep(repo_root: Path, rules_dir: Path, targets: Any, **kwargs: Any) -> Path:
+        calls.append([str(t) for t in (targets or ())])
+        if kwargs.get("out_path") is not None:
+            out = Path(kwargs["out_path"])
+            out.write_text(helper_sarif.read_text(encoding="utf-8"), encoding="utf-8")
+            return out
+        return dispatch_sarif
+
+    monkeypatch.setattr(
+        runner,
+        "resolve_dataflow_engine",
+        lambda engine, cache_dir=None: (Path("/bin/true"), "2.1.0", {}),
+    )
+    monkeypatch.setattr(runner, "run_opengrep", fake_run_opengrep)
+
+    result = runner.run_dataflow(repo, engine="opengrep", cache_dir=cache)
+    assert result["edge_count"] == 0
+    assert calls == [["app.py"], ["app.py"]]
+
