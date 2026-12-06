@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, TextIO
 
+from arch_indexer.checks.ai_audit import filter_noise_rule_violations, run_ai_audit
 from arch_indexer.core.bundle import synthesize_resource_edges
 from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
 from arch_indexer.core.parts import derive_parts
@@ -869,6 +870,7 @@ class ArchCheckReport:
     orphan_entrypoints: list[dict[str, Any]] = field(default_factory=list)
     rule_violations: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    ai_audit: dict[str, Any] | None = None
 
     @property
     def total_violations(self) -> int:
@@ -933,7 +935,7 @@ class ArchCheckReport:
         return out
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "valid": self.valid,
             "summary": {
                 "modules_checked": self.modules_checked,
@@ -953,6 +955,9 @@ class ArchCheckReport:
             "errors": self.errors(),
             "notes": self.notes,
         }
+        if self.ai_audit is not None:
+            payload["ai_audit"] = self.ai_audit
+        return payload
 
 
 def check_arch(
@@ -961,6 +966,7 @@ def check_arch(
     docs_dir: str = DEFAULT_DOCS_DIR,
     extra_forbid: Sequence[str] | None = None,
     cache_dir: str | Path | None = None,
+    ai_audit: bool = False,
 ) -> ArchCheckReport:
     """Run deterministic architectural health checks over ``docs/graph.json``."""
     repo_path = Path(repo)
@@ -1024,6 +1030,14 @@ def check_arch(
     )
     entrypoints_checked = sum(1 for n in nodes_by_id.values() if n.get("kind") in _ROOT_NODE_KINDS)
 
+    ai_audit_payload: dict[str, Any] | None = None
+    if ai_audit:
+        filtered_violations = filter_noise_rule_violations(rule_violations, graph)
+        filtered_noise_count = len(rule_violations) - len(filtered_violations)
+        rule_violations = filtered_violations
+        ai_audit_payload = run_ai_audit(graph, repo_path, cache_dir=cache_dir)
+        ai_audit_payload["summary"]["filtered_noise_violations"] = filtered_noise_count
+
     return ArchCheckReport(
         modules_checked=modules_checked,
         entrypoints_checked=entrypoints_checked,
@@ -1034,6 +1048,7 @@ def check_arch(
         orphan_entrypoints=orphan_entrypoints,
         rule_violations=rule_violations,
         notes=[*cycle_notes, *dead_notes],
+        ai_audit=ai_audit_payload,
     )
 
 
@@ -1086,6 +1101,24 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
             f"{viol['source_node']} -> {viol['target_node']} ({viol['edge_kind']}{loc})"
         )
 
+    if report.ai_audit is not None:
+        audit_summary = report.ai_audit.get("summary", {})
+        lines.append(
+            "AI audit: "
+            f"{audit_summary.get('dead_fe_routes', 0)} dead FE route(s), "
+            f"{audit_summary.get('unwired_handlers', 0)} unwired handler(s) (advisory), "
+            f"{audit_summary.get('filtered_noise_violations', 0)} noise violation(s) filtered"
+        )
+        for route in report.ai_audit.get("dead_fe_routes", ()):
+            loc = f"{route['file']}:{route['line']}" if route.get("file") else "unknown"
+            lines.append(f"  DEAD_FE_ROUTE: {route['method']} {route['route']} ({loc})")
+        for handler in report.ai_audit.get("unwired_handlers", ()):
+            loc = f"{handler['file']}:{handler['line']}" if handler.get("file") else "unknown"
+            sym = f" [{handler['symbol_fqname']}]" if handler.get("symbol_fqname") else ""
+            lines.append(
+                f"  UNWIRED_HANDLER (advisory): {handler['method']} {handler['route']}{sym} ({loc})"
+            )
+
     if report.valid:
         lines.append(
             f"check-arch: OK ({report.modules_checked} module(s), "
@@ -1130,6 +1163,7 @@ def run_check_arch(
     cache_dir: str | Path | None = None,
     fail_on: str = "all",
     advisory: bool = False,
+    ai_audit: bool = False,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -1147,7 +1181,13 @@ def run_check_arch(
             raise ValueError(
                 f"Invalid --fail-on value '{effective_fail_on}'; expected one of {_FAIL_ON_CHOICES}"
             )
-        report = check_arch(repo, docs_dir=docs_dir, extra_forbid=forbid, cache_dir=cache_dir)
+        report = check_arch(
+            repo,
+            docs_dir=docs_dir,
+            extra_forbid=forbid,
+            cache_dir=cache_dir,
+            ai_audit=ai_audit,
+        )
     except ValueError as exc:
         stderr.write(f"Error running check-arch: {exc}\n")
         return 1

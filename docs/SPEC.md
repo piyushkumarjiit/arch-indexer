@@ -590,7 +590,7 @@ arch-indexer assemble <repo> --drafts-dir <dir> [--docs-dir docs] [--diagrams <j
 # 6. Validation gates (check-arch is standalone; check-citations and check-mermaid also run from assemble)
 arch-indexer check-citations <repo> [--docs-dir docs] [--file <path>] [--format json|text]
 arch-indexer check-mermaid <repo> [--docs-dir docs] [--cache-dir <dir>] [--format json|text]
-arch-indexer check-arch <repo> [--docs-dir docs] [--forbid "<src> -> <dst>"]... [--cache-dir <dir>] [--format json|text] [--fail-on all|rules|sccs|none] [--advisory]
+arch-indexer check-arch <repo> [--docs-dir docs] [--forbid "<src> -> <dst>"]... [--cache-dir <dir>] [--format json|text] [--fail-on all|rules|sccs|none] [--advisory] [--ai-audit]
 
 # 7. Optional deep dataflow (offline; install the engine with `toolchain ensure --with`)
 arch-indexer dataflow <repo> \
@@ -732,6 +732,8 @@ On completion (pass or fail) the gate rewrites `verified_by` in `docs/arch/descr
 - **Forbidden-dependency rules (`FORBIDDEN_DEPENDENCY`)**: direct graph edges (and fallback boundary evidence sites) violating `[arch.rules] forbid` entries (`"<source> -> <target>"`) or repeatable CLI `--forbid` rules, matching across `part:*`, `mod:*`, and node/boundary IDs (`ds:*`, `ext:*`, `svc:*`, `res:*`, `ep:*`, `fe:*`, `sym:*`) with exact or glob (`*`, `?`, `[`) matching.
 
 Results are emitted in `--format text` (default) or `--format json` (`valid`, `summary`, `cycles`, `sccs`, `dead_modules`, `orphan_entrypoints`, `rule_violations`, `errors`, `notes`). `--fail-on` selects which violations fail the run: `all` (default) exits **`3`** on any violation, `rules` only on forbidden-dependency violations, `sccs` only on dependency cycles, and `none` never; `--advisory` is an alias for `--fail-on none` and overrides `--fail-on`. The report itself (including `valid`) is unchanged by the policy. A run with no failing violation exits **`0`**; missing `graph.json`, invalid config/rule syntax, or a `--cache-dir` path that exists but is not a directory (the flag is otherwise only validated) exits **`1`**.
+
+`--ai-audit` adds AI-code audit diagnostics (`arch_indexer.checks.ai_audit`). First, forbidden-dependency violations backed only by edges with `metadata.signal == "noise"` (§6.1) are dropped from `rule_violations`, so they no longer count toward `valid` or the exit code; `evidence` violations and any violation whose `(source, target, kind, file, line)` also has a non-noise edge are kept. Second, it reports `dead_fe_routes` (`frontend_caller` nodes with no outgoing `http_request` edge) and `unwired_handlers` (backend HTTP entrypoints with no incoming `http_request` edge, no `calls` edge from another symbol and no resolved in-repo caller in `index.db`; `/health`, `/metrics`, `/actuator*`, `/swagger*` and `/openapi*` routes are skipped). Test files are excluded. Both lists are advisory and never affect `valid` or the exit code. The audit reads `index.db` from the cache directory when it exists; without it, the audit works from `graph.json` alone. JSON output gains an `ai_audit` object (`include_infra`, `index_db_used`, `dead_fe_routes`, `unwired_handlers`, and `summary` with `dead_fe_routes`, `unwired_handlers`, `total_dead_routes` and `filtered_noise_violations`); text output prints an `AI audit:` summary line followed by one `DEAD_FE_ROUTE` or `UNWIRED_HANDLER (advisory)` line per finding. Without the flag the report is unchanged and has no `ai_audit` key.
 
 ---
 
