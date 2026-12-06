@@ -16,3 +16,11 @@ entry_kind = "job"
 match = { inherits = "ActionExecutor", method = "execute" }
 label = "Job action"
 confidence = "exact"
+
+[[rule]]
+id = "builtin:jdk-httpserver-context"
+kind = "entrypoint"
+entry_kind = "http"
+match = { fact = "call", callee = "createContext", rule = "http-context-register" }
+label = "JDK HttpServer context"
+confidence = "exact"

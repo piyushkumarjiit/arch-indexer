@@ -148,6 +148,8 @@ SERVER_LISTENER_CALLEES = frozenset(
 )
 _PATH_LHS_RE = re.compile(r"(?i)(^|\.)(path|pathname|url|uri|route)$")
 _METHOD_LHS_RE = re.compile(r"(?i)(^|\.)method$")
+_HTTP_CONTEXT_METHOD_LHS_RE = re.compile(r"(?i)(?:^|\.)(?:getRequestMethod\(\)|method)$")
+_STANDARD_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 _FRONTEND_EXTS = (".tsx", ".jsx")
 _JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx")
 _FRONTEND_IMPORTS = frozenset({"react", "vue", "svelte"})
@@ -1399,6 +1401,150 @@ def _eval_custom_fact_entrypoint_rule(
     return entries
 
 
+def _resolve_http_context_handler(
+    arg1: dict[str, Any],
+    fpath: str,
+    fact: dict[str, Any],
+    symbols: list[dict[str, Any]],
+    real_by_file: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    if arg1.get("kind") == "inline_callable":
+        line = int(arg1["line"]) if arg1.get("line") else fact["line"]
+        col = arg1.get("col") if arg1.get("line") else fact.get("col")
+        return _enclosing_real_symbol(real_by_file, fpath, line, col)
+    ref_fq = arg1.get("ref_fqname") or ""
+    if ref_fq:
+        for s in symbols:
+            if s.get("fqname") == ref_fq:
+                return s
+    short = str(arg1.get("text") or "").rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    if short:
+        for s in sorted(symbols, key=lambda x: x.get("file_path") != fpath):
+            if s.get("kind") in ("function", "method") and (
+                s.get("name") == short or str(s.get("fqname") or "").endswith("." + short)
+            ):
+                return s
+    return _enclosing_real_symbol(real_by_file, fpath, fact["line"], fact.get("col"))
+
+
+def _infer_http_verbs(compares: list[dict[str, Any]], span_start: int, span_end: int) -> list[str]:
+    verbs: list[str] = []
+    for comp in compares:
+        line = comp.get("line")
+        if line is None or not (span_start <= int(line) <= span_end):
+            continue
+        pl = comp["_payload"]
+        lhs = str(pl.get("lhs") or "").strip()
+        lit = pl.get("literal")
+        verb = lit.strip().upper() if isinstance(lit, str) else ""
+        if (
+            pl.get("op_kind") == "eq"
+            and _HTTP_CONTEXT_METHOD_LHS_RE.search(lhs)
+            and verb in _STANDARD_HTTP_VERBS
+            and verb not in verbs
+        ):
+            verbs.append(verb)
+    return verbs or ["ANY"]
+
+
+def _eval_http_context_rule(
+    rule: EntrypointRule,
+    files: list[dict[str, Any]],
+    symbols: list[dict[str, Any]],
+    facts: list[dict[str, Any]],
+    *,
+    include_tests: bool = False,
+) -> list[dict[str, Any]]:
+    """Evaluate JDK ``HttpServer.createContext(route, handler)`` entrypoint rules."""
+    excluded = {
+        f["file_path"]
+        for f in files
+        if not include_tests and is_test_path_for_entrypoints(f["file_path"])
+    }
+    file_unit = {f["file_path"]: f.get("unit_id") for f in files}
+    real_by_file: dict[str, list[dict[str, Any]]] = {}
+    for sym in symbols:
+        if sym.get("kind") in ("function", "method"):
+            real_by_file.setdefault(sym["file_path"], []).append(sym)
+    compares_by_file: dict[str, list[dict[str, Any]]] = {}
+    for fact in facts:
+        if fact.get("kind") == "compare" and fact["file_path"] not in excluded:
+            compares_by_file.setdefault(fact["file_path"], []).append(
+                {**fact, "_payload": _parse_compare_payload(fact)}
+            )
+
+    target_callee = rule.match.get("callee") or "createContext"
+    entries: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, int, str, str]] = set()
+    for fact in facts:
+        fpath = fact["file_path"]
+        if fpath in excluded or fact.get("kind") not in ("call", "register"):
+            continue
+        fname, rec = (
+            str(fact.get("name_text") or "").strip(),
+            str(fact.get("receiver_text") or "").strip(),
+        )
+        full = f"{rec}.{fname}" if rec else fname
+        if (
+            fname != target_callee
+            and full != target_callee
+            and not full.endswith("." + target_callee)
+        ):
+            continue
+        args = _parse_args_list(fact)
+        if (
+            len(args) < 2
+            or args[0].get("kind") != "literal"
+            or not isinstance(args[0].get("text"), str)
+        ):
+            continue
+        route = args[0]["text"].strip("\"'").strip()
+        if not route.startswith("/") or args[1].get("kind") not in ("ref", "inline_callable"):
+            continue
+
+        target_sym = _resolve_http_context_handler(args[1], fpath, fact, symbols, real_by_file)
+        if (
+            args[1].get("kind") == "inline_callable"
+            and args[1].get("line")
+            and args[1].get("end_line")
+        ):
+            span_start, span_end, comp_fpath = int(args[1]["line"]), int(args[1]["end_line"]), fpath
+        elif target_sym is not None:
+            span_start = int(target_sym["start_line"])
+            span_end = int(target_sym.get("end_line") or span_start)
+            comp_fpath = target_sym["file_path"]
+        else:
+            span_start = span_end = int(fact["line"])
+            comp_fpath = fpath
+
+        unit_id = (target_sym.get("unit_id") if target_sym else None) or file_unit.get(fpath)
+        for verb in _infer_http_verbs(compares_by_file.get(comp_fpath, []), span_start, span_end):
+            ep_id = f"ep:{verb}:{route}"
+            dedup_key = (ep_id, fpath, int(fact["line"]), verb, route)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            entries.append(
+                {
+                    "id": ep_id,
+                    "kind": rule.entry_kind,
+                    "name": f"{verb} {route}",
+                    "method": None if verb == "ANY" else verb,
+                    "path_or_topic": route,
+                    "route_or_trigger": route,
+                    "symbol_fqname": target_sym["fqname"] if target_sym else None,
+                    "file_path": fpath,
+                    "line": fact["line"],
+                    "col": fact.get("col"),
+                    "auth_symbols_json": "[]",
+                    "confidence": rule.confidence,
+                    "rule_id": rule.id,
+                    "unit_id": unit_id,
+                }
+            )
+    return entries
+
+
 def evaluate_entrypoint_rules(
     rules: list[EntrypointRule] | tuple[EntrypointRule, ...],
     *,
@@ -1436,6 +1582,14 @@ def evaluate_entrypoint_rules(
                 facts,
                 http_wrapper_fqnames=http_wrapper_fqnames,
                 references=references,
+                include_tests=include_tests,
+            )
+        elif m.get("rule") == "http-context-register":
+            rows = _eval_http_context_rule(
+                rule,
+                files,
+                symbols,
+                facts,
                 include_tests=include_tests,
             )
         else:
