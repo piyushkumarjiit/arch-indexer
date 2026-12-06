@@ -42,52 +42,77 @@ def _parse_route_target(target: str) -> tuple[str | None, str] | None:
     return (None, target) if target.startswith("/") else None
 
 
+def _norm_ep_method(kind: Any, method: Any) -> str:
+    norm = str(method or "").upper()
+    if not norm and str(kind or "http").lower() == "http":
+        return "ANY"
+    return norm
+
+
 def _load_entrypoint_candidates(
     conn: sqlite3.Connection, graph: Mapping[str, Any], include_tests: bool, has_ep_table: bool
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    by_loc_route: dict[tuple[str, str], dict[str, Any]] = {}
+    by_loc_route: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+    by_loc_route_noln: dict[tuple[str, str, str], dict[str, Any]] = {}
     if has_ep_table:
         for ep in list_entrypoints(conn):
+            if ep.get("kind") == "api_call":
+                continue
             fp = str(ep.get("file_path") or "")
             if fp and not in_scope(fp, include_tests):
                 continue
             row = dict(ep)
             if row.get("id") is not None:
                 seen_ids.add(str(row["id"]))
-            if fp and row.get("route_or_trigger"):
-                by_loc_route[(fp, str(row["route_or_trigger"]))] = row
+            route = str(row.get("route_or_trigger") or "")
+            if fp and route:
+                norm_method = _norm_ep_method(row.get("kind"), row.get("method"))
+                ln = int(row.get("line") or 0)
+                by_loc_route[(fp, norm_method, route, ln)] = row
+                by_loc_route_noln.setdefault((fp, norm_method, route), row)
             candidates.append(row)
 
     for node in graph.get("nodes", []):
         if not isinstance(node, Mapping) or node.get("kind") != "entrypoint":
             continue
+        meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
+        if meta.get("kind") == "api_call":
+            continue
         ep_id, fp = str(node.get("id") or ""), str(node.get("file") or "")
         if (ep_id and ep_id in seen_ids) or (fp and not in_scope(fp, include_tests)):
             continue
-        meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
+        kind = str(meta.get("kind") or "http")
+        norm_method = _norm_ep_method(kind, meta.get("method"))
         route = str(meta.get("route") or node.get("symbol") or "")
-        if (existing := by_loc_route.get((fp, route))) is not None:
+        ln = int(node.get("line") or 0)
+        existing = by_loc_route.get((fp, norm_method, route, ln))
+        if existing is None and ln == 0:
+            existing = by_loc_route_noln.get((fp, norm_method, route))
+        elif existing is None:
+            existing = by_loc_route.get((fp, norm_method, route, 0))
+        if existing is not None:
             if ep_id:
                 existing["graph_id"] = ep_id
                 seen_ids.add(ep_id)
             continue
         row = {
             "id": ep_id,
-            "kind": str(meta.get("kind") or "http"),
+            "kind": kind,
             "method": meta.get("method"),
             "route_or_trigger": route,
             "symbol_fqname": node.get("symbol"),
             "file_path": fp,
-            "line": int(node.get("line") or 0),
+            "line": ln,
             "name": node.get("symbol") or ep_id,
         }
         candidates.append(row)
         if ep_id:
             seen_ids.add(ep_id)
         if fp and route:
-            by_loc_route[(fp, route)] = row
+            by_loc_route[(fp, norm_method, route, ln)] = row
+            by_loc_route_noln.setdefault((fp, norm_method, route), row)
     return candidates
 
 
@@ -100,6 +125,8 @@ def _match_route_entrypoints(
         return []
     scored: list[tuple[tuple[int, int, float], dict[str, Any]]] = []
     for ep in candidates:
+        if str(ep.get("kind") or "http").lower() != "http":
+            continue
         cand_route = str(ep.get("route_or_trigger") or "").strip()
         cand_method = str(ep.get("method") or "").upper()
         if not cand_route or (

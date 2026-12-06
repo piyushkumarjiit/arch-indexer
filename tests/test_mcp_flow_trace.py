@@ -254,3 +254,129 @@ def test_flow_trace_by_symbol_and_include_tests(tmp_path: Path) -> None:
         assert miss["found"] is False and miss["services"] == []
     finally:
         handlers.close()
+
+
+def test_flow_trace_excludes_api_call_non_http_and_multi_method_collision(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_flow_repo(tmp_path)
+    db_path = cache_dir / "repos" / get_repo_cache_id(repo) / "index.db"
+    store = IndexStore(db_path)
+    try:
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "app.api.list_orders",
+                    "name": "list_orders",
+                    "kind": "function",
+                    "file_path": "src/api/orders.py",
+                    "start_line": 5,
+                    "end_line": 9,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s-list",
+                },
+                {
+                    "fqname": "web.checkout.fetch_order",
+                    "name": "fetch_order",
+                    "kind": "function",
+                    "file_path": "web/checkout.ts",
+                    "start_line": 18,
+                    "end_line": 22,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s-fe",
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "route_or_trigger": "/api/orders",
+                    "symbol_fqname": "app.api.list_orders",
+                    "file_path": "src/api/orders.py",
+                    "line": 5,
+                    "name": "list_orders",
+                },
+                {
+                    "kind": "api_call",
+                    "method": "GET",
+                    "route_or_trigger": "/api/orders/42",
+                    "symbol_fqname": "web.checkout.fetch_order",
+                    "file_path": "web/checkout.ts",
+                    "line": 18,
+                    "name": "fetch",
+                },
+                {
+                    "kind": "cli",
+                    "method": "",
+                    "route_or_trigger": "orders",
+                    "symbol_fqname": "app.api.list_orders",
+                    "file_path": "src/api/orders.py",
+                    "line": 40,
+                    "name": "orders_cli",
+                },
+            ]
+        )
+    finally:
+        store.close()
+
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["nodes"].extend(
+        [
+            {
+                "id": "ep:GET:/api/orders",
+                "kind": "entrypoint",
+                "symbol": "app.api.list_orders",
+                "file": "src/api/orders.py",
+                "line": 5,
+                "module_id": "mod:api",
+                "metadata": {"kind": "http", "method": "GET", "route": "/api/orders"},
+            },
+            {
+                "id": "fe:web/checkout.ts:25",
+                "kind": "frontend_caller",
+                "label": "GET /api/orders",
+                "file": "web/checkout.ts",
+                "line": 25,
+                "symbol": "/api/orders",
+                "module_id": "mod:web",
+                "metadata": {"kind": "api_call", "method": "GET", "route": "/api/orders"},
+            },
+        ]
+    )
+    graph["edges"].append(
+        {
+            "source": "fe:web/checkout.ts:25",
+            "target": "ep:GET:/api/orders",
+            "kind": "http_request",
+            "file": "web/checkout.ts",
+            "line": 25,
+        }
+    )
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        param_res = handlers.dispatch("flow_trace", {"route_or_symbol": "GET /api/orders/42"})
+        assert param_res["found"] is True
+        assert [ep["route_or_trigger"] for ep in param_res["entrypoints"]] == ["/api/orders/{id}"]
+        assert [ep["kind"] for ep in param_res["entrypoints"]] == ["http"]
+
+        fe_sym = handlers.dispatch("flow_trace", {"route_or_symbol": "web.checkout.fetch_order"})
+        assert fe_sym["found"] is True
+        assert fe_sym["entrypoints"] == []
+
+        get_res = handlers.dispatch("flow_trace", {"route_or_symbol": "GET /api/orders"})
+        assert [ep["graph_id"] for ep in get_res["entrypoints"]] == ["ep:GET:/api/orders"]
+        assert [fe["id"] for fe in get_res["frontend_callers"]] == ["fe:web/checkout.ts:25"]
+
+        post_res = handlers.dispatch("flow_trace", {"route_or_symbol": "POST /api/orders"})
+        assert [ep["graph_id"] for ep in post_res["entrypoints"]] == ["ep:POST:/api/orders"]
+        assert [fe["id"] for fe in post_res["frontend_callers"]] == ["fe:web/checkout.ts:14"]
+
+        assert handlers.dispatch("flow_trace", {"route_or_symbol": "GET /orders"})["found"] is False
+        assert handlers.dispatch("flow_trace", {"route_or_symbol": "/orders"})["found"] is False
+    finally:
+        handlers.close()
