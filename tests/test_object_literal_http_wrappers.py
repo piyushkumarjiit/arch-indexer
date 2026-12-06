@@ -194,7 +194,8 @@ def test_destructured_and_this_params_preserve_url_index(tmp_path: Path) -> None
         "const send = (method: string, url: string, tenantId: string) =>\n"
         "  fetch(url, { method, headers: { 'X-Tenant': tenantId } });\n"
         "export const api = {\n"
-        "  create: ({ tenantId }: { tenantId: string }, url: string) => send('POST', url, tenantId),\n"
+        "  create: ({ tenantId }: { tenantId: string }, url: string) => "
+        "send('POST', url, tenantId),\n"
         "  typedThis: function (this: unknown, { tenantId }: { tenantId: string }, url: string) {\n"
         "    return send('PUT', url, tenantId);\n"
         "  },\n"
@@ -329,13 +330,11 @@ def test_obj_wrapper_name_collision_and_unscoped_local_ignored(tmp_path: Path) -
         encoding="utf-8",
     )
     (repo / "frontend" / "consumer_v1.ts").write_text(
-        "import { api } from './v1/api';\n"
-        "export const runV1 = () => api.get('/api/v1/items');\n",
+        "import { api } from './v1/api';\nexport const runV1 = () => api.get('/api/v1/items');\n",
         encoding="utf-8",
     )
     (repo / "frontend" / "consumer.ts").write_text(
-        "import { api } from './v2/api';\n"
-        "export const run = () => api.get({}, '/api/v2/items');\n",
+        "import { api } from './v2/api';\nexport const run = () => api.get({}, '/api/v2/items');\n",
         encoding="utf-8",
     )
     (repo / "frontend" / "cache.ts").write_text(
