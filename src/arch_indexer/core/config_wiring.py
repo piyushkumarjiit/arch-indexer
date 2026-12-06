@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -9,6 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from arch_indexer.core.rule_engine import (
+    RepoRuleConfig,
+    SinkOverride,
+    parse_sink_overrides,
+)
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
 _URL_LITERAL_RE = re.compile(
@@ -91,12 +98,74 @@ def _extract_env_lhs_ident(line: str, env_start: int, file_path: str) -> str | N
     return tok if tok and tok not in _ENV_DECL_KW else None
 
 
+def _extract_sink_overrides(overrides: Any) -> tuple[SinkOverride, ...]:
+    if overrides is None:
+        return ()
+    if isinstance(overrides, RepoRuleConfig) or (
+        hasattr(overrides, "sidecars") and hasattr(overrides, "external_sinks")
+    ):
+        return (*overrides.sidecars, *overrides.external_sinks)
+    if isinstance(overrides, Mapping):
+        sc = parse_sink_overrides(overrides.get("sidecars"), section="sidecars")
+        es = parse_sink_overrides(overrides.get("external_sinks"), section="external_sinks")
+        return (*sc, *es)
+    raise ValueError("overrides must be a RepoRuleConfig or mapping")
+
+
+def _pattern_matches(pattern: str, value: str, *, prefix_dot: bool = False) -> bool:
+    p = pattern.lower()
+    v = value.lower()
+    if "*" in p or "?" in p or "[" in p:
+        return fnmatch.fnmatchcase(v, p)
+    if prefix_dot:
+        return v == p or v.startswith(p + ".")
+    return v == p
+
+
+def _matches_any_pattern(
+    patterns: Sequence[str], value: str | None, *, prefix_dot: bool = False
+) -> bool:
+    if not value:
+        return False
+    return any(_pattern_matches(pat, value, prefix_dot=prefix_dot) for pat in patterns)
+
+
+def _match_sink_override(
+    sink_overrides: Sequence[SinkOverride],
+    sfq: str,
+    cfile: str,
+    matched: Sequence[ConfigSinkBinding],
+    env_vars_by_key: Mapping[str, set[str]],
+) -> tuple[SinkOverride | None, ConfigSinkBinding | None]:
+    for ov in sink_overrides:
+        if ov.symbols and _matches_any_pattern(ov.symbols, sfq, prefix_dot=True):
+            return ov, None
+        if ov.files and _matches_any_pattern(ov.files, cfile):
+            return ov, None
+        for b in matched:
+            if ov.config_keys and _matches_any_pattern(ov.config_keys, b.config_key):
+                return ov, b
+            if ov.env_vars and (
+                _matches_any_pattern(ov.env_vars, b.config_key)
+                or any(
+                    _matches_any_pattern(ov.env_vars, ev)
+                    for ev in env_vars_by_key.get(b.config_key.lower(), ())
+                )
+            ):
+                return ov, b
+            if ov.hosts and _matches_any_pattern(ov.hosts, b.resolved_host):
+                return ov, b
+    return None, None
+
+
 def _build_config_table(
     infra_rows: Sequence[Mapping[str, Any]],
     sidecars_by_host: Mapping[str, dict[str, Any]],
-) -> tuple[dict[str, list[dict[str, Any]]], Any]:
+    override_keys: Sequence[str] = (),
+) -> tuple[dict[str, list[dict[str, Any]]], Any, dict[str, set[str]]]:
     env_hosts: dict[str, list[tuple[str, str, int]]] = {}
     raw_by_key: dict[str, list[dict[str, Any]]] = {}
+    env_vars_by_key: dict[str, set[str]] = {}
 
     for row in infra_rows:
         summary = _json_obj(row.get("summary_json"))
@@ -124,9 +193,15 @@ def _build_config_table(
             host, env_var = summary.get("url_host"), summary.get("env_var")
             host_s = str(host).lower() if isinstance(host, str) and host else None
             env_s = str(env_var) if isinstance(env_var, str) and env_var else None
+            if env_s:
+                env_vars_by_key.setdefault(key.lower(), set()).add(env_s)
+            is_overridden = _matches_any_pattern(override_keys, key) or _matches_any_pattern(
+                override_keys, env_s
+            )
             if (
                 not host_s
                 and not env_s
+                and not is_overridden
                 and (
                     _SECRET_KEY_RE.search(key)
                     or not (_URL_KEY_HINT_RE.search(key) or _URL_ENV_HINT_RE.search(key))
@@ -141,6 +216,7 @@ def _build_config_table(
                     "profile": summary.get("profile"),
                     "evidence_file": fpath,
                     "evidence_line": line_no,
+                    "is_overridden": is_overridden,
                 }
             )
 
@@ -149,7 +225,7 @@ def _build_config_table(
         resolved: list[dict[str, Any]] = []
         for e in entries:
             is_secret = bool(_SECRET_KEY_RE.search(e["config_key"]))
-            if e["host"] or not is_secret:
+            if e["host"] or not is_secret or e.get("is_overridden"):
                 resolved.append(
                     {
                         "config_key": e["config_key"],
@@ -224,7 +300,7 @@ def _build_config_table(
             chosen["evidence_line"],
         )
 
-    return bindings_by_key, best_binding
+    return bindings_by_key, best_binding, env_vars_by_key
 
 
 def _top_classes(symbols: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -399,11 +475,16 @@ def resolve_config_wired_sinks(
     sidecars_by_host: Mapping[str, dict[str, Any]],
     references: Sequence[Mapping[str, Any]] = (),
     facts: Sequence[Mapping[str, Any]] = (),
-    overrides: Mapping[str, Any] | None = None,
+    overrides: RepoRuleConfig | Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Retarget ``ext:http`` candidates via @Value, 1-hop @ConfigurationProperties, and env vars."""
-    _ = overrides
-    bindings_by_key, best_binding = _build_config_table(infra_rows, sidecars_by_host)
+    """Retarget ``ext:http`` candidates via overrides, @Value, @ConfigurationProperties, & env."""
+    sink_overrides = _extract_sink_overrides(overrides)
+    override_keys = tuple(k for ov in sink_overrides for k in (*ov.config_keys, *ov.env_vars))
+    bindings_by_key, best_binding, env_vars_by_key = _build_config_table(
+        infra_rows,
+        sidecars_by_host,
+        override_keys=override_keys,
+    )
 
     file_lines_by_path: dict[str, list[str]] = {}
     if repo is not None:
@@ -436,9 +517,12 @@ def resolve_config_wired_sinks(
     new_boundaries: dict[str, dict[str, Any]] = {}
 
     for cand in boundary_candidates:
-        if cand.get("target") != "ext:http":
+        target = str(cand.get("target") or "")
+        is_ext_host = target.startswith("ext:host:")
+        if (target != "ext:http" and not is_ext_host) or (is_ext_host and not sink_overrides):
             remaining.append(cand)
             continue
+        cand_host = target[len("ext:host:") :].lower() if is_ext_host else None
         cfile, cline, sfq = (
             str(cand.get("file") or ""),
             int(cand.get("line") or 0),
@@ -478,10 +562,9 @@ def resolve_config_wired_sinks(
                 if not is_direct and not single_client:
                     continue
                 b = best_binding(prop_key)
-                if (
-                    b is None
-                    and _URL_KEY_HINT_RE.search(prop_key)
-                    and not _SECRET_KEY_RE.search(prop_key)
+                if b is None and (
+                    (_URL_KEY_HINT_RE.search(prop_key) and not _SECRET_KEY_RE.search(prop_key))
+                    or _matches_any_pattern(override_keys, prop_key)
                 ):
                     b = ConfigSinkBinding(prop_key, None, None, cfile, idx)
                 if b is not None:
@@ -497,10 +580,9 @@ def resolve_config_wired_sinks(
                 if not is_direct and not single_client:
                     continue
                 b = best_binding(env_var)
-                if (
-                    b is None
-                    and _URL_ENV_HINT_RE.search(env_var)
-                    and not _SECRET_KEY_RE.search(env_var)
+                if b is None and (
+                    (_URL_ENV_HINT_RE.search(env_var) and not _SECRET_KEY_RE.search(env_var))
+                    or _matches_any_pattern(override_keys, env_var)
                 ):
                     b = ConfigSinkBinding(env_var, None, None, cfile, idx)
                 if b is not None:
@@ -541,7 +623,71 @@ def resolve_config_wired_sinks(
                     bean_hits = leaf_specific
         matched.extend(b for _, b in bean_hits)
 
-        if not matched:
+        override_matched = (
+            [*matched, ConfigSinkBinding("", cand_host, None, cfile, cline)]
+            if cand_host
+            else matched
+        )
+        ov, ov_binding = _match_sink_override(
+            sink_overrides, sfq, cfile, override_matched, env_vars_by_key
+        )
+        if ov is not None:
+            if ov.target.startswith("svc:"):
+                svc_name = ov.service or ov.target[4:]
+                sc = sidecars_by_host.get(svc_name.lower())
+                if sc is None and isinstance(sidecars_by_host, dict):
+                    sc = {
+                        "id": ov.target,
+                        "name": svc_name,
+                        "image": "",
+                        "source": {"path": ".arch-indexer.toml", "line": 1},
+                        "bound_by": [],
+                    }
+                    sidecars_by_host[svc_name.lower()] = sc
+                if sc is not None:
+                    sc["bound_by"].append({"path": cfile, "line": cline})
+                    if ov_binding is not None and ov_binding.evidence_file != sc["source"]["path"]:
+                        sc["bound_by"].append(
+                            {"path": ov_binding.evidence_file, "line": ov_binding.evidence_line}
+                        )
+                sidecar_edges.append(
+                    {
+                        "source_fqname": sfq,
+                        "target": sc["id"] if sc is not None else ov.target,
+                        "kind": "http_request",
+                        "file": cfile,
+                        "line": cline,
+                        "confidence": "config",
+                    }
+                )
+            else:
+                canonical = ov.target[4:]
+                default_label = ov.target[8:] if ov.target.startswith("ext:cfg:") else canonical
+                rec = new_boundaries.setdefault(
+                    ov.target,
+                    {
+                        "boundary": "sink",
+                        "kind": "http_api",
+                        "canonical": canonical,
+                        "label": ov.label or default_label,
+                        "evidence": set(),
+                        "rule_ids": {"repo:override"},
+                    },
+                )
+                rec["evidence"].add(f"{cfile}:{cline}")
+                if ov_binding is not None:
+                    rec["evidence"].add(f"{ov_binding.evidence_file}:{ov_binding.evidence_line}")
+                remaining.append(
+                    {
+                        **cand,
+                        "target": ov.target,
+                        "canonical": canonical,
+                        "confidence": "config",
+                    }
+                )
+            continue
+
+        if is_ext_host or not matched:
             remaining.append(cand)
             continue
 
