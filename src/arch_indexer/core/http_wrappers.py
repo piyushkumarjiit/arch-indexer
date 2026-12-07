@@ -231,33 +231,28 @@ def _extract_object_literal_methods(file_path: str, source: bytes) -> list[_ObjM
 
 
 def _extract_singleton_instantiations_from_tree(root: Node, source: bytes) -> list[tuple[str, str]]:
-    """Extract ``const x = new ClassName(...)`` bindings as ``(var_name, ctor_name)``."""
+    """Extract top-level ``const x = new ClassName(...)`` bindings as ``(var_name, ctor_name)``."""
     out: list[tuple[str, str]] = []
-
-    def visit(node: Node) -> None:
-        var_name: str | None = None
-        val_node: Node | None = None
-        if node.type == "variable_declarator":
-            name_node = node.child_by_field_name("name")
-            if name_node is not None and name_node.type == "identifier":
-                var_name = _node_text(name_node, source).strip()
-                val_node = _unwrap_ts_expr(node.child_by_field_name("value"))
-        elif node.type == "assignment_expression":
-            left = node.child_by_field_name("left")
-            if left is not None and left.type == "identifier":
-                var_name = _node_text(left, source).strip()
-                val_node = _unwrap_ts_expr(node.child_by_field_name("right"))
-
-        if var_name and val_node is not None and val_node.type == "new_expression":
+    for child in root.children:
+        decl_container = child
+        if child.type == "export_statement":
+            decl_container = child.child_by_field_name("declaration") or child
+        if decl_container.type not in ("lexical_declaration", "variable_declaration"):
+            continue
+        for decl in decl_container.children:
+            if decl.type != "variable_declarator":
+                continue
+            name_node = decl.child_by_field_name("name")
+            if name_node is None or name_node.type != "identifier":
+                continue
+            var_name = _node_text(name_node, source).strip()
+            val_node = _unwrap_ts_expr(decl.child_by_field_name("value"))
+            if not var_name or val_node is None or val_node.type != "new_expression":
+                continue
             ctor_node = val_node.child_by_field_name("constructor")
             ctor_name = _node_text(ctor_node, source).strip()
             if ctor_name:
                 out.append((var_name, ctor_name))
-
-        for child in node.children:
-            visit(child)
-
-    visit(root)
     return out
 
 
