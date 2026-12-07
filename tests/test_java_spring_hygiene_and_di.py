@@ -289,7 +289,9 @@ def test_lexical_local_scope_blocks_and_field_shadowing(
     with IndexStore(paths.index_db) as store:
         loop_calls = [
             r[0]
-            for r in store.conn.execute(q, ("com.acme.scope.ScopeConsumer.siblingLoops",)).fetchall()
+            for r in store.conn.execute(
+                q, ("com.acme.scope.ScopeConsumer.siblingLoops",)
+            ).fetchall()
         ]
         branch_calls = [
             r[0]
