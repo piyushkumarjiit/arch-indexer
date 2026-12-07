@@ -149,19 +149,19 @@ def test_mcp_zero_caller_refs_uses_mtime_cached_leaf_map(tmp_path: Path) -> None
 def test_mcp_refs_survives_mid_request_db_mtime_bump(tmp_path: Path) -> None:
     repo, cache_dir, db_path = _seed_refs_db(tmp_path)
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
-    real_builder = __import__(
-        "arch_indexer.query", fromlist=["build_distinct_ref_fqnames_by_leaf"]
-    ).build_distinct_ref_fqnames_by_leaf
+    real_open_store = handlers.open_store
+    bumped = False
 
-    def _bump_then_build(conn):  # type: ignore[no-untyped-def]
-        _bump_db_mtime(db_path)
-        return real_builder(conn)
+    def _open_then_bump():  # type: ignore[no-untyped-def]
+        nonlocal bumped
+        result = real_open_store()
+        if not bumped:
+            bumped = True
+            _bump_db_mtime(db_path)
+        return result
 
     try:
-        with patch(
-            "arch_indexer.mcp.handlers.build_distinct_ref_fqnames_by_leaf",
-            side_effect=_bump_then_build,
-        ):
+        with patch.object(handlers, "open_store", side_effect=_open_then_bump):
             res = handlers.dispatch("refs", {"symbol": "app.svc.aliased_op"})
         assert res["found"] is True
         assert res["total"] == 1
