@@ -593,6 +593,105 @@ def _string_value(node: Node | None, source_bytes: bytes) -> str | None:
     return _get_node_text(node, source_bytes)[1:-1]
 
 
+def _unwrap_ts_value(node: Node | None) -> Node | None:
+    """Unwrap TypeScript type assertions and parentheses around an expression."""
+    while node is not None and node.type in (
+        "as_expression",
+        "satisfies_expression",
+        "type_assertion",
+        "parenthesized_expression",
+    ):
+        expr = node.child_by_field_name("expression")
+        if expr is not None:
+            node = expr
+        elif node.named_children:
+            node = node.named_children[0]
+        else:
+            break
+    return node
+
+
+def _collect_module_singletons(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    module_name: str,
+    known_fqnames: set[str],
+    known_names: dict[str, str],
+    known_files: set[str],
+    out: dict[str, str],
+    imported_files: set[str] | None = None,
+) -> None:
+    """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
+    curr_dir = os.path.dirname(rel_path)
+    file_imports: dict[str, str] = {}
+    bound_names: set[str] = set()
+    for child in root.children:
+        if child.type == "import_statement":
+            bound_names.update(_imported_local_names(child, source_bytes))
+            src_node = child.child_by_field_name("source")
+            if src_node:
+                imp_path = _get_node_text(src_node, source_bytes).strip("'\"`")
+                if imp_path.startswith("."):
+                    matched, resolved_path, mod_key = _resolve_relative_import(
+                        imp_path, curr_dir, known_files
+                    )
+                    if matched:
+                        if imported_files is not None:
+                            imported_files.add(resolved_path)
+                        spec_nodes, _ns = _import_specifiers(child, source_bytes)
+                        for sp in spec_nodes:
+                            n_node = sp.child_by_field_name("name")
+                            a_node = sp.child_by_field_name("alias")
+                            sname = _get_node_text(n_node or sp, source_bytes)
+                            lname = _get_node_text(a_node, source_bytes) if a_node else sname
+                            file_imports[lname] = f"{mod_key}.{sname}"
+
+    mod_prefixes = (
+        (module_name, module_name[: -len(".index")])
+        if module_name.endswith(".index")
+        else (module_name,)
+    )
+    for child in root.children:
+        decl_container = child
+        if child.type == "export_statement":
+            decl_container = child.child_by_field_name("declaration") or child
+        if decl_container.type not in ("lexical_declaration", "variable_declaration"):
+            continue
+        for decl in decl_container.children:
+            if decl.type != "variable_declarator":
+                continue
+            name_node = decl.child_by_field_name("name")
+            val_node = _unwrap_ts_value(decl.child_by_field_name("value"))
+            if (
+                name_node is None
+                or name_node.type != "identifier"
+                or val_node is None
+                or val_node.type != "new_expression"
+            ):
+                continue
+            ctor_node = val_node.child_by_field_name("constructor")
+            if ctor_node is None:
+                continue
+            ctor_text = _get_node_text(ctor_node, source_bytes).strip()
+            if not ctor_text:
+                continue
+            ctor_fq = _resolve_symbol_ref(
+                ctor_text,
+                module_name,
+                file_imports,
+                bound_names,
+                known_fqnames,
+                known_names,
+                case_insensitive_import=True,
+            )
+            if ctor_fq in known_fqnames:
+                var_name = _get_node_text(name_node, source_bytes).strip()
+                if var_name:
+                    for mp in mod_prefixes:
+                        out[f"{mp}.{var_name}"] = ctor_fq
+
+
 def _unwrap_single_arg_call(node: Node | None) -> Node | None:
     """Return the sole argument of ``ident(arg)``, or ``None``."""
     if node is None or node.type != "call_expression":
@@ -1300,6 +1399,10 @@ class TypeScriptPlugin(LanguagePlugin):
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
         nextjs_cache: dict[Path, bool] = {}
+        parsed_files: list[tuple[str, str, bytes, Any]] = []
+        singleton_classes: dict[str, str] = {}
+        scanned_singletons: set[str] = set()
+        imported_targets: set[str] = set()
 
         for full_path in unit.files:
             try:
@@ -1316,7 +1419,40 @@ class TypeScriptPlugin(LanguagePlugin):
 
             parser = self._get_parser_for_path(rel_path)
             tree = parser.parse(source_bytes)
+            parsed_files.append((rel_path, module_name, source_bytes, tree))
+            scanned_singletons.add(rel_path)
+            _collect_module_singletons(
+                tree.root_node,
+                source_bytes,
+                rel_path,
+                module_name,
+                known_fqnames,
+                known_names,
+                known_files,
+                singleton_classes,
+                imported_targets,
+            )
 
+        for target_rel in sorted(imported_targets - scanned_singletons):
+            if not target_rel.endswith(TS_EXTENSIONS):
+                continue
+            try:
+                target_bytes = (repo_root / target_rel).read_bytes()
+            except OSError:
+                continue
+            target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
+            _collect_module_singletons(
+                target_tree.root_node,
+                target_bytes,
+                target_rel,
+                _module_name(target_rel),
+                known_fqnames,
+                known_names,
+                known_files,
+                singleton_classes,
+            )
+
+        for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
                 tree.root_node,
                 source_bytes,
@@ -1332,6 +1468,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 facts,
                 include_tests=include_tests,
                 nextjs_cache=nextjs_cache,
+                singleton_classes=singleton_classes,
             )
 
         entrypoints.extend(
@@ -1376,6 +1513,7 @@ class TypeScriptPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
         nextjs_cache: dict[Path, bool] | None = None,
+        singleton_classes: dict[str, str] | None = None,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -1418,6 +1556,19 @@ class TypeScriptPlugin(LanguagePlugin):
                 if target_fqname == fn_text and len(parts) >= 2 and parts[1] in this_fields:
                     rest = f".{parts[2]}" if len(parts) > 2 else ""
                     target_fqname = this_fields[parts[1]] + rest
+
+            if target_fqname not in known_fqnames and singleton_classes and "." in fn_text:
+                m_head, m_rest = fn_text.split(".", 1)
+                if not shadowed and f"{module_name}.{m_head}" in singleton_classes:
+                    cand = f"{singleton_classes[f'{module_name}.{m_head}']}.{m_rest}"
+                    if cand in known_fqnames:
+                        target_fqname = cand
+                if target_fqname not in known_fqnames and target_fqname.endswith(f".{m_rest}"):
+                    base_fq = target_fqname[: -(len(m_rest) + 1)]
+                    if base_fq in singleton_classes:
+                        cand = f"{singleton_classes[base_fq]}.{m_rest}"
+                        if cand in known_fqnames:
+                            target_fqname = cand
 
             tok = callee_token_node(fn_node)
             references.append(
