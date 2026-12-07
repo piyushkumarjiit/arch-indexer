@@ -39,8 +39,31 @@ _LOWERCASE_EXT_BUILDERS = (
     "sqlalchemy.ext.hybrid.hybrid_method",
 )
 
+_SCIP_INTERNAL_LOWERCASE_BUILDERS = (
+    "sqlalchemy.orm._orm_constructors.py.mapped_column",
+    "sqlalchemy.orm._orm_constructors.py.relationship",
+    "sqlalchemy.orm._orm_constructors.py.backref",
+    "sqlalchemy.orm._orm_constructors.py.column_property",
+    "sqlalchemy.orm._orm_constructors.py.deferred",
+    "sqlalchemy.orm._orm_constructors.py.composite",
+    "sqlalchemy.orm._orm_constructors.py.synonym",
+    "sqlalchemy.orm._orm_constructors.py.orm_insert_sentinel",
+    "sqlalchemy.orm.decl_api.py.declared_attr",
+    "sqlalchemy.orm.decl_api.py.declarative_base",
+    "sqlalchemy.orm.relationships.py.foreign",
+    "sqlalchemy.orm.relationships.py.remote",
+    "sqlalchemy.orm.mapper.py.validates",
+    "sqlalchemy.orm.mapper.py.reconstructor",
+    "sqlalchemy.ext.associationproxy.py.association_proxy",
+    "sqlalchemy.ext.hybrid.py.hybrid_property",
+    "sqlalchemy.ext.hybrid.py.hybrid_method",
+)
 
-@pytest.mark.parametrize("token", [*_LOWERCASE_ORM_BUILDERS, *_LOWERCASE_EXT_BUILDERS])
+
+@pytest.mark.parametrize(
+    "token",
+    [*_LOWERCASE_ORM_BUILDERS, *_LOWERCASE_EXT_BUILDERS, *_SCIP_INTERNAL_LOWERCASE_BUILDERS],
+)
 def test_lowercase_sqla2_builders_are_excluded(token: str) -> None:
     assert classify_token_rule(token, ecosystem="pypi") is None
 
@@ -187,7 +210,7 @@ def test_scip_sqlalchemy2_declarative_base_and_queries(tmp_path: Path) -> None:
             range=_span(15, "mapped_column"),
         ),
         scip_pb2.Occurrence(
-            symbol=f"{sqla}orm/attributes.py/deferred().",
+            symbol=f"{sqla}orm/_orm_constructors.py/deferred().",
             range=_span(16, "deferred"),
         ),
         scip_pb2.Occurrence(
@@ -227,7 +250,7 @@ def test_scip_sqlalchemy2_declarative_base_and_queries(tmp_path: Path) -> None:
             range=_span(23, "declared_attr"),
         ),
         scip_pb2.Occurrence(
-            symbol=f"{sqla}orm/decl_api.py/validates().",
+            symbol=f"{sqla}orm/mapper.py/validates().",
             range=_span(26, "validates"),
         ),
         scip_pb2.Occurrence(
@@ -296,6 +319,9 @@ def test_scip_sqlalchemy2_declarative_base_and_queries(tmp_path: Path) -> None:
         ("sym:app.models.py.fetch_user", "reads", 41),
         ("sym:app.models.py.init_seq", "writes", 45),
     }
+    ds_node = next(n for n in graph["data_stores"] if n["id"] == "ds:sqlalchemy")
+    builder_only_lines = {10, 17, 18, 19, 20, 21, 22, 23, 24, 27, 30, 33, 36}
+    assert not any(f"app/models.py:{ln}" in ds_node["evidence"] for ln in builder_only_lines)
 
 
 def test_tier2_python_sqlalchemy2_declarative_base_and_queries(tmp_path: Path) -> None:
@@ -373,3 +399,6 @@ def test_tier2_python_sqlalchemy2_declarative_base_and_queries(tmp_path: Path) -
         ("sym:app.models.fetch_user", "reads"),
         ("sym:app.models.init_seq", "writes"),
     }
+    ds_node = next(n for n in graph["data_stores"] if n["id"] == "ds:sqlalchemy")
+    builder_only_lines = {6, 14, 16, 17, 18, 19, 21, 23, 24, 26, 30, 34, 38, 42}
+    assert not any(f"app/models.py:{ln}" in ds_node["evidence"] for ln in builder_only_lines)
