@@ -120,8 +120,11 @@ def _bfs_single_direction(
     cols = "caller_fqname, callee_fqname, file_path, line, edge_kind"
     key_col = "caller_fqname" if direction == "forward" else "callee_fqname"
     known_internal: set[str] = set(depths)
-    has_symbols = not include_external and _has_table(conn, "symbols")
-    has_entrypoints = not include_external and _has_table(conn, "entrypoints")
+    # Only forward callees can be external: a backward caller is the code at an
+    # indexed call site (including synthetic ``<module>``/``__main__`` anchors).
+    filter_external = not include_external and direction == "forward"
+    has_symbols = filter_external and _has_table(conn, "symbols")
+    has_entrypoints = filter_external and _has_table(conn, "entrypoints")
 
     for depth in range(1, max_depth + 1):
         if not frontier or len(depths) >= limit:
@@ -139,7 +142,7 @@ def _bfs_single_direction(
             for r in conn.execute(sql, frontier)
             if in_scope(r["file_path"], include_tests)
         )
-        if not include_external and candidates:
+        if filter_external and candidates:
             to_check = sorted(
                 {
                     nb
@@ -173,7 +176,7 @@ def _bfs_single_direction(
         for caller, callee, fp, ln, kind in candidates:
             nb = callee if direction == "forward" else caller
             if (
-                not include_external
+                filter_external
                 and nb not in known_internal
                 and not nb.startswith(_BOUNDARY_PREFIXES)
             ):

@@ -261,3 +261,34 @@ def test_flow_trace_symbol_mode_keeps_synthetic_entrypoint_caller(tmp_path: Path
     )
     svc_fqs = {s["fqname"] for s in res["services"]}
     assert not ({"len", "print", "json.dumps"} & svc_fqs)
+
+
+def test_flow_trace_default_keeps_module_level_caller(tmp_path: Path) -> None:
+    """Module-level code (``mod.<module>``) calling an in-repo symbol is an in-repo caller.
+
+    Oracle: ``script.py`` contains a top-level ``helper()`` call site, so the indexed edge
+    ``app.script.<module> -> app.helper`` describes real repository code. The builtin-noise
+    filter only targets unresolved external callees; it must not drop this upstream caller
+    (which has neither a ``symbols`` nor an ``entrypoints`` row) from the default trace.
+    """
+    repo, cache, docs = _build_fixture(tmp_path)
+    (repo / "script.py").write_text("from app import helper\n\nhelper()\n")
+    store = IndexStore(cache / "repos" / get_repo_cache_id(repo) / "index.db")
+    store.conn.execute(
+        "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("app.script.<module>", "app.helper", "script.py", 3, "call"),
+    )
+    store.conn.commit()
+    store.close()
+    handlers = ReadOnlyMcpHandlers(repo_path=repo, cache_dir=cache, docs_dir=docs)
+
+    res = handle_flow_trace(handlers, {"route_or_symbol": "app.helper"})
+    svc = {s["fqname"]: s["depth"] for s in res["services"]}
+    assert svc.get("app.script.<module>") == -1
+    assert any(
+        e.get("caller") == "app.script.<module>" and e.get("callee") == "app.helper"
+        for e in res["edges"]
+    )
+    # Forward builtin callees of the seed are still filtered.
+    assert not ({"len", "print", "json.dumps"} & set(svc))

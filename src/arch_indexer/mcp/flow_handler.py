@@ -364,6 +364,9 @@ def handle_flow_trace(
             if fq in sym_files
             or fq in ep_fqs
             or fq in seeds
+            # Backward-reached callers sit at indexed call sites, so they are in-repo
+            # even without a ``symbols`` row (e.g. synthetic ``mod.<module>`` code).
+            or fq in back_depths
             or fq.startswith(_h._BOUNDARY_PREFIXES)
         }
         all_depths = {fq: d for fq, d in all_depths.items() if fq in kept_fqs}
