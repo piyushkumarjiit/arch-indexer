@@ -148,6 +148,8 @@ def build_call_graph(
                 "FROM call_edges ORDER BY rowid"
             )
         ):
+            if row["edge_kind"] == "dispatch":
+                continue
             add_edge(
                 row["caller_fqname"],
                 row["callee_fqname"],

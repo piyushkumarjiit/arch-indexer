@@ -359,6 +359,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "ref_role": {"type": ["string", "array"]},
                 "kind": {"type": "string"},
                 "include_tests": {"type": "boolean", "default": False},
+                "via_dispatch": {"type": "boolean", "default": True},
                 "limit": {"type": "integer", "default": 50},
             },
             "required": ["symbol"],
@@ -531,6 +532,7 @@ class ReadOnlyMcpHandlers:
         if kind is not None and not isinstance(kind, str):
             raise McpToolError("argument 'kind' must be a string")
         include_tests = _opt_bool(arguments, "include_tests", False)
+        via_dispatch = _opt_bool(arguments, "via_dispatch", True)
         limit = _opt_int(arguments, "limit", 50, 1, 500)
 
         store, _ = self.open_store()
@@ -538,7 +540,12 @@ class ReadOnlyMcpHandlers:
         eff_kind = kind if kind is not None else ("all" if ref_roles is not None else None)
         try:
             refs, total = query_refs(
-                store.conn, symbol, limit=fetch_lim, include_tests=include_tests, kind=eff_kind
+                store.conn,
+                symbol,
+                limit=fetch_lim,
+                include_tests=include_tests,
+                kind=eff_kind,
+                via_dispatch=via_dispatch,
             )
         except SymbolNotFoundError as exc:
             return {
@@ -548,9 +555,14 @@ class ReadOnlyMcpHandlers:
                 "references": [],
                 "suggestions": list(exc.suggestions),
             }
-        if ref_roles is not None and total > len(refs):
+        if (ref_roles is not None or via_dispatch) and total > len(refs):
             refs, total = query_refs(
-                store.conn, symbol, limit=total, include_tests=include_tests, kind=eff_kind
+                store.conn,
+                symbol,
+                limit=total,
+                include_tests=include_tests,
+                kind=eff_kind,
+                via_dispatch=via_dispatch,
             )
 
         fqs = sorted({r["symbol_fqname"] for r in refs if r.get("symbol_fqname")})
@@ -573,6 +585,7 @@ class ReadOnlyMcpHandlers:
             }
 
         enriched = []
+        seen_locs: set[tuple[str, int]] = set()
         for ref in refs:
             item = dict(ref)
             item["ref_role"] = role_map.get(
@@ -584,8 +597,46 @@ class ReadOnlyMcpHandlers:
                     ref["ref_kind"],
                 )
             )
+            item["edge_kind"] = "dispatch" if item.get("via") else item["ref_kind"]
             if ref_roles is None or (item["ref_role"] or "").lower() in ref_roles:
                 enriched.append(item)
+                seen_locs.add((ref["file_path"], int(ref["line"])))
+        if (
+            via_dispatch
+            and (
+                eff_kind is None
+                or any(p.strip().lower() in ("all", "call") for p in eff_kind.split(","))
+            )
+            and (ref_roles is None or "method_call" in ref_roles)
+            and _has_table(store.conn, "call_edges")
+        ):
+            target_fqs = resolve_symbol(store.conn, symbol).fqnames
+            if target_fqs:
+                t_ph = ", ".join("?" for _ in target_fqs)
+                d_rows = store.conn.execute(
+                    "SELECT caller_fqname, callee_fqname, file_path, line FROM call_edges "
+                    f"WHERE callee_fqname IN ({t_ph}) AND edge_kind = 'dispatch' "
+                    "ORDER BY file_path, line, caller_fqname",
+                    target_fqs,
+                ).fetchall()
+                for d_row in d_rows:
+                    fp, ln = str(d_row["file_path"]), int(d_row["line"])
+                    if not in_scope(fp, include_tests) or (fp, ln) in seen_locs:
+                        continue
+                    seen_locs.add((fp, ln))
+                    enriched.append(
+                        {
+                            "symbol_fqname": str(d_row["callee_fqname"]),
+                            "caller": str(d_row["caller_fqname"]),
+                            "file_path": fp,
+                            "line": ln,
+                            "col": 0,
+                            "ref_kind": "call",
+                            "ref_role": "method_call",
+                            "edge_kind": "dispatch",
+                        }
+                    )
+                    total += 1
         return {
             "symbol": symbol,
             "found": True,

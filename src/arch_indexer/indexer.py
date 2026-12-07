@@ -25,7 +25,14 @@ from arch_indexer.config import (
 from arch_indexer.core.entrypoints import list_entrypoint_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
-from arch_indexer.graph import build_graph, export_graph_artifacts, git_head
+from arch_indexer.graph import (
+    DEFAULT_DISPATCH_FANOUT_CAP,
+    _dispatch_edges,
+    build_graph,
+    dispatch_unit_by_file,
+    export_graph_artifacts,
+    git_head,
+)
 from arch_indexer.module_identity import load_module_options
 from arch_indexer.planner import build_master_index
 from arch_indexer.plugins.base import (
@@ -679,6 +686,9 @@ def _populate_call_edges_and_roles(
     entrypoints: list[dict[str, Any]],
     ref_recs: list[dict[str, Any]],
     synth_rows: list[dict[str, Any]],
+    *,
+    file_recs: list[dict[str, Any]] | None = None,
+    fanout_cap: int | None = None,
 ) -> None:
     """Persist resolved call_edges and symbol_roles after unit indexing."""
     roles = classify_symbol_roles(symbol_recs, rel_recs, entrypoints=entrypoints)
@@ -719,6 +729,41 @@ def _populate_call_edges_and_roles(
         )
     active_callers = {row["caller_fqname"] for row in call_edge_rows}
     call_edge_rows.extend(module_boot_edges(entrypoints, synth_rows, active_callers))
+
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_recs}
+    direct_calls = [
+        {
+            "source_fqname": row["caller_fqname"],
+            "target_fqname": row["callee_fqname"],
+            "file": row["file_path"],
+            "line": row["line"],
+        }
+        for row in call_edge_rows
+        if row.get("edge_kind") == "call"
+    ]
+    poly_edges, _, _ = _dispatch_edges(
+        direct_calls,
+        symbol_recs,
+        symbols_by_fqname,
+        rel_recs,
+        fanout_cap=fanout_cap if fanout_cap is not None else DEFAULT_DISPATCH_FANOUT_CAP,
+        unit_by_file=dispatch_unit_by_file(file_recs or ()),
+    )
+    seen_dispatch: set[tuple[str, str, str, int]] = set()
+    for edge in poly_edges:
+        key = (edge["source_fqname"], edge["target_fqname"], edge["file"], int(edge["line"]))
+        if key in seen_dispatch:
+            continue
+        seen_dispatch.add(key)
+        call_edge_rows.append(
+            {
+                "caller_fqname": edge["source_fqname"],
+                "callee_fqname": edge["target_fqname"],
+                "file_path": edge["file"],
+                "line": edge["line"],
+                "edge_kind": "dispatch",
+            }
+        )
     store.replace_call_edges(call_edge_rows)
 
 
@@ -1129,7 +1174,14 @@ def run_index(
         synth_rows = build_synthetic_symbols(file_recs, existing_eps)
         store.replace_synthetic_symbols(synth_rows)
         _populate_call_edges_and_roles(
-            store, symbol_recs, rel_recs, existing_eps, ref_recs, synth_rows
+            store,
+            symbol_recs,
+            rel_recs,
+            existing_eps,
+            ref_recs,
+            synth_rows,
+            file_recs=file_recs,
+            fanout_cap=repo_config.graph_options.dispatch_fanout_cap,
         )
         phase_timings["call_edges"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
