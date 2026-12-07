@@ -205,3 +205,28 @@ if __name__ == "__main__":
     boots = [e for e in graph["edges"] if e["kind"] == "boots"]
     assert any(e["source"] == main_a["id"] and e["target"] == mod_a["id"] for e in boots)
     assert not any(e["source"] == main_b["id"] for e in boots)
+
+
+def test_build_call_graph_with_entrypoints_and_without_facts_table(tmp_path: Path) -> None:
+    """``build_call_graph`` works when ``entrypoints`` exists without ``facts``."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "helpers.py").write_text("def setup_logging() -> None:\n    pass\n", encoding="utf-8")
+    (repo / "pipeline.py").write_text(
+        "from helpers import setup_logging\n"
+        "setup_logging()\n"
+        'if __name__ == "__main__":\n'
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    with IndexStore(paths.index_db) as store:
+        store.conn.execute("DROP TABLE facts")
+        store.conn.execute("DELETE FROM call_edges")
+        store.conn.commit()
+        cg = build_call_graph(store.conn, repo=repo)
+        assert any(
+            e.callee == "pipeline.<module>" and e.kind == "boots"
+            for e in cg.forward.get("pipeline.__main__", ())
+        )
