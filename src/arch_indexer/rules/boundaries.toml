@@ -652,7 +652,7 @@ boundary_kind = "queue"
 canonical = "pubsub"
 label = "Pub/Sub"
 match = { package = "google.cloud.pubsub", anchor = "root" }
-ecosystems = ["python"]
+ecosystems = ["pypi"]
 confidence = "exact"
 examples = { positive = ["google.cloud.pubsub.PublisherClient"], negative = ["redis.pubsub", "com.unrelated.noop"] }
 
@@ -663,7 +663,7 @@ boundary_kind = "queue"
 canonical = "pubsub"
 label = "Pub/Sub"
 match = { package = "google.cloud.pubsub_v1", anchor = "root" }
-ecosystems = ["python"]
+ecosystems = ["pypi"]
 confidence = "exact"
 examples = { positive = ["google.cloud.pubsub_v1.PublisherClient"], negative = ["redis.pubsub"] }
 
@@ -685,7 +685,7 @@ boundary_kind = "queue"
 canonical = "pubsub"
 label = "Pub/Sub"
 match = { package = "com.google.cloud.pubsub", anchor = "root" }
-ecosystems = ["java", "maven", "gradle"]
+ecosystems = ["maven"]
 confidence = "exact"
 examples = { positive = ["com.google.cloud.pubsub.v1.Publisher"], negative = ["redis.pubsub"] }
 

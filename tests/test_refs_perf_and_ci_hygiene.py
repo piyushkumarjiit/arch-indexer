@@ -146,21 +146,57 @@ def test_mcp_zero_caller_refs_uses_mtime_cached_leaf_map(tmp_path: Path) -> None
         handlers.close()
 
 
+def test_mcp_refs_survives_mid_request_db_mtime_bump(tmp_path: Path) -> None:
+    repo, cache_dir, db_path = _seed_refs_db(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    real_builder = __import__(
+        "arch_indexer.query", fromlist=["build_distinct_ref_fqnames_by_leaf"]
+    ).build_distinct_ref_fqnames_by_leaf
+
+    def _bump_then_build(conn):  # type: ignore[no-untyped-def]
+        _bump_db_mtime(db_path)
+        return real_builder(conn)
+
+    try:
+        with patch(
+            "arch_indexer.mcp.handlers.build_distinct_ref_fqnames_by_leaf",
+            side_effect=_bump_then_build,
+        ):
+            res = handlers.dispatch("refs", {"symbol": "app.svc.aliased_op"})
+        assert res["found"] is True
+        assert res["total"] == 1
+        assert res["references"][0]["symbol_fqname"] == "svc.aliased_op"
+    finally:
+        handlers.close()
+
+
 def test_pubsub_rule_anchored_to_gcp_and_rejects_redis_pubsub() -> None:
-    assert classify_token("redis.pubsub") == ("datastore", "cache", "redis", "Redis")
-    assert classify_token("redis.client.Redis.pubsub") == ("datastore", "cache", "redis", "Redis")
-    assert classify_token("acme.pubsub") is None
-    assert classify_token("pubsub.connect") is None
+    assert classify_token("redis.pubsub", ecosystem="pypi") == (
+        "datastore",
+        "cache",
+        "redis",
+        "Redis",
+    )
+    assert classify_token("redis.client.Redis.pubsub", ecosystem="pypi") == (
+        "datastore",
+        "cache",
+        "redis",
+        "Redis",
+    )
+    assert classify_token("acme.pubsub", ecosystem="pypi") is None
+    assert classify_token("pubsub.connect", ecosystem="pypi") is None
 
     expected = ("datastore", "queue", "pubsub", "Pub/Sub")
-    for token in (
-        "google.cloud.pubsub.PublisherClient",
-        "google.cloud.pubsub_v1.PublisherClient",
-        "@google-cloud/pubsub.PubSub",
-        "com.google.cloud.pubsub.v1.Publisher",
-        "cloud.google.com/go/pubsub.NewClient",
+    for token, ecosystem in (
+        ("google.cloud.pubsub.PublisherClient", "pypi"),
+        ("google.cloud.pubsub_v1.PublisherClient", "pypi"),
+        ("@google-cloud/pubsub.PubSub", "npm"),
+        ("com.google.cloud.pubsub.v1.Publisher", "maven"),
+        ("cloud.google.com/go/pubsub.NewClient", "go"),
     ):
-        assert classify_token(token) == expected, f"failed for {token}"
+        assert classify_token(token, ecosystem=ecosystem) == expected, (
+            f"failed for {token} ({ecosystem})"
+        )
 
 
 def test_dead_modules_exempts_alembic_and_package_json_scripts(tmp_path: Path) -> None:
@@ -251,3 +287,21 @@ def test_dead_modules_exempts_nested_alembic_script_location(
     assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
     report = check_arch(repo)
     assert report.dead_modules == []
+
+
+def test_dead_modules_skips_library_with_only_package_json_scripts(tmp_path: Path) -> None:
+    repo = tmp_path / "jslib"
+    cache = tmp_path / "cache"
+    (repo / "src").mkdir(parents=True)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "jslib", "scripts": {"build": "node scripts/build.mjs"}}),
+        encoding="utf-8",
+    )
+    (repo / "scripts" / "build.mjs").write_text("export const ok = true;\n", encoding="utf-8")
+    (repo / "src" / "index.ts").write_text("export function libFn() { return 1; }\n", encoding="utf-8")
+
+    assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
+    report = check_arch(repo)
+    assert report.dead_modules == []
+    assert any("skipping entrypoint-reachability dead-module check" in w for w in report.warnings)

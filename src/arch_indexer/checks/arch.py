@@ -668,7 +668,7 @@ def _detect_dead_modules(
     alembic_dirs = _alembic_migration_dirs(indexed_dirs, repo_path)
 
     roots = sorted(nid for nid, node in nodes_by_id.items() if node.get("kind") in _ROOT_NODE_KINDS)
-    if not roots and not spa_entry_modules and not pkg_script_modules:
+    if not roots and not spa_entry_modules:
         return [], [
             "No entrypoint or frontend_caller nodes in graph; "
             "skipping entrypoint-reachability dead-module check."

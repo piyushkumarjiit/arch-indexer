@@ -509,14 +509,24 @@ class ReadOnlyMcpHandlers:
         self._store, self._store_key, self._resolved_root = store, key, resolved_root
         return store, resolved_root
 
-    def get_distinct_ref_fqnames_by_leaf(self) -> dict[str, tuple[str, ...]]:
+    def get_distinct_ref_fqnames_by_leaf(
+        self,
+        store: IndexStore | None = None,
+        store_key: Any = None,
+    ) -> dict[str, tuple[str, ...]]:
         """Return mtime-cached map of leaf name to unresolved reference fqnames."""
-        store, _ = self.open_store()
-        if self._ref_fqnames_by_leaf is not None and self._ref_fqnames_key == self._store_key:
+        if store is None:
+            store, _ = self.open_store()
+            store_key = self._store_key
+        if (
+            self._ref_fqnames_by_leaf is not None
+            and store_key is not None
+            and self._ref_fqnames_key == store_key
+        ):
             return self._ref_fqnames_by_leaf
         by_leaf = build_distinct_ref_fqnames_by_leaf(store.conn)
         self._ref_fqnames_by_leaf = by_leaf
-        self._ref_fqnames_key = self._store_key
+        self._ref_fqnames_key = store_key
         return by_leaf
 
     def load_graph(self) -> dict[str, Any]:
@@ -603,6 +613,11 @@ class ReadOnlyMcpHandlers:
         limit = _opt_int(arguments, "limit", 50, 1, 500)
 
         store, _ = self.open_store()
+        store_key = self._store_key
+
+        def _get_leaf_map() -> dict[str, tuple[str, ...]]:
+            return self.get_distinct_ref_fqnames_by_leaf(store=store, store_key=store_key)
+
         fetch_lim = max(limit * 10, 500) if ref_roles is not None else limit
         eff_kind = kind if kind is not None else ("all" if ref_roles is not None else None)
         try:
@@ -613,7 +628,7 @@ class ReadOnlyMcpHandlers:
                 include_tests=include_tests,
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
-                ref_fqnames_by_leaf=self.get_distinct_ref_fqnames_by_leaf,
+                ref_fqnames_by_leaf=_get_leaf_map,
             )
             refs, total = detail["references"], detail["total"]
         except SymbolNotFoundError as exc:
@@ -632,7 +647,7 @@ class ReadOnlyMcpHandlers:
                 include_tests=include_tests,
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
-                ref_fqnames_by_leaf=self.get_distinct_ref_fqnames_by_leaf,
+                ref_fqnames_by_leaf=_get_leaf_map,
             )
             refs, total = detail["references"], detail["total"]
 
