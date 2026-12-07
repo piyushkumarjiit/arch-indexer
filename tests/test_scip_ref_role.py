@@ -458,3 +458,66 @@ def test_scip_ingest_decorator_calls_keep_call_kind(tmp_path: Path) -> None:
     assert ts_by_line_col[(1, 8)]["ref_role"] == "decorator"
     assert ts_by_line_col[(1, 25)]["ref_kind"] == "type"
     assert ts_by_line_col[(1, 25)]["ref_role"] == "decorator"
+
+
+def test_scip_python_qualified_calls_anchored_at_object(tmp_path: Path) -> None:
+    """Qualified Python calls anchored at attribute.object classify by the called member."""
+    src = (
+        "import httpx\n"
+        "import redis\n"
+        "import requests\n"
+        "import sqlalchemy\n"
+        'req = httpx.Request("GET", "https://example.com")\n'
+        "client = httpx.AsyncClient()\n"
+        'pool = redis.from_url("redis://localhost:6379/0")\n'
+        'col = sqlalchemy.Column("id")\n'
+        "getter = requests.get\n"
+        'resp = requests.get("https://example.com")\n'
+    )
+    res = _ingest_single_file(
+        tmp_path,
+        name="py_qualified_calls",
+        rel_path="clients.py",
+        language="python",
+        scip_language="Python",
+        source=src,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi httpx 0.27.0 httpx/_models.py/Request#",
+                range=[4, 6, 11],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi httpx 0.27.0 httpx/_client.py/AsyncClient#",
+                range=[5, 9, 14],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi redis 5.0.0 redis/client.py/from_url().",
+                range=[6, 7, 12],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi sqlalchemy 2.0.0 sqlalchemy/sql/schema.py/Column#",
+                range=[7, 6, 16],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi requests 2.31.0 requests/__init__:",
+                range=[8, 9, 17],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi requests 2.31.0 requests/__init__:",
+                range=[9, 7, 15],
+            ),
+        ],
+    )
+    by_line_col = {(r["line"], r["col"]): r for r in res.references}
+    assert by_line_col[(5, 6)]["ref_kind"] == "call"
+    assert by_line_col[(5, 6)]["ref_role"] == RefRole.CONSTRUCTOR_CALL.value
+    assert by_line_col[(6, 9)]["ref_kind"] == "call"
+    assert by_line_col[(6, 9)]["ref_role"] == RefRole.CONSTRUCTOR_CALL.value
+    assert by_line_col[(7, 7)]["ref_kind"] == "call"
+    assert by_line_col[(7, 7)]["ref_role"] == RefRole.METHOD_CALL.value
+    assert by_line_col[(8, 6)]["ref_kind"] == "call"
+    assert by_line_col[(8, 6)]["ref_role"] == RefRole.CONSTRUCTOR_CALL.value
+    assert by_line_col[(9, 9)]["ref_kind"] == "type"
+    assert by_line_col[(9, 9)]["ref_role"] == RefRole.PACKAGE_QUALIFIER.value
+    assert by_line_col[(10, 7)]["ref_kind"] != "call"
+    assert by_line_col[(10, 7)]["ref_role"] == RefRole.UNKNOWN.value

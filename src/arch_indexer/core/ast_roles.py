@@ -228,24 +228,60 @@ def _in_python_type_position(node: Node, ancs: Sequence[Node], source: bytes) ->
     return _is_field(expr.parent.parent, "class_definition", "superclasses", expr.parent)
 
 
-def _classify_python(node: Node, source: bytes) -> RefRole:
+def _python_imports(root: Node, source: bytes) -> frozenset[str]:
+    pkgs: set[str] = set()
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type in ("import_statement", "import_from_statement"):
+            is_from = n.type == "import_from_statement"
+            for child in n.children_by_field_name("name"):
+                if child.type == "aliased_import":
+                    target = child.child_by_field_name("alias")
+                elif child.type == "dotted_name":
+                    target = next((c for c in child.children if c.type == "identifier"), None)
+                else:
+                    target = None
+                if target is not None:
+                    name = _text(target, source)
+                    if not is_from or not name[:1].isupper():
+                        pkgs.add(name)
+        else:
+            stack.extend(n.children)
+    return frozenset(pkgs)
+
+
+def _python_call_role(node: Node, source: bytes) -> RefRole:
+    name = _text(node, source)
+    return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
+
+
+def _classify_python(
+    node: Node, source: bytes, imported_pkgs: frozenset[str] = frozenset()
+) -> RefRole:
     ancs, parent = _ancestors(node), node.parent
     if _has_anc(ancs, frozenset({"import_statement", "import_from_statement"})):
         return RefRole.IMPORT
     if _has_anc(ancs, frozenset({"decorator"})):
         return RefRole.DECORATOR
     if _is_field(parent, "call", "function", node):
-        name = _text(node, source)
-        return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
+        return _python_call_role(node, source)
     if _is_field(parent, "attribute", "attribute", node):
         if _is_field(parent.parent, "call", "function", parent):
-            name = _text(node, source)
-            return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
+            return _python_call_role(node, source)
         if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
             return RefRole.WRITE
         if _in_python_type_position(node, ancs, source):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
+    if (
+        _is_field(parent, "attribute", "object", node)
+        and parent is not None
+        and not _is_field(parent.parent, "call", "function", parent)
+        and node.type == "identifier"
+        and _text(node, source) in imported_pkgs
+    ):
+        return RefRole.PACKAGE_QUALIFIER
     if _in_python_type_position(node, ancs, source):
         return RefRole.TYPE_REF
     if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
@@ -310,6 +346,44 @@ def _classify_ts(node: Node) -> RefRole:
     return RefRole.UNKNOWN
 
 
+def _node_at_pos(root: Node, lines: list[bytes], pos: tuple[int, int]) -> Node | None:
+    line, col = pos
+    row = line - 1
+    byte_col = _str_col_to_byte_col(lines[row], col) if 0 <= row < len(lines) else None
+    if byte_col is None:
+        return None
+    return root.descendant_for_point_range((row, byte_col), (row, byte_col))
+
+
+def classify_python_call_qualifiers(
+    source: bytes | str,
+    positions: Sequence[tuple[int, int]],
+) -> dict[tuple[int, int], RefRole]:
+    """Classify ``attribute.object`` positions inside Python ``call.function`` by callee name."""
+    if not positions:
+        return {}
+    ts_lang = _get_language("python")
+    if ts_lang is None:
+        return {}
+    source_bytes = source.encode("utf-8") if isinstance(source, str) else source
+    root = Parser(ts_lang).parse(source_bytes).root_node
+    lines = source_bytes.split(b"\n")
+    results: dict[tuple[int, int], RefRole] = {}
+    for pos in positions:
+        node = _node_at_pos(root, lines, pos)
+        if node is None:
+            continue
+        parent = node.parent
+        if (
+            _is_field(parent, "attribute", "object", node)
+            and parent is not None
+            and _is_field(parent.parent, "call", "function", parent)
+            and (attr := parent.child_by_field_name("attribute")) is not None
+        ):
+            results[pos] = _python_call_role(attr, source_bytes)
+    return results
+
+
 def classify_ast_roles(
     source: bytes | str,
     language: str,
@@ -327,17 +401,11 @@ def classify_ast_roles(
     root = Parser(ts_lang).parse(source_bytes).root_node
     lines = source_bytes.split(b"\n")
     go_pkgs = _go_imports(root, source_bytes) if lang_key == "go" else frozenset()
+    py_pkgs = _python_imports(root, source_bytes) if lang_key == "python" else frozenset()
 
     results: dict[tuple[int, int], RefRole] = {}
     for pos in positions:
-        line, col = pos
-        row = line - 1
-        byte_col = _str_col_to_byte_col(lines[row], col) if 0 <= row < len(lines) else None
-        node = (
-            root.descendant_for_point_range((row, byte_col), (row, byte_col))
-            if byte_col is not None
-            else None
-        )
+        node = _node_at_pos(root, lines, pos)
         if node is None:
             results[pos] = RefRole.UNKNOWN
         elif lang_key == "go":
@@ -345,7 +413,7 @@ def classify_ast_roles(
         elif lang_key == "java":
             results[pos] = _classify_java(node)
         elif lang_key == "python":
-            results[pos] = _classify_python(node, source_bytes)
+            results[pos] = _classify_python(node, source_bytes, py_pkgs)
         else:
             results[pos] = _classify_ts(node)
     return results

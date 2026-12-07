@@ -11,7 +11,11 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
-from arch_indexer.core.ast_roles import RefRole, classify_ast_roles
+from arch_indexer.core.ast_roles import (
+    RefRole,
+    classify_ast_roles,
+    classify_python_call_qualifiers,
+)
 from arch_indexer.core.columns import _utf8_column_index
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.plugin_types import (
@@ -1472,12 +1476,19 @@ def _parse_scip_payload(
         )
         ast_language = _ast_role_language(unit.language, rel_path)
         ast_roles: dict[tuple[int, int], RefRole] = {}
+        py_call_qualifiers: dict[tuple[int, int], RefRole] = {}
         if content_bytes is not None:
             ref_positions = list(
                 dict.fromkeys(_get_occ_range(occ)[:2] for occ in doc.occurrences if occ.symbol)
             )
             if ref_positions:
                 ast_roles = classify_ast_roles(content_bytes, ast_language, ref_positions)
+                if ast_language == "python":
+                    unknown_pos = [p for p in ref_positions if ast_roles.get(p) == RefRole.UNKNOWN]
+                    if unknown_pos:
+                        py_call_qualifiers = classify_python_call_qualifiers(
+                            content_bytes, unknown_pos
+                        )
         masked_lines = _masked_source_lines(file_lines, unit.language)
         brace_depth_at_line: list[int] = []
         depth = 0
@@ -1686,6 +1697,15 @@ def _parse_scip_payload(
                 else:
                     open_braces = 0
                 ast_role = ast_roles.get((start_line, col))
+                if (
+                    unit.language == "python"
+                    and ast_role == RefRole.UNKNOWN
+                    and not is_local
+                    and last_suffix not in ("/", ":")
+                ):
+                    qual_role = py_call_qualifiers.get((start_line, col))
+                    if qual_role is not None:
+                        ast_role = RefRole.CONSTRUCTOR_CALL if last_suffix == "#" else qual_role
                 ref_kind = derive_ref_kind(
                     occ,
                     last_suffix,
