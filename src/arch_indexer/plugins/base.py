@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Iterable
+import multiprocessing
+import os
+import sys
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.plugin_types import (
@@ -29,6 +34,59 @@ class FallbackSignal:
     # "oom_limit", "timeout", "tool_unavailable", "build_failure")
     reason: str
     message: str = ""
+
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+def tier2_worker_count(item_count: int, max_workers: int | None = None) -> int:
+    """Return bounded worker count for Tier-2 tree-sitter extraction."""
+    if item_count <= 1:
+        return 1
+    cap = max_workers if max_workers is not None else min(4, os.cpu_count() or 1)
+    return max(1, min(item_count, cap))
+
+
+_FORK_STATE: tuple[Sequence[Any], Callable[[Any], Any]] | None = None
+
+
+def _run_fork_job(idx: int) -> Any:
+    assert _FORK_STATE is not None
+    items, fn = _FORK_STATE
+    return fn(items[idx])
+
+
+def parallel_map_ordered(
+    items: Sequence[_T],
+    fn: Callable[[_T], _R],
+    *,
+    max_workers: int | None = None,
+    use_processes: bool = False,
+) -> list[_R]:
+    """Map ``fn`` over ``items`` in parallel while preserving input order."""
+    if len(items) <= 1:
+        return [fn(item) for item in items]
+    workers = tier2_worker_count(len(items), max_workers=max_workers)
+    if workers <= 1:
+        return [fn(item) for item in items]
+    if (
+        use_processes
+        and sys.platform.startswith("linux")
+        and threading.active_count() == 1
+        and "pytest" not in sys.modules
+    ):
+        global _FORK_STATE
+        _FORK_STATE = (items, fn)
+        try:
+            ctx = multiprocessing.get_context("fork")
+            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as executor:
+                return list(executor.map(_run_fork_job, range(len(items))))
+        finally:
+            _FORK_STATE = None
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(fn, item) for item in items]
+        return [future.result() for future in futures]
 
 
 def relations_from_inherits_facts(facts: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
