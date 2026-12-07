@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import tree_sitter_python as tspython
@@ -11,6 +12,7 @@ from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
 from arch_indexer.facts.extract import extract_facts
 from arch_indexer.indexer import run_index
+from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
 from arch_indexer.plugins.base import build_name_table
 
 
@@ -62,7 +64,7 @@ def shadowed_param(r):
     dispatch(r)
 
 def shadowed_local():
-    r = get_conn()
+    r = 1
     dispatch(r)
 
 def shadowed_for_and_with(items):
@@ -248,5 +250,17 @@ def test_ai_audit_test_import_does_not_exempt_unwired_handler(tmp_path: Path) ->
 
     report = run_ai_audit(graph, repo, cache_dir=cache_dir)
     assert [r["symbol_fqname"] for r in report["unwired_handlers"]] == [
+        "backend.routes.imported_only"
+    ]
+
+    docs_dir = repo / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
+    handlers = ReadOnlyMcpHandlers(repo, docs_dir="docs", cache_dir=cache_dir)
+    try:
+        mcp_report = handlers.dispatch("dead_routes", {})
+    finally:
+        handlers.close()
+    assert [r["symbol_fqname"] for r in mcp_report["unwired_be_routes"]] == [
         "backend.routes.imported_only"
     ]
