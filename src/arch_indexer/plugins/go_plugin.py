@@ -13,6 +13,11 @@ from typing import Any
 import tree_sitter_go as tsgo
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.ast_roles import (
+    RefRole,
+    classify_ast_node,
+    collect_imported_packages,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -813,6 +818,7 @@ class GoPlugin(LanguagePlugin):
         include_tests: bool = False,
     ) -> None:
         pkg_name = _extract_go_package(root, source_bytes)
+        imported_pkgs = collect_imported_packages(root, "go", source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
         file_imports: dict[str, str] = {}
         raw_imports_by_local: dict[str, str] = {}
@@ -839,6 +845,7 @@ class GoPlugin(LanguagePlugin):
                             "line": line,
                             "col": col,
                             "ref_kind": "import",
+                            "ref_role": RefRole.IMPORT.value,
                         }
                     )
                 else:
@@ -849,6 +856,7 @@ class GoPlugin(LanguagePlugin):
                             "raw_symbol": raw_path,
                             "language": "go",
                             "ref_kind": "import",
+                            "ref_role": RefRole.IMPORT.value,
                         }
                     )
 
@@ -889,7 +897,9 @@ class GoPlugin(LanguagePlugin):
         seen_unresolved: set[tuple[str, int, str]] = set()
         seen_eps: set[tuple[str, int, int, str, str]] = set()
 
-        def add_ref(fqname: str, line: int, col: int, ref_kind: str) -> None:
+        def add_ref(
+            fqname: str, line: int, col: int, ref_kind: str, ref_role: str | None = None
+        ) -> None:
             key = (rel_path, line, col, fqname, ref_kind)
             if key not in seen_refs:
                 seen_refs.add(key)
@@ -900,10 +910,13 @@ class GoPlugin(LanguagePlugin):
                         "line": line,
                         "col": col,
                         "ref_kind": ref_kind,
+                        "ref_role": ref_role,
                     }
                 )
 
-        def add_unresolved(raw_symbol: str, line: int, ref_kind: str) -> None:
+        def add_unresolved(
+            raw_symbol: str, line: int, ref_kind: str, ref_role: str | None = None
+        ) -> None:
             key = (rel_path, line, raw_symbol)
             if key not in seen_unresolved:
                 seen_unresolved.add(key)
@@ -914,6 +927,7 @@ class GoPlugin(LanguagePlugin):
                         "raw_symbol": raw_symbol,
                         "language": "go",
                         "ref_kind": ref_kind,
+                        "ref_role": ref_role,
                     }
                 )
 
@@ -1187,7 +1201,15 @@ class GoPlugin(LanguagePlugin):
                     line = node.start_point[0] + 1
                     col = node.start_point[1]
                     target_fq, is_internal = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                    add_ref(target_fq, line, col, "call")
+                    role_target = (
+                        fn_node.child_by_field_name("field") or fn_node
+                        if fn_node.type == "selector_expression"
+                        else fn_node
+                    )
+                    ref_role = classify_ast_node(
+                        role_target, "go", source_bytes, imported_pkgs
+                    ).value
+                    add_ref(target_fq, line, col, "call", ref_role)
                     if not is_internal and "." in fn_txt:
                         head = fn_txt.split(".", 1)[0]
                         if (
@@ -1195,7 +1217,7 @@ class GoPlugin(LanguagePlugin):
                             or head in local_types
                             or (recv_struct_fq and (recv_struct_fq, head) in struct_fields)
                         ):
-                            add_unresolved(target_fq, line, "call")
+                            add_unresolved(target_fq, line, "call", ref_role)
 
                     args = _arg_nodes(args_node)
                     recv, _, method_name = fn_txt.rpartition(".")

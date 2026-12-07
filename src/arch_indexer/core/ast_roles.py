@@ -328,6 +328,8 @@ def _classify_ts(node: Node) -> RefRole:
         return RefRole.CONSTRUCTOR_CALL
     if _is_field(parent, "member_expression", "property", node):
         gp = parent.parent
+        while gp is not None and gp.type == "await_expression":
+            gp = gp.parent
         if _is_field(gp, "new_expression", "constructor", parent):
             return RefRole.CONSTRUCTOR_CALL
         if _is_field(gp, "call_expression", "function", parent):
@@ -337,7 +339,10 @@ def _classify_ts(node: Node) -> RefRole:
         if _in_ts_type_position(node, ancs):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
-    if _is_field(parent, "call_expression", "function", node):
+    call_parent = parent
+    while call_parent is not None and call_parent.type == "await_expression":
+        call_parent = call_parent.parent
+    if _is_field(call_parent, "call_expression", "function", node):
         return RefRole.METHOD_CALL
     if node.type == "type_identifier" or _in_ts_type_position(node, ancs):
         return RefRole.TYPE_REF
@@ -384,6 +389,33 @@ def classify_python_call_qualifiers(
     return results
 
 
+def collect_imported_packages(root: Node, language: str, source: bytes) -> frozenset[str]:
+    """Return imported package/module names from an already-parsed Tree-sitter root."""
+    lang_key = language.strip().lower()
+    if lang_key == "go":
+        return _go_imports(root, source)
+    if lang_key == "python":
+        return _python_imports(root, source)
+    return frozenset()
+
+
+def classify_ast_node(
+    node: Node,
+    language: str,
+    source: bytes = b"",
+    imported_pkgs: frozenset[str] = frozenset(),
+) -> RefRole:
+    """Classify an already-located Tree-sitter node into its semantic RefRole."""
+    lang_key = language.strip().lower()
+    if lang_key == "go":
+        return _classify_go(node, source, imported_pkgs)
+    if lang_key == "java":
+        return _classify_java(node)
+    if lang_key == "python":
+        return _classify_python(node, source, imported_pkgs)
+    return _classify_ts(node)
+
+
 def classify_ast_roles(
     source: bytes | str,
     language: str,
@@ -400,20 +432,14 @@ def classify_ast_roles(
     source_bytes = source.encode("utf-8") if isinstance(source, str) else source
     root = Parser(ts_lang).parse(source_bytes).root_node
     lines = source_bytes.split(b"\n")
-    go_pkgs = _go_imports(root, source_bytes) if lang_key == "go" else frozenset()
-    py_pkgs = _python_imports(root, source_bytes) if lang_key == "python" else frozenset()
+    imported_pkgs = collect_imported_packages(root, lang_key, source_bytes)
 
     results: dict[tuple[int, int], RefRole] = {}
     for pos in positions:
         node = _node_at_pos(root, lines, pos)
-        if node is None:
-            results[pos] = RefRole.UNKNOWN
-        elif lang_key == "go":
-            results[pos] = _classify_go(node, source_bytes, go_pkgs)
-        elif lang_key == "java":
-            results[pos] = _classify_java(node)
-        elif lang_key == "python":
-            results[pos] = _classify_python(node, source_bytes, py_pkgs)
-        else:
-            results[pos] = _classify_ts(node)
+        results[pos] = (
+            RefRole.UNKNOWN
+            if node is None
+            else classify_ast_node(node, lang_key, source_bytes, imported_pkgs)
+        )
     return results

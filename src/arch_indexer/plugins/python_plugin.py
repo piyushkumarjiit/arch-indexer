@@ -17,6 +17,11 @@ from typing import Any
 import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.ast_roles import (
+    RefRole,
+    classify_ast_node,
+    collect_imported_packages,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -43,6 +48,17 @@ from arch_indexer.plugins.base import (
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _python_ref_role(
+    node: Node, source_bytes: bytes, imported_pkgs: frozenset[str] = frozenset()
+) -> str:
+    target = node.child_by_field_name("function") if node.type == "call" else node
+    if target is None:
+        target = node
+    if target.type == "attribute":
+        target = target.child_by_field_name("attribute") or target
+    return classify_ast_node(target, "python", source_bytes, imported_pkgs).value
 
 
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg")
@@ -1785,6 +1801,7 @@ class PythonPlugin(LanguagePlugin):
                         "line": anchor.start_point[0] + 1,
                         "col": anchor.start_point[1],
                         "ref_kind": "call",
+                        "ref_role": _python_ref_role(anchor, source_bytes),
                     }
                 )
             if (
@@ -1866,6 +1883,7 @@ class PythonPlugin(LanguagePlugin):
                     "line": arg.start_point[0] + 1,
                     "col": arg.start_point[1],
                     "ref_kind": "read",
+                    "ref_role": _python_ref_role(arg, source_bytes),
                 }
             )
 
@@ -1886,6 +1904,7 @@ class PythonPlugin(LanguagePlugin):
                                 "line": n.start_point[0] + 1,
                                 "col": n.start_point[1],
                                 "ref_kind": "call",
+                                "ref_role": _python_ref_role(n, source_bytes),
                             }
                         )
         if record_mount:
@@ -1913,6 +1932,7 @@ class PythonPlugin(LanguagePlugin):
     ) -> None:
         """Extract imports, call references, entrypoints and facts for a Python file."""
         columns = LineColumns(source_bytes)
+        imported_pkgs = collect_imported_packages(root, "python", source_bytes)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
         bound_names: set[str] = set()
         argparse_modules: set[str] = set()  # local names bound to the argparse module
@@ -1957,6 +1977,7 @@ class PythonPlugin(LanguagePlugin):
                         "line": line,
                         "col": col,
                         "ref_kind": "import",
+                        "ref_role": RefRole.IMPORT.value,
                     }
                 )
                 file_imports[local_name] = target
@@ -1968,6 +1989,7 @@ class PythonPlugin(LanguagePlugin):
                         "raw_symbol": raw_symbol,
                         "language": "python",
                         "ref_kind": "import",
+                        "ref_role": RefRole.IMPORT.value,
                     }
                 )
 
@@ -2079,6 +2101,9 @@ class PythonPlugin(LanguagePlugin):
                                                 "line": n.start_point[0] + 1,
                                                 "col": n.start_point[1],
                                                 "ref_kind": "call",
+                                                "ref_role": _python_ref_role(
+                                                    n, source_bytes, imported_pkgs
+                                                ),
                                             }
                                         )
 
@@ -2114,6 +2139,7 @@ class PythonPlugin(LanguagePlugin):
                             "line": line,
                             "col": col,
                             "ref_kind": "call",
+                            "ref_role": _python_ref_role(node, source_bytes, imported_pkgs),
                         }
                     )
                     self._record_router_mount(
@@ -2221,6 +2247,7 @@ class PythonPlugin(LanguagePlugin):
                                     "line": dec_node.start_point[0] + 1,
                                     "raw_symbol": f"{receiver}.{attr}",
                                     "language": "python",
+                                    "ref_role": RefRole.DECORATOR.value,
                                 }
                             )
                             continue
