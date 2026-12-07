@@ -620,6 +620,7 @@ def _collect_module_singletons(
     known_names: dict[str, str],
     known_files: set[str],
     out: dict[str, str],
+    imported_files: set[str] | None = None,
 ) -> None:
     """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
     curr_dir = os.path.dirname(rel_path)
@@ -632,10 +633,12 @@ def _collect_module_singletons(
             if src_node:
                 imp_path = _get_node_text(src_node, source_bytes).strip("'\"`")
                 if imp_path.startswith("."):
-                    matched, _resolved, mod_key = _resolve_relative_import(
+                    matched, resolved_path, mod_key = _resolve_relative_import(
                         imp_path, curr_dir, known_files
                     )
                     if matched:
+                        if imported_files is not None:
+                            imported_files.add(resolved_path)
                         spec_nodes, _ns = _import_specifiers(child, source_bytes)
                         for sp in spec_nodes:
                             n_node = sp.child_by_field_name("name")
@@ -1398,6 +1401,8 @@ class TypeScriptPlugin(LanguagePlugin):
         nextjs_cache: dict[Path, bool] = {}
         parsed_files: list[tuple[str, str, bytes, Any]] = []
         singleton_classes: dict[str, str] = {}
+        scanned_singletons: set[str] = set()
+        imported_targets: set[str] = set()
 
         for full_path in unit.files:
             try:
@@ -1415,11 +1420,32 @@ class TypeScriptPlugin(LanguagePlugin):
             parser = self._get_parser_for_path(rel_path)
             tree = parser.parse(source_bytes)
             parsed_files.append((rel_path, module_name, source_bytes, tree))
+            scanned_singletons.add(rel_path)
             _collect_module_singletons(
                 tree.root_node,
                 source_bytes,
                 rel_path,
                 module_name,
+                known_fqnames,
+                known_names,
+                known_files,
+                singleton_classes,
+                imported_targets,
+            )
+
+        for target_rel in sorted(imported_targets - scanned_singletons):
+            if not target_rel.endswith(TS_EXTENSIONS):
+                continue
+            try:
+                target_bytes = (repo_root / target_rel).read_bytes()
+            except OSError:
+                continue
+            target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
+            _collect_module_singletons(
+                target_tree.root_node,
+                target_bytes,
+                target_rel,
+                _module_name(target_rel),
                 known_fqnames,
                 known_names,
                 known_files,

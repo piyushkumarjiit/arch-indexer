@@ -255,3 +255,82 @@ def test_ts_local_new_instantiation_does_not_shadow_or_leak_singleton(tmp_path: 
     audit = run_ai_audit(graph, tmp_path, cache_dir=cache_dir)
     dead_routes = {r["route"] for r in audit["dead_fe_routes"]}
     assert "/not-an-http-route" not in dead_routes
+
+
+def test_ts_singleton_preserved_on_incremental_partial_tier2(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "api" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.get('/cameras')\n"
+            "def list_cameras():\n"
+            "    return []\n\n"
+            "@app.get('/cameras/status')\n"
+            "def camera_status():\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "api" / "client.ts",
+        (
+            "export class ApiClient {\n"
+            "  public async request<T>(path: string, init: RequestInit = {}): Promise<T> {\n"
+            "    const resp = await fetch(`/api${path}`, init);\n"
+            "    return (await resp.json()) as T;\n"
+            "  }\n"
+            "  public get<T>(path: string, init?: RequestInit): Promise<T> {\n"
+            "    return this.request<T>(path, { ...init, method: 'GET' });\n"
+            "  }\n"
+            "}\n"
+            "export const apiClient = new ApiClient();\n"
+        ),
+    )
+    alpr_api = tmp_path / "web" / "src" / "features" / "alpr" / "api.ts"
+    _write(
+        alpr_api,
+        (
+            "import { apiClient } from '../../api/client';\n\n"
+            "export function listCameras() {\n"
+            "  return apiClient.get('/cameras');\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+
+    _write(
+        alpr_api,
+        (
+            "import { apiClient } from '../../api/client';\n\n"
+            "export function listCameras() {\n"
+            "  return apiClient.get('/cameras');\n"
+            "}\n"
+            "export function fetchCameraStatus() {\n"
+            "  return apiClient.get('/cameras/status');\n"
+            "}\n"
+        ),
+    )
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        refs = store.conn.execute(
+            'SELECT symbol_fqname FROM "references" '
+            "WHERE file_path = 'web/src/features/alpr/api.ts' AND ref_kind = 'call'"
+        ).fetchall()
+        ref_targets = {r["symbol_fqname"] for r in refs}
+        assert "web.src.api.client.ApiClient.get" in ref_targets
+        assert "web.src.api.client.apiClient.get" not in ref_targets
+        graph = build_graph(store, tmp_path)
+
+    fe_pairs = {
+        (n.get("metadata", {}).get("method"), n.get("metadata", {}).get("route"))
+        for n in graph["nodes"]
+        if n.get("kind") == "frontend_caller"
+    }
+    assert ("GET", "/cameras") in fe_pairs
+    assert ("GET", "/cameras/status") in fe_pairs
+    linked_be = {e["target"] for e in graph["edges"] if e.get("kind") == "http_request"}
+    assert any("/cameras/status" in t for t in linked_be)
