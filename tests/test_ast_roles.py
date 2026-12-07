@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from arch_indexer.core.ast_roles import RefRole, classify_ast_roles, ref_role_to_legacy_kind
+from arch_indexer.core.ast_roles import (
+    RefRole,
+    classify_ast_roles,
+    classify_python_call_qualifiers,
+    ref_role_to_legacy_kind,
+)
 from arch_indexer.facts.columns import LineColumns
 
 
@@ -296,4 +301,40 @@ def test_ts_tsx_and_utf8_columns() -> None:
     assert classify_ast_roles(utf8, "typescript", [(99, 0), (1, 999)]) == {
         (99, 0): RefRole.UNKNOWN,
         (1, 999): RefRole.UNKNOWN,
+    }
+
+
+def test_python_qualified_calls_and_module_qualifiers() -> None:
+    src = (
+        "import httpx\nimport redis\nimport requests\nimport sqlalchemy\n"
+        'req = httpx.Request("GET", "https://example.com")\n'
+        "client = httpx.AsyncClient()\n"
+        'pool = redis.from_url("redis://localhost:6379/0")\n'
+        'col = sqlalchemy.Column("id")\n'
+        "getter = requests.get\n"
+    )
+    _assert_roles(
+        src,
+        "python",
+        [
+            (_pos(src, "Request"), RefRole.CONSTRUCTOR_CALL),
+            (_pos(src, "AsyncClient"), RefRole.CONSTRUCTOR_CALL),
+            (_pos(src, "from_url"), RefRole.METHOD_CALL),
+            (_pos(src, "Column"), RefRole.CONSTRUCTOR_CALL),
+            (_pos(src, "requests.get"), RefRole.PACKAGE_QUALIFIER),
+            (_pos(src, "get\n"), RefRole.FIELD_READ),
+        ],
+    )
+    qual_positions = [
+        _pos(src, "httpx.Request"),
+        _pos(src, "httpx.AsyncClient"),
+        _pos(src, "redis.from_url"),
+        _pos(src, "sqlalchemy.Column"),
+        _pos(src, "requests.get"),
+    ]
+    assert classify_python_call_qualifiers(src, qual_positions) == {
+        _pos(src, "httpx.Request"): ("Request", RefRole.CONSTRUCTOR_CALL),
+        _pos(src, "httpx.AsyncClient"): ("AsyncClient", RefRole.CONSTRUCTOR_CALL),
+        _pos(src, "redis.from_url"): ("from_url", RefRole.METHOD_CALL),
+        _pos(src, "sqlalchemy.Column"): ("Column", RefRole.CONSTRUCTOR_CALL),
     }
