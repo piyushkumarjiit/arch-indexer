@@ -1174,13 +1174,18 @@ class _VarScope:
         if name:
             self.bindings.setdefault(name, []).append((effective_byte, class_fq))
 
-    def lookup_local(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+    def lookup_local_entry(self, name: str, at_byte: int) -> tuple[bool, int, str | None]:
         entries = self.bindings.get(name)
         if entries:
-            matched = [cls_fq for b, cls_fq in entries if b <= at_byte]
+            matched = [(b, cls_fq) for b, cls_fq in entries if b <= at_byte]
             if matched:
-                return True, matched[-1]
-        return False, None
+                b, cls_fq = matched[-1]
+                return True, b, cls_fq
+        return False, -1, None
+
+    def lookup_local(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+        found, _, cls_fq = self.lookup_local_entry(name, at_byte)
+        return found, cls_fq
 
     def lookup(self, name: str, at_byte: int) -> tuple[bool, str | None]:
         found, cls_fq = self.lookup_local(name, at_byte)
@@ -2069,9 +2074,48 @@ class PythonPlugin(LanguagePlugin):
             resolved = resolve_symbol_fqname(type_text, scopes, default="")
             return resolved if resolved and is_known_class(resolved) else None
 
+        def lookup_var_class(
+            name: str,
+            var_scope: _VarScope | None,
+            class_fq: str | None,
+            at_byte: int,
+        ) -> str | None:
+            if name.startswith("self.") and name.count(".") == 1:
+                self_attr = name[5:]
+                scope_cur = var_scope
+                while scope_cur is not None:
+                    found_attr, attr_byte, attr_cls = scope_cur.lookup_local_entry(name, at_byte)
+                    found_self, self_byte, self_cls = scope_cur.lookup_local_entry("self", at_byte)
+                    if found_attr and found_self:
+                        if self_byte > attr_byte:
+                            return (
+                                lookup_class_attr(self_cls, self_attr)
+                                if self_cls is not None
+                                else None
+                            )
+                        return attr_cls
+                    if found_attr:
+                        return attr_cls
+                    if found_self:
+                        return (
+                            lookup_class_attr(self_cls, self_attr)
+                            if self_cls is not None
+                            else None
+                        )
+                    scope_cur = scope_cur.parent
+                return lookup_class_attr(class_fq, self_attr) if class_fq is not None else None
+            if var_scope is not None:
+                found, cls_fq = var_scope.lookup(name, at_byte)
+                if found:
+                    return cls_fq
+            if name in ("self", "cls") and class_fq is not None:
+                return class_fq
+            return None
+
         def resolve_rhs_class(
             rhs_node: Node | None,
             scopes: tuple[str, ...],
+            class_fq: str | None,
             var_scope: _VarScope | None,
             at_byte: int,
         ) -> str | None:
@@ -2085,11 +2129,13 @@ class PythonPlugin(LanguagePlugin):
                     callee_t = _get_node_text(fn_n, source_bytes).strip()
                     resolved = resolve_symbol_fqname(callee_t, scopes, default="")
                     return resolved if resolved and is_known_class(resolved) else None
-            if rhs_node.type in ("identifier", "attribute") and var_scope is not None:
-                _, cls_fq = var_scope.lookup(
-                    _get_node_text(rhs_node, source_bytes).strip(), at_byte
+            if rhs_node.type in ("identifier", "attribute"):
+                return lookup_var_class(
+                    _get_node_text(rhs_node, source_bytes).strip(),
+                    var_scope,
+                    class_fq,
+                    at_byte,
                 )
-                return cls_fq
             return None
 
         def bind_function_params(
@@ -2188,6 +2234,7 @@ class PythonPlugin(LanguagePlugin):
                                         ) or resolve_rhs_class(
                                             right,
                                             init_scopes,
+                                            class_fq,
                                             init_scope,
                                             wn.start_byte,
                                         )
@@ -2233,32 +2280,7 @@ class PythonPlugin(LanguagePlugin):
         ) -> str:
             if "." in fn_text:
                 recv_text, _, attr_name = fn_text.rpartition(".")
-                recv_cls: str | None = None
-                if recv_text.startswith("self.") and recv_text.count(".") == 1:
-                    self_attr = recv_text[5:]
-                    found_self_scope = False
-                    scope_cur = var_scope
-                    while scope_cur is not None:
-                        found_attr, attr_cls = scope_cur.lookup_local(recv_text, at_byte)
-                        found_self, self_cls = scope_cur.lookup_local("self", at_byte)
-                        if found_attr:
-                            recv_cls = attr_cls
-                            found_self_scope = True
-                            break
-                        if found_self:
-                            if self_cls is not None:
-                                recv_cls = lookup_class_attr(self_cls, self_attr)
-                            found_self_scope = True
-                            break
-                        scope_cur = scope_cur.parent
-                    if not found_self_scope and class_fq is not None:
-                        recv_cls = lookup_class_attr(class_fq, self_attr)
-                else:
-                    found = False
-                    if var_scope is not None:
-                        found, recv_cls = var_scope.lookup(recv_text, at_byte)
-                    if not found and recv_text in ("self", "cls") and class_fq is not None:
-                        recv_cls = class_fq
+                recv_cls = lookup_var_class(recv_text, var_scope, class_fq, at_byte)
                 if recv_cls is not None:
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:
@@ -2400,11 +2422,19 @@ class PythonPlugin(LanguagePlugin):
                         if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
                             cls_fq = resolve_type_class(
                                 node.child_by_field_name("type"), lookup_scopes
-                            ) or resolve_rhs_class(right, lookup_scopes, var_scope, node.start_byte)
+                            ) or resolve_rhs_class(
+                                right,
+                                lookup_scopes,
+                                enclosing_class_fq,
+                                var_scope,
+                                node.start_byte,
+                            )
                             var_scope.bind(tgt, cls_fq, node.end_byte)
                     else:
                         for tgt in targets:
-                            if "." not in tgt:
+                            if "." not in tgt or (
+                                tgt.startswith("self.") and tgt.count(".") == 1
+                            ):
                                 var_scope.bind(tgt, None, node.end_byte)
                 if right is not None and right.type == "call":
                     fn_node = right.child_by_field_name("function")
@@ -2671,7 +2701,7 @@ class PythonPlugin(LanguagePlugin):
                         targets = python_target_names(alias_n, source_bytes)
                         if len(targets) == 1 and "." not in targets[0]:
                             cls_fq = resolve_rhs_class(
-                                val_n, lookup_scopes, var_scope, node.start_byte
+                                val_n, lookup_scopes, enclosing_class_fq, var_scope, node.start_byte
                             )
                             var_scope.bind(targets[0], cls_fq, node.end_byte)
                         else:

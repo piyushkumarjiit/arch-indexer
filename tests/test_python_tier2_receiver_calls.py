@@ -428,3 +428,75 @@ def comp_shadow(items: list[object]) -> None:
             ("mod.Alpha.ping",),
         ).fetchall()
     assert len(alpha_refs) == 1
+
+
+def test_unified_self_attr_alias_rebind_and_unpack_invalidation(tmp_path: Path) -> None:
+    """Aliasing self.<attr>, rebinding self, and multi-target unpacking resolve safely."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text(
+        """\
+class EntityStore:
+    def upsert(self, item: str) -> None:
+        pass
+
+    def __enter__(self) -> "EntityStore":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
+def pair() -> tuple[object, object]:
+    return (object(), object())
+
+
+class Outer:
+    def __init__(self) -> None:
+        self.store = EntityStore()
+
+    def alias_normal(self) -> None:
+        s = self.store
+        s.upsert("ok")
+
+    def outer_alias_shadow(self) -> None:
+        self.store = EntityStore()
+
+        def inner_assign(self) -> None:
+            s = self.store
+            s.upsert("a")
+
+        def inner_with(self) -> None:
+            with self.store as s:
+                s.upsert("b")
+
+        fn = lambda self: (s := self.store) and s.upsert("c")
+
+        inner_assign(object())
+        inner_with(object())
+        fn(object())
+
+    def rebind_self_in_scope(self, other: object) -> None:
+        self.store = EntityStore()
+        self = other
+        self.store.upsert("d")
+        s = self.store
+        s.upsert("e")
+
+    def unpack_invalidates_self_attr(self) -> None:
+        self.store = EntityStore()
+        self.store, other = pair()
+        self.store.upsert("f")
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+
+    assert ("mod.Outer.alias_normal", "mod.EntityStore.upsert") in edges
+    assert ("mod.Outer.outer_alias_shadow.inner_assign", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.outer_alias_shadow.inner_with", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.outer_alias_shadow", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.rebind_self_in_scope", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.unpack_invalidates_self_attr", "mod.EntityStore.upsert") not in edges
