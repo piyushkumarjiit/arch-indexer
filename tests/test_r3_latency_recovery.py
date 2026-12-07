@@ -205,19 +205,22 @@ def test_registers_edges_not_expanded_as_dispatch(tmp_path: Path) -> None:
                 (fq, name, kind, "src/app.py", sl, el, fq),
             )
         store.conn.execute(
-            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("app.Impl", "app.Base", "extends", "src/app.py", 14),
-        )
-        store.conn.execute(
-            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("app.Impl.handle", "app.Base.handle", "overrides", "src/app.py", 15),
-        )
-        store.conn.execute(
-            "INSERT INTO entrypoints (kind, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "INSERT INTO symbol_relations "
+            "(source_fqname, target_fqname, kind, file_path, line, tier) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            ("cli", None, "setup", "app.setup", "src/app.py", 1),
+            ("app.Impl", "app.Base", "extends", "src/app.py", 14, "scip"),
+        )
+        store.conn.execute(
+            "INSERT INTO symbol_relations "
+            "(source_fqname, target_fqname, kind, file_path, line, tier) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("app.Impl.handle", "app.Base.handle", "overrides", "src/app.py", 15, "scip"),
+        )
+        store.conn.execute(
+            "INSERT INTO entrypoints "
+            "(kind, name, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("cli", "setup", None, "setup", "app.setup", "src/app.py", 1),
         )
         store.conn.execute(
             "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "

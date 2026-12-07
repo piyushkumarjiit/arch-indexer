@@ -610,8 +610,13 @@ def _sql_backward_bfs(
     repo: str | Path | None,
     tables: set[str],
     all_entrypoint_fqnames: frozenset[str],
+    supertype_seeds: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Edge | None], list[dict[str, Any]]]:
-    """Run shortest-first backward BFS in SQL over ``call_edges`` and ``symbol_relations``."""
+    """Run shortest-first backward BFS in SQL over ``call_edges`` and ``symbol_relations``.
+
+    ``supertype_seeds`` are overridden supertype methods added as seeds for dispatch; like
+    dispatch expansion, they are never entered through ``registers`` edges.
+    """
     cap = fanout_cap if fanout_cap is not None else load_dispatch_fanout_cap(repo)
     fact_idx = _LazyFactReverseIndex(conn, include_tests=include_tests, tables=tables)
     dispatch_idx = _SqlDispatchIndex(conn, include_tests=include_tests, cap=cap, tables=tables)
@@ -631,6 +636,8 @@ def _sql_backward_bfs(
             break
         by_callee: dict[str, list[tuple[str, int, int, Edge]]] = {}
         for rowid, caller_fq, callee_fq, fp, ln, kind in _in_query(conn, edge_sql, frontier):
+            if kind == "registers" and callee_fq in supertype_seeds:
+                continue
             if caller_fq and caller_fq != callee_fq and in_scope(fp, include_tests):
                 prio = 2 if kind == "registers" else 0
                 by_callee.setdefault(callee_fq, []).append(
@@ -650,6 +657,8 @@ def _sql_backward_bfs(
                             )
         for current, edges in fact_idx.edges_for_frontier(frontier).items():
             for idx, edge in enumerate(edges):
+                if edge.kind == "registers" and current in supertype_seeds:
+                    continue
                 by_callee.setdefault(current, []).append((edge.caller, 2, idx, edge))
         next_frontier: list[str] = []
         for current in frontier:
@@ -715,6 +724,8 @@ def query_reach(
         tables=tables,
     )
 
+    supertype_seeds = frozenset(all_seeds) - frozenset(direct_seeds)
+
     ep_rows = list_entrypoints(conn, order_by="id")
     entrypoints_by_fq: dict[str, list[dict[str, Any]]] = {}
     for row in ep_rows:
@@ -745,6 +756,7 @@ def query_reach(
             repo=repo,
             tables=tables,
             all_entrypoint_fqnames=all_entrypoint_fqnames,
+            supertype_seeds=supertype_seeds,
         )
     else:
         cg = build_call_graph(
@@ -768,6 +780,8 @@ def query_reach(
             if cur_depth >= max_depth:
                 continue
             for edge in cg.reverse.get(current, ()):
+                if edge.kind == "registers" and current in supertype_seeds:
+                    continue
                 if edge.caller not in parent:
                     parent[edge.caller] = edge
                     depth_of[edge.caller] = cur_depth + 1
