@@ -2117,9 +2117,7 @@ class PythonPlugin(LanguagePlugin):
                         return attr_cls
                     if found_self:
                         return (
-                            lookup_class_attr(self_cls, self_attr)
-                            if self_cls is not None
-                            else None
+                            lookup_class_attr(self_cls, self_attr) if self_cls is not None else None
                         )
                     scope_cur = scope_cur.parent
                 return lookup_class_attr(class_fq, self_attr) if class_fq is not None else None
@@ -2432,9 +2430,7 @@ class PythonPlugin(LanguagePlugin):
                             var_scope.bind(tgt, cls_fq, node.end_byte)
                     else:
                         for tgt in targets:
-                            if "." not in tgt or (
-                                tgt.startswith("self.") and tgt.count(".") == 1
-                            ):
+                            if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
                                 var_scope.bind(tgt, None, node.end_byte)
                 if right is not None and right.type == "call":
                     fn_node = right.child_by_field_name("function")
@@ -2693,7 +2689,9 @@ class PythonPlugin(LanguagePlugin):
                             }
                         )
 
-            elif node.type == "with_item" and var_scope is not None and enclosing_func_fq is not None:
+            elif (
+                node.type == "with_item" and var_scope is not None and enclosing_func_fq is not None
+            ):
                 for child in node.named_children:
                     if child.type == "as_pattern" and len(child.named_children) >= 2:
                         val_n = child.named_children[0]
