@@ -28,6 +28,7 @@ FLOW_TRACE_SCHEMA: dict[str, Any] = {
             "route_or_symbol": {"type": "string"},
             "max_depth": {"type": "integer", "default": 6},
             "include_tests": {"type": "boolean", "default": False},
+            "include_external": {"type": "boolean", "default": False},
             "limit": {"type": "integer", "default": 200},
         },
         "required": ["route_or_symbol"],
@@ -251,6 +252,7 @@ def handle_flow_trace(
         )
     max_depth = _h._opt_int(arguments, "max_depth", 6, 0, 12)
     include_tests = _h._opt_bool(arguments, "include_tests", False)
+    include_external = _h._opt_bool(arguments, "include_external", False)
     limit = _h._opt_int(arguments, "limit", 200, 1, 1000)
 
     store, _ = handlers.open_store()
@@ -295,7 +297,13 @@ def handle_flow_trace(
             return empty
         seeds = sorted({str(ep["symbol_fqname"]) for ep in matched_eps if ep.get("symbol_fqname")})
         fwd_depths, trace_edges = _h._bfs_call_edges(
-            store.conn, seeds, "forward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "forward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
     else:
         res = resolve_symbol(store.conn, target)
@@ -303,10 +311,22 @@ def handle_flow_trace(
             return empty
         seeds = list(res.fqnames)
         back_depths, back_edges = _h._bfs_call_edges(
-            store.conn, seeds, "backward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "backward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
         fwd_depths, fwd_edges = _h._bfs_call_edges(
-            store.conn, seeds, "forward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "forward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
         trace_edges = back_edges + fwd_edges
         upstream = set(back_depths) | set(seeds)
@@ -336,6 +356,24 @@ def handle_flow_trace(
                 f"SELECT fqname, file_path FROM symbols WHERE fqname IN ({ph})", fqs
             )
         }
+    if not include_external:
+        ep_fqs = {str(ep["symbol_fqname"]) for ep in matched_eps if ep.get("symbol_fqname")}
+        kept_fqs = {
+            fq
+            for fq in all_depths
+            if fq in sym_files
+            or fq in ep_fqs
+            or fq in seeds
+            # Backward-reached callers sit at indexed call sites, so they are in-repo
+            # even without a ``symbols`` row (e.g. synthetic ``mod.<module>`` code).
+            or fq in back_depths
+            or fq.startswith(_h._BOUNDARY_PREFIXES)
+        }
+        all_depths = {fq: d for fq, d in all_depths.items() if fq in kept_fqs}
+        fqs = sorted(all_depths)
+        trace_edges = [
+            e for e in trace_edges if e.get("caller") in kept_fqs and e.get("callee") in kept_fqs
+        ]
     impacted_files = set(sym_files.values()) | {
         str(ep["file_path"]) for ep in matched_eps if ep.get("file_path")
     }

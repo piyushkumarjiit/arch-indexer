@@ -110,6 +110,8 @@ def _bfs_single_direction(
     max_depth: int,
     include_tests: bool,
     limit: int,
+    *,
+    include_external: bool = True,
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     depths = {seed: 0 for seed in sorted(set(seeds))}
     frontier = sorted(depths)
@@ -117,6 +119,12 @@ def _bfs_single_direction(
     seen_edges: set[tuple[str, str, str, int]] = set()
     cols = "caller_fqname, callee_fqname, file_path, line, edge_kind"
     key_col = "caller_fqname" if direction == "forward" else "callee_fqname"
+    known_internal: set[str] = set(depths)
+    # Only forward callees can be external: a backward caller is the code at an
+    # indexed call site (including synthetic ``<module>``/``__main__`` anchors).
+    filter_external = not include_external and direction == "forward"
+    has_symbols = filter_external and _has_table(conn, "symbols")
+    has_entrypoints = filter_external and _has_table(conn, "entrypoints")
 
     for depth in range(1, max_depth + 1):
         if not frontier or len(depths) >= limit:
@@ -134,8 +142,45 @@ def _bfs_single_direction(
             for r in conn.execute(sql, frontier)
             if in_scope(r["file_path"], include_tests)
         )
+        if filter_external and candidates:
+            to_check = sorted(
+                {
+                    nb
+                    for caller, callee, _, _, _ in candidates
+                    for nb in (callee if direction == "forward" else caller,)
+                    if nb not in known_internal and not nb.startswith(_BOUNDARY_PREFIXES)
+                }
+            )
+            if to_check and has_symbols:
+                sph = ", ".join("?" for _ in to_check)
+                known_internal.update(
+                    r["fqname"]
+                    for r in conn.execute(
+                        f"SELECT fqname FROM symbols WHERE fqname IN ({sph})", to_check
+                    )
+                )
+            # Entrypoint anchors (e.g. synthetic ``mod.__main__`` blocks) are in-repo
+            # even without a ``symbols`` row; keep them so upstream traces reach them.
+            to_check = [nb for nb in to_check if nb not in known_internal]
+            if to_check and has_entrypoints:
+                eph = ", ".join("?" for _ in to_check)
+                known_internal.update(
+                    r["symbol_fqname"]
+                    for r in conn.execute(
+                        "SELECT DISTINCT symbol_fqname FROM entrypoints "
+                        f"WHERE symbol_fqname IN ({eph})",
+                        to_check,
+                    )
+                )
         next_nodes: set[str] = set()
         for caller, callee, fp, ln, kind in candidates:
+            nb = callee if direction == "forward" else caller
+            if (
+                filter_external
+                and nb not in known_internal
+                and not nb.startswith(_BOUNDARY_PREFIXES)
+            ):
+                continue
             if (caller, callee, fp, ln) not in seen_edges:
                 seen_edges.add((caller, callee, fp, ln))
                 edges_out.append(
@@ -149,7 +194,6 @@ def _bfs_single_direction(
                         "depth": depth,
                     }
                 )
-            nb = callee if direction == "forward" else caller
             if nb not in depths and len(depths) < limit:
                 depths[nb] = depth
                 next_nodes.add(nb)
@@ -164,6 +208,8 @@ def _bfs_call_edges(
     max_depth: int,
     include_tests: bool,
     limit: int,
+    *,
+    include_external: bool = True,
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     base_depths = {seed: 0 for seed in sorted(set(seeds))}
     if not base_depths or not _has_table(conn, "call_edges"):
@@ -173,7 +219,13 @@ def _bfs_call_edges(
     edges_out: list[dict[str, Any]] = []
     for d in dirs:
         d_depths, d_edges = _bfs_single_direction(
-            conn, list(base_depths), d, max_depth, include_tests, limit
+            conn,
+            list(base_depths),
+            d,
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
         for fq, depth in d_depths.items():
             if fq not in depths or depth < depths[fq]:
