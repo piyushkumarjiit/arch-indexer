@@ -93,16 +93,23 @@ def test_typescript_tier2_ref_role_constructor_and_method_call(tmp_path: Path) -
     repo.mkdir()
     (repo / "package.json").write_text('{"name": "app"}\n')
     helper = repo / "helper.ts"
-    helper.write_text("export class Client {\n  query(sql: string) { return sql; }\n}\n")
+    helper.write_text(
+        "export class Client {\n"
+        "  query<T = string>(sql: string): Promise<T> { return Promise.resolve(sql as T); }\n"
+        "}\n"
+        "export function fetchData<T>(sql: string): Promise<T> { return Promise.resolve(sql as T); }\n"
+    )
     app = repo / "app.ts"
     app.write_text(
-        'import { Client } from "./helper";\n'
+        'import { Client, fetchData } from "./helper";\n'
         'import * as h from "./helper";\n\n'
         "export async function run() {\n"
         "  const c1 = new Client();\n"
         "  const c2 = new h.Client();\n"
         '  c1.query("SELECT 1");\n'
-        '  return await c2.query("SELECT 2");\n'
+        '  await c2.query("SELECT 2");\n'
+        '  await c2.query<string>("SELECT 3");\n'
+        '  return await fetchData<string>("SELECT 4");\n'
         "}\n"
     )
     plugin = TypeScriptPlugin()
@@ -119,6 +126,8 @@ def test_typescript_tier2_ref_role_constructor_and_method_call(tmp_path: Path) -
     assert app_roles[("helper.Client", 6)] == RefRole.CONSTRUCTOR_CALL.value
     assert app_roles[("c1.query", 7)] == RefRole.METHOD_CALL.value
     assert app_roles[("c2.query", 8)] == RefRole.METHOD_CALL.value
+    assert app_roles[("c2.query", 9)] == RefRole.METHOD_CALL.value
+    assert app_roles[("helper.fetchData", 10)] == RefRole.METHOD_CALL.value
 
 
 def test_python_tier2_sqlalchemy_ddl_restored_and_no_false_model_edges(tmp_path: Path) -> None:
@@ -152,14 +161,12 @@ def test_python_tier2_sqlalchemy_ddl_restored_and_no_false_model_edges(tmp_path:
     ds_edges = [e for e in graph["edges"] if e["target"] == "ds:sqlalchemy"]
     edge_sites = {(e["source"], e["line"]) for e in ds_edges}
 
-    # Class-body / schema declarations must NOT emit ds:sqlalchemy edges
-    for forbidden_line in (4, 5, 8, 9, 10):
-        assert all(line != forbidden_line for _, line in edge_sites), (
-            f"Unexpected ds:sqlalchemy edge at line {forbidden_line}: {edge_sites}"
-        )
-
-    # DDL Index.create, Enum.create, MetaData.create_all and sqlalchemy.text() emit ds:sqlalchemy
-    assert ("sym:models.run_index_ddl", 15) in edge_sites
-    assert ("sym:models.run_enum_ddl", 18) in edge_sites
-    assert ("sym:models.run_query", 21) in edge_sites
-    assert ("sym:models.run_query", 22) in edge_sites
+    # Only DDL Index.create, Enum.create, MetaData.create_all and sqlalchemy.text() emit ds:sqlalchemy
+    # (class-body / schema declarations on lines 4-6 and 9-12 must NOT emit ds:sqlalchemy edges).
+    expected_edge_sites = {
+        ("sym:models.run_index_ddl", 15),
+        ("sym:models.run_enum_ddl", 18),
+        ("sym:models.run_query", 21),
+        ("sym:models.run_query", 22),
+    }
+    assert edge_sites == expected_edge_sites

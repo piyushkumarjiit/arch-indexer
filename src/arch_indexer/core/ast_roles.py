@@ -318,6 +318,13 @@ def _in_ts_type_position(node: Node, ancs: Sequence[Node]) -> bool:
     return expr.parent is not None and expr.parent.type in _TS_HERITAGE
 
 
+def _unwrap_await(node: Node) -> tuple[Node, Node | None]:
+    expr = node
+    while expr.parent is not None and expr.parent.type == "await_expression":
+        expr = expr.parent
+    return expr, expr.parent
+
+
 def _classify_ts(node: Node) -> RefRole:
     ancs, parent = _ancestors(node), node.parent
     if _has_anc(ancs, frozenset({"import_statement"})):
@@ -327,22 +334,19 @@ def _classify_ts(node: Node) -> RefRole:
     if _is_field(parent, "new_expression", "constructor", node):
         return RefRole.CONSTRUCTOR_CALL
     if _is_field(parent, "member_expression", "property", node):
-        gp = parent.parent
-        while gp is not None and gp.type == "await_expression":
-            gp = gp.parent
-        if _is_field(gp, "new_expression", "constructor", parent):
+        assert parent is not None
+        expr, gp = _unwrap_await(parent)
+        if _is_field(gp, "new_expression", "constructor", expr):
             return RefRole.CONSTRUCTOR_CALL
-        if _is_field(gp, "call_expression", "function", parent):
+        if _is_field(gp, "call_expression", "function", expr):
             return RefRole.METHOD_CALL
         if _is_lhs(parent, _TS_ASSIGN):
             return RefRole.WRITE
         if _in_ts_type_position(node, ancs):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
-    call_parent = parent
-    while call_parent is not None and call_parent.type == "await_expression":
-        call_parent = call_parent.parent
-    if _is_field(call_parent, "call_expression", "function", node):
+    expr, call_parent = _unwrap_await(node)
+    if _is_field(call_parent, "call_expression", "function", expr):
         return RefRole.METHOD_CALL
     if node.type == "type_identifier" or _in_ts_type_position(node, ancs):
         return RefRole.TYPE_REF
