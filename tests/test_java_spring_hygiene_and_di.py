@@ -226,3 +226,70 @@ def test_cast_generic_local_var_dispatch_and_method_isolation(
     handlers = ReadOnlyMcpHandlers(repo, docs_dir=docs_dir, cache_dir=cache_dir)
     blast = handlers.dispatch("blast_radius", {"file_or_symbol": "DomainActionHandler.execute"})
     assert "ActionRouter.route" in json.dumps(blast)
+
+
+def test_lexical_local_scope_blocks_and_field_shadowing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        "src/main/java/com/acme/scope/PrimaryAdapter.java": (
+            "package com.acme.scope;\n"
+            'public class PrimaryAdapter { public String descriptor() { return "primary"; } }\n'
+        ),
+        "src/main/java/com/acme/scope/OtherAdapter.java": (
+            "package com.acme.scope;\n"
+            'public class OtherAdapter { public String descriptor() { return "other"; } }\n'
+        ),
+        "src/main/java/com/acme/scope/ScopeConsumer.java": (
+            "package com.acme.scope;\n"
+            "import java.util.List;\n"
+            "public class ScopeConsumer {\n"
+            "  private final PrimaryAdapter adapter = new PrimaryAdapter();\n"
+            "  public void siblingLoops(List<PrimaryAdapter> first, List<OtherAdapter> second) {\n"
+            "    for (PrimaryAdapter a : first) { a.descriptor(); }\n"
+            "    for (OtherAdapter a : second) { a.descriptor(); }\n"
+            "  }\n"
+            "  public void siblingBranches(boolean flag) {\n"
+            "    if (flag) {\n"
+            "      PrimaryAdapter h = new PrimaryAdapter();\n"
+            "      h.descriptor();\n"
+            "    } else {\n"
+            "      OtherAdapter h = new OtherAdapter();\n"
+            "      h.descriptor();\n"
+            "    }\n"
+            "  }\n"
+            "  public void fieldBeforeShadow(List<OtherAdapter> others) {\n"
+            "    adapter.descriptor();\n"
+            "    for (OtherAdapter adapter : others) {\n"
+            "      adapter.descriptor();\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    repo, _, cache_dir, _ = _index_and_check(tmp_path, capsys, files)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    q = "SELECT callee_fqname FROM call_edges WHERE caller_fqname = ?"
+    with IndexStore(paths.index_db) as store:
+        loop_calls = [
+            r[0]
+            for r in store.conn.execute(q, ("com.acme.scope.ScopeConsumer.siblingLoops",)).fetchall()
+        ]
+        branch_calls = [
+            r[0]
+            for r in store.conn.execute(
+                q, ("com.acme.scope.ScopeConsumer.siblingBranches",)
+            ).fetchall()
+        ]
+        field_calls = [
+            r[0]
+            for r in store.conn.execute(
+                q, ("com.acme.scope.ScopeConsumer.fieldBeforeShadow",)
+            ).fetchall()
+        ]
+    assert "com.acme.scope.PrimaryAdapter.descriptor" in loop_calls
+    assert "com.acme.scope.OtherAdapter.descriptor" in loop_calls
+    assert "com.acme.scope.PrimaryAdapter.descriptor" in branch_calls
+    assert "com.acme.scope.OtherAdapter.descriptor" in branch_calls
+    assert "com.acme.scope.PrimaryAdapter.descriptor" in field_calls
+    assert "com.acme.scope.OtherAdapter.descriptor" in field_calls

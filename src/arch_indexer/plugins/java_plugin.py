@@ -833,59 +833,19 @@ def _resolve_java_type(
     return None
 
 
-def _collect_java_scope_locals(
-    scope_node: Node,
-    file_imports: dict[str, str],
-    pkg_name: str,
-    known_fqnames: set[str],
-    known_prefixes: set[str],
-    known_names: dict[str, str],
-    source_bytes: bytes,
-) -> dict[str, str]:
-    locals_map: dict[str, str] = {}
-
-    def bind(type_node: Node | None, name_node: Node | None) -> None:
-        if name_node is None:
-            return
-        vname = _get_node_text(name_node, source_bytes).strip()
-        if not vname:
-            return
-        resolved = _resolve_java_type(
-            type_node,
-            file_imports,
-            pkg_name,
-            known_fqnames,
-            known_prefixes,
-            known_names,
-            source_bytes,
-        )
-        if resolved is None:
-            declared = _strip_java_type_name(type_node, source_bytes)
-            if declared and declared != "var":
-                resolved = declared
-        if resolved is not None:
-            locals_map[vname] = resolved
-
-    stack = list(reversed(scope_node.children))
-    while stack:
-        cur = stack.pop()
-        if cur.type in _JAVA_METHOD_SCOPE_KINDS or cur.type in DECLARATION_KINDS:
-            continue
-        if cur.type in ("formal_parameter", "enhanced_for_statement"):
-            bind(cur.child_by_field_name("type"), cur.child_by_field_name("name"))
-        elif cur.type == "local_variable_declaration":
-            type_node = cur.child_by_field_name("type")
-            for decl in cur.named_children:
-                if decl.type == "variable_declarator":
-                    bind(type_node, decl.child_by_field_name("name"))
-        stack.extend(reversed(cur.children))
-    return locals_map
+_JAVA_LOCAL_CONTAINER_KINDS = (
+    "block",
+    "constructor_body",
+    "switch_block_statement_group",
+    "switch_rule",
+    "for_statement",
+)
 
 
-def _resolve_local_receiver_type(
-    call_node: Node,
+def _match_java_binding(
+    type_node: Node | None,
+    name_node: Node | None,
     obj_key: str,
-    method_local_types: dict[int, dict[str, str]],
     file_imports: dict[str, str],
     pkg_name: str,
     known_fqnames: set[str],
@@ -893,23 +853,90 @@ def _resolve_local_receiver_type(
     known_names: dict[str, str],
     source_bytes: bytes,
 ) -> str | None:
+    if name_node is None or _get_node_text(name_node, source_bytes).strip() != obj_key:
+        return None
+    resolved = _resolve_java_type(
+        type_node,
+        file_imports,
+        pkg_name,
+        known_fqnames,
+        known_prefixes,
+        known_names,
+        source_bytes,
+    )
+    if resolved is not None:
+        return resolved
+    declared = _strip_java_type_name(type_node, source_bytes)
+    return declared if declared and declared != "var" else None
+
+
+def _resolve_local_receiver_type(
+    call_node: Node,
+    obj_key: str,
+    file_imports: dict[str, str],
+    pkg_name: str,
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    def match(type_node: Node | None, name_node: Node | None) -> str | None:
+        return _match_java_binding(
+            type_node,
+            name_node,
+            obj_key,
+            file_imports,
+            pkg_name,
+            known_fqnames,
+            known_prefixes,
+            known_names,
+            source_bytes,
+        )
+
     cur = call_node.parent
     while cur is not None and cur.type not in DECLARATION_KINDS:
-        if cur.type in _JAVA_METHOD_SCOPE_KINDS:
-            scope_locals = method_local_types.get(cur.id)
-            if scope_locals is None:
-                scope_locals = _collect_java_scope_locals(
-                    cur,
-                    file_imports,
-                    pkg_name,
-                    known_fqnames,
-                    known_prefixes,
-                    known_names,
-                    source_bytes,
-                )
-                method_local_types[cur.id] = scope_locals
-            if obj_key in scope_locals:
-                return scope_locals[obj_key]
+        if cur.type in _JAVA_LOCAL_CONTAINER_KINDS:
+            for child in reversed(cur.children):
+                if (
+                    child.type == "local_variable_declaration"
+                    and child.end_byte <= call_node.start_byte
+                ):
+                    type_node = child.child_by_field_name("type")
+                    for decl in reversed(child.named_children):
+                        if decl.type == "variable_declarator":
+                            matched = match(type_node, decl.child_by_field_name("name"))
+                            if matched is not None:
+                                return matched
+        elif cur.type == "enhanced_for_statement":
+            body = cur.child_by_field_name("body")
+            if (
+                body is not None
+                and body.start_byte <= call_node.start_byte
+                and call_node.end_byte <= body.end_byte
+            ):
+                matched = match(cur.child_by_field_name("type"), cur.child_by_field_name("name"))
+                if matched is not None:
+                    return matched
+        elif cur.type == "try_with_resources_statement":
+            resources = cur.child_by_field_name("resources")
+            if resources is not None:
+                for res in reversed(resources.named_children):
+                    if res.type == "resource" and res.end_byte <= call_node.start_byte:
+                        matched = match(
+                            res.child_by_field_name("type"), res.child_by_field_name("name")
+                        )
+                        if matched is not None:
+                            return matched
+        elif cur.type in _JAVA_METHOD_SCOPE_KINDS:
+            params = cur.child_by_field_name("parameters")
+            if params is not None:
+                for param in params.named_children:
+                    if param.type == "formal_parameter":
+                        matched = match(
+                            param.child_by_field_name("type"), param.child_by_field_name("name")
+                        )
+                        if matched is not None:
+                            return matched
         cur = cur.parent
     return None
 
@@ -1937,7 +1964,6 @@ class JavaPlugin(LanguagePlugin):
         file_imports: dict[str, str] = {}
         const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
         field_types: dict[str, str] = {}
-        method_local_types: dict[int, dict[str, str]] = {}
         columns = LineColumns(source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
 
@@ -2069,7 +2095,6 @@ class JavaPlugin(LanguagePlugin):
                             else _resolve_local_receiver_type(
                                 node,
                                 obj_key,
-                                method_local_types,
                                 file_imports,
                                 pkg_name,
                                 known_fqnames,
