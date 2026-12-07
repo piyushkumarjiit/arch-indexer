@@ -98,6 +98,7 @@ def test_ts_nextjs_pages_and_app_router_entrypoints(tmp_path: Path) -> None:
     (tmp_path / "pages" / "users").mkdir(parents=True)
     (tmp_path / "pages" / "api").mkdir(parents=True)
     (tmp_path / "app" / "(auth)" / "login").mkdir(parents=True)
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "14.2.0"}}')
 
     (tmp_path / "pages" / "index.tsx").write_text(
         "export default function HomePage() { return null; }\n"
@@ -158,6 +159,37 @@ def test_ts_react_router_skips_unresolved_external_components(tmp_path: Path) ->
     unit = IndexUnit(
         unit_id="ts:router",
         name="router",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    spa_routes = [ep for ep in res.entrypoints if ep["kind"] == "spa_route"]
+    assert [ep["route_or_trigger"] for ep in spa_routes] == ["/dashboard"]
+    assert spa_routes[0]["symbol_fqname"] == "src.pages.DashboardPage.DashboardPage"
+
+
+def test_ts_non_nextjs_pages_dir_not_emitted_as_spa_routes(tmp_path: Path) -> None:
+    (tmp_path / "src" / "pages").mkdir(parents=True)
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"react": "18.2.0", "react-router-dom": "6.22.0"}}'
+    )
+    (tmp_path / "src" / "pages" / "DashboardPage.tsx").write_text(
+        "export default function DashboardPage() { return null; }\n"
+    )
+    (tmp_path / "src" / "App.tsx").write_text(
+        "import { Route, Routes } from 'react-router-dom';\n"
+        "import DashboardPage from './pages/DashboardPage';\n"
+        "export default function App() {\n"
+        '  return <Routes><Route path="/dashboard" element={<DashboardPage />} /></Routes>;\n'
+        "}\n"
+    )
+
+    files = sorted(p for p in (tmp_path / "src").rglob("*") if p.is_file())
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:spa",
+        name="spa",
         language="typescript",
         root_dir=tmp_path,
         files=files,

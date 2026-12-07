@@ -91,8 +91,60 @@ def _default_export_fqname(
     return None, 1
 
 
+def _is_nextjs_project_for_file(
+    repo_root: Path, rel_path: str, cache: dict[Path, bool]
+) -> bool:
+    """Return True if ``rel_path``'s nearest package/project has Next.js markers."""
+    root_resolved = repo_root.resolve()
+    cur = (repo_root / rel_path).parent.resolve()
+    visited: list[Path] = []
+    result = False
+    while True:
+        if cur in cache:
+            result = cache[cur]
+            break
+        visited.append(cur)
+        try:
+            has_next_cfg = any(
+                p.name.startswith("next.config.") and p.is_file() for p in cur.iterdir()
+            )
+        except OSError:
+            has_next_cfg = False
+        if has_next_cfg:
+            result = True
+            break
+        pkg_path = cur / "package.json"
+        if pkg_path.is_file():
+            try:
+                data = json.loads(pkg_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict):
+                result = any(
+                    isinstance(data.get(k), dict) and "next" in data[k]
+                    for k in (
+                        "dependencies",
+                        "devDependencies",
+                        "peerDependencies",
+                        "optionalDependencies",
+                    )
+                )
+            break
+        if cur == root_resolved or cur.parent == cur:
+            break
+        cur = cur.parent
+    for d in visited:
+        cache[d] = result
+    return result
+
+
 def _nextjs_spa_route(
-    rel_path: str, root_node: Node, module_name: str, source_bytes: bytes
+    rel_path: str,
+    root_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    repo_root: Path | None = None,
+    nextjs_cache: dict[Path, bool] | None = None,
 ) -> dict[str, Any] | None:
     """Emit a ``spa_route`` entrypoint for Next.js ``pages/`` or ``app/**/page.*`` files."""
     norm = rel_path.replace("\\", "/")
@@ -112,6 +164,11 @@ def _nextjs_spa_route(
         if segs[-1] == "index":
             segs.pop()
         route_path = "/" + "/".join(segs) if segs else "/"
+
+    if repo_root is not None and not _is_nextjs_project_for_file(
+        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
+    ):
+        return None
 
     fqname, line = _default_export_fqname(root_node, module_name, source_bytes)
     if fqname is None:
@@ -1239,6 +1296,7 @@ class TypeScriptPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]] = []
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
+        nextjs_cache: dict[Path, bool] = {}
 
         for full_path in unit.files:
             try:
@@ -1270,6 +1328,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 entrypoints,
                 facts,
                 include_tests=include_tests,
+                nextjs_cache=nextjs_cache,
             )
 
         entrypoints.extend(
@@ -1313,6 +1372,7 @@ class TypeScriptPlugin(LanguagePlugin):
         facts: list[dict[str, Any]] | None = None,
         *,
         include_tests: bool = False,
+        nextjs_cache: dict[Path, bool] | None = None,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -1328,7 +1388,14 @@ class TypeScriptPlugin(LanguagePlugin):
         is_legacy_test_only = is_test and not is_test_path(rel_path)
 
         if not is_test:
-            next_ep = _nextjs_spa_route(rel_path, root, module_name, source_bytes)
+            next_ep = _nextjs_spa_route(
+                rel_path,
+                root,
+                module_name,
+                source_bytes,
+                repo_root=repo_root,
+                nextjs_cache=nextjs_cache,
+            )
             if next_ep is not None:
                 entrypoints.append(next_ep)
 
