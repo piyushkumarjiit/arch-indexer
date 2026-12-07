@@ -304,4 +304,4 @@ def test_dead_modules_skips_library_with_only_package_json_scripts(tmp_path: Pat
     assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
     report = check_arch(repo)
     assert report.dead_modules == []
-    assert any("skipping entrypoint-reachability dead-module check" in w for w in report.warnings)
+    assert any("skipping entrypoint-reachability dead-module check" in w for w in report.notes)
