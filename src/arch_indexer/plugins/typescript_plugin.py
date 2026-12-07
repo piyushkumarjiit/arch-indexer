@@ -91,9 +91,7 @@ def _default_export_fqname(
     return None, 1
 
 
-def _is_nextjs_project_for_file(
-    repo_root: Path, rel_path: str, cache: dict[Path, bool]
-) -> bool:
+def _is_nextjs_project_for_file(repo_root: Path, rel_path: str, cache: dict[Path, bool]) -> bool:
     """Return True if ``rel_path``'s nearest package/project has Next.js markers."""
     root_resolved = repo_root.resolve()
     cur = (repo_root / rel_path).parent.resolve()

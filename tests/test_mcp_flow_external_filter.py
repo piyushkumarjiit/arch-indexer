@@ -121,7 +121,9 @@ def test_flow_trace_bfs_limit_not_starved_by_externals(tmp_path: Path) -> None:
     cache.mkdir()
     docs.mkdir()
     (repo / "app.py").write_text("def main():\n    return 1\n")
-    (repo / "z_service.py").write_text("def handle():\n    return leaf()\n\ndef leaf():\n    return 2\n")
+    (repo / "z_service.py").write_text(
+        "def handle():\n    return leaf()\n\ndef leaf():\n    return 2\n"
+    )
 
     store = IndexStore(cache / "repos" / get_repo_cache_id(repo) / "index.db")
     store.insert_files(

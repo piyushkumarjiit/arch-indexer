@@ -217,7 +217,8 @@ def test_ts_suspense_fallback_attr_ignored_in_routes_and_ui_roots(tmp_path: Path
         "export default function App() {\n"
         "  return (\n"
         "    <Routes>\n"
-        '      <Route path="/dashboard" element={<Suspense fallback={<Spinner />}><DashboardPage /></Suspense>} />\n'
+        '      <Route path="/dashboard" element={<Suspense fallback={<Spinner />}>'
+        "<DashboardPage /></Suspense>} />\n"
         "    </Routes>\n"
         "  );\n"
         "}\n"
