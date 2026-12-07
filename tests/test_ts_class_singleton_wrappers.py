@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for TS class-singleton HTTP wrappers, local-var fetch URLs, and static asset filter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from arch_indexer.checks.ai_audit import run_ai_audit
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.graph import build_graph
+from arch_indexer.indexer import run_index
+from arch_indexer.store import IndexStore
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_ts_class_singleton_local_var_and_bound_verb_wrappers(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "api" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.get('/cameras')\n"
+            "def list_cameras():\n"
+            "    return []\n\n"
+            "@app.post('/alpr/search')\n"
+            "def alpr_search():\n"
+            "    return {}\n\n"
+            "@app.delete('/cameras/{camera_id}')\n"
+            "def delete_camera(camera_id: str):\n"
+            "    return {'id': camera_id}\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "api" / "client.ts",
+        (
+            "export class ApiClient {\n"
+            "  private baseUrl = '/api';\n"
+            "  public async request<T>(path: string, init: RequestInit = {}): Promise<T> {\n"
+            "    const url = `${this.baseUrl.replace(/\\/+$/, '')}/${path.replace(/^\\/+/, '')}`;\n"
+            "    const resp = await fetch(url, init);\n"
+            "    return (await resp.json()) as T;\n"
+            "  }\n"
+            "  public get<T>(path: string, init?: RequestInit): Promise<T> {\n"
+            "    return this.request<T>(path, { ...init, method: 'GET' });\n"
+            "  }\n"
+            "  public post<T>(path: string, body?: unknown): Promise<T> {\n"
+            "    return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) });\n"
+            "  }\n"
+            "  public delete<T>(path: string, init?: RequestInit): Promise<T> {\n"
+            "    return this.request<T>(path, { ...init, method: 'DELETE' });\n"
+            "  }\n"
+            "}\n"
+            "export const apiClient = new ApiClient();\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "features" / "alpr" / "api.ts",
+        (
+            "import { apiClient } from '../../api/client';\n\n"
+            "async function call<T>(path: string, method: string, body?: unknown): Promise<T> {\n"
+            "  return apiClient.request<T>(path, { method, body: JSON.stringify(body) });\n"
+            "}\n\n"
+            "export function searchPlate(plate: string) {\n"
+            "  return call('/alpr/search', 'POST', { plate });\n"
+            "}\n"
+            "export function listCameras() {\n"
+            "  return apiClient.get('/cameras');\n"
+            "}\n"
+            "export function removeCamera(id: string) {\n"
+            "  return apiClient.delete(`/cameras/${id}`);\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+
+    with IndexStore(index_db, read_only=True) as store:
+        refs = store.conn.execute(
+            'SELECT symbol_fqname, file_path, ref_kind FROM "references" '
+            "WHERE file_path = 'web/src/features/alpr/api.ts' AND ref_kind = 'call'"
+        ).fetchall()
+        ref_targets = {r["symbol_fqname"] for r in refs}
+        assert "web.src.api.client.ApiClient.request" in ref_targets
+        assert "web.src.api.client.ApiClient.get" in ref_targets
+        assert "web.src.api.client.ApiClient.delete" in ref_targets
+        graph = build_graph(store, tmp_path)
+    fe_nodes = [n for n in graph["nodes"] if n.get("kind") == "frontend_caller"]
+    fe_pairs = {
+        (n.get("metadata", {}).get("method"), n.get("metadata", {}).get("route")) for n in fe_nodes
+    }
+    assert ("POST", "/alpr/search") in fe_pairs
+    assert ("GET", "/cameras") in fe_pairs
+    assert ("DELETE", "/cameras/{id}") in fe_pairs
+
+    http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
+    linked_be = {e["target"] for e in http_edges}
+    assert any("/alpr/search" in t for t in linked_be)
+    assert any("/cameras" in t for t in linked_be)
+
+
+def test_ts_same_file_singleton_instantiation(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "api" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.post('/items')\n"
+            "def create_item():\n"
+            "    return {}\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "service.ts",
+        (
+            "class LocalClient {\n"
+            "  async request(path: string, init: RequestInit = {}) {\n"
+            "    const target = `/api/${path.replace(/^\\/+/, '')}`;\n"
+            "    return fetch(target, init);\n"
+            "  }\n"
+            "  post(path: string, body: unknown) {\n"
+            "    return this.request(path, { method: 'POST', body: JSON.stringify(body) });\n"
+            "  }\n"
+            "}\n"
+            "const client = new LocalClient();\n"
+            "export function submitItem() {\n"
+            "  return client.post('/items', { ok: true });\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        refs = store.conn.execute(
+            'SELECT symbol_fqname FROM "references" '
+            "WHERE file_path = 'web/src/service.ts' AND ref_kind = 'call'"
+        ).fetchall()
+        assert "web.src.service.LocalClient.post" in {r["symbol_fqname"] for r in refs}
+        graph = build_graph(store, tmp_path)
+    fe_nodes = [n for n in graph["nodes"] if n.get("kind") == "frontend_caller"]
+    assert any(
+        n.get("metadata", {}).get("method") == "POST"
+        and n.get("metadata", {}).get("route") == "/items"
+        for n in fe_nodes
+    )
+
+
+def test_ai_audit_excludes_static_public_assets(tmp_path: Path) -> None:
+    _write(tmp_path / "web" / "public" / "config.json", '{"env":"prod"}\n')
+    _write(
+        tmp_path / "web" / "src" / "auth" / "AuthProvider.tsx",
+        (
+            "export async function loadConfig() {\n"
+            "  await fetch('/config.json');\n"
+            "  await fetch('/missing-asset.json');\n"
+            "}\n"
+        ),
+    )
+    _write(
+        tmp_path / "api" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.get('/health')\n"
+            "def health():\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        graph = build_graph(store, tmp_path)
+    audit = run_ai_audit(graph, tmp_path, cache_dir=cache_dir)
+
+    dead_routes = {r["route"] for r in audit["dead_fe_routes"]}
+    assert "/config.json" not in dead_routes
+    assert "/missing-asset.json" in dead_routes

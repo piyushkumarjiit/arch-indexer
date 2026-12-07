@@ -165,10 +165,10 @@ def _extract_ts_params(func_node: Node, source: bytes) -> list[str]:
     return out
 
 
-def _extract_object_literal_methods(file_path: str, source: bytes) -> list[_ObjMethod]:
-    """Extract object-literal method definitions (e.g. ``const api = { get: (u) => ... }``)."""
-    parser = _get_ts_parser(file_path)
-    tree = parser.parse(source)
+def _extract_object_literal_methods_from_tree(
+    file_path: str, root: Node, source: bytes
+) -> list[_ObjMethod]:
+    """Extract object-literal method definitions from a parsed JS/TS AST."""
     methods: list[_ObjMethod] = []
 
     def visit(node: Node) -> None:
@@ -219,8 +219,46 @@ def _extract_object_literal_methods(file_path: str, source: bytes) -> list[_ObjM
         for child in node.children:
             visit(child)
 
-    visit(tree.root_node)
+    visit(root)
     return methods
+
+
+def _extract_object_literal_methods(file_path: str, source: bytes) -> list[_ObjMethod]:
+    """Extract object-literal method definitions (e.g. ``const api = { get: (u) => ... }``)."""
+    parser = _get_ts_parser(file_path)
+    tree = parser.parse(source)
+    return _extract_object_literal_methods_from_tree(file_path, tree.root_node, source)
+
+
+def _extract_singleton_instantiations_from_tree(root: Node, source: bytes) -> list[tuple[str, str]]:
+    """Extract ``const x = new ClassName(...)`` bindings as ``(var_name, ctor_name)``."""
+    out: list[tuple[str, str]] = []
+
+    def visit(node: Node) -> None:
+        var_name: str | None = None
+        val_node: Node | None = None
+        if node.type == "variable_declarator":
+            name_node = node.child_by_field_name("name")
+            if name_node is not None and name_node.type == "identifier":
+                var_name = _node_text(name_node, source).strip()
+                val_node = _unwrap_ts_expr(node.child_by_field_name("value"))
+        elif node.type == "assignment_expression":
+            left = node.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                var_name = _node_text(left, source).strip()
+                val_node = _unwrap_ts_expr(node.child_by_field_name("right"))
+
+        if var_name and val_node is not None and val_node.type == "new_expression":
+            ctor_node = val_node.child_by_field_name("constructor")
+            ctor_name = _node_text(ctor_node, source).strip()
+            if ctor_name:
+                out.append((var_name, ctor_name))
+
+        for child in node.children:
+            visit(child)
+
+    visit(root)
+    return out
 
 
 def _fact_in_span(fact: Mapping[str, Any], method: _ObjMethod) -> bool:
@@ -357,8 +395,24 @@ def _analyze_http_wrappers(
     wrapper_params: dict[str, set[int]] = {}
     wrapper_hops: dict[str, int] = {}
     wrapper_fetch_sites: dict[str, tuple[str, int]] = {}
+    wrapper_methods_by_fq: dict[str, str] = {}
     wrapper_internal_sites: set[tuple[str, int]] = set()
     wrapper_defs: dict[str, HttpWrapperDef] = {}
+
+    file_lines_cache: dict[str, list[str] | None] = {}
+
+    def _get_file_lines(fpath: str) -> list[str] | None:
+        if repo is None:
+            return None
+        if fpath not in file_lines_cache:
+            abs_path = repo / fpath
+            try:
+                file_lines_cache[fpath] = abs_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+            except OSError:
+                file_lines_cache[fpath] = None
+        return file_lines_cache[fpath]
 
     calls_by_enclosing: dict[str, list[Mapping[str, Any]]] = {}
     calls_with_enclosing: list[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = []
@@ -372,8 +426,9 @@ def _analyze_http_wrappers(
             continue
         calls_by_enclosing.setdefault(enc["fqname"], []).append(fact)
 
-    # Extract object-literal methods from JS/TS source files when repo is available.
+    # Extract object-literal methods and class singleton instantiations from JS/TS source files.
     obj_methods_by_file: dict[str, list[_ObjMethod]] = {}
+    raw_singletons_by_file: dict[str, list[tuple[str, str]]] = {}
     if repo is not None:
         candidate_files = {f["file_path"] for f in call_facts} | {
             fp for fp in symbols_by_file if in_wrapper_scope(fp)
@@ -386,9 +441,42 @@ def _analyze_http_wrappers(
                 source = abs_path.read_bytes()
             except OSError:
                 continue
-            parsed = _extract_object_literal_methods(rel_path, source)
+            tree = _get_ts_parser(rel_path).parse(source)
+            parsed = _extract_object_literal_methods_from_tree(rel_path, tree.root_node, source)
             if parsed:
                 obj_methods_by_file[rel_path] = parsed
+            singletons = _extract_singleton_instantiations_from_tree(tree.root_node, source)
+            if singletons:
+                raw_singletons_by_file[rel_path] = singletons
+
+    def _resolve_singleton_class(fpath: str, ctor_name: str) -> str | None:
+        for cand in same_file_by_name.get((fpath, ctor_name), ()):
+            if js_symbols_by_fqname[cand].get("kind") == "class":
+                return cand
+        for cand in same_file_by_name.get((fpath, ctor_name), ()):
+            return cand
+        if "." not in ctor_name:
+            for imp in import_refs_by_file.get(fpath, ()):
+                imp_norm = _EXT_IN_REF_RE.sub("", imp)
+                if imp_norm in js_symbols_by_fqname and (
+                    imp_norm.endswith(f".{ctor_name}")
+                    or js_symbols_by_fqname[imp_norm].get("name") == ctor_name
+                ):
+                    return imp_norm
+        return None
+
+    singletons_by_file: dict[tuple[str, str], str] = {}
+    singletons_by_fqname: dict[str, str] = {}
+    for fpath, pairs in raw_singletons_by_file.items():
+        no_ext = Path(fpath).with_suffix("").as_posix().replace("/", ".")
+        prefixes = (no_ext, no_ext[: -len(".index")]) if no_ext.endswith(".index") else (no_ext,)
+        for var_name, ctor_name in pairs:
+            cls_fq = _resolve_singleton_class(fpath, ctor_name)
+            if cls_fq is None:
+                continue
+            singletons_by_file[(fpath, var_name)] = cls_fq
+            for mp in prefixes:
+                singletons_by_fqname[f"{mp}.{var_name}"] = cls_fq
 
     # Level 0 wrappers directly calling fetch/axios/httpClient with a URL param.
     for enc_fq, facts_list in calls_by_enclosing.items():
@@ -403,6 +491,21 @@ def _analyze_http_wrappers(
             if not isinstance(params, list) or not params:
                 continue
             p_idxs = _url_param_indices(args, params, {0})
+            if not p_idxs and args:
+                arg0 = next((a for a in args if a.get("pos") == 0), None)
+                arg0_txt = str(arg0.get("text") or "").strip() if isinstance(arg0, Mapping) else ""
+                if arg0_txt and _IDENT_RE.fullmatch(arg0_txt):
+                    enc_sym = js_symbols_by_fqname[enc_fq]
+                    start_line = enc_sym.get("start_line")
+                    lines = (
+                        _get_file_lines(str(fact["file_path"])) if start_line is not None else None
+                    )
+                    if lines is not None:
+                        rhs = _extract_local_var_rhs(
+                            lines, int(start_line), int(fact["line"]), arg0_txt
+                        )
+                        if rhs is not None and not _is_external_absolute_url_arg({"text": rhs}):
+                            p_idxs = _url_param_indices([{"pos": 0, "text": rhs}], params, {0})
             if p_idxs:
                 site = (str(fact["file_path"]), int(fact["line"]))
                 wrapper_params.setdefault(enc_fq, set()).update(p_idxs)
@@ -412,6 +515,8 @@ def _analyze_http_wrappers(
                 sym = js_symbols_by_fqname[enc_fq]
                 wname = str(sym.get("name") or enc_fq.rsplit(".", 1)[-1])
                 http_method = extra.get("http_method") if isinstance(extra, dict) else None
+                if http_method:
+                    wrapper_methods_by_fq.setdefault(enc_fq, str(http_method).upper())
                 wrapper_defs.setdefault(
                     wname,
                     HttpWrapperDef(
@@ -459,6 +564,18 @@ def _analyze_http_wrappers(
             for cand in same_file_by_name.get((fpath, short), ()):
                 if cand.endswith(f".{nt}"):
                     add_target(cand)
+            head, rest = nt.split(".", 1)
+            if (fpath, head) in singletons_by_file:
+                add_target(f"{singletons_by_file[(fpath, head)]}.{rest}")
+            for imp in import_refs_by_file.get(fpath, ()):
+                imp_norm = _EXT_IN_REF_RE.sub("", imp)
+                if imp_norm.rsplit(".", 1)[-1] == head and imp_norm in singletons_by_fqname:
+                    add_target(f"{singletons_by_fqname[imp_norm]}.{rest}")
+        nfq = str(fact.get("name_fqname") or "").strip()
+        if nfq and "." in nfq:
+            nfq_head, nfq_rest = nfq.rsplit(".", 1)
+            if nfq_head in singletons_by_fqname:
+                add_target(f"{singletons_by_fqname[nfq_head]}.{nfq_rest}")
         return out
 
     # Propagate 1..3 hops for layered symbol wrappers (e.g. apiRequest -> trackedFetch -> fetch).
@@ -488,9 +605,20 @@ def _analyze_http_wrappers(
                         if enc_fq in wrapper_fetch_sites:
                             sym = js_symbols_by_fqname[enc_fq]
                             wname = str(sym.get("name") or enc_fq.rsplit(".", 1)[-1])
-                            http_method = _bound_http_verb(args, target_idxs) or (
-                                extra.get("http_method") if isinstance(extra, dict) else None
+                            http_method = (
+                                _bound_http_verb(args, target_idxs)
+                                or (extra.get("http_method") if isinstance(extra, dict) else None)
+                                or next(
+                                    (
+                                        wrapper_methods_by_fq[t]
+                                        for t in matched_targets
+                                        if t in wrapper_methods_by_fq
+                                    ),
+                                    None,
+                                )
                             )
+                            if http_method:
+                                wrapper_methods_by_fq.setdefault(enc_fq, str(http_method).upper())
                             wrapper_defs.setdefault(
                                 wname,
                                 HttpWrapperDef(
@@ -564,6 +692,7 @@ def _analyze_http_wrappers(
     return {
         "wrapper_params": wrapper_params,
         "wrapper_defs": wrapper_defs,
+        "wrapper_methods_by_fq": wrapper_methods_by_fq,
         "obj_wrapper_defs": obj_wrapper_defs,
         "import_refs_by_file": import_refs_by_file,
         "wrapper_internal_sites": wrapper_internal_sites,
@@ -576,6 +705,7 @@ def _analyze_http_wrappers(
         "imported_helpers_by_file": imported_helpers_by_file,
         "calls_with_enclosing": calls_with_enclosing,
         "resolve_call_target_fqs": resolve_call_target_fqs,
+        "get_file_lines": _get_file_lines,
     }
 
 
@@ -735,6 +865,8 @@ def _http_wrappers(
     ]
     calls_with_enclosing = analysis["calls_with_enclosing"]
     resolve_call_target_fqs = analysis["resolve_call_target_fqs"]
+    wrapper_methods_by_fq: dict[str, str] = analysis.get("wrapper_methods_by_fq", {})
+    _get_file_lines = analysis.get("get_file_lines")
 
     def _module_prefixes(fpath: str) -> tuple[str, ...]:
         no_ext = Path(fpath).with_suffix("").as_posix().replace("/", ".")
@@ -817,20 +949,21 @@ def _http_wrappers(
         best = [w for w in matched if _shared_dir_prefix_len(fpath, w.file_path) == best_len]
         return best[0] if len(best) == 1 else None
 
-    file_lines_cache: dict[str, list[str] | None] = {}
+    if _get_file_lines is None:
+        file_lines_cache: dict[str, list[str] | None] = {}
 
-    def _get_file_lines(fpath: str) -> list[str] | None:
-        if repo is None:
-            return None
-        if fpath not in file_lines_cache:
-            abs_path = repo / fpath
-            try:
-                file_lines_cache[fpath] = abs_path.read_text(
-                    encoding="utf-8", errors="replace"
-                ).splitlines()
-            except OSError:
-                file_lines_cache[fpath] = None
-        return file_lines_cache[fpath]
+        def _get_file_lines(fpath: str) -> list[str] | None:
+            if repo is None:
+                return None
+            if fpath not in file_lines_cache:
+                abs_path = repo / fpath
+                try:
+                    file_lines_cache[fpath] = abs_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
+                except OSError:
+                    file_lines_cache[fpath] = None
+            return file_lines_cache[fpath]
 
     known_route_prefixes: set[str] = {"api"}
     for ep in entrypoint_rows:
@@ -901,9 +1034,12 @@ def _http_wrappers(
         fpath = fact["file_path"]
         line = int(fact["line"])
         targets = resolve_call_target_fqs(fact, enc["fqname"] if enc else None)
+        matched_targets: list[str] = []
         matched_idxs: set[int] = set()
         for t in targets:
-            matched_idxs.update(wrapper_params.get(t, ()))
+            if t in wrapper_params:
+                matched_targets.append(t)
+                matched_idxs.update(wrapper_params[t])
 
         matched_obj_def: HttpWrapperDef | None = None
         if not matched_idxs and obj_wrapper_defs:
@@ -928,8 +1064,15 @@ def _http_wrappers(
             continue
         extra = _json_obj(fact.get("extra_json"))
         http_method = extra.get("http_method") if isinstance(extra, dict) else None
+        if not http_method and matched_targets:
+            for t in matched_targets:
+                if t in wrapper_methods_by_fq:
+                    http_method = wrapper_methods_by_fq[t]
+                    break
         if not http_method and matched_obj_def is not None:
             http_method = matched_obj_def.http_method
+        if not http_method:
+            http_method = _bound_http_verb(args, matched_idxs)
         key = (fpath, line, url_val)
         if key in seen_sites:
             continue

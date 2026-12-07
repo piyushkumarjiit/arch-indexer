@@ -254,6 +254,20 @@ def _collect_be_http_entrypoints(
     return candidates
 
 
+def _is_static_public_asset(fe_r: str, fp: str, repo_root: Path | None) -> bool:
+    """Return True when an unlinked relative FE route resolves to ``<fe_root>/public/<path>``."""
+    if repo_root is None:
+        return False
+    raw = fe_r.strip()
+    if not raw or raw.startswith(("http://", "https://", "//")):
+        return False
+    rel_route = raw.lstrip("/").split("?", 1)[0].split("#", 1)[0].strip()
+    if not rel_route or ".." in Path(rel_route).parts:
+        return False
+    parents = (Path(fp).parent, *Path(fp).parent.parents) if fp else (Path("."),)
+    return any((repo_root / parent / "public" / rel_route).is_file() for parent in parents)
+
+
 def _collect_fe_findings(
     nodes: list[Mapping[str, Any]],
     fe_linked: set[str],
@@ -262,6 +276,8 @@ def _collect_fe_findings(
     has_ep_table: bool,
     be_candidates: list[dict[str, Any]],
     include_infra: bool,
+    *,
+    repo_root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[tuple[str, str]], int]:
     dead_fe: list[dict[str, Any]] = []
     unresolved_fe: list[dict[str, Any]] = []
@@ -272,11 +288,17 @@ def _collect_fe_findings(
     def _process(fe_id: str, fe_m: str, fe_r: str, fp: str, ln: int, *, is_linked: bool) -> None:
         nonlocal in_repo_fe_count
         cls = classify_fe_route(fe_r)
-        if cls != "external_origin":
+        if (
+            not is_linked
+            and cls != "external_origin"
+            and _is_static_public_asset(fe_r, fp, repo_root)
+        ):
+            cls = "static_asset"
+        if cls not in ("external_origin", "static_asset"):
             in_repo_fe_count += 1
         if is_linked:
             return
-        if cls == "external_origin" or (cls == "infra" and not include_infra):
+        if cls in ("external_origin", "static_asset") or (cls == "infra" and not include_infra):
             return
         entry = {"id": fe_id, "method": fe_m, "route": fe_r, "file": fp, "line": ln}
         if cls == "unresolved_template" or fe_r.strip().startswith("${"):
@@ -357,6 +379,8 @@ def _evaluate_audit(
     graph: Mapping[str, Any],
     conn: sqlite3.Connection | None,
     include_infra: bool,
+    *,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     nodes = [n for n in graph.get("nodes", ()) if isinstance(n, Mapping)]
     edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
@@ -381,7 +405,14 @@ def _evaluate_audit(
 
     be_candidates = _collect_be_http_entrypoints(conn, graph, has_ep_table)
     dead_fe, unresolved_fe, limitations, api_calls, in_repo_fe_count = _collect_fe_findings(
-        nodes, fe_linked, be_linked, conn, has_ep_table, be_candidates, include_infra
+        nodes,
+        fe_linked,
+        be_linked,
+        conn,
+        has_ep_table,
+        be_candidates,
+        include_infra,
+        repo_root=repo_root,
     )
 
     if _has_indexed_files(graph, conn) and in_repo_fe_count == 0:
@@ -441,8 +472,9 @@ def run_ai_audit(
 
     Falls back cleanly to ``graph``-only analysis when ``index.db`` is absent.
     """
-    index_db = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
+    repo_root = Path(repo_path)
+    index_db = RepoCachePaths.from_repo(repo_root, cache_dir_override=cache_dir).index_db
     if index_db.is_file():
         with IndexStore(index_db, read_only=True) as store:
-            return _evaluate_audit(graph, store.conn, include_infra)
-    return _evaluate_audit(graph, None, include_infra)
+            return _evaluate_audit(graph, store.conn, include_infra, repo_root=repo_root)
+    return _evaluate_audit(graph, None, include_infra, repo_root=repo_root)
