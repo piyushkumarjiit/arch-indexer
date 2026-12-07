@@ -519,6 +519,7 @@ CREATE TABLE IF NOT EXISTS symbol_roles (
 
 CREATE INDEX IF NOT EXISTS idx_files_unit_id ON files(unit_id);
 CREATE INDEX IF NOT EXISTS idx_symbols_fqname ON symbols(fqname);
+CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
 CREATE INDEX IF NOT EXISTS idx_refs_symbol_fqname ON "references"(symbol_fqname);
 CREATE INDEX IF NOT EXISTS idx_refs_file_path ON "references"(file_path);

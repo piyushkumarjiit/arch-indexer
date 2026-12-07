@@ -197,6 +197,8 @@ def build_call_graph(
                 overrides_of.setdefault(r["target_fqname"], []).append(r["source_fqname"])
         for caller_fq, edges in list(forward.items()):
             for edge in list(edges):
+                if edge.kind == "registers":
+                    continue
                 callee_fq = edge.callee
                 callee_sym = sym_by_fq.get(callee_fq)
                 if callee_sym is None or "." not in callee_fq:
@@ -241,34 +243,48 @@ def build_call_graph(
             if s["kind"] == "method" and "." in s["fqname"]:
                 methods_by_class_list.setdefault(s["fqname"].rsplit(".", 1)[0], []).append(s)
 
-        reg_rows = _rows_as_dicts(
-            conn.execute(
-                "SELECT file_path, line, name_text, name_fqname, args_json FROM facts "
-                "WHERE kind = 'register' ORDER BY file_path, line"
-            )
+        meta_row = (
+            conn.execute("SELECT value FROM meta WHERE key = 'call_edges_has_registers'").fetchone()
+            if use_persisted_edges and "meta" in tables
+            else None
         )
-        for r in reg_rows:
-            caller = resolve_enclosing_caller(callers_by_file, r["file_path"], r["line"])
-            if not caller:
-                continue
-            try:
-                args = json.loads(r["args_json"] or "[]")
-            except json.JSONDecodeError:
-                args = []
-            for arg in args if isinstance(args, list) else ():
-                tgt = sym_by_fq.get(arg.get("ref_fqname") or "") if isinstance(arg, dict) else None
-                if tgt is None:
+        has_persisted_registers = meta_row is not None and meta_row[0] == "1"
+        if not has_persisted_registers:
+            reg_rows = _rows_as_dicts(
+                conn.execute(
+                    "SELECT file_path, line, name_text, name_fqname, args_json FROM facts "
+                    "WHERE kind = 'register' ORDER BY file_path, line"
+                )
+            )
+            for r in reg_rows:
+                caller = resolve_enclosing_caller(callers_by_file, r["file_path"], r["line"])
+                if not caller:
                     continue
-                if tgt["kind"] in ("function", "method") and not arg.get("alias"):
-                    add_edge(caller, tgt["fqname"], r["file_path"], r["line"], "registers")
-                elif tgt["kind"] == "class" and (
-                    file_info.get(r["file_path"], {}).get("language") in _CALLBACK_LANGUAGES
-                ):
-                    for m in sorted(
-                        methods_by_class_list.get(tgt["fqname"], ()), key=lambda x: x["fqname"]
+                try:
+                    args = json.loads(r["args_json"] or "[]")
+                except json.JSONDecodeError:
+                    args = []
+                for arg in args if isinstance(args, list) else ():
+                    tgt = (
+                        sym_by_fq.get(arg.get("ref_fqname") or "")
+                        if isinstance(arg, dict)
+                        else None
+                    )
+                    if tgt is None:
+                        continue
+                    if tgt["kind"] in ("function", "method") and not arg.get("alias"):
+                        add_edge(caller, tgt["fqname"], r["file_path"], r["line"], "registers")
+                    elif tgt["kind"] == "class" and (
+                        file_info.get(r["file_path"], {}).get("language") in _CALLBACK_LANGUAGES
                     ):
-                        if CALLBACK_METHOD_PATTERNS.match(m["name"]):
-                            add_edge(caller, m["fqname"], r["file_path"], r["line"], "registers")
+                        for m in sorted(
+                            methods_by_class_list.get(tgt["fqname"], ()),
+                            key=lambda x: x["fqname"],
+                        ):
+                            if CALLBACK_METHOD_PATTERNS.match(m["name"]):
+                                add_edge(
+                                    caller, m["fqname"], r["file_path"], r["line"], "registers"
+                                )
 
         # Boot facts -> trigger entrypoints
         triggers = [

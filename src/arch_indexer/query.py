@@ -483,7 +483,16 @@ def resolve_symbol(conn: sqlite3.Connection, text: str) -> Resolution:
     if not rows:
         match_kind = "suffix"
         clause, params = _match_clause("fqname", normalised)
-        rows = conn.execute(f"{_SYMBOL_SELECT} WHERE {clause}{_SYMBOL_ORDER}", params).fetchall()
+        if "." in normalised and not any(ch in normalised for ch in ("(", ")", "#", "/")):
+            short_name = normalised.rsplit(".", 1)[1]
+            rows = conn.execute(
+                f"{_SYMBOL_SELECT} WHERE name = ? AND {clause}{_SYMBOL_ORDER}",
+                [short_name, *params],
+            ).fetchall()
+        if not rows:
+            rows = conn.execute(
+                f"{_SYMBOL_SELECT} WHERE {clause}{_SYMBOL_ORDER}", params
+            ).fetchall()
     if rows:
         defs = [_symbol_dict(row) for row in rows]
         fqnames = sorted({d["fqname"] for d in defs})

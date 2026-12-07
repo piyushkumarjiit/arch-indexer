@@ -207,20 +207,27 @@ def _has_dir_segment(path: str, dir_name: str) -> bool:
     return any(part.lower() == dir_name for part in parts[:-1])
 
 
+@lru_cache(maxsize=16384)
+def _is_default_excluded(path: str) -> bool:
+    """Cached default ``e2e/`` exclusion check using string segment splitting."""
+    norm = _normalize_rel_path(path)
+    if not norm or "/" not in norm:
+        return False
+    parts = [seg for seg in norm.split("/") if seg]
+    return len(parts) >= 2 and any(_is_e2e_segment(part) for part in parts[:-1])
+
+
 def is_excluded_by_scope(path: str, scope_options: ScopeOptions | None = None) -> bool:
     """Whether ``path`` is excluded by ``[scope]`` rules or default ``e2e/`` exclusion."""
-    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+    if scope_options is None:
+        return _is_default_excluded(path)
+    if _matches_any_glob(path, scope_options.include_globs):
         return False
-    if scope_options is not None and _matches_any_glob(path, scope_options.exclude_globs):
+    if _matches_any_glob(path, scope_options.exclude_globs):
         return True
-    if (
-        scope_options is not None
-        and scope_options.exclude_scripts
-        and _has_dir_segment(path, "scripts")
-    ):
+    if scope_options.exclude_scripts and _has_dir_segment(path, "scripts"):
         return True
-    parts = PurePosixPath(_normalize_rel_path(path)).parts
-    return len(parts) >= 2 and any(_is_e2e_segment(part) for part in parts[:-1])
+    return _is_default_excluded(path)
 
 
 def in_scope(

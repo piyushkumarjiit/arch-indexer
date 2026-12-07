@@ -33,6 +33,8 @@ from arch_indexer.core.entrypoints import list_entrypoint_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
+    _CALLBACK_LANGUAGES,
+    CALLBACK_METHOD_PATTERNS,
     DEFAULT_DISPATCH_FANOUT_CAP,
     _dispatch_edges,
     build_graph,
@@ -762,6 +764,68 @@ def _execute_tier2_plans(
     return {idx: res for (idx, _plan, _target_unit), res in zip(jobs, ordered_results, strict=True)}
 
 
+def _collect_register_call_edges(
+    store: IndexStore,
+    callers_by_file: dict[str, Any],
+    caller_symbols: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Resolve ``register`` facts into persisted ``call_edges`` rows."""
+    reg_rows = store.conn.execute(
+        "SELECT file_path, line, args_json FROM facts "
+        "WHERE kind = 'register' AND args_json LIKE '%ref_fqname%' ORDER BY file_path, line"
+    ).fetchall()
+    if not reg_rows:
+        return []
+    sym_by_fq = {s["fqname"]: s for s in caller_symbols}
+    methods_by_class: dict[str, list[dict[str, Any]]] = {}
+    for s in caller_symbols:
+        if s["kind"] == "method" and "." in s["fqname"]:
+            methods_by_class.setdefault(s["fqname"].rsplit(".", 1)[0], []).append(s)
+    lang_by_file = dict(store.conn.execute("SELECT path, language FROM files").fetchall())
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, int]] = set()
+    for fp, ln, raw in reg_rows:
+        caller = resolve_enclosing_caller(callers_by_file, fp, ln)
+        if not caller:
+            continue
+        try:
+            args = json.loads(raw or "[]")
+        except json.JSONDecodeError:
+            continue
+        for arg in args if isinstance(args, list) else ():
+            if not isinstance(arg, dict):
+                continue
+            rfq = arg.get("ref_fqname") or ""
+            tgt = sym_by_fq.get(rfq)
+            if tgt is None:
+                continue
+            targets: list[str] = []
+            if tgt["kind"] in ("function", "method") and not arg.get("alias"):
+                targets.append(rfq)
+            elif tgt["kind"] == "class" and lang_by_file.get(fp) in _CALLBACK_LANGUAGES:
+                targets.extend(
+                    m["fqname"]
+                    for m in methods_by_class.get(rfq, ())
+                    if CALLBACK_METHOD_PATTERNS.match(m["name"])
+                )
+            for callee in targets:
+                if caller == callee:
+                    continue
+                key = (caller, callee, fp, int(ln))
+                if key not in seen:
+                    seen.add(key)
+                    edges.append(
+                        {
+                            "caller_fqname": caller,
+                            "callee_fqname": callee,
+                            "file_path": fp,
+                            "line": int(ln),
+                            "edge_kind": "registers",
+                        }
+                    )
+    return edges
+
+
 def _populate_call_edges_and_roles(
     store: IndexStore,
     symbol_recs: list[dict[str, Any]],
@@ -847,7 +911,9 @@ def _populate_call_edges_and_roles(
                 "edge_kind": "dispatch",
             }
         )
+    call_edge_rows.extend(_collect_register_call_edges(store, callers_by_file, caller_symbols))
     store.replace_call_edges(call_edge_rows)
+    store.set_meta("call_edges_has_registers", "1")
 
 
 def run_index(
