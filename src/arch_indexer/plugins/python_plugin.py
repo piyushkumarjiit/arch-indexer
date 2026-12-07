@@ -28,7 +28,7 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
-from arch_indexer.core.receiver_types import unwrap_python_type
+from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
 from arch_indexer.facts import extract_facts
@@ -782,12 +782,8 @@ class _Resolver:
             return []
         bases: list[str] = []
         for base_text in facts.classes[cls_name]:
-            head, bsep, rest = base_text.partition(".")
-            if head in facts.bindings:
-                resolved = self.translate(facts.bindings[head], facts.project)
-                bases.append(f"{resolved}.{rest}" if bsep and rest else resolved)
-            else:
-                bases.append(f"{mod_name}.{base_text}")
+            target = self.resolve(mod_name, base_text)
+            bases.append(self.fqname(target, f"{mod_name}.{base_text}"))
         self._base_cache[class_fq] = bases
         return bases
 
@@ -1187,23 +1183,6 @@ class _VarScope:
         if self.parent is not None:
             return self.parent.lookup(name, at_byte)
         return False, None
-
-
-def _extract_target_names(node: Node | None, source_bytes: bytes) -> list[str]:
-    if node is None:
-        return []
-    if node.type in ("identifier", "attribute"):
-        return [_get_node_text(node, source_bytes).strip()]
-    if node.type in (
-        "pattern_list",
-        "tuple_pattern",
-        "list_pattern",
-        "list_splat_pattern",
-        "dictionary_splat_pattern",
-        "as_pattern_target",
-    ):
-        return [n for c in node.named_children for n in _extract_target_names(c, source_bytes)]
-    return []
 
 
 class PythonPlugin(LanguagePlugin):
@@ -2121,6 +2100,11 @@ class PythonPlugin(LanguagePlugin):
                 p_type_node: Node | None = None
                 if param.type == "identifier":
                     p_name = _get_node_text(param, source_bytes).strip()
+                elif param.type in ("list_splat_pattern", "dictionary_splat_pattern"):
+                    for sub in param.named_children:
+                        if sub.type == "identifier":
+                            p_name = _get_node_text(sub, source_bytes).strip()
+                            break
                 elif param.type in (
                     "default_parameter",
                     "typed_parameter",
@@ -2160,7 +2144,7 @@ class PythonPlugin(LanguagePlugin):
                     else stmt
                 )
                 if inner.type == "assignment":
-                    targets = _extract_target_names(inner.child_by_field_name("left"), source_bytes)
+                    targets = python_target_names(inner.child_by_field_name("left"), source_bytes)
                     if len(targets) == 1 and "." not in targets[0]:
                         cls_fq = resolve_type_class(inner.child_by_field_name("type"), scopes)
                         if cls_fq is not None:
@@ -2182,21 +2166,29 @@ class PythonPlugin(LanguagePlugin):
                                 if wn.type in ("function_definition", "class_definition"):
                                     continue
                                 if wn.type == "assignment":
-                                    targets = _extract_target_names(
+                                    targets = python_target_names(
                                         wn.child_by_field_name("left"), source_bytes
                                     )
                                     if len(targets) == 1:
                                         tgt = targets[0]
+                                        right = wn.child_by_field_name("right")
                                         cls_fq = resolve_type_class(
                                             wn.child_by_field_name("type"), init_scopes
                                         ) or resolve_rhs_class(
-                                            wn.child_by_field_name("right"),
+                                            right,
                                             init_scopes,
                                             init_scope,
                                             wn.start_byte,
                                         )
                                         if tgt.startswith("self.") and tgt.count(".") == 1:
-                                            attrs[tgt[5:]] = cls_fq
+                                            attr_name = tgt[5:]
+                                            if not (
+                                                cls_fq is None
+                                                and right is not None
+                                                and right.type == "none"
+                                                and attrs.get(attr_name) is not None
+                                            ):
+                                                attrs[attr_name] = cls_fq
                                         elif "." not in tgt:
                                             init_scope.bind(tgt, cls_fq, wn.end_byte)
                                 w_stack.extend(reversed(wn.children))
@@ -2377,8 +2369,8 @@ class PythonPlugin(LanguagePlugin):
             # 1b. Assignments
             elif node.type == "assignment":
                 right = node.child_by_field_name("right")
-                if var_scope is not None:
-                    targets = _extract_target_names(node.child_by_field_name("left"), source_bytes)
+                if var_scope is not None and enclosing_func_fq is not None:
+                    targets = python_target_names(node.child_by_field_name("left"), source_bytes)
                     if len(targets) == 1:
                         tgt = targets[0]
                         if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
@@ -2647,12 +2639,12 @@ class PythonPlugin(LanguagePlugin):
                             }
                         )
 
-            elif node.type == "with_item" and var_scope is not None:
+            elif node.type == "with_item" and var_scope is not None and enclosing_func_fq is not None:
                 for child in node.named_children:
                     if child.type == "as_pattern" and len(child.named_children) >= 2:
                         val_n = child.named_children[0]
                         alias_n = child.named_children[1]
-                        targets = _extract_target_names(alias_n, source_bytes)
+                        targets = python_target_names(alias_n, source_bytes)
                         if len(targets) == 1 and "." not in targets[0]:
                             cls_fq = resolve_rhs_class(
                                 val_n, lookup_scopes, var_scope, node.start_byte
@@ -2663,20 +2655,32 @@ class PythonPlugin(LanguagePlugin):
                                 if "." not in tgt:
                                     var_scope.bind(tgt, None, node.end_byte)
 
-            elif node.type == "for_statement" and var_scope is not None:
+            elif (
+                node.type == "for_statement"
+                and var_scope is not None
+                and enclosing_func_fq is not None
+            ):
                 left_n = node.child_by_field_name("left")
                 if left_n is not None:
-                    for tgt in _extract_target_names(left_n, source_bytes):
+                    for tgt in python_target_names(left_n, source_bytes):
                         if "." not in tgt:
                             var_scope.bind(tgt, None, left_n.end_byte)
 
-            elif node.type == "except_clause" and var_scope is not None:
+            elif (
+                node.type == "except_clause"
+                and var_scope is not None
+                and enclosing_func_fq is not None
+            ):
                 for child in node.named_children:
                     if child.type == "as_pattern":
                         alias_n = child.child_by_field_name("alias")
-                        for tgt in _extract_target_names(alias_n, source_bytes):
+                        for tgt in python_target_names(alias_n, source_bytes):
                             if "." not in tgt:
                                 var_scope.bind(tgt, None, child.end_byte)
+
+            elif node.type == "lambda":
+                child_var_scope = _VarScope(parent=var_scope)
+                bind_function_params(node, child_var_scope, child_lexical_scopes, None)
 
             elif node.type in ("function_definition", "class_definition"):
                 name_node = node.child_by_field_name("name")
@@ -2688,7 +2692,10 @@ class PythonPlugin(LanguagePlugin):
                         child_func_line = node.start_point[0] + 1
                         child_var_scope = _VarScope(parent=var_scope)
                         bind_function_params(
-                            node, child_var_scope, child_lexical_scopes, enclosing_class_fq
+                            node,
+                            child_var_scope,
+                            child_lexical_scopes,
+                            enclosing_class_fq if enclosing_func_fq is None else None,
                         )
                     else:
                         child_func_fq = None

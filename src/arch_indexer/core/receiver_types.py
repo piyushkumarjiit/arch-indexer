@@ -153,6 +153,9 @@ def _python_target_names(node: Node | None, source: bytes) -> list[str]:
     return []
 
 
+python_target_names = _python_target_names
+
+
 _TS_TARGET_TYPES = ("object_pattern", "array_pattern", "rest_pattern")
 
 _TS_FUNCTION_TYPES = (

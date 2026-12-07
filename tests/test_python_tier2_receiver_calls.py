@@ -243,3 +243,119 @@ def exercise() -> None:
         ]
     assert len(alpha_lines) == 2
     assert len(unresolved_ping_lines) == 1
+
+
+def test_nested_scopes_reexported_base_and_init_none_assignment(tmp_path: Path) -> None:
+    """Nested scopes, re-exported bases, and self.attr = None initializers resolve accurately."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "base.py").write_text(
+        """\
+class BaseRunner:
+    def _emit_init(self) -> None:
+        pass
+""",
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "__init__.py").write_text(
+        "from .base import BaseRunner\n",
+        encoding="utf-8",
+    )
+    (repo / "store.py").write_text(
+        """\
+class EntityStore:
+    def upsert(self, item: str) -> None:
+        pass
+""",
+        encoding="utf-8",
+    )
+    (repo / "app.py").write_text(
+        """\
+from typing import Optional
+from pkg import BaseRunner
+from store import EntityStore
+
+
+class SubRunner(BaseRunner):
+    def run(self) -> None:
+        self._emit_init()
+
+
+class AnnotatedInitNone:
+    store: Optional[EntityStore] = None
+
+    def __init__(self) -> None:
+        self.store = None
+
+    def run(self) -> None:
+        self.store.upsert("a")
+
+
+class BranchInitNone:
+    def __init__(self, flag: bool) -> None:
+        if flag:
+            self.store = EntityStore()
+        else:
+            self.store = None
+
+    def run(self) -> None:
+        self.store.upsert("b")
+
+
+class Alpha:
+    def ping(self) -> None:
+        pass
+
+
+class Beta:
+    def ping(self) -> None:
+        pass
+
+
+class Outer:
+    def ping(self) -> None:
+        pass
+
+    def outer_method(self) -> None:
+        def inner_typed(self: Beta) -> None:
+            self.ping()
+
+        def inner_untyped(self) -> None:
+            self.ping()
+
+        inner_typed(Beta())
+        inner_untyped(object())
+
+
+def nested_scope_checks() -> None:
+    x = Alpha()
+
+    class LocalClass:
+        x = Beta()
+
+    fn = lambda x: x.ping()
+    x.ping()
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+
+    assert ("app.SubRunner.run", "pkg.base.BaseRunner._emit_init") in edges
+    assert ("app.AnnotatedInitNone.run", "store.EntityStore.upsert") in edges
+    assert ("app.BranchInitNone.run", "store.EntityStore.upsert") in edges
+    assert ("app.Outer.outer_method.inner_typed", "app.Beta.ping") in edges
+    assert ("app.Outer.outer_method.inner_untyped", "app.Outer.ping") not in edges
+
+    # Only `x.ping()` at the end of `nested_scope_checks` resolves to Alpha.ping;
+    # neither LocalClass.x = Beta() nor `lambda x: x.ping()` may hijack or inherit it.
+    with IndexStore(paths.index_db) as store:
+        alpha_callers = store.conn.execute(
+            "SELECT caller_fqname FROM call_edges WHERE callee_fqname = 'app.Alpha.ping'"
+        ).fetchall()
+        beta_callers = store.conn.execute(
+            "SELECT caller_fqname FROM call_edges WHERE callee_fqname = 'app.Beta.ping'"
+        ).fetchall()
+    assert [r[0] for r in alpha_callers] == ["app.nested_scope_checks"]
+    assert [r[0] for r in beta_callers] == ["app.Outer.outer_method.inner_typed"]
