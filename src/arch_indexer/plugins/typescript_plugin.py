@@ -198,6 +198,8 @@ def _extract_react_router_route(
         known_names,
         shadowed=shadowed,
     )
+    if comp_fq == comp_name and f"{module_name}.{comp_name}" not in known_fqnames:
+        return None
     route_path = path_val or ("/" if has_index else comp_name)
     return {
         "kind": "spa_route",

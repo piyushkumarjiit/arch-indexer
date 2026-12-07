@@ -133,3 +133,36 @@ def test_ts_nextjs_pages_and_app_router_entrypoints(tmp_path: Path) -> None:
     assert spa_routes["/login"]["symbol_fqname"] == "app.(auth).login.page.LoginPage"
     assert "/_app" not in spa_routes
     assert "/api/health" not in spa_routes
+
+
+def test_ts_react_router_skips_unresolved_external_components(tmp_path: Path) -> None:
+    (tmp_path / "src" / "pages").mkdir(parents=True)
+    (tmp_path / "src" / "pages" / "DashboardPage.tsx").write_text(
+        "export function DashboardPage() { return null; }\n"
+    )
+    (tmp_path / "src" / "App.tsx").write_text(
+        "import { Navigate, Route, Routes } from 'react-router-dom';\n"
+        "import { DashboardPage } from './pages/DashboardPage';\n"
+        "export default function App() {\n"
+        "  return (\n"
+        "    <Routes>\n"
+        '      <Route path="/dashboard" element={<DashboardPage />} />\n'
+        '      <Route path="*" element={<Navigate to="/dashboard" replace />} />\n'
+        "    </Routes>\n"
+        "  );\n"
+        "}\n"
+    )
+
+    files = sorted(p for p in (tmp_path / "src").rglob("*") if p.is_file())
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:router",
+        name="router",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    spa_routes = [ep for ep in res.entrypoints if ep["kind"] == "spa_route"]
+    assert [ep["route_or_trigger"] for ep in spa_routes] == ["/dashboard"]
+    assert spa_routes[0]["symbol_fqname"] == "src.pages.DashboardPage.DashboardPage"

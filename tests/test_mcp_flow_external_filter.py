@@ -111,3 +111,111 @@ def test_flow_trace_filters_unresolved_builtins_by_default(tmp_path: Path) -> No
     )
     all_fqs = {s["fqname"] for s in unfiltered["services"]}
     assert {"len", "print", "json.dumps"} <= all_fqs
+
+
+def test_flow_trace_bfs_limit_not_starved_by_externals(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    docs = tmp_path / "docs"
+    repo.mkdir()
+    cache.mkdir()
+    docs.mkdir()
+    (repo / "app.py").write_text("def main():\n    return 1\n")
+    (repo / "z_service.py").write_text("def handle():\n    return leaf()\n\ndef leaf():\n    return 2\n")
+
+    store = IndexStore(cache / "repos" / get_repo_cache_id(repo) / "index.db")
+    store.insert_files(
+        [
+            {
+                "path": "app.py",
+                "language": "python",
+                "sha256": "a1",
+                "line_count": 2,
+                "module": "app",
+                "tier": "tree-sitter",
+            },
+            {
+                "path": "z_service.py",
+                "language": "python",
+                "sha256": "z1",
+                "line_count": 5,
+                "module": "z_service",
+                "tier": "tree-sitter",
+            },
+        ]
+    )
+    store.insert_symbols(
+        [
+            {
+                "fqname": "app.main",
+                "name": "main",
+                "kind": "function",
+                "file_path": "app.py",
+                "start_line": 1,
+                "end_line": 2,
+                "body_sha256": "s1",
+            },
+            {
+                "fqname": "z_service.handle",
+                "name": "handle",
+                "kind": "function",
+                "file_path": "z_service.py",
+                "start_line": 1,
+                "end_line": 2,
+                "body_sha256": "s2",
+            },
+            {
+                "fqname": "z_service.leaf",
+                "name": "leaf",
+                "kind": "function",
+                "file_path": "z_service.py",
+                "start_line": 4,
+                "end_line": 5,
+                "body_sha256": "s3",
+            },
+        ]
+    )
+    store.insert_entrypoints(
+        [
+            {
+                "kind": "http",
+                "name": "main",
+                "method": "GET",
+                "route_or_trigger": "/run",
+                "file_path": "app.py",
+                "line": 1,
+                "symbol_fqname": "app.main",
+                "auth_symbols_json": "[]",
+            }
+        ]
+    )
+    store.replace_call_edges(
+        [
+            {
+                "caller_fqname": c,
+                "callee_fqname": t,
+                "file_path": fp,
+                "line": 1,
+                "edge_kind": "call",
+            }
+            for c, t, fp in [
+                ("app.main", "abs", "app.py"),
+                ("app.main", "all", "app.py"),
+                ("app.main", "any", "app.py"),
+                ("app.main", "bool", "app.py"),
+                ("app.main", "z_service.handle", "app.py"),
+                ("z_service.handle", "z_service.leaf", "z_service.py"),
+            ]
+        ]
+    )
+    store.close()
+    (docs / "graph.json").write_text(json.dumps({"nodes": [], "edges": []}))
+
+    handlers = ReadOnlyMcpHandlers(repo_path=repo, cache_dir=cache, docs_dir=docs)
+    for target in ("GET /run", "app.main"):
+        res = handle_flow_trace(handlers, {"route_or_symbol": target, "limit": 5})
+        assert {s["fqname"] for s in res["services"]} == {
+            "app.main",
+            "z_service.handle",
+            "z_service.leaf",
+        }

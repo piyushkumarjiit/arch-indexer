@@ -297,7 +297,13 @@ def handle_flow_trace(
             return empty
         seeds = sorted({str(ep["symbol_fqname"]) for ep in matched_eps if ep.get("symbol_fqname")})
         fwd_depths, trace_edges = _h._bfs_call_edges(
-            store.conn, seeds, "forward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "forward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
     else:
         res = resolve_symbol(store.conn, target)
@@ -305,10 +311,22 @@ def handle_flow_trace(
             return empty
         seeds = list(res.fqnames)
         back_depths, back_edges = _h._bfs_call_edges(
-            store.conn, seeds, "backward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "backward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
         fwd_depths, fwd_edges = _h._bfs_call_edges(
-            store.conn, seeds, "forward", max_depth, include_tests, limit
+            store.conn,
+            seeds,
+            "forward",
+            max_depth,
+            include_tests,
+            limit,
+            include_external=include_external,
         )
         trace_edges = back_edges + fwd_edges
         upstream = set(back_depths) | set(seeds)
