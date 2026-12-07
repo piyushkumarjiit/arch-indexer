@@ -97,7 +97,8 @@ def test_typescript_tier2_ref_role_constructor_and_method_call(tmp_path: Path) -
         "export class Client {\n"
         "  query<T = string>(sql: string): Promise<T> { return Promise.resolve(sql as T); }\n"
         "}\n"
-        "export function fetchData<T>(sql: string): Promise<T> { return Promise.resolve(sql as T); }\n"
+        "export function fetchData<T>(sql: string): Promise<T> {"
+        " return Promise.resolve(sql as T); }\n"
     )
     app = repo / "app.ts"
     app.write_text(
@@ -161,7 +162,8 @@ def test_python_tier2_sqlalchemy_ddl_restored_and_no_false_model_edges(tmp_path:
     ds_edges = [e for e in graph["edges"] if e["target"] == "ds:sqlalchemy"]
     edge_sites = {(e["source"], e["line"]) for e in ds_edges}
 
-    # Only DDL Index.create, Enum.create, MetaData.create_all and sqlalchemy.text() emit ds:sqlalchemy
+    # Only DDL Index.create, Enum.create, MetaData.create_all and sqlalchemy.text()
+    # emit ds:sqlalchemy
     # (class-body / schema declarations on lines 4-6 and 9-12 must NOT emit ds:sqlalchemy edges).
     expected_edge_sites = {
         ("sym:models.run_index_ddl", 15),
