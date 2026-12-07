@@ -173,7 +173,17 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+def on_add_shutdown() -> None:
+    pass
+
+
 app = FastAPI(title="Sidecar", lifespan=lifespan)
+app.add_event_handler("shutdown", on_add_shutdown)
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    pass
 """,
         encoding="utf-8",
     )
