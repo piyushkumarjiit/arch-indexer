@@ -539,12 +539,12 @@ def _is_non_exec_or_config_module(
         if is_tool_config_file(fpath) or name.endswith(_NON_EXEC_DATA_SUFFIXES):
             has_data_or_cfg = True
             continue
-        if name == "__init__.py":
+        if name in {"__init__.py", "package-info.java", "module-info.java"}:
             continue
         return False
     if has_data_or_cfg:
         return True
-    # Pure __init__.py package with no executable service symbols in the graph.
+    # Pure package-metadata / __init__.py package with no executable service symbols.
     return not any(
         node.get("module_id") == mid and node.get("kind") == "service"
         for node in nodes_by_id.values()
