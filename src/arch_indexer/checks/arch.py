@@ -662,9 +662,17 @@ def _detect_orphan_entrypoints(
             continue
         if _matches_any((nid,), ignore_patterns):
             continue
+        meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
+        # ASGI lifespan/startup/shutdown hooks are wired directly to FastAPI/Starlette;
+        # CLI-launched sidecars (uvicorn app:app) have no in-repo booter.
+        if meta.get("kind") == "event" and meta.get("route") in {
+            "lifespan",
+            "on_event:startup",
+            "on_event:shutdown",
+        }:
+            continue
         if in_deg.get(nid, 0) == 0 and out_deg.get(nid, 0) == 0:
             mid = node.get("module_id")
-            meta = node.get("metadata") if isinstance(node.get("metadata"), Mapping) else {}
             orphans.append(
                 {
                     "node_id": nid,
