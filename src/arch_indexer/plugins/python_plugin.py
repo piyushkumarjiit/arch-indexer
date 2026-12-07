@@ -1174,12 +1174,18 @@ class _VarScope:
         if name:
             self.bindings.setdefault(name, []).append((effective_byte, class_fq))
 
-    def lookup(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+    def lookup_local(self, name: str, at_byte: int) -> tuple[bool, str | None]:
         entries = self.bindings.get(name)
         if entries:
             matched = [cls_fq for b, cls_fq in entries if b <= at_byte]
             if matched:
                 return True, matched[-1]
+        return False, None
+
+    def lookup(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+        found, cls_fq = self.lookup_local(name, at_byte)
+        if found:
+            return True, cls_fq
         if self.parent is not None:
             return self.parent.lookup(name, at_byte)
         return False, None
@@ -2098,9 +2104,11 @@ class PythonPlugin(LanguagePlugin):
             for param in params_node.named_children:
                 p_name: str | None = None
                 p_type_node: Node | None = None
+                is_splat = False
                 if param.type == "identifier":
                     p_name = _get_node_text(param, source_bytes).strip()
                 elif param.type in ("list_splat_pattern", "dictionary_splat_pattern"):
+                    is_splat = True
                     for sub in param.named_children:
                         if sub.type == "identifier":
                             p_name = _get_node_text(sub, source_bytes).strip()
@@ -2117,6 +2125,7 @@ class PythonPlugin(LanguagePlugin):
                             child.type in ("list_splat_pattern", "dictionary_splat_pattern")
                             and p_name is None
                         ):
+                            is_splat = True
                             for sub in child.named_children:
                                 if sub.type == "identifier":
                                     p_name = _get_node_text(sub, source_bytes).strip()
@@ -2125,7 +2134,9 @@ class PythonPlugin(LanguagePlugin):
                             p_type_node = child
                 if not p_name:
                     continue
-                if p_name in ("self", "cls") and class_fq is not None:
+                if is_splat:
+                    func_scope.bind(p_name, None, param.end_byte)
+                elif p_name in ("self", "cls") and class_fq is not None:
                     func_scope.bind(p_name, class_fq, param.end_byte)
                 else:
                     func_scope.bind(p_name, resolve_type_class(p_type_node, scopes), param.end_byte)
@@ -2223,18 +2234,31 @@ class PythonPlugin(LanguagePlugin):
             if "." in fn_text:
                 recv_text, _, attr_name = fn_text.rpartition(".")
                 recv_cls: str | None = None
-                found = False
-                if var_scope is not None:
-                    found, recv_cls = var_scope.lookup(recv_text, at_byte)
-                if not found and recv_text in ("self", "cls") and class_fq is not None:
-                    recv_cls = class_fq
-                elif (
-                    not found
-                    and recv_text.startswith("self.")
-                    and recv_text.count(".") == 1
-                    and class_fq is not None
-                ):
-                    recv_cls = lookup_class_attr(class_fq, recv_text[5:])
+                if recv_text.startswith("self.") and recv_text.count(".") == 1:
+                    self_attr = recv_text[5:]
+                    found_self_scope = False
+                    scope_cur = var_scope
+                    while scope_cur is not None:
+                        found_attr, attr_cls = scope_cur.lookup_local(recv_text, at_byte)
+                        found_self, self_cls = scope_cur.lookup_local("self", at_byte)
+                        if found_attr:
+                            recv_cls = attr_cls
+                            found_self_scope = True
+                            break
+                        if found_self:
+                            if self_cls is not None:
+                                recv_cls = lookup_class_attr(self_cls, self_attr)
+                            found_self_scope = True
+                            break
+                        scope_cur = scope_cur.parent
+                    if not found_self_scope and class_fq is not None:
+                        recv_cls = lookup_class_attr(class_fq, self_attr)
+                else:
+                    found = False
+                    if var_scope is not None:
+                        found, recv_cls = var_scope.lookup(recv_text, at_byte)
+                    if not found and recv_text in ("self", "cls") and class_fq is not None:
+                        recv_cls = class_fq
                 if recv_cls is not None:
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:
@@ -2681,6 +2705,20 @@ class PythonPlugin(LanguagePlugin):
             elif node.type == "lambda":
                 child_var_scope = _VarScope(parent=var_scope)
                 bind_function_params(node, child_var_scope, child_lexical_scopes, None)
+
+            elif node.type in (
+                "list_comprehension",
+                "set_comprehension",
+                "dictionary_comprehension",
+                "generator_expression",
+            ):
+                child_var_scope = _VarScope(parent=var_scope)
+                for child in node.named_children:
+                    if child.type == "for_in_clause":
+                        left_n = child.child_by_field_name("left")
+                        for tgt in python_target_names(left_n, source_bytes):
+                            if "." not in tgt:
+                                child_var_scope.bind(tgt, None, node.start_byte)
 
             elif node.type in ("function_definition", "class_definition"):
                 name_node = node.child_by_field_name("name")

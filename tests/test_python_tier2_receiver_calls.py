@@ -359,3 +359,72 @@ def nested_scope_checks() -> None:
         ).fetchall()
     assert [r[0] for r in alpha_callers] == ["app.nested_scope_checks"]
     assert [r[0] for r in beta_callers] == ["app.Outer.outer_method.inner_typed"]
+
+
+def test_shadowed_self_attr_typed_splat_and_comprehension_shadowing(tmp_path: Path) -> None:
+    """Shadowed self.<attr>, typed *args/**kwargs, and comprehension targets do not leak."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text(
+        """\
+class EntityStore:
+    def upsert(self, item: str) -> None:
+        pass
+
+
+class ConfigStore:
+    def get(self, key: str) -> None:
+        pass
+
+
+class Alpha:
+    def ping(self) -> None:
+        pass
+
+
+class Outer:
+    def __init__(self) -> None:
+        self.store = EntityStore()
+
+    def outer_method(self) -> None:
+        self.store = EntityStore()
+
+        def inner_shadow(self) -> None:
+            self.store.upsert("a")
+
+        fn = lambda self: self.store.upsert("b")
+
+        def inner_closure() -> None:
+            self.store.upsert("c")
+
+        inner_shadow(object())
+        fn(object())
+        inner_closure()
+
+
+def use_splats(*args: ConfigStore, **kwargs: ConfigStore) -> None:
+    kwargs.get("k")
+
+
+def comp_shadow(items: list[object]) -> None:
+    x = Alpha()
+    _ = [x.ping() for x in items]
+    x.ping()
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+
+    assert ("mod.Outer.outer_method.inner_shadow", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.outer_method", "mod.EntityStore.upsert") not in edges
+    assert ("mod.Outer.outer_method.inner_closure", "mod.EntityStore.upsert") in edges
+    assert ("mod.use_splats", "mod.ConfigStore.get") not in edges
+
+    with IndexStore(paths.index_db) as store:
+        alpha_refs = store.conn.execute(
+            'SELECT line FROM "references" WHERE symbol_fqname = ?',
+            ("mod.Alpha.ping",),
+        ).fetchall()
+    assert len(alpha_refs) == 1
