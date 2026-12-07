@@ -14,6 +14,7 @@ from typing import Any
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.ast_roles import RefRole, classify_ast_node
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -1389,6 +1390,48 @@ class TypeScriptPlugin(LanguagePlugin):
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
 
+        def record_ts_call(call_site: Node, fn_node: Node) -> str:
+            fn_text = _get_node_text(fn_node, source_bytes).strip()
+            head = fn_text.split(".", 1)[0]
+            shadowed = head != "this" and _is_locally_shadowed(
+                call_site, head, scope_cache, source_bytes
+            )
+            target_fqname = _resolve_symbol_ref(
+                fn_text,
+                module_name,
+                file_imports,
+                bound_names,
+                known_fqnames,
+                known_names,
+                case_insensitive_import=True,
+                shadowed=shadowed,
+            )
+
+            if target_fqname == fn_text and fn_text.startswith("this."):
+                parts = fn_text.split(".", 2)
+                if len(parts) == 2:
+                    cls_fq = _enclosing_class_fqname(call_site, module_name, source_bytes)
+                    if cls_fq is not None:
+                        cand = f"{cls_fq}.{parts[1]}"
+                        if cand in known_fqnames:
+                            target_fqname = cand
+                if target_fqname == fn_text and len(parts) >= 2 and parts[1] in this_fields:
+                    rest = f".{parts[2]}" if len(parts) > 2 else ""
+                    target_fqname = this_fields[parts[1]] + rest
+
+            tok = callee_token_node(fn_node)
+            references.append(
+                {
+                    "symbol_fqname": target_fqname,
+                    "file_path": rel_path,
+                    "line": tok.start_point[0] + 1,
+                    "col": columns.col(tok.start_point[0], tok.start_point[1]),
+                    "ref_kind": "call",
+                    "ref_role": classify_ast_node(tok, "typescript").value,
+                }
+            )
+            return fn_text
+
         if not is_test:
             next_ep = _nextjs_spa_route(
                 rel_path,
@@ -1436,6 +1479,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "line": line,
                                         "col": col,
                                         "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
                                     }
                                 )
                                 file_imports[local_name] = fq
@@ -1447,6 +1491,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "raw_symbol": fq,
                                         "language": "typescript",
                                         "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
                                     }
                                 )
 
@@ -1459,6 +1504,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "line": line,
                                         "col": col,
                                         "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
                                     }
                                 )
                             else:
@@ -1469,6 +1515,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "raw_symbol": import_path,
                                         "language": "typescript",
                                         "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
                                     }
                                 )
 
@@ -1496,6 +1543,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "raw_symbol": import_path,
                                 "language": "typescript",
                                 "ref_kind": "import",
+                                "ref_role": RefRole.IMPORT.value,
                             }
                         )
 
@@ -1560,6 +1608,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "line": tok.start_point[0] + 1,
                                 "col": columns.col(tok.start_point[0], tok.start_point[1]),
                                 "ref_kind": "call",
+                                "ref_role": classify_ast_node(tok, "typescript").value,
                             }
                         )
                         if not is_test and (jsx_text == "Route" or jsx_text.endswith(".Route")):
@@ -1604,6 +1653,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     "line": line,
                                     "col": columns.col(node.start_point[0], node.start_point[1]),
                                     "ref_kind": "import",
+                                    "ref_role": RefRole.IMPORT.value,
                                 }
                             )
                         else:
@@ -1614,47 +1664,11 @@ class TypeScriptPlugin(LanguagePlugin):
                                     "raw_symbol": import_path,
                                     "language": "typescript",
                                     "ref_kind": "import",
+                                    "ref_role": RefRole.IMPORT.value,
                                 }
                             )
                 elif fn_node:
-                    fn_text = _get_node_text(fn_node, source_bytes).strip()
-                    head = fn_text.split(".", 1)[0]
-                    shadowed = head != "this" and _is_locally_shadowed(
-                        node, head, scope_cache, source_bytes
-                    )
-                    target_fqname = _resolve_symbol_ref(
-                        fn_text,
-                        module_name,
-                        file_imports,
-                        bound_names,
-                        known_fqnames,
-                        known_names,
-                        case_insensitive_import=True,
-                        shadowed=shadowed,
-                    )
-
-                    if target_fqname == fn_text and fn_text.startswith("this."):
-                        parts = fn_text.split(".", 2)
-                        if len(parts) == 2:
-                            cls_fq = _enclosing_class_fqname(node, module_name, source_bytes)
-                            if cls_fq is not None:
-                                cand = f"{cls_fq}.{parts[1]}"
-                                if cand in known_fqnames:
-                                    target_fqname = cand
-                        if target_fqname == fn_text and len(parts) >= 2 and parts[1] in this_fields:
-                            rest = f".{parts[2]}" if len(parts) > 2 else ""
-                            target_fqname = this_fields[parts[1]] + rest
-
-                    tok = callee_token_node(fn_node)
-                    references.append(
-                        {
-                            "symbol_fqname": target_fqname,
-                            "file_path": rel_path,
-                            "line": tok.start_point[0] + 1,
-                            "col": columns.col(tok.start_point[0], tok.start_point[1]),
-                            "ref_kind": "call",
-                        }
-                    )
+                    fn_text = record_ts_call(node, fn_node)
 
                     # 3. Express route entrypoint detection:
                     # app.get('/path', ...), router.post('/path', ...), app.use(...)
@@ -1817,6 +1831,11 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "auth_symbols_json": "[]",
                                     }
                                 )
+
+            elif node.type == "new_expression":
+                ctor_node = node.child_by_field_name("constructor")
+                if ctor_node is not None:
+                    record_ts_call(node, ctor_node)
 
             stack.extend(reversed(node.children))
 
