@@ -289,23 +289,21 @@ def _resolve_symbol_ref(
     shadowed: bool = False,
 ) -> str:
     """Resolve a callee or JSX component name against imports and known symbols."""
-    if shadowed:
-        return text
+    if not shadowed:
+        for alias in sorted(file_imports, key=len, reverse=True):
+            if text == alias or text.startswith(f"{alias}."):
+                return file_imports[alias] + text[len(alias) :]
 
-    for alias in sorted(file_imports, key=len, reverse=True):
-        if text == alias or text.startswith(f"{alias}."):
-            return file_imports[alias] + text[len(alias) :]
-
-    local_fqname = f"{module_name}.{text}"
-    if local_fqname in known_fqnames:
-        return local_fqname
-    if text.split(".", 1)[0] not in bound_names and text in known_names:
-        return known_names[text]
+        local_fqname = f"{module_name}.{text}"
+        if local_fqname in known_fqnames:
+            return local_fqname
+        if text.split(".", 1)[0] not in bound_names and text in known_names:
+            return known_names[text]
     if case_insensitive_import and "." in text:
         head, rest = text.split(".", 1)
         hl = head.lower()
         for alias in sorted(file_imports, key=len, reverse=True):
-            if alias.lower() == hl:
+            if alias.lower() == hl and (not shadowed or alias != head):
                 cand = f"{file_imports[alias]}.{rest}"
                 if cand in known_fqnames:
                     return cand

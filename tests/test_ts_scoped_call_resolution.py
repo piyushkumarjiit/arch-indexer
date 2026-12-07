@@ -195,3 +195,31 @@ def test_ts_switch_case_lexical_scope_and_hoisted_for_in_var(tmp_path: Path) -> 
     assert "item" in calls
     assert "key" in calls
     assert "inner" in calls
+
+
+def test_ts_case_insensitive_instance_method_resolution_with_shadowing(tmp_path: Path) -> None:
+    files = {
+        "src/store.ts": ("export class Store {\n  alerts() {\n    return [];\n  }\n}\n"),
+        "src/api.ts": "export function call() {}\n",
+        "src/app.ts": (
+            "import { Store } from './store';\n"
+            "import * as api from './api';\n"
+            "export function createApp(store: Store) {\n"
+            "  return store.alerts();\n"
+            "}\n"
+            "export function runWithLocalStore() {\n"
+            "  const store = new Store();\n"
+            "  return store.alerts();\n"
+            "}\n"
+            "export function runWithShadowedNamespace(api: { call: () => void }) {\n"
+            "  return api.call();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts(tmp_path, files)
+    assert res.success is True
+
+    calls = _calls_for(res, "src/app.ts")
+    assert calls.count("src.store.Store.alerts") == 2
+    assert "src.api.call" not in calls
+    assert "api.call" in calls
