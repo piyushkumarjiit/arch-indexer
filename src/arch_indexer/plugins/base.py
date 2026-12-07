@@ -24,6 +24,7 @@ from arch_indexer.core.plugin_types import (
 from arch_indexer.core.plugin_types import (
     ecosystem_for_language as ecosystem_for_language,
 )
+from arch_indexer.core.source_scope import is_test_path
 
 
 @dataclass
@@ -144,6 +145,8 @@ def build_name_table(
     table: dict[str, str] = {}
     for symbol in symbols:
         if symbol["kind"] not in ("function", "class"):
+            continue
+        if is_test_path(symbol["file_path"]):
             continue
         module = module_by_path.get(symbol["file_path"])
         expected_fqname = f"{module}.{symbol['name']}" if module else symbol["name"]
