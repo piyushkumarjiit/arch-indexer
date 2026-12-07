@@ -160,6 +160,104 @@ def get_jvm_heap_mb(override: int | None = None) -> int:
     return DEFAULT_JVM_MAX_HEAP_MB
 
 
+def _detect_total_mem_mb() -> int | None:
+    """Return total physical RAM in MiB when detectable, else None."""
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) // 1024
+    except OSError:
+        pass
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+        if page_size > 0 and phys_pages > 0:
+            return int((page_size * phys_pages) // (1024 * 1024))
+    except (AttributeError, ValueError, OSError):
+        pass
+    return None
+
+
+def _cap_default_heap_mb(
+    default_mb: int,
+    *,
+    max_parallel_units: int = 1,
+    total_mem_mb: int | None = None,
+) -> int:
+    """Cap default Node/JVM heap for 7-31 GB no-swap hosts and parallel workers."""
+    mem_mb = total_mem_mb if total_mem_mb is not None else _detect_total_mem_mb()
+    if mem_mb is None or mem_mb <= 0:
+        return default_mb
+    workers = max(1, int(max_parallel_units))
+    if mem_mb <= 10240:
+        budget_mb = 1024
+    elif mem_mb <= 32768:
+        budget_mb = 1536
+    else:
+        budget_mb = default_mb
+    per_worker = budget_mb // workers if workers > 1 else budget_mb
+    return min(default_mb, max(512, per_worker))
+
+
+def _resolve_effective_heap_mb(
+    default_mb: int,
+    env_var: str,
+    override: int | None = None,
+    *,
+    max_parallel_units: int = 1,
+    total_mem_mb: int | None = None,
+) -> int:
+    """Resolve heap MB, honoring explicit override/env or capping defaults for host RAM."""
+    if override is not None:
+        return int(override)
+    env_val = os.environ.get(env_var)
+    if env_val:
+        try:
+            return int(env_val)
+        except ValueError:
+            pass
+    return _cap_default_heap_mb(
+        default_mb,
+        max_parallel_units=max_parallel_units,
+        total_mem_mb=total_mem_mb,
+    )
+
+
+def effective_node_heap_mb(
+    override: int | None = None,
+    *,
+    max_parallel_units: int = 1,
+    total_mem_mb: int | None = None,
+) -> int:
+    """Resolve Node heap MB, capping defaults on 7-31 GB hosts unless explicitly overridden."""
+    return _resolve_effective_heap_mb(
+        DEFAULT_NODE_MAX_HEAP_MB,
+        "ARCH_INDEXER_NODE_HEAP_MB",
+        override,
+        max_parallel_units=max_parallel_units,
+        total_mem_mb=total_mem_mb,
+    )
+
+
+def effective_jvm_heap_mb(
+    override: int | None = None,
+    *,
+    max_parallel_units: int = 1,
+    total_mem_mb: int | None = None,
+) -> int:
+    """Resolve JVM heap MB, capping defaults on 7-31 GB hosts unless explicitly overridden."""
+    return _resolve_effective_heap_mb(
+        DEFAULT_JVM_MAX_HEAP_MB,
+        "ARCH_INDEXER_JVM_HEAP_MB",
+        override,
+        max_parallel_units=max_parallel_units,
+        total_mem_mb=total_mem_mb,
+    )
+
+
 @dataclass
 class RepoCachePaths:
     """Cache paths specific to a target repository."""

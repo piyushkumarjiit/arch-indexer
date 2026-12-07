@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -8,6 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+try:
+    import resource as _resource
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    _resource = None  # type: ignore[assignment]
 
 from arch_indexer import __version__
 from arch_indexer.checks.citations import (
@@ -22,6 +28,7 @@ from arch_indexer.config import (
     DEFAULT_MAX_PARALLEL_UNITS,
     RepoCachePaths,
 )
+from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
 from arch_indexer.core.entrypoints import list_entrypoint_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
@@ -43,6 +50,8 @@ from arch_indexer.plugins.base import (
     build_fqname_prefixes,
     build_name_table,
     module_with_parents,
+    parallel_map_ordered,
+    tier2_worker_count,
     truncate_fallback_message,
 )
 from arch_indexer.plugins.go_plugin import GoPlugin
@@ -230,6 +239,21 @@ def _scoped_delta(
     )
 
 
+def _peak_rss_mb() -> float | None:
+    """Return process peak resident set size in MiB, or None if unavailable."""
+    if _resource is None:
+        return None
+    try:
+        max_rss = _resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss
+    except OSError:
+        return None
+    if max_rss <= 0:
+        return None
+    if sys.platform == "darwin":
+        return max_rss / (1024.0 * 1024.0)
+    return max_rss / 1024.0
+
+
 def _print_run_summary(delta: Delta, report: Any) -> None:
     """Print a delta/impact summary whose wording agrees with the process exit code.
 
@@ -370,10 +394,13 @@ def _build_unit_plans(
     prev_units: dict[str, dict[str, Any]],
     prev_files: dict[str, dict[str, Any]],
     prev_symbols: dict[str, list[dict[str, Any]]],
+    tier2_workers: int | None = None,
 ) -> list[_UnitPlan]:
     """Plan each unit and run Phase 1 definitions extraction only for changed files/units."""
     plans: list[_UnitPlan] = []
-    for plugin, unit in all_units:
+    extract_jobs: list[tuple[int, Any, IndexUnit]] = []
+
+    for idx, (plugin, unit) in enumerate(all_units):
         m_hash = manifest_sha256(plugin, unit)
         f_hashes = unit_file_hashes(unit)
         f_hash = files_sha256_from_map(f_hashes)
@@ -381,7 +408,7 @@ def _build_unit_plans(
         prev_u = prev_units.get(unit.unit_id) if incremental_available else None
 
         if prev_u is None:
-            file_recs, sym_recs = plugin.extract_definitions(unit)
+            extract_jobs.append((idx, plugin, unit))
             plans.append(
                 _UnitPlan(
                     plugin=plugin,
@@ -392,9 +419,6 @@ def _build_unit_plans(
                     path_by_rel=path_by_rel,
                     action="full_unit",
                     changed_rel_paths=sorted(path_by_rel),
-                    file_records=file_recs,
-                    symbol_records=sym_recs,
-                    tier2_definitions=(file_recs, sym_recs),
                 )
             )
             continue
@@ -438,7 +462,7 @@ def _build_unit_plans(
             or (prev_u.get("tier") == IndexingTier.TIER1.value and plugin.has_tier1_indexer)
             or _needs_strict_recheck(plugin, prev_u, force_strict_check, strict_any)
         ):
-            file_recs, sym_recs = plugin.extract_definitions(unit)
+            extract_jobs.append((idx, plugin, unit))
             plans.append(
                 _UnitPlan(
                     plugin=plugin,
@@ -449,9 +473,6 @@ def _build_unit_plans(
                     path_by_rel=path_by_rel,
                     action="full_unit",
                     changed_rel_paths=sorted(path_by_rel),
-                    file_records=file_recs,
-                    symbol_records=sym_recs,
-                    tier2_definitions=(file_recs, sym_recs),
                 )
             )
             continue
@@ -472,22 +493,7 @@ def _build_unit_plans(
                 files=[path_by_rel[rel] for rel in changed_rels],
                 metadata=unit.metadata,
             )
-            changed_file_recs, changed_sym_recs = plugin.extract_definitions(sub_unit)
-        else:
-            changed_file_recs, changed_sym_recs = [], []
-
-        changed_set = set(changed_rels)
-        all_file_recs = list(changed_file_recs)
-        all_sym_recs = list(changed_sym_recs)
-        for rel in sorted(path_by_rel):
-            if rel not in changed_set and rel in prev_files:
-                all_file_recs.append(_hydrated_file_record(prev_files[rel]))
-                all_sym_recs.extend(dict(s) for s in prev_symbols.get(rel, ()))
-        all_file_recs.sort(key=lambda f: f["path"])
-        all_sym_recs.sort(
-            key=lambda s: (s["file_path"], s["start_line"], s["end_line"], s["fqname"])
-        )
-
+            extract_jobs.append((idx, plugin, sub_unit))
         plans.append(
             _UnitPlan(
                 plugin=plugin,
@@ -498,11 +504,46 @@ def _build_unit_plans(
                 path_by_rel=path_by_rel,
                 action="partial_tier2",
                 changed_rel_paths=changed_rels,
-                file_records=all_file_recs,
-                symbol_records=all_sym_recs,
-                tier2_definitions=(changed_file_recs, changed_sym_recs),
             )
         )
+
+    extracted_by_idx: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    if extract_jobs:
+        workers = tier2_workers or tier2_worker_count(len(extract_jobs))
+        extracted_list = parallel_map_ordered(
+            extract_jobs,
+            lambda job: job[1].extract_definitions(job[2]),
+            max_workers=workers,
+            use_processes=True,
+        )
+        for (idx, _plugin, _target_unit), defs in zip(extract_jobs, extracted_list, strict=True):
+            extracted_by_idx[idx] = defs
+
+    for idx, plan in enumerate(plans):
+        if plan.action == "skip":
+            continue
+        if plan.action == "full_unit":
+            file_recs, sym_recs = extracted_by_idx[idx]
+            plan.file_records = file_recs
+            plan.symbol_records = sym_recs
+            plan.tier2_definitions = (file_recs, sym_recs)
+            continue
+
+        changed_file_recs, changed_sym_recs = extracted_by_idx.get(idx, ([], []))
+        changed_set = set(plan.changed_rel_paths)
+        all_file_recs = list(changed_file_recs)
+        all_sym_recs = list(changed_sym_recs)
+        for rel in sorted(plan.path_by_rel):
+            if rel not in changed_set and rel in prev_files:
+                all_file_recs.append(_hydrated_file_record(prev_files[rel]))
+                all_sym_recs.extend(dict(s) for s in prev_symbols.get(rel, ()))
+        all_file_recs.sort(key=lambda f: f["path"])
+        all_sym_recs.sort(
+            key=lambda s: (s["file_path"], s["start_line"], s["end_line"], s["fqname"])
+        )
+        plan.file_records = all_file_recs
+        plan.symbol_records = all_sym_recs
+        plan.tier2_definitions = (changed_file_recs, changed_sym_recs)
 
     return plans
 
@@ -679,6 +720,48 @@ def _execute_tier1_plans(
     return results
 
 
+def _execute_tier2_plans(
+    plans: list[_UnitPlan],
+    tier1_results: dict[int, IndexResult | FallbackSignal],
+    symbol_context: dict[str, Any],
+    *,
+    include_tests: bool,
+    max_workers: int,
+) -> dict[int, IndexResult]:
+    """Execute Tier 2 tree-sitter extraction in parallel for fallback and partial units."""
+    jobs: list[tuple[int, _UnitPlan, IndexUnit]] = []
+    for idx, plan in enumerate(plans):
+        if plan.action == "partial_tier2" and plan.changed_rel_paths:
+            sub_unit = IndexUnit(
+                unit_id=plan.unit.unit_id,
+                name=plan.unit.name,
+                language=plan.unit.language,
+                root_dir=plan.unit.root_dir,
+                files=[plan.path_by_rel[rel] for rel in plan.changed_rel_paths],
+                metadata=plan.unit.metadata,
+            )
+            jobs.append((idx, plan, sub_unit))
+        elif plan.action == "full_unit" and isinstance(tier1_results.get(idx), FallbackSignal):
+            jobs.append((idx, plan, plan.unit))
+
+    if not jobs:
+        return {}
+
+    def _run_one(job: tuple[int, _UnitPlan, IndexUnit]) -> IndexResult:
+        _idx, plan, target_unit = job
+        return plan.plugin.index_unit_tier2(
+            target_unit,
+            symbol_context=symbol_context,
+            definitions=plan.tier2_definitions,
+            include_tests=include_tests,
+        )
+
+    ordered_results = parallel_map_ordered(
+        jobs, _run_one, max_workers=max_workers, use_processes=True
+    )
+    return {idx: res for (idx, _plan, _target_unit), res in zip(jobs, ordered_results, strict=True)}
+
+
 def _populate_call_edges_and_roles(
     store: IndexStore,
     symbol_recs: list[dict[str, Any]],
@@ -851,6 +934,8 @@ def run_index(
         cache_paths.index_db, force_full=force_full, include_tests=include_tests
     )
 
+    tier2_workers = max(max_parallel_units, min(4, os.cpu_count() or 1))
+
     # Phase 1: Plan per unit and hydrate unchanged units from index.db
     unit_plans = _build_unit_plans(
         all_units,
@@ -861,6 +946,7 @@ def run_index(
         prev_units=prev_units,
         prev_files=prev_files,
         prev_symbols=prev_symbols,
+        tier2_workers=tier2_workers,
     )
     if incremental_available:
         _promote_impacted_dependents(
@@ -905,8 +991,12 @@ def run_index(
     phase_timings["plan"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     limits = {
-        "node_max_heap_mb": node_max_heap_mb,
-        "jvm_max_heap_mb": jvm_max_heap_mb,
+        "node_max_heap_mb": effective_node_heap_mb(
+            node_max_heap_mb, max_parallel_units=max_parallel_units
+        ),
+        "jvm_max_heap_mb": effective_jvm_heap_mb(
+            jvm_max_heap_mb, max_parallel_units=max_parallel_units
+        ),
         "unit_timeout_sec": unit_timeout_sec,
         "cache_dir": cache_dir,
         "scip_tmp_dir": cache_paths.scip_tmp_dir,
@@ -963,9 +1053,17 @@ def run_index(
                 return EXIT_TOOLCHAIN_MISSING
     phase_timings["tier1_scip"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
+    t_phase = time.perf_counter()
+    tier2_results = _execute_tier2_plans(
+        unit_plans,
+        tier1_results,
+        symbol_context,
+        include_tests=include_tests,
+        max_workers=tier2_workers,
+    )
+
     # Phase 2b: Apply purges and upserts serially in deterministic all_units order
     with IndexStore(cache_paths.index_db) as store:
-        t_phase = time.perf_counter()
         if needs_clear:
             store.clear_all()
         else:
@@ -991,20 +1089,7 @@ def run_index(
                 unit_reason = prev_u.get("fallback_reason")
                 unit_message = prev_u.get("message") or ""
                 if plan.changed_rel_paths:
-                    sub_unit = IndexUnit(
-                        unit_id=plan.unit.unit_id,
-                        name=plan.unit.name,
-                        language=plan.unit.language,
-                        root_dir=plan.unit.root_dir,
-                        files=[plan.path_by_rel[rel] for rel in plan.changed_rel_paths],
-                        metadata=plan.unit.metadata,
-                    )
-                    res = plan.plugin.index_unit_tier2(
-                        sub_unit,
-                        symbol_context=symbol_context,
-                        definitions=plan.tier2_definitions,
-                        include_tests=include_tests,
-                    )
+                    res = tier2_results.pop(idx)
                     if plan.plugin.has_tier1_indexer and unit_reason:
                         for f in res.files:
                             f["fallback_reason"] = unit_reason
@@ -1030,16 +1115,14 @@ def run_index(
                     files_sha256=plan.files_hash,
                     indexed_at_commit=head_commit,
                 )
+                plan.tier2_definitions = None
+                plan.file_records = []
+                plan.symbol_records = []
                 continue
 
-            tier1_res = tier1_results[idx]
+            tier1_res = tier1_results.pop(idx)
             if isinstance(tier1_res, FallbackSignal):
-                res = plan.plugin.index_unit_tier2(
-                    plan.unit,
-                    symbol_context=symbol_context,
-                    definitions=plan.tier2_definitions,
-                    include_tests=include_tests,
-                )
+                res = tier2_results.pop(idx)
                 unit_reason = tier1_res.reason
                 unit_message = truncate_fallback_message(tier1_res.message)
                 if plan.plugin.has_tier1_indexer:
@@ -1081,7 +1164,11 @@ def run_index(
                 files_sha256=plan.files_hash,
                 indexed_at_commit=head_commit,
             )
+            plan.tier2_definitions = None
+            plan.file_records = []
+            plan.symbol_records = []
 
+        symbol_context.clear()
         all_entry_rules = merge_entrypoint_rules(
             load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
         )
@@ -1259,6 +1346,9 @@ def run_index(
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
         print(store.format_summary(include_tests=include_tests, scope_options=scope_options))
+        peak_rss_mb = _peak_rss_mb()
+        if peak_rss_mb is not None:
+            print(f"Peak RSS: {peak_rss_mb:.1f} MB")
 
         # Spec 5.3: deleted files are purged from every table (already done before build_graph,
         # kept here idempotently).
@@ -1271,6 +1361,9 @@ def run_index(
             scope_options=scope_options,
         )
         master_index["phase_timings"] = dict(phase_timings)
+        if peak_rss_mb is not None:
+            master_index["peak_rss_mb"] = round(peak_rss_mb, 2)
+            store.set_meta("peak_rss_mb", f"{peak_rss_mb:.2f}")
         store.set_meta("phase_timings_json", json.dumps(phase_timings, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
 

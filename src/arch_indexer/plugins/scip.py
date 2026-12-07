@@ -1335,15 +1335,15 @@ def _parse_scip_payload(
     document_count = 0
     metadata_encoding = 0
     defined_by_doc: dict[str, set[str]] = {}
-    ext_sym_info_by_str: dict[str, SymbolInformation] = {}
+    ext_sym_kind_by_str: dict[str, int] = {}
     for field_num, msg in iter_scip_file(scip_path):
         if field_num == 1:
             metadata_encoding = msg.text_document_encoding
             if msg.project_root:
                 metadata_project_root = _parse_project_root(msg.project_root)
         elif field_num == 3:
-            if msg.symbol:
-                ext_sym_info_by_str[msg.symbol] = msg
+            if msg.symbol and msg.kind:
+                ext_sym_kind_by_str[msg.symbol] = int(msg.kind)
         elif field_num == 2:
             document_count += 1
             doc_symbols = defined_by_doc.setdefault(msg.relative_path, set())
@@ -1388,6 +1388,7 @@ def _parse_scip_payload(
     defined_fqnames = {
         parse_scip_symbol(symbol)[1] for symbol in defined_symbols if parse_scip_symbol(symbol)[1]
     }
+    defined_by_doc.clear()
 
     module_by_path = {f["path"]: f["module"] for f in tier2_result.files} if tier2_result else None
     tier2_symbols = tier2_result.symbols if tier2_result else []
@@ -1421,7 +1422,7 @@ def _parse_scip_payload(
     seen_refs: set[tuple[str, int, int, str, str]] = set()
     seen_unresolved: set[tuple[str, int, str]] = set()
     seen_relations: set[tuple[str, str, str]] = set()
-    doc_sym_info_by_str: dict[str, SymbolInformation] = {}
+    doc_sym_kind_by_str: dict[str, int] = {}
 
     for field_num, doc in iter_scip_file(scip_path):
         if field_num != 2:
@@ -1494,7 +1495,9 @@ def _parse_scip_payload(
         )
         definition_starts = _definition_start_positions(doc)
         sym_info_by_str: dict[str, SymbolInformation] = {s.symbol: s for s in doc.symbols}
-        doc_sym_info_by_str.update(sym_info_by_str)
+        for sym_key, sym_val in sym_info_by_str.items():
+            if sym_key and sym_val.kind:
+                doc_sym_kind_by_str[sym_key] = int(sym_val.kind)
         def_line_by_sym: dict[str, int] = {}
 
         for occ in doc.occurrences:
@@ -1762,15 +1765,18 @@ def _parse_scip_payload(
             for rel in info.relationships:
                 if not rel.is_implementation or not rel.symbol:
                     continue
-                target_info = (
-                    sym_info_by_str.get(rel.symbol)
-                    or doc_sym_info_by_str.get(rel.symbol)
-                    or ext_sym_info_by_str.get(rel.symbol)
+                target_info = sym_info_by_str.get(rel.symbol)
+                target_kind_val = (
+                    int(target_info.kind)
+                    if (target_info and target_info.kind)
+                    else doc_sym_kind_by_str.get(rel.symbol)
+                    or ext_sym_kind_by_str.get(rel.symbol)
+                    or 0
                 )
                 _, to_fq_raw, to_inferred, to_suffix = parse_scip_symbol(rel.symbol)
                 to_kind = (
-                    SCIP_KIND_MAP.get(target_info.kind, to_inferred)
-                    if (target_info and target_info.kind)
+                    SCIP_KIND_MAP.get(target_kind_val, to_inferred)
+                    if target_kind_val
                     else to_inferred
                 )
                 if (
