@@ -99,7 +99,17 @@ def _unwrap_python_type(node: Node, source: bytes) -> str | None:
             )
             return next((r for a in args if (r := _unwrap_python_type(a, source))), None)
         return _unwrap_python_type(val, source) if val is not None else None
+    if node.type == "generic_type" and len(node.named_children) >= 2:
+        val, sub = node.named_children[0], node.named_children[1]
+        base = _text(val, source).rsplit(".", 1)[-1]
+        if base in ("Optional", "Annotated", "Union"):
+            args = [c for c in sub.named_children if c.type != "none"]
+            return next((r for a in args if (r := _unwrap_python_type(a, source))), None)
+        return _unwrap_python_type(val, source)
     return None
+
+
+unwrap_python_type = _unwrap_python_type
 
 
 def _unwrap_ts_type(node: Node, source: bytes) -> str | None:
@@ -141,6 +151,9 @@ def _python_target_names(node: Node | None, source: bytes) -> list[str]:
     if node.type in _PY_TARGET_TYPES:
         return [n for c in node.named_children for n in _python_target_names(c, source)]
     return []
+
+
+python_target_names = _python_target_names
 
 
 _TS_TARGET_TYPES = ("object_pattern", "array_pattern", "rest_pattern")
