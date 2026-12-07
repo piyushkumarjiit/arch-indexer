@@ -2074,6 +2074,25 @@ class PythonPlugin(LanguagePlugin):
             resolved = resolve_symbol_fqname(type_text, scopes, default="")
             return resolved if resolved and is_known_class(resolved) else None
 
+        def lookup_class_attr(class_fq: str, attr_name: str) -> str | None:
+            if class_fq in class_attr_types and attr_name in class_attr_types[class_fq]:
+                return class_attr_types[class_fq][attr_name]
+            visited = {class_fq}
+            queue = list(resolver.class_bases(class_fq))
+            for _ in range(6):
+                if not queue:
+                    break
+                next_q: list[str] = []
+                for base_fq in queue:
+                    if base_fq in visited:
+                        continue
+                    visited.add(base_fq)
+                    if base_fq in class_attr_types and attr_name in class_attr_types[base_fq]:
+                        return class_attr_types[base_fq][attr_name]
+                    next_q.extend(resolver.class_bases(base_fq))
+                queue = next_q
+            return None
+
         def lookup_var_class(
             name: str,
             var_scope: _VarScope | None,
@@ -2251,25 +2270,6 @@ class PythonPlugin(LanguagePlugin):
                                             init_scope.bind(tgt, cls_fq, wn.end_byte)
                                 w_stack.extend(reversed(wn.children))
             return attrs
-
-        def lookup_class_attr(class_fq: str, attr_name: str) -> str | None:
-            if class_fq in class_attr_types and attr_name in class_attr_types[class_fq]:
-                return class_attr_types[class_fq][attr_name]
-            visited = {class_fq}
-            queue = list(resolver.class_bases(class_fq))
-            for _ in range(6):
-                if not queue:
-                    break
-                next_q: list[str] = []
-                for base_fq in queue:
-                    if base_fq in visited:
-                        continue
-                    visited.add(base_fq)
-                    if base_fq in class_attr_types and attr_name in class_attr_types[base_fq]:
-                        return class_attr_types[base_fq][attr_name]
-                    next_q.extend(resolver.class_bases(base_fq))
-                queue = next_q
-            return None
 
         def resolve_call_target(
             fn_text: str,
