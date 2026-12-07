@@ -592,7 +592,7 @@ class _SqlDispatchIndex:
     def has_incoming_edge(self, callee_fq: str) -> bool:
         for caller_fq, fp in self.conn.execute(
             "SELECT caller_fqname, file_path FROM call_edges "
-            "WHERE callee_fqname = ? AND edge_kind != 'dispatch'",
+            "WHERE callee_fqname = ? AND edge_kind NOT IN ('dispatch', 'registers')",
             (callee_fq,),
         ).fetchall():
             if caller_fq and caller_fq != callee_fq and in_scope(fp, self.include_tests):
@@ -637,7 +637,11 @@ def _sql_backward_bfs(
                     (caller_fq, prio, rowid, Edge(caller_fq, callee_fq, fp, ln, kind or "call"))
                 )
         if active := dispatch_idx.candidate_sources_for_frontier(frontier):
-            for rowid, caller_fq, src_fq, fp, ln, _ in _in_query(conn, edge_sql, sorted(active)):
+            for rowid, caller_fq, src_fq, fp, ln, kind in _in_query(
+                conn, edge_sql, sorted(active)
+            ):
+                if kind == "registers":
+                    continue
                 if caller_fq and caller_fq != src_fq and in_scope(fp, include_tests):
                     for tgt in active[src_fq]:
                         if caller_fq != tgt:

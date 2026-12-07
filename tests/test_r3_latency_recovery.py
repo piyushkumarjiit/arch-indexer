@@ -179,3 +179,68 @@ def test_mcp_handle_refs_does_not_double_resolve_symbol(tmp_path: Path) -> None:
         assert spy_q.call_count == 1
     finally:
         handlers.close()
+
+
+def test_registers_edges_not_expanded_as_dispatch(tmp_path: Path) -> None:
+    """Persisted registers edges must not trigger polymorphic dispatch or dispatch_dropped."""
+    store = IndexStore(tmp_path / "index.db")
+    try:
+        store.conn.execute(
+            "INSERT INTO files (path, language, module, sha256, line_count, tier) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("src/app.py", "python", "src", "abc", 40, 2),
+        )
+        symbols = [
+            ("app.setup", "setup", "function", 1, 5),
+            ("app.Base", "Base", "class", 7, 12),
+            ("app.Base.handle", "handle", "method", 8, 10),
+            ("app.Impl", "Impl", "class", 14, 19),
+            ("app.Impl.handle", "handle", "method", 15, 17),
+        ]
+        for fq, name, kind, sl, el in symbols:
+            store.conn.execute(
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (fq, name, kind, "src/app.py", sl, el, fq),
+            )
+        store.conn.execute(
+            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("app.Impl", "app.Base", "extends", "src/app.py", 14),
+        )
+        store.conn.execute(
+            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("app.Impl.handle", "app.Base.handle", "overrides", "src/app.py", 15),
+        )
+        store.conn.execute(
+            "INSERT INTO entrypoints (kind, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("cli", None, "setup", "app.setup", "src/app.py", 1),
+        )
+        store.conn.execute(
+            "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("app.setup", "app.Base.handle", "src/app.py", 3, "registers"),
+        )
+        store.conn.commit()
+
+        cg = build_call_graph(store.conn)
+        assert not any(
+            e.callee == "app.Impl.handle" and e.kind == "dispatch"
+            for e in cg.forward.get("app.setup", [])
+        )
+        assert "app.Base.handle" not in cg.dispatch_dropped
+
+        reach = query_reach(store.conn, "app.Impl.handle")
+        assert reach["chains"] == []
+        assert reach["dispatch_dropped"] == []
+
+        cg_capped = build_call_graph(store.conn, fanout_cap=0)
+        assert "app.Base.handle" not in cg_capped.dispatch_dropped
+
+        reach_capped = query_reach(store.conn, "app.Impl.handle", fanout_cap=0)
+        assert reach_capped["dispatch_dropped"] == []
+    finally:
+        store.close()

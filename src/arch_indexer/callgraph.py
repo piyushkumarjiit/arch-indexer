@@ -197,6 +197,8 @@ def build_call_graph(
                 overrides_of.setdefault(r["target_fqname"], []).append(r["source_fqname"])
         for caller_fq, edges in list(forward.items()):
             for edge in list(edges):
+                if edge.kind == "registers":
+                    continue
                 callee_fq = edge.callee
                 callee_sym = sym_by_fq.get(callee_fq)
                 if callee_sym is None or "." not in callee_fq:
