@@ -637,9 +637,7 @@ def _sql_backward_bfs(
                     (caller_fq, prio, rowid, Edge(caller_fq, callee_fq, fp, ln, kind or "call"))
                 )
         if active := dispatch_idx.candidate_sources_for_frontier(frontier):
-            for rowid, caller_fq, src_fq, fp, ln, kind in _in_query(
-                conn, edge_sql, sorted(active)
-            ):
+            for rowid, caller_fq, src_fq, fp, ln, kind in _in_query(conn, edge_sql, sorted(active)):
                 if kind == "registers":
                     continue
                 if caller_fq and caller_fq != src_fq and in_scope(fp, include_tests):
