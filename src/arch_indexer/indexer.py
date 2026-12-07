@@ -976,6 +976,7 @@ def run_index(
         )
         for language in symbols_by_language
     }
+    symbols_by_language.clear()
 
     symbol_context = {
         "fqnames": fqnames_by_language,
@@ -1081,6 +1082,9 @@ def run_index(
 
         for idx, plan in enumerate(unit_plans):
             if plan.action == "skip":
+                plan.tier2_definitions = None
+                plan.file_records = []
+                plan.symbol_records = []
                 continue
             store.purge_files(plan.changed_rel_paths)
 
@@ -1169,6 +1173,14 @@ def run_index(
             plan.symbol_records = []
 
         symbol_context.clear()
+        fqnames_by_language.clear()
+        modules_by_language.clear()
+        names_by_language.clear()
+        files_by_language.clear()
+        repo_files.clear()
+        unit_plans.clear()
+        tier1_results.clear()
+        tier2_results.clear()
         all_entry_rules = merge_entrypoint_rules(
             load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
         )
