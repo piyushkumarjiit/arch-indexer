@@ -154,11 +154,12 @@ def test_mcp_reach_and_blast_radius_traverse_dispatch_edges(tmp_path: Path) -> N
 def test_query_reach_sql_fastpath_respects_query_time_fanout_cap(tmp_path: Path) -> None:
     repo, cache_dir = _seed_dispatch_repo(tmp_path)
     cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
-    with IndexStore(cache_paths.index_db, read_only=True) as store:
+    with IndexStore(cache_paths.index_db) as store:
         store.conn.execute(
-            "INSERT INTO entrypoints (kind, method, route_or_trigger, symbol_fqname, file_path, line) "
-            "VALUES ('cli', NULL, 'route', 'app.router.Router.route_handler', 'app/router.py', 4)"
+            "INSERT INTO entrypoints (kind, name, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "VALUES ('cli', 'route_handler', NULL, 'route', 'app.router.Router.route_handler', 'app/router.py', 4)"
         )
+        store.conn.commit()
         fast_res = query_reach(store.conn, "AlphaHandler.execute", fanout_cap=1)
         fallback_conn = sqlite3.connect(":memory:")
         fallback_conn.row_factory = sqlite3.Row
