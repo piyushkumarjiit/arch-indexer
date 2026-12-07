@@ -61,7 +61,11 @@ def _index_and_check(
 
 
 def _dead_modules(report: dict) -> list[str]:
-    return [v["target"] for v in report.get("violations", []) if v.get("rule") == "DEAD_MODULE"]
+    # `check-arch --format json` reports dead modules under "dead_modules" (and as
+    # DEAD_MODULE entries in "errors"); fail loudly if that contract changes so the
+    # negative assertions below can never pass vacuously.
+    assert "dead_modules" in report, f"unexpected check-arch report keys: {sorted(report)}"
+    return [str(d["path"]) for d in report["dead_modules"]]
 
 
 def test_package_info_and_module_info_not_dead_modules(
