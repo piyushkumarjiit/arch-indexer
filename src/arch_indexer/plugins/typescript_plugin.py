@@ -46,6 +46,220 @@ GLOBAL_FETCH_CALLEES = ("fetch", "window.fetch", "globalThis.fetch", "self.fetch
 EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
 EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|options|all|use)$")
 
+_REACT_WRAPPER_COMPONENTS = frozenset(
+    {"StrictMode", "React.StrictMode", "Fragment", "React.Fragment", "Suspense", "React.Suspense"}
+)
+_CREATE_ROOT_CALLEES = frozenset({"createRoot", "ReactDOM.createRoot", "ReactDOMClient.createRoot"})
+_RENDER_ROOT_CALLEES = frozenset(
+    {
+        "ReactDOM.render",
+        "ReactDOM.hydrate",
+        "hydrateRoot",
+        "ReactDOM.hydrateRoot",
+        "ReactDOMClient.hydrateRoot",
+    }
+)
+_NEXT_PAGES_RE = re.compile(r"^(?:.*/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_PAGE_RE = re.compile(r"^(?:.*/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
+
+
+def _default_export_fqname(
+    root_node: Node, module_name: str, source_bytes: bytes
+) -> tuple[str | None, int]:
+    """Return ``(fqname, line)`` for the module's ``export default`` symbol, if any."""
+    for child in root_node.children:
+        if child.type != "export_statement":
+            continue
+        if not any(
+            c.type == "default" or _get_node_text(c, source_bytes) == "default"
+            for c in child.children
+        ):
+            continue
+        line = child.start_point[0] + 1
+        for sub in child.children:
+            if sub.type in (
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+            ):
+                name_node = sub.child_by_field_name("name")
+                if name_node is not None:
+                    return f"{module_name}.{_get_node_text(name_node, source_bytes)}", line
+            elif sub.type == "identifier":
+                return f"{module_name}.{_get_node_text(sub, source_bytes)}", line
+    return None, 1
+
+
+def _nextjs_spa_route(
+    rel_path: str, root_node: Node, module_name: str, source_bytes: bytes
+) -> dict[str, Any] | None:
+    """Emit a ``spa_route`` entrypoint for Next.js ``pages/`` or ``app/**/page.*`` files."""
+    norm = rel_path.replace("\\", "/")
+    app_m = _NEXT_APP_PAGE_RE.match(norm)
+    if app_m:
+        sub = app_m.group(1) or ""
+        segs = [s for s in sub.split("/") if s and not (s.startswith("(") and s.endswith(")"))]
+        route_path = "/" + "/".join(segs) if segs else "/"
+    else:
+        pages_m = _NEXT_PAGES_RE.match(norm)
+        if not pages_m:
+            return None
+        sub = pages_m.group(1)
+        segs = [s for s in sub.split("/") if s]
+        if not segs or segs[0] == "api" or any(s in _NEXT_EXCLUDED_SEGMENTS for s in segs):
+            return None
+        if segs[-1] == "index":
+            segs.pop()
+        route_path = "/" + "/".join(segs) if segs else "/"
+
+    fqname, line = _default_export_fqname(root_node, module_name, source_bytes)
+    if fqname is None:
+        return None
+    return {
+        "kind": "spa_route",
+        "name": route_path,
+        "method": None,
+        "route_or_trigger": route_path,
+        "file_path": rel_path,
+        "line": line,
+        "symbol_fqname": fqname,
+        "auth_symbols_json": "[]",
+    }
+
+
+def _first_jsx_component(node: Node, source_bytes: bytes) -> str | None:
+    """Return the first non-wrapper JSX component name inside ``node``."""
+    stack: list[Node] = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type in ("jsx_opening_element", "jsx_self_closing_element"):
+            name_node = cur.child_by_field_name("name")
+            if name_node is not None and name_node.type != "jsx_namespace_name":
+                name = _get_node_text(name_node, source_bytes).strip()
+                if (
+                    name
+                    and name not in _REACT_WRAPPER_COMPONENTS
+                    and not ("." not in name and name[0].islower())
+                ):
+                    return name
+        stack.extend(reversed(cur.children))
+    return None
+
+
+def _extract_react_router_route(
+    jsx_node: Node,
+    rel_path: str,
+    module_name: str,
+    source_bytes: bytes,
+    file_imports: dict[str, str],
+    bound_names: set[str],
+    known_fqnames: set[str],
+    known_names: dict[str, set[str]],
+    scope_cache: dict[int, frozenset[str]],
+) -> dict[str, Any] | None:
+    """Extract a ``spa_route`` entrypoint from a React Router ``<Route ...>`` element."""
+    path_val: str | None = None
+    has_index = False
+    comp_name: str | None = None
+    for child in jsx_node.children:
+        if child.type != "jsx_attribute":
+            continue
+        named = [c for c in child.children if c.is_named]
+        if not named:
+            continue
+        attr_name = _get_node_text(named[0], source_bytes).strip()
+        val_node = named[1] if len(named) > 1 else None
+        if attr_name == "index" and val_node is None:
+            has_index = True
+        elif attr_name == "path" and val_node is not None:
+            if val_node.type == "string":
+                path_val = _string_value(val_node, source_bytes)
+            elif val_node.type == "jsx_expression":
+                expr = next((c for c in val_node.children if c.is_named), None)
+                path_val = _string_value(expr, source_bytes)
+        elif attr_name == "element" and val_node is not None:
+            comp_name = _first_jsx_component(val_node, source_bytes)
+        elif attr_name in ("component", "Component") and val_node is not None:
+            expr = next((c for c in val_node.children if c.is_named), None)
+            if expr is not None and expr.type in ("identifier", "member_expression"):
+                comp_name = _get_node_text(expr, source_bytes).strip()
+
+    if not comp_name:
+        return None
+    head = comp_name.split(".", 1)[0]
+    shadowed = _is_locally_shadowed(jsx_node, head, scope_cache, source_bytes)
+    comp_fq = _resolve_symbol_ref(
+        comp_name,
+        module_name,
+        file_imports,
+        bound_names,
+        known_fqnames,
+        known_names,
+        shadowed=shadowed,
+    )
+    route_path = path_val or ("/" if has_index else comp_name)
+    return {
+        "kind": "spa_route",
+        "name": route_path,
+        "method": None,
+        "route_or_trigger": route_path,
+        "file_path": rel_path,
+        "line": jsx_node.start_point[0] + 1,
+        "symbol_fqname": comp_fq,
+        "auth_symbols_json": "[]",
+    }
+
+
+def _extract_ui_root_components(
+    arg_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    file_imports: dict[str, str],
+    bound_names: set[str],
+    known_fqnames: set[str],
+    known_names: dict[str, set[str]],
+    scope_cache: dict[int, frozenset[str]],
+) -> list[tuple[str, str]]:
+    """Return ``(component_name, fqname)`` for top-level in-repo components inside a render call."""
+    roots: list[tuple[str, str]] = []
+    stack: list[Node] = [arg_node]
+    while stack:
+        cur = stack.pop()
+        tag_node = cur
+        if cur.type == "jsx_element":
+            tag_node = cur.child_by_field_name("open_tag") or next(
+                (c for c in cur.children if c.type == "jsx_opening_element"), cur
+            )
+        if cur.type in ("jsx_element", "jsx_self_closing_element"):
+            name_node = tag_node.child_by_field_name("name")
+            jsx_text = (
+                _get_node_text(name_node, source_bytes).strip()
+                if name_node is not None and name_node.type != "jsx_namespace_name"
+                else ""
+            )
+            if (
+                jsx_text
+                and jsx_text not in _REACT_WRAPPER_COMPONENTS
+                and not ("." not in jsx_text and jsx_text[0].islower())
+            ):
+                head = jsx_text.split(".", 1)[0]
+                shadowed = _is_locally_shadowed(cur, head, scope_cache, source_bytes)
+                fq = _resolve_symbol_ref(
+                    jsx_text,
+                    module_name,
+                    file_imports,
+                    bound_names,
+                    known_fqnames,
+                    known_names,
+                    shadowed=shadowed,
+                )
+                if fq != jsx_text or f"{module_name}.{jsx_text}" in known_fqnames:
+                    roots.append((jsx_text, fq))
+                    continue
+        stack.extend(reversed(cur.children))
+    return roots
+
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
@@ -1104,11 +1318,17 @@ class TypeScriptPlugin(LanguagePlugin):
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
         express_receivers: set[str] = set()
+        create_root_vars: set[str] = set()
         this_fields: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
+
+        if not is_test:
+            next_ep = _nextjs_spa_route(rel_path, root, module_name, source_bytes)
+            if next_ep is not None:
+                entrypoints.append(next_ep)
 
         stack: list[Node] = [root]
         while stack:
@@ -1225,6 +1445,20 @@ class TypeScriptPlugin(LanguagePlugin):
                 express_receiver = _express_receiver_name(node, source_bytes)
                 if express_receiver:
                     express_receivers.add(express_receiver)
+                name_node = node.child_by_field_name("name")
+                val_node = node.child_by_field_name("value")
+                if (
+                    name_node is not None
+                    and name_node.type == "identifier"
+                    and val_node is not None
+                    and val_node.type == "call_expression"
+                ):
+                    call_fn = val_node.child_by_field_name("function")
+                    if (
+                        call_fn is not None
+                        and _get_node_text(call_fn, source_bytes).strip() in _CREATE_ROOT_CALLEES
+                    ):
+                        create_root_vars.add(_get_node_text(name_node, source_bytes))
 
             # 2. Calls, Dynamic Imports & Entrypoints
             elif node.type in ("jsx_opening_element", "jsx_self_closing_element"):
@@ -1257,6 +1491,20 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "ref_kind": "call",
                             }
                         )
+                        if not is_test and (jsx_text == "Route" or jsx_text.endswith(".Route")):
+                            route_ep = _extract_react_router_route(
+                                node,
+                                rel_path,
+                                module_name,
+                                source_bytes,
+                                file_imports,
+                                bound_names,
+                                known_fqnames,
+                                known_names,
+                                scope_cache,
+                            )
+                            if route_ep is not None:
+                                entrypoints.append(route_ep)
 
             elif node.type == "call_expression":
                 fn_node = node.child_by_field_name("function")
@@ -1440,6 +1688,58 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "auth_symbols_json": "[]",
                             }
                         )
+
+                    # 5. React render roots: createRoot(...).render(<App />) / ReactDOM.render
+                    if not is_test and args:
+                        render_arg: Node | None = None
+                        if fn_text in _RENDER_ROOT_CALLEES:
+                            render_arg = (
+                                args[1] if "hydrateRoot" in fn_text and len(args) > 1 else args[0]
+                            )
+                        elif fn_node.type == "member_expression":
+                            prop_node = fn_node.child_by_field_name("property")
+                            obj_node = fn_node.child_by_field_name("object")
+                            if (
+                                prop_node is not None
+                                and obj_node is not None
+                                and _get_node_text(prop_node, source_bytes) == "render"
+                            ):
+                                is_root_obj = (
+                                    obj_node.type == "identifier"
+                                    and _get_node_text(obj_node, source_bytes) in create_root_vars
+                                )
+                                if not is_root_obj and obj_node.type == "call_expression":
+                                    inner_fn = obj_node.child_by_field_name("function")
+                                    is_root_obj = (
+                                        inner_fn is not None
+                                        and _get_node_text(inner_fn, source_bytes).strip()
+                                        in _CREATE_ROOT_CALLEES
+                                    )
+                                if is_root_obj:
+                                    render_arg = args[0]
+                        if render_arg is not None:
+                            for comp_name, comp_fq in _extract_ui_root_components(
+                                render_arg,
+                                module_name,
+                                source_bytes,
+                                file_imports,
+                                bound_names,
+                                known_fqnames,
+                                known_names,
+                                scope_cache,
+                            ):
+                                entrypoints.append(
+                                    {
+                                        "kind": "ui_root",
+                                        "name": comp_name,
+                                        "method": None,
+                                        "route_or_trigger": comp_name,
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "symbol_fqname": comp_fq,
+                                        "auth_symbols_json": "[]",
+                                    }
+                                )
 
             stack.extend(reversed(node.children))
 

@@ -1871,8 +1871,10 @@ def _parse_scip_payload(
                 sym_by_name_in_file.setdefault((s["file_path"], s["name"]), []).append(s)
 
         tier2_start_by_name: dict[tuple[str, str], int] = {}
+        tier2_by_fq: dict[str, dict[str, Any]] = {}
         for sym in tier2_symbols:
             tier2_start_by_name.setdefault((sym["file_path"], sym["name"]), sym["start_line"])
+            tier2_by_fq.setdefault(sym["fqname"], sym)
 
         for ep in entrypoints:
             ep_copy = dict(ep)
@@ -1880,6 +1882,11 @@ def _parse_scip_payload(
             line = ep_copy.get("line", 0)
             name = ep_copy.get("name", "")
             matched_fq = sym_by_exact.get((fp, line, name)) or sym_by_line.get((fp, line))
+            if matched_fq is None and ep_copy.get("symbol_fqname") in tier2_by_fq:
+                t2 = tier2_by_fq[ep_copy["symbol_fqname"]]
+                matched_fq = sym_by_exact.get(
+                    (t2["file_path"], t2["start_line"], t2["name"])
+                ) or sym_by_line.get((t2["file_path"], t2["start_line"]))
             if matched_fq is None:
                 tier2_start = tier2_start_by_name.get((fp, name))
                 if tier2_start is not None:
