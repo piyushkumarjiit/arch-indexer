@@ -160,7 +160,7 @@ def _fetch_wired_be_symbols(conn: sqlite3.Connection, fqs: Sequence[str]) -> set
     if _has_table(conn, "call_edges"):
         rows = conn.execute(
             "SELECT DISTINCT callee_fqname FROM call_edges "
-            f"WHERE callee_fqname IN ({placeholders})",
+            f"WHERE callee_fqname IN ({placeholders}) AND edge_kind != 'registers'",
             unique,
         )
         wired.update(str(r["callee_fqname"]) for r in rows)

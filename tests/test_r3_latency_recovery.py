@@ -244,3 +244,29 @@ def test_registers_edges_not_expanded_as_dispatch(tmp_path: Path) -> None:
         assert reach_capped["dispatch_dropped"] == []
     finally:
         store.close()
+
+
+def test_registers_edges_do_not_mark_be_handlers_wired(tmp_path: Path) -> None:
+    """Persisted registers edges must not mark route handlers as wired in ai_audit/dead_routes."""
+    from arch_indexer.checks.ai_audit import _fetch_wired_be_symbols as check_wired
+    from arch_indexer.mcp.audit_handlers import _fetch_wired_be_symbols as mcp_wired
+
+    store = IndexStore(tmp_path / "index.db")
+    try:
+        store.conn.execute(
+            "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("app.register_routes", "app.orphan_handler", "src/routes.py", 10, "registers"),
+        )
+        store.conn.execute(
+            "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("app.worker", "app.called_handler", "src/worker.py", 20, "call"),
+        )
+        store.conn.commit()
+
+        fqs = ["app.orphan_handler", "app.called_handler"]
+        assert check_wired(store.conn, fqs) == {"app.called_handler"}
+        assert mcp_wired(store.conn, fqs) == {"app.called_handler"}
+    finally:
+        store.close()
