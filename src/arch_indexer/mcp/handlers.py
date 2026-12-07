@@ -121,6 +121,7 @@ def _bfs_single_direction(
     key_col = "caller_fqname" if direction == "forward" else "callee_fqname"
     known_internal: set[str] = set(depths)
     has_symbols = not include_external and _has_table(conn, "symbols")
+    has_entrypoints = not include_external and _has_table(conn, "entrypoints")
 
     for depth in range(1, max_depth + 1):
         if not frontier or len(depths) >= limit:
@@ -153,6 +154,19 @@ def _bfs_single_direction(
                     r["fqname"]
                     for r in conn.execute(
                         f"SELECT fqname FROM symbols WHERE fqname IN ({sph})", to_check
+                    )
+                )
+            # Entrypoint anchors (e.g. synthetic ``mod.__main__`` blocks) are in-repo
+            # even without a ``symbols`` row; keep them so upstream traces reach them.
+            to_check = [nb for nb in to_check if nb not in known_internal]
+            if to_check and has_entrypoints:
+                eph = ", ".join("?" for _ in to_check)
+                known_internal.update(
+                    r["symbol_fqname"]
+                    for r in conn.execute(
+                        "SELECT DISTINCT symbol_fqname FROM entrypoints "
+                        f"WHERE symbol_fqname IN ({eph})",
+                        to_check,
                     )
                 )
         next_nodes: set[str] = set()

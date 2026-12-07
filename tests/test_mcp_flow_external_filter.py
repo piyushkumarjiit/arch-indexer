@@ -219,3 +219,45 @@ def test_flow_trace_bfs_limit_not_starved_by_externals(tmp_path: Path) -> None:
             "z_service.handle",
             "z_service.leaf",
         }
+
+
+def test_flow_trace_symbol_mode_keeps_synthetic_entrypoint_caller(tmp_path: Path) -> None:
+    """A ``__main__`` block entrypoint has no ``symbols`` row but is in-repo.
+
+    Oracle: the entrypoint is indexed in ``entrypoints`` and calls ``app.entry``, so a
+    default (external-filtered) symbol trace of ``app.entry`` must still report it upstream,
+    exactly as ``include_external=True`` does. Pruning it as an unresolved builtin is wrong.
+    """
+    repo, cache, docs = _build_fixture(tmp_path)
+    store = IndexStore(cache / "repos" / get_repo_cache_id(repo) / "index.db")
+    store.insert_entrypoints(
+        [
+            {
+                "kind": "main",
+                "name": "__main__",
+                "method": None,
+                "route_or_trigger": '__name__ == "__main__"',
+                "file_path": "app.py",
+                "line": 7,
+                "symbol_fqname": "app.__main__",
+                "auth_symbols_json": "[]",
+            }
+        ]
+    )
+    store.conn.execute(
+        "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("app.__main__", "app.helper", "app.py", 8, "call"),
+    )
+    store.conn.commit()
+    store.close()
+    handlers = ReadOnlyMcpHandlers(repo_path=repo, cache_dir=cache, docs_dir=docs)
+
+    res = handle_flow_trace(handlers, {"route_or_symbol": "app.helper"})
+    ep_fqs = {ep["symbol_fqname"] for ep in res["entrypoints"]}
+    assert "app.__main__" in ep_fqs
+    assert any(
+        e.get("caller") == "app.__main__" and e.get("callee") == "app.helper" for e in res["edges"]
+    )
+    svc_fqs = {s["fqname"] for s in res["services"]}
+    assert not ({"len", "print", "json.dumps"} & svc_fqs)
