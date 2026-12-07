@@ -15,7 +15,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -630,8 +630,22 @@ def _receiver_names_owner(receiver: str, fqname: str) -> bool:
     )
 
 
+def build_distinct_ref_fqnames_by_leaf(conn: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
+    """Build a leaf-name -> sorted unresolved reference fqnames lookup map."""
+    sym_fqnames = {row[0] for row in conn.execute("SELECT fqname FROM symbols")}
+    grouped: dict[str, list[str]] = {}
+    for (fqname,) in conn.execute('SELECT DISTINCT symbol_fqname FROM "references"'):
+        if fqname not in sym_fqnames:
+            grouped.setdefault(fqname.rsplit(".", 1)[-1], []).append(fqname)
+    return {leaf: tuple(sorted(fqs)) for leaf, fqs in grouped.items()}
+
+
 def _receiver_reference_fqnames(
-    conn: sqlite3.Connection, definitions: list[dict[str, Any]], *, bare_name: bool = False
+    conn: sqlite3.Connection,
+    definitions: list[dict[str, Any]],
+    *,
+    bare_name: bool = False,
+    ref_fqnames_by_leaf: Mapping[str, Sequence[str]] | None = None,
 ) -> list[str]:
     """Reference keys Tier-2 writes as receiver text for a method/function.
 
@@ -659,15 +673,18 @@ def _receiver_reference_fqnames(
             "SELECT fqname FROM symbols WHERE name = ? AND kind IN ('function', 'method')",
             (name,),
         ).fetchall()
-        clause, params = _match_clause("r.symbol_fqname", name)
-        rows = conn.execute(
-            f'SELECT DISTINCT r.symbol_fqname FROM "references" r WHERE {clause} '
-            "AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.fqname = r.symbol_fqname) "
-            "ORDER BY r.symbol_fqname",
-            params,
-        ).fetchall()
-        for row in rows:
-            key = row["symbol_fqname"]
+        if ref_fqnames_by_leaf is not None and "." not in name:
+            candidates = ref_fqnames_by_leaf.get(name, ())
+        else:
+            clause, params = _match_clause("r.symbol_fqname", name)
+            rows = conn.execute(
+                f'SELECT DISTINCT r.symbol_fqname FROM "references" r WHERE {clause} '
+                "AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.fqname = r.symbol_fqname) "
+                "ORDER BY r.symbol_fqname",
+                params,
+            ).fetchall()
+            candidates = [row["symbol_fqname"] for row in rows]
+        for key in candidates:
             receiver = key.rsplit(".", 1)[0] if "." in key else ""
             if (
                 bare_name
@@ -752,6 +769,9 @@ def _query_refs_detail(
     kind: str | Sequence[str] | None = None,
     include_members: bool = True,
     via_dispatch: bool = False,
+    ref_fqnames_by_leaf: (
+        Mapping[str, Sequence[str]] | Callable[[], Mapping[str, Sequence[str]]] | None
+    ) = None,
 ) -> dict[str, Any]:
     """Resolve ``symbol`` and return references plus caller, member, via and ambiguity metadata."""
     kinds, is_all_kinds = _parse_ref_kinds(kind)
@@ -853,8 +873,12 @@ def _query_refs_detail(
     receiver_fqnames: list[str] = []
     match_kind: str | None = None
     if not seen and resolution.definitions:
+        leaf_map = ref_fqnames_by_leaf() if callable(ref_fqnames_by_leaf) else ref_fqnames_by_leaf
         receiver_fqnames = _receiver_reference_fqnames(
-            conn, resolution.definitions, bare_name="." not in resolution.normalised
+            conn,
+            resolution.definitions,
+            bare_name="." not in resolution.normalised,
+            ref_fqnames_by_leaf=leaf_map,
         )
         if receiver_fqnames:
             r_placeholders = ", ".join("?" for _ in receiver_fqnames)
