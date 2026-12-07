@@ -1582,27 +1582,48 @@ def _boots_edges(
             return row["file_path"].startswith(boot_dir)
 
         scanned = (scan_packages or {}).get(fact["file_path"], [])
+        is_java_boot = boot_info.get("language") == "java"
 
-        def scanned_by_annotation(row: dict[str, Any], scanned: list[str] = scanned) -> bool:
-            package = file_info.get(row["file_path"], {}).get("module") or ""
+        def scanned_by_annotation(
+            row: dict[str, Any],
+            scanned: list[str] = scanned,
+            is_java_boot: bool = is_java_boot,
+        ) -> bool:
+            row_info = file_info.get(row["file_path"], {})
+            if is_java_boot and row_info.get("language") != "java":
+                return False
+            package = row_info.get("module") or ""
             return any(package == p or package.startswith(f"{p}.") for p in scanned)
+
+        package = boot_info.get("module") or ""
+        is_java_default_scan = is_java_boot and bool(package) and not scanned
+
+        def in_java_boot_package(
+            row: dict[str, Any],
+            package: str = package,
+            is_java_default_scan: bool = is_java_default_scan,
+        ) -> bool:
+            if not is_java_default_scan:
+                return False
+            row_info = file_info.get(row["file_path"], {})
+            if row_info.get("language") != "java":
+                return False
+            module = row_info.get("module") or ""
+            return module == package or module.startswith(f"{package}.")
 
         matches = [
             (row, node)
             for row, node in triggers
-            if (under(row) or scanned_by_annotation(row))
-            and file_info.get(row["file_path"], {}).get("unit_id") == boot_info.get("unit_id")
-        ]
-        package = boot_info.get("module") or ""
-        if not matches and boot_info.get("language") == "java" and package:
-            matches = [
-                (row, node)
-                for row, node in triggers
-                if (
-                    (module := file_info.get(row["file_path"], {}).get("module") or "") == package
-                    or module.startswith(f"{package}.")
+            if (
+                (
+                    under(row)
+                    and file_info.get(row["file_path"], {}).get("unit_id")
+                    == boot_info.get("unit_id")
                 )
-            ]
+                or scanned_by_annotation(row)
+                or in_java_boot_package(row)
+            )
+        ]
         for source in sources:
             for _row, node in matches:
                 if node["id"] != source:

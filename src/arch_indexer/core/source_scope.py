@@ -65,6 +65,12 @@ ENTRYPOINT_TEST_FILE_SUFFIXES = (
 )
 
 
+def _is_e2e_segment(segment: str) -> bool:
+    """Whether a directory segment is an end-to-end test folder (``e2e``, ``e2e-*``, ``e2e_*``)."""
+    lowered = segment.lower()
+    return lowered == "e2e" or lowered.startswith(("e2e-", "e2e_"))
+
+
 @lru_cache(maxsize=16384)
 def is_test_path(path: str) -> bool:
     """Whether a repository-relative path is test code rather than product code."""
@@ -72,7 +78,7 @@ def is_test_path(path: str) -> bool:
     if not parts:
         return False
     lowered = [part.lower() for part in parts[:-1]]
-    if any(part in TEST_DIR_NAMES for part in lowered):
+    if any(part in TEST_DIR_NAMES or _is_e2e_segment(part) for part in lowered):
         return True
     if any(lowered[i] == "src" and lowered[i + 1] == "it" for i in range(len(lowered) - 1)):
         return True
@@ -213,7 +219,8 @@ def is_excluded_by_scope(path: str, scope_options: ScopeOptions | None = None) -
         and _has_dir_segment(path, "scripts")
     ):
         return True
-    return _has_dir_segment(path, "e2e")
+    parts = PurePosixPath(_normalize_rel_path(path)).parts
+    return len(parts) >= 2 and any(_is_e2e_segment(part) for part in parts[:-1])
 
 
 def in_scope(
