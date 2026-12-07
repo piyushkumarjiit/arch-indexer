@@ -238,7 +238,10 @@ def test_lexical_local_scope_blocks_and_field_shadowing(
         ),
         "src/main/java/com/acme/scope/OtherAdapter.java": (
             "package com.acme.scope;\n"
-            'public class OtherAdapter { public String descriptor() { return "other"; } }\n'
+            "public class OtherAdapter implements AutoCloseable {\n"
+            '  public String descriptor() { return "other"; }\n'
+            "  @Override public void close() {}\n"
+            "}\n"
         ),
         "src/main/java/com/acme/scope/ScopeConsumer.java": (
             "package com.acme.scope;\n"
@@ -261,6 +264,15 @@ def test_lexical_local_scope_blocks_and_field_shadowing(
             "  public void fieldBeforeShadow(List<OtherAdapter> others) {\n"
             "    adapter.descriptor();\n"
             "    for (OtherAdapter adapter : others) {\n"
+            "      adapter.descriptor();\n"
+            "    }\n"
+            "  }\n"
+            "  public void tryWithResourcesCatchFinally() {\n"
+            "    try (OtherAdapter adapter = new OtherAdapter()) {\n"
+            "      adapter.close();\n"
+            "    } catch (RuntimeException e) {\n"
+            "      adapter.descriptor();\n"
+            "    } finally {\n"
             "      adapter.descriptor();\n"
             "    }\n"
             "  }\n"
@@ -287,9 +299,17 @@ def test_lexical_local_scope_blocks_and_field_shadowing(
                 q, ("com.acme.scope.ScopeConsumer.fieldBeforeShadow",)
             ).fetchall()
         ]
+        try_calls = [
+            r[0]
+            for r in store.conn.execute(
+                q, ("com.acme.scope.ScopeConsumer.tryWithResourcesCatchFinally",)
+            ).fetchall()
+        ]
     assert "com.acme.scope.PrimaryAdapter.descriptor" in loop_calls
     assert "com.acme.scope.OtherAdapter.descriptor" in loop_calls
     assert "com.acme.scope.PrimaryAdapter.descriptor" in branch_calls
     assert "com.acme.scope.OtherAdapter.descriptor" in branch_calls
     assert "com.acme.scope.PrimaryAdapter.descriptor" in field_calls
     assert "com.acme.scope.OtherAdapter.descriptor" in field_calls
+    assert "com.acme.scope.PrimaryAdapter.descriptor" in try_calls
+    assert "com.acme.scope.OtherAdapter.descriptor" not in try_calls

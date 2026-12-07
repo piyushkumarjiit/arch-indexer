@@ -893,6 +893,13 @@ def _resolve_local_receiver_type(
             source_bytes,
         )
 
+    def contains(container: Node | None) -> bool:
+        return (
+            container is not None
+            and container.start_byte <= call_node.start_byte
+            and call_node.end_byte <= container.end_byte
+        )
+
     cur = call_node.parent
     while cur is not None and cur.type not in DECLARATION_KINDS:
         if cur.type in _JAVA_LOCAL_CONTAINER_KINDS:
@@ -908,18 +915,15 @@ def _resolve_local_receiver_type(
                             if matched is not None:
                                 return matched
         elif cur.type == "enhanced_for_statement":
-            body = cur.child_by_field_name("body")
-            if (
-                body is not None
-                and body.start_byte <= call_node.start_byte
-                and call_node.end_byte <= body.end_byte
-            ):
+            if contains(cur.child_by_field_name("body")):
                 matched = match(cur.child_by_field_name("type"), cur.child_by_field_name("name"))
                 if matched is not None:
                     return matched
         elif cur.type == "try_with_resources_statement":
             resources = cur.child_by_field_name("resources")
-            if resources is not None:
+            if resources is not None and (
+                contains(resources) or contains(cur.child_by_field_name("body"))
+            ):
                 for res in reversed(resources.named_children):
                     if res.type == "resource" and res.end_byte <= call_node.start_byte:
                         matched = match(
