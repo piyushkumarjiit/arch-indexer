@@ -61,7 +61,7 @@ from arch_indexer.storage.state import (
     write_json,
 )
 from arch_indexer.store import IndexStore
-from arch_indexer.synthetic import build_synthetic_symbols
+from arch_indexer.synthetic import build_synthetic_symbols, module_boot_edges
 from arch_indexer.units_hash import files_sha256_from_map, manifest_sha256, unit_file_hashes
 
 EXIT_OK: int = 0
@@ -717,6 +717,8 @@ def _populate_call_edges_and_roles(
                 "edge_kind": "call",
             }
         )
+    active_callers = {row["caller_fqname"] for row in call_edge_rows}
+    call_edge_rows.extend(module_boot_edges(entrypoints, synth_rows, active_callers))
     store.replace_call_edges(call_edge_rows)
 
 

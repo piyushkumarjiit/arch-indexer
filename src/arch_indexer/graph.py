@@ -70,6 +70,7 @@ from arch_indexer.rule_engine import (
 )
 from arch_indexer.source_scope import filter_rows
 from arch_indexer.store import IndexStore
+from arch_indexer.synthetic import module_boot_edges
 from arch_indexer.toolchain import get_repo_files
 from arch_indexer.viewer import has_viewer_v2_dist, render_viewer, render_viewer_v2
 
@@ -2421,6 +2422,27 @@ def build_graph(
                 "confidence": "heuristic",
             }
         )
+
+    for mb in module_boot_edges(
+        entrypoint_rows,
+        synthetic_rows,
+        {edge["source_fqname"] for edge in call_edges},
+    ):
+        tier = tier_by_file.get(mb["file_path"], "tree-sitter")
+        for source in node_ids_for(mb["caller_fqname"]):
+            for target in node_ids_for(mb["callee_fqname"]):
+                if source != target:
+                    add_edge(
+                        {
+                            "source": source,
+                            "target": target,
+                            "kind": "boots",
+                            "file": mb["file_path"],
+                            "line": mb["line"],
+                            "tier": tier,
+                            "confidence": "heuristic",
+                        }
+                    )
 
     for dedge in dispatch_event_edges:
         tier = tier_by_file.get(dedge["file"], "tree-sitter")

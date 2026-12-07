@@ -30,6 +30,7 @@ from arch_indexer.known_symbols import classify_sink
 from arch_indexer.route_link import link_calls
 from arch_indexer.rule_engine import load_rule_overrides
 from arch_indexer.source_scope import in_scope
+from arch_indexer.synthetic import module_boot_edges
 
 __all__ = [
     "CALLER_SYMBOL_KINDS",
@@ -221,7 +222,11 @@ def build_call_graph(
                 for tgt in targets:
                     add_edge(caller_fq, tgt, edge.file, edge.line, "dispatch")
 
-    # Follow registers, boots, and http_request edges when facts exist.
+    ep_rows: list[dict[str, Any]] = (
+        list_entrypoints(conn, order_by="file_path, line") if "entrypoints" in tables else []
+    )
+
+    # Follow registers and boot-fact edges when facts exist.
     if "facts" in tables:
         file_info = {
             r["path"]: r
@@ -264,7 +269,6 @@ def build_call_graph(
                             add_edge(caller, m["fqname"], r["file_path"], r["line"], "registers")
 
         # Boot facts -> trigger entrypoints
-        ep_rows = list_entrypoints(conn, order_by="file_path, line")
         triggers = [
             ep
             for ep in ep_rows
@@ -298,6 +302,20 @@ def build_call_graph(
                     tgt_sym = trig.get("symbol_fqname")
                     if tgt_sym:
                         add_edge(caller, tgt_sym, br["file_path"], br["line"], "boots")
+
+    if "entrypoints" in tables:
+        for mb in module_boot_edges(ep_rows, synth_rows, set(forward)):
+            if not any(
+                e.callee == mb["callee_fqname"] and e.kind == "boots"
+                for e in forward.get(mb["caller_fqname"], ())
+            ):
+                add_edge(
+                    mb["caller_fqname"],
+                    mb["callee_fqname"],
+                    mb["file_path"],
+                    mb["line"],
+                    mb["edge_kind"],
+                )
 
         # Frontend api_call -> HTTP ep:* symbol
         api_calls = [
