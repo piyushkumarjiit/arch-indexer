@@ -793,6 +793,158 @@ def _extract_package_from_source(source_bytes: bytes) -> str:
     return _extract_package_from_root(tree.root_node, source_bytes)
 
 
+_JAVA_METHOD_SCOPE_KINDS = ("method_declaration", "constructor_declaration", "lambda_expression")
+
+
+def _strip_java_type_name(type_node: Node | None, source_bytes: bytes) -> str:
+    if type_node is None:
+        return ""
+    raw = _get_node_text(type_node, source_bytes).strip()
+    if raw.startswith("(") and raw.endswith(")"):
+        raw = raw[1:-1].strip()
+    declared = raw.split("<", 1)[0].split("[", 1)[0].strip()
+    if not declared:
+        return ""
+    return declared.rsplit(None, 1)[-1]
+
+
+def _resolve_java_type(
+    type_node: Node | None,
+    file_imports: dict[str, str],
+    pkg_name: str,
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    declared = _strip_java_type_name(type_node, source_bytes)
+    if not declared or declared == "var":
+        return None
+    if declared in file_imports:
+        return file_imports[declared]
+    if pkg_name:
+        cand = f"{pkg_name}.{declared}"
+        if cand in known_fqnames or cand in known_prefixes:
+            return cand
+    if declared in known_names:
+        return known_names[declared]
+    if "." in declared:
+        return declared
+    return None
+
+
+_JAVA_LOCAL_CONTAINER_KINDS = (
+    "block",
+    "constructor_body",
+    "switch_block_statement_group",
+    "switch_rule",
+    "for_statement",
+)
+
+
+def _match_java_binding(
+    type_node: Node | None,
+    name_node: Node | None,
+    obj_key: str,
+    file_imports: dict[str, str],
+    pkg_name: str,
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    if name_node is None or _get_node_text(name_node, source_bytes).strip() != obj_key:
+        return None
+    resolved = _resolve_java_type(
+        type_node,
+        file_imports,
+        pkg_name,
+        known_fqnames,
+        known_prefixes,
+        known_names,
+        source_bytes,
+    )
+    if resolved is not None:
+        return resolved
+    declared = _strip_java_type_name(type_node, source_bytes)
+    return declared if declared and declared != "var" else None
+
+
+def _resolve_local_receiver_type(
+    call_node: Node,
+    obj_key: str,
+    file_imports: dict[str, str],
+    pkg_name: str,
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    def match(type_node: Node | None, name_node: Node | None) -> str | None:
+        return _match_java_binding(
+            type_node,
+            name_node,
+            obj_key,
+            file_imports,
+            pkg_name,
+            known_fqnames,
+            known_prefixes,
+            known_names,
+            source_bytes,
+        )
+
+    def contains(container: Node | None) -> bool:
+        return (
+            container is not None
+            and container.start_byte <= call_node.start_byte
+            and call_node.end_byte <= container.end_byte
+        )
+
+    cur = call_node.parent
+    while cur is not None and cur.type not in DECLARATION_KINDS:
+        if cur.type in _JAVA_LOCAL_CONTAINER_KINDS:
+            for child in reversed(cur.children):
+                if (
+                    child.type == "local_variable_declaration"
+                    and child.end_byte <= call_node.start_byte
+                ):
+                    type_node = child.child_by_field_name("type")
+                    for decl in reversed(child.named_children):
+                        if decl.type == "variable_declarator":
+                            matched = match(type_node, decl.child_by_field_name("name"))
+                            if matched is not None:
+                                return matched
+        elif cur.type == "enhanced_for_statement":
+            if contains(cur.child_by_field_name("body")):
+                matched = match(cur.child_by_field_name("type"), cur.child_by_field_name("name"))
+                if matched is not None:
+                    return matched
+        elif cur.type == "try_with_resources_statement":
+            resources = cur.child_by_field_name("resources")
+            if resources is not None and (
+                contains(resources) or contains(cur.child_by_field_name("body"))
+            ):
+                for res in reversed(resources.named_children):
+                    if res.type == "resource" and res.end_byte <= call_node.start_byte:
+                        matched = match(
+                            res.child_by_field_name("type"), res.child_by_field_name("name")
+                        )
+                        if matched is not None:
+                            return matched
+        elif cur.type in _JAVA_METHOD_SCOPE_KINDS:
+            params = cur.child_by_field_name("parameters")
+            if params is not None:
+                for param in params.named_children:
+                    if param.type == "formal_parameter":
+                        matched = match(
+                            param.child_by_field_name("type"), param.child_by_field_name("name")
+                        )
+                        if matched is not None:
+                            return matched
+        cur = cur.parent
+    return None
+
+
 class JavaPlugin(LanguagePlugin):
     """Tier 2 tree-sitter plugin for Java (Maven & Gradle) per spec section 4."""
 
@@ -1773,6 +1925,9 @@ class JavaPlugin(LanguagePlugin):
             if event_ann in by_name:
                 add("event", None, _event_trigger(node, source_bytes, by_name[event_ann]))
                 break
+        for lifecycle_ann in ("PostConstruct", "PreDestroy"):
+            if lifecycle_ann in by_name:
+                add("event", None, f"@{lifecycle_ann}")
         listener = class_ctx.get("listener")
         if listener and _LISTENER_HANDLERS & by_name.keys():
             add("queue", None, listener[1] or f"@{listener[0]}")
@@ -1886,21 +2041,18 @@ class JavaPlugin(LanguagePlugin):
 
             elif node.type == "field_declaration":
                 type_node = node.child_by_field_name("type")
-                declared = (
-                    _get_node_text(type_node, source_bytes).split("<", 1)[0].strip()
-                    if type_node is not None
-                    else ""
+                resolved_type = _resolve_java_type(
+                    type_node,
+                    file_imports,
+                    pkg_name,
+                    known_fqnames,
+                    known_prefixes,
+                    known_names,
+                    source_bytes,
                 )
-                if declared:
-                    resolved_type = file_imports.get(declared)
-                    if resolved_type is None and pkg_name:
-                        cand = f"{pkg_name}.{declared}"
-                        if cand in known_fqnames or cand in known_prefixes:
-                            resolved_type = cand
-                    if resolved_type is None and declared in known_names:
-                        resolved_type = known_names[declared]
-                    if resolved_type is None:
-                        resolved_type = declared
+                if resolved_type is None:
+                    resolved_type = _strip_java_type_name(type_node, source_bytes)
+                if resolved_type:
                     for decl in node.named_children:
                         if decl.type == "variable_declarator":
                             vname_node = decl.child_by_field_name("name")
@@ -1920,10 +2072,47 @@ class JavaPlugin(LanguagePlugin):
 
                     obj_node = node.child_by_field_name("object")
                     if obj_node:
+                        unwrapped = obj_node
+                        while unwrapped.type == "parenthesized_expression":
+                            inner = next((c for c in unwrapped.named_children), None)
+                            if inner is None:
+                                break
+                            unwrapped = inner
+                        cast_type = (
+                            _resolve_java_type(
+                                unwrapped.child_by_field_name("type"),
+                                file_imports,
+                                pkg_name,
+                                known_fqnames,
+                                known_prefixes,
+                                known_names,
+                                source_bytes,
+                            )
+                            if unwrapped.type == "cast_expression"
+                            else None
+                        )
                         obj_text = _get_node_text(obj_node, source_bytes).strip()
                         obj_key = obj_text[5:] if obj_text.startswith("this.") else obj_text
-                        if obj_text in file_imports:
+                        local_type = (
+                            None
+                            if obj_text.startswith("this.")
+                            else _resolve_local_receiver_type(
+                                node,
+                                obj_key,
+                                file_imports,
+                                pkg_name,
+                                known_fqnames,
+                                known_prefixes,
+                                known_names,
+                                source_bytes,
+                            )
+                        )
+                        if cast_type is not None:
+                            target_fqname = f"{cast_type}.{m_name}"
+                        elif obj_text in file_imports:
                             target_fqname = f"{file_imports[obj_text]}.{m_name}"
+                        elif local_type is not None:
+                            target_fqname = f"{local_type}.{m_name}"
                         elif obj_key in field_types:
                             target_fqname = f"{field_types[obj_key]}.{m_name}"
                         else:
