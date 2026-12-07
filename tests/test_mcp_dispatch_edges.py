@@ -11,6 +11,7 @@ from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import run_index
 from arch_indexer.mcp import ReadOnlyMcpHandlers
+from arch_indexer.reach import query_reach
 
 
 def _seed_dispatch_repo(tmp_path: Path) -> tuple[Path, Path]:
@@ -146,5 +147,67 @@ def test_mcp_reach_and_blast_radius_traverse_dispatch_edges(tmp_path: Path) -> N
         assert blast["found"] is True
         assert len(blast["impacted_symbols"]) > 1
         assert any(s["fqname"].endswith("Router.route_handler") for s in blast["impacted_symbols"])
+    finally:
+        handlers.close()
+
+
+def test_query_reach_sql_fastpath_respects_query_time_fanout_cap(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_dispatch_repo(tmp_path)
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        store.conn.execute(
+            "INSERT INTO entrypoints (kind, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "VALUES ('cli', NULL, 'route', 'app.router.Router.route_handler', 'app/router.py', 4)"
+        )
+        fast_res = query_reach(store.conn, "AlphaHandler.execute", fanout_cap=1)
+        fallback_conn = sqlite3.connect(":memory:")
+        fallback_conn.row_factory = sqlite3.Row
+        store.conn.backup(fallback_conn)
+        fallback_conn.execute("DELETE FROM call_edges")
+        fallback_res = query_reach(fallback_conn, "AlphaHandler.execute", fanout_cap=1)
+        fallback_conn.close()
+
+        assert fast_res["chains"] == fallback_res["chains"] == []
+        assert fast_res["dispatch_dropped"] == fallback_res["dispatch_dropped"]
+        assert any(
+            d["symbol"].endswith("Handler.execute") and d["implementations"] == 2
+            for d in fast_res["dispatch_dropped"]
+        )
+
+
+def test_mcp_refs_limit_does_not_double_count_and_uses_caller_key(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_dispatch_repo(tmp_path)
+    router = repo / "app" / "router.py"
+    router.write_text(
+        router.read_text(encoding="utf-8")
+        + "\n    def route_handler_two(self, h: Handler) -> str:\n"
+        + "        return Handler.execute(h)\n",
+        encoding="utf-8",
+    )
+    assert run_index(repo, offline=True, cache_dir=cache_dir) in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    with IndexStore(cache_paths.index_db) as store:
+        store.conn.execute(
+            "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+            "VALUES ('app.extra.Extra.call', 'app.handlers.AlphaHandler.execute', 'app/extra.py', 99, 'dispatch')"
+        )
+        store.conn.commit()
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        limited = handlers.dispatch(
+            "refs", {"symbol": "AlphaHandler.execute", "limit": 1, "kind": "ALL"}
+        )
+        assert limited["found"] is True
+        assert limited["returned"] == 1
+        assert limited["total"] == 3
+
+        all_refs = handlers.dispatch("refs", {"symbol": "AlphaHandler.execute", "limit": 10})
+        assert all_refs["total"] == 3
+        extra = [r for r in all_refs["references"] if r["file_path"] == "app/extra.py"]
+        assert len(extra) == 1
+        assert extra[0]["caller"] == "app.extra.Extra.call"
+        assert "caller_fqname" not in extra[0]
     finally:
         handlers.close()

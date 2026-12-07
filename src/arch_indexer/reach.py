@@ -583,7 +583,9 @@ class _SqlDispatchIndex:
 
     def has_incoming_edge(self, callee_fq: str) -> bool:
         for caller_fq, fp in self.conn.execute(
-            "SELECT caller_fqname, file_path FROM call_edges WHERE callee_fqname = ?", (callee_fq,)
+            "SELECT caller_fqname, file_path FROM call_edges "
+            "WHERE callee_fqname = ? AND edge_kind != 'dispatch'",
+            (callee_fq,),
         ).fetchall():
             if caller_fq and caller_fq != callee_fq and in_scope(fp, self.include_tests):
                 return True
@@ -613,7 +615,8 @@ def _sql_backward_bfs(
             frontier.append(seed)
     edge_sql = (
         "SELECT rowid, caller_fqname, callee_fqname, file_path, line, edge_kind "
-        "FROM call_edges WHERE callee_fqname IN (SELECT value FROM json_each(?))"
+        "FROM call_edges WHERE callee_fqname IN (SELECT value FROM json_each(?)) "
+        "AND edge_kind != 'dispatch'"
     )
     for _depth in range(max_depth):
         if not frontier:

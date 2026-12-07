@@ -555,7 +555,7 @@ class ReadOnlyMcpHandlers:
                 "references": [],
                 "suggestions": list(exc.suggestions),
             }
-        if ref_roles is not None and total > len(refs):
+        if (ref_roles is not None or via_dispatch) and total > len(refs):
             refs, total = query_refs(
                 store.conn,
                 symbol,
@@ -603,7 +603,10 @@ class ReadOnlyMcpHandlers:
                 seen_locs.add((ref["file_path"], int(ref["line"])))
         if (
             via_dispatch
-            and (eff_kind is None or eff_kind == "all" or "call" in eff_kind.lower())
+            and (
+                eff_kind is None
+                or any(p.strip().lower() in ("all", "call") for p in eff_kind.split(","))
+            )
             and (ref_roles is None or "method_call" in ref_roles)
             and _has_table(store.conn, "call_edges")
         ):
@@ -624,7 +627,7 @@ class ReadOnlyMcpHandlers:
                     enriched.append(
                         {
                             "symbol_fqname": str(d_row["callee_fqname"]),
-                            "caller_fqname": str(d_row["caller_fqname"]),
+                            "caller": str(d_row["caller_fqname"]),
                             "file_path": fp,
                             "line": ln,
                             "col": 0,
