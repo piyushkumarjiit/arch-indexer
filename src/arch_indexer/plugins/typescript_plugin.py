@@ -1579,6 +1579,12 @@ class TypeScriptPlugin(LanguagePlugin):
 
             elif node.type == "call_expression":
                 fn_node = node.child_by_field_name("function")
+                # tree-sitter-typescript parses `await f<T>(x)` as `call(await(f), <T>, (x))`.
+                while fn_node is not None and fn_node.type == "await_expression":
+                    inner = [c for c in fn_node.named_children if c.type != "comment"]
+                    if not inner:
+                        break
+                    fn_node = inner[-1]
                 args_node = node.child_by_field_name("arguments")
                 line = node.start_point[0] + 1
 
