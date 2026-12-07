@@ -521,3 +521,42 @@ def test_scip_python_qualified_calls_anchored_at_object(tmp_path: Path) -> None:
     assert by_line_col[(9, 9)]["ref_role"] == RefRole.PACKAGE_QUALIFIER.value
     assert by_line_col[(10, 7)]["ref_kind"] != "call"
     assert by_line_col[(10, 7)]["ref_role"] == RefRole.UNKNOWN.value
+
+
+def test_scip_python_call_receiver_not_upgraded_to_call(tmp_path: Path) -> None:
+    """Non-local receiver objects at attribute.object are not reclassified as calls."""
+    src = (
+        "from app.log import logger\n"
+        "from app.svc import MyService\n"
+        'logger.info("x")\n'
+        "MyService.build()\n"
+    )
+    res = _ingest_single_file(
+        tmp_path,
+        name="py_call_receivers",
+        rel_path="caller.py",
+        language="python",
+        scip_language="Python",
+        source=src,
+        occurrences=[
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi app 0.1.0 app/log.py/logger.",
+                range=[2, 0, 6],
+            ),
+            scip_pb2.Occurrence(
+                symbol="scip-python pypi app 0.1.0 app/svc.py/MyService#",
+                range=[3, 0, 9],
+            ),
+        ],
+    )
+    by_line_col = {(r["line"], r["col"]): r for r in res.references}
+    assert by_line_col[(3, 0)]["ref_kind"] != "call"
+    assert by_line_col[(3, 0)]["ref_role"] == RefRole.UNKNOWN.value
+    assert by_line_col[(4, 0)]["ref_kind"] != "call"
+    assert by_line_col[(4, 0)]["ref_role"] == RefRole.UNKNOWN.value
+
+    unresolved_by_line = {u["line"]: u for u in res.unresolved_refs}
+    assert unresolved_by_line[3]["ref_kind"] != "call"
+    assert unresolved_by_line[3]["ref_role"] == RefRole.UNKNOWN.value
+    assert unresolved_by_line[4]["ref_kind"] != "call"
+    assert unresolved_by_line[4]["ref_role"] == RefRole.UNKNOWN.value

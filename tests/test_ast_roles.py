@@ -333,8 +333,8 @@ def test_python_qualified_calls_and_module_qualifiers() -> None:
         _pos(src, "requests.get"),
     ]
     assert classify_python_call_qualifiers(src, qual_positions) == {
-        _pos(src, "httpx.Request"): RefRole.CONSTRUCTOR_CALL,
-        _pos(src, "httpx.AsyncClient"): RefRole.CONSTRUCTOR_CALL,
-        _pos(src, "redis.from_url"): RefRole.METHOD_CALL,
-        _pos(src, "sqlalchemy.Column"): RefRole.CONSTRUCTOR_CALL,
+        _pos(src, "httpx.Request"): ("Request", RefRole.CONSTRUCTOR_CALL),
+        _pos(src, "httpx.AsyncClient"): ("AsyncClient", RefRole.CONSTRUCTOR_CALL),
+        _pos(src, "redis.from_url"): ("from_url", RefRole.METHOD_CALL),
+        _pos(src, "sqlalchemy.Column"): ("Column", RefRole.CONSTRUCTOR_CALL),
     }

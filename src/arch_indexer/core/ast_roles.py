@@ -358,7 +358,7 @@ def _node_at_pos(root: Node, lines: list[bytes], pos: tuple[int, int]) -> Node |
 def classify_python_call_qualifiers(
     source: bytes | str,
     positions: Sequence[tuple[int, int]],
-) -> dict[tuple[int, int], RefRole]:
+) -> dict[tuple[int, int], tuple[str, RefRole]]:
     """Classify ``attribute.object`` positions inside Python ``call.function`` by callee name."""
     if not positions:
         return {}
@@ -368,7 +368,7 @@ def classify_python_call_qualifiers(
     source_bytes = source.encode("utf-8") if isinstance(source, str) else source
     root = Parser(ts_lang).parse(source_bytes).root_node
     lines = source_bytes.split(b"\n")
-    results: dict[tuple[int, int], RefRole] = {}
+    results: dict[tuple[int, int], tuple[str, RefRole]] = {}
     for pos in positions:
         node = _node_at_pos(root, lines, pos)
         if node is None:
@@ -380,7 +380,7 @@ def classify_python_call_qualifiers(
             and _is_field(parent.parent, "call", "function", parent)
             and (attr := parent.child_by_field_name("attribute")) is not None
         ):
-            results[pos] = _python_call_role(attr, source_bytes)
+            results[pos] = (_text(attr, source_bytes), _python_call_role(attr, source_bytes))
     return results
 
 

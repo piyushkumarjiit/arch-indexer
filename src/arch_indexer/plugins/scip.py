@@ -1476,7 +1476,7 @@ def _parse_scip_payload(
         )
         ast_language = _ast_role_language(unit.language, rel_path)
         ast_roles: dict[tuple[int, int], RefRole] = {}
-        py_call_qualifiers: dict[tuple[int, int], RefRole] = {}
+        py_call_qualifiers: dict[tuple[int, int], tuple[str, RefRole]] = {}
         if content_bytes is not None:
             ref_positions = list(
                 dict.fromkeys(_get_occ_range(occ)[:2] for occ in doc.occurrences if occ.symbol)
@@ -1703,9 +1703,9 @@ def _parse_scip_payload(
                     and not is_local
                     and last_suffix not in ("/", ":")
                 ):
-                    qual_role = py_call_qualifiers.get((start_line, col))
-                    if qual_role is not None:
-                        ast_role = RefRole.CONSTRUCTOR_CALL if last_suffix == "#" else qual_role
+                    qual = py_call_qualifiers.get((start_line, col))
+                    if qual is not None and qual[0] == simple_name:
+                        ast_role = RefRole.CONSTRUCTOR_CALL if last_suffix == "#" else qual[1]
                 ref_kind = derive_ref_kind(
                     occ,
                     last_suffix,
