@@ -198,3 +198,51 @@ def test_ts_non_nextjs_pages_dir_not_emitted_as_spa_routes(tmp_path: Path) -> No
     spa_routes = [ep for ep in res.entrypoints if ep["kind"] == "spa_route"]
     assert [ep["route_or_trigger"] for ep in spa_routes] == ["/dashboard"]
     assert spa_routes[0]["symbol_fqname"] == "src.pages.DashboardPage.DashboardPage"
+
+
+def test_ts_suspense_fallback_attr_ignored_in_routes_and_ui_roots(tmp_path: Path) -> None:
+    (tmp_path / "src" / "pages").mkdir(parents=True)
+    (tmp_path / "src" / "components").mkdir(parents=True)
+    (tmp_path / "src" / "components" / "Spinner.tsx").write_text(
+        "export function Spinner() { return null; }\n"
+    )
+    (tmp_path / "src" / "pages" / "DashboardPage.tsx").write_text(
+        "export function DashboardPage() { return null; }\n"
+    )
+    (tmp_path / "src" / "App.tsx").write_text(
+        "import { Suspense } from 'react';\n"
+        "import { Route, Routes } from 'react-router-dom';\n"
+        "import { Spinner } from './components/Spinner';\n"
+        "import { DashboardPage } from './pages/DashboardPage';\n"
+        "export default function App() {\n"
+        "  return (\n"
+        "    <Routes>\n"
+        '      <Route path="/dashboard" element={<Suspense fallback={<Spinner />}><DashboardPage /></Suspense>} />\n'
+        "    </Routes>\n"
+        "  );\n"
+        "}\n"
+    )
+    (tmp_path / "src" / "main.tsx").write_text(
+        "import { Suspense } from 'react';\n"
+        "import { createRoot } from 'react-dom/client';\n"
+        "import { Spinner } from './components/Spinner';\n"
+        "import App from './App';\n"
+        "createRoot(document.getElementById('root')!).render(\n"
+        "  <Suspense fallback={<Spinner />}><App /></Suspense>\n"
+        ");\n"
+    )
+
+    files = sorted(p for p in (tmp_path / "src").rglob("*") if p.is_file())
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:suspense",
+        name="suspense",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    spa_routes = [ep for ep in res.entrypoints if ep["kind"] == "spa_route"]
+    ui_roots = [ep for ep in res.entrypoints if ep["kind"] == "ui_root"]
+    assert [ep["symbol_fqname"] for ep in spa_routes] == ["src.pages.DashboardPage.DashboardPage"]
+    assert [ep["symbol_fqname"] for ep in ui_roots] == ["src.App.App"]

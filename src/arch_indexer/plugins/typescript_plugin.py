@@ -200,7 +200,7 @@ def _first_jsx_component(node: Node, source_bytes: bytes) -> str | None:
                     and not ("." not in name and name[0].islower())
                 ):
                     return name
-        stack.extend(reversed(cur.children))
+        stack.extend(c for c in reversed(cur.children) if c.type != "jsx_attribute")
     return None
 
 
@@ -316,7 +316,11 @@ def _extract_ui_root_components(
                 if fq != jsx_text or f"{module_name}.{jsx_text}" in known_fqnames:
                     roots.append((jsx_text, fq))
                     continue
-        stack.extend(reversed(cur.children))
+        stack.extend(
+            c
+            for c in reversed(cur.children)
+            if c.type not in ("jsx_attribute", "jsx_opening_element", "jsx_closing_element")
+        )
     return roots
 
 
