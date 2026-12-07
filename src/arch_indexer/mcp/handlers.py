@@ -25,6 +25,7 @@ from arch_indexer.query import (
     SymbolNotFoundError,
     _query_refs_detail,
     _resolve_repo_index,
+    build_distinct_ref_fqnames_by_leaf,
     query_def,
     resolve_symbol,
 )
@@ -475,6 +476,8 @@ class ReadOnlyMcpHandlers:
         self._arch_cache: tuple[tuple[Any, Any], dict[str, Any]] | None = None
         self._entrypoint_cache: dict[bool, tuple[tuple[Any, Any], list[dict[str, Any]]]] = {}
         self._dead_routes_cache: dict[bool, tuple[tuple[Any, Any], dict[str, Any]]] = {}
+        self._ref_fqnames_by_leaf: dict[str, tuple[str, ...]] | None = None
+        self._ref_fqnames_key: tuple[Path, int, int] | None = None
         self._handlers: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
             "def": self._handle_def,
             "refs": self._handle_refs,
@@ -489,6 +492,8 @@ class ReadOnlyMcpHandlers:
         if self._store is not None:
             self._store.close()
             self._store = self._store_key = None
+        self._ref_fqnames_by_leaf = None
+        self._ref_fqnames_key = None
 
     def open_store(self) -> tuple[IndexStore, Path]:
         """Return a cached strictly read-only IndexStore and resolved repo root."""
@@ -503,6 +508,16 @@ class ReadOnlyMcpHandlers:
             raise QueryError(f"index is unreadable: {db_path}: {exc}") from exc
         self._store, self._store_key, self._resolved_root = store, key, resolved_root
         return store, resolved_root
+
+    def get_distinct_ref_fqnames_by_leaf(self) -> dict[str, tuple[str, ...]]:
+        """Return mtime-cached map of leaf name to unresolved reference fqnames."""
+        store, _ = self.open_store()
+        if self._ref_fqnames_by_leaf is not None and self._ref_fqnames_key == self._store_key:
+            return self._ref_fqnames_by_leaf
+        by_leaf = build_distinct_ref_fqnames_by_leaf(store.conn)
+        self._ref_fqnames_by_leaf = by_leaf
+        self._ref_fqnames_key = self._store_key
+        return by_leaf
 
     def load_graph(self) -> dict[str, Any]:
         """Return mtime/size-cached ``graph.json`` payload, or ``{}`` when absent."""
@@ -598,6 +613,7 @@ class ReadOnlyMcpHandlers:
                 include_tests=include_tests,
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
+                ref_fqnames_by_leaf=self.get_distinct_ref_fqnames_by_leaf,
             )
             refs, total = detail["references"], detail["total"]
         except SymbolNotFoundError as exc:
@@ -616,6 +632,7 @@ class ReadOnlyMcpHandlers:
                 include_tests=include_tests,
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
+                ref_fqnames_by_leaf=self.get_distinct_ref_fqnames_by_leaf,
             )
             refs, total = detail["references"], detail["total"]
 

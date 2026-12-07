@@ -646,14 +646,59 @@ confidence = "exact"
 examples = { positive = ["psycopg.connect"], negative = ["com.unrelated.noop"] }
 
 [[rule]]
-id = "builtin:pubsub"
+id = "builtin:google.cloud.pubsub"
 kind = "data_store"
 boundary_kind = "queue"
 canonical = "pubsub"
 label = "Pub/Sub"
-match = { token = "pubsub" }
+match = { package = "google.cloud.pubsub", anchor = "root" }
+ecosystems = ["python"]
 confidence = "exact"
-examples = { positive = ["pubsub.connect"], negative = ["com.unrelated.noop"] }
+examples = { positive = ["google.cloud.pubsub.PublisherClient"], negative = ["redis.pubsub", "com.unrelated.noop"] }
+
+[[rule]]
+id = "builtin:google.cloud.pubsub_v1"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "pubsub"
+label = "Pub/Sub"
+match = { package = "google.cloud.pubsub_v1", anchor = "root" }
+ecosystems = ["python"]
+confidence = "exact"
+examples = { positive = ["google.cloud.pubsub_v1.PublisherClient"], negative = ["redis.pubsub"] }
+
+[[rule]]
+id = "builtin:npm.google_cloud_pubsub"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "pubsub"
+label = "Pub/Sub"
+match = { package = "@google-cloud/pubsub", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["@google-cloud/pubsub.PubSub"], negative = ["redis.pubsub"] }
+
+[[rule]]
+id = "builtin:java.google_cloud_pubsub"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "pubsub"
+label = "Pub/Sub"
+match = { package = "com.google.cloud.pubsub", anchor = "root" }
+ecosystems = ["java", "maven", "gradle"]
+confidence = "exact"
+examples = { positive = ["com.google.cloud.pubsub.v1.Publisher"], negative = ["redis.pubsub"] }
+
+[[rule]]
+id = "builtin:go.pubsub"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "pubsub"
+label = "Pub/Sub"
+match = { package = "cloud.google.com/go/pubsub", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["cloud.google.com/go/pubsub.NewClient"], negative = ["redis.pubsub"] }
 
 [[rule]]
 id = "builtin:pymysql"

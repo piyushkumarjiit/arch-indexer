@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import configparser
 import fnmatch
 import json
 import posixpath
 import re
+import shlex
 import sys
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -490,12 +492,9 @@ def _spa_script_paths(index_path: PurePosixPath, repo_path: Path) -> list[str]:
     return paths
 
 
-def _spa_entry_modules(
+def _indexed_file_map(
     files_by_mod: Mapping[str, Sequence[Mapping[str, Any]]],
-    repo_path: Path | None,
-) -> set[str]:
-    if repo_path is None:
-        return set()
+) -> tuple[dict[str, str], list[PurePosixPath]]:
     file_to_mod = {
         str(f.get("path")): mid
         for mid, mfiles in files_by_mod.items()
@@ -505,8 +504,18 @@ def _spa_entry_modules(
     directories = {PurePosixPath(".")}
     for path in file_to_mod:
         directories.update(PurePosixPath(path).parents)
+    return file_to_mod, sorted(directories)
+
+
+def _spa_entry_modules(
+    file_to_mod: Mapping[str, str],
+    directories: Sequence[PurePosixPath],
+    repo_path: Path | None,
+) -> set[str]:
+    if repo_path is None:
+        return set()
     roots: set[str] = set()
-    for directory in sorted(directories):
+    for directory in directories:
         index_path = directory / "index.html"
         if not (repo_path / str(index_path)).is_file():
             continue
@@ -522,6 +531,90 @@ def _spa_entry_modules(
             mid = file_to_mod.get(script)
             if mid:
                 roots.add(mid)
+    return roots
+
+
+def _alembic_migration_dirs(
+    directories: Sequence[PurePosixPath], repo_path: Path | None
+) -> tuple[str, ...]:
+    if repo_path is None:
+        return ()
+    dirs: set[str] = set()
+    for directory in directories:
+        ini_path = repo_path / str(directory / "alembic.ini")
+        if not ini_path.is_file():
+            continue
+        parser = configparser.RawConfigParser()
+        try:
+            parser.read(ini_path, encoding="utf-8")
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            continue
+        raw_loc = parser.get("alembic", "script_location", fallback="").strip()
+        if not raw_loc:
+            continue
+        loc = raw_loc.strip("\"'").replace("%(here)s", ".")
+        if not loc:
+            continue
+        if loc.startswith("/"):
+            norm = posixpath.normpath(loc.lstrip("/"))
+        else:
+            norm = posixpath.normpath(str(directory / loc))
+        if norm in ("", ".") or norm.startswith(".."):
+            continue
+        dirs.add(norm)
+    return tuple(sorted(dirs))
+
+
+def _is_alembic_migration_module(
+    mfiles: Sequence[Mapping[str, Any]], alembic_dirs: tuple[str, ...]
+) -> bool:
+    if not mfiles or not alembic_dirs:
+        return False
+    for f in mfiles:
+        fpath = str(f.get("path") or "")
+        if not fpath or not any(
+            fpath == adir or fpath.startswith(f"{adir}/") for adir in alembic_dirs
+        ):
+            return False
+    return True
+
+
+def _package_script_entry_modules(
+    file_to_mod: Mapping[str, str],
+    directories: Sequence[PurePosixPath],
+    repo_path: Path | None,
+) -> set[str]:
+    if repo_path is None:
+        return set()
+    roots: set[str] = set()
+    for directory in directories:
+        pkg_path = repo_path / str(directory / "package.json")
+        if not pkg_path.is_file():
+            continue
+        try:
+            data = json.loads(pkg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, Mapping):
+            continue
+        scripts = data.get("scripts")
+        if not isinstance(scripts, Mapping):
+            continue
+        for cmd in scripts.values():
+            if not isinstance(cmd, str) or not cmd.strip():
+                continue
+            try:
+                tokens = shlex.split(cmd)
+            except ValueError:
+                tokens = cmd.split()
+            for raw_tok in tokens:
+                tok = raw_tok.strip("\"'`,;")
+                if not tok or tok.startswith("-") or "://" in tok or tok in ("&&", "||", ";", "|"):
+                    continue
+                candidate = posixpath.normpath(str(directory / tok.lstrip("/")))
+                mid = file_to_mod.get(candidate)
+                if mid:
+                    roots.add(mid)
     return roots
 
 
@@ -569,10 +662,13 @@ def _detect_dead_modules(
         if isinstance(f, Mapping) and f.get("module_id"):
             files_by_mod.setdefault(str(f["module_id"]), []).append(f)
 
-    spa_entry_modules = _spa_entry_modules(files_by_mod, repo_path)
+    file_to_mod, indexed_dirs = _indexed_file_map(files_by_mod)
+    spa_entry_modules = _spa_entry_modules(file_to_mod, indexed_dirs, repo_path)
+    pkg_script_modules = _package_script_entry_modules(file_to_mod, indexed_dirs, repo_path)
+    alembic_dirs = _alembic_migration_dirs(indexed_dirs, repo_path)
 
     roots = sorted(nid for nid, node in nodes_by_id.items() if node.get("kind") in _ROOT_NODE_KINDS)
-    if not roots and not spa_entry_modules:
+    if not roots and not spa_entry_modules and not pkg_script_modules:
         return [], [
             "No entrypoint or frontend_caller nodes in graph; "
             "skipping entrypoint-reachability dead-module check."
@@ -594,11 +690,15 @@ def _detect_dead_modules(
                 visited.add(nxt)
                 queue.append(nxt)
 
-    reachable_modules = {
-        str(nodes_by_id[nid]["module_id"])
-        for nid in visited
-        if nid in nodes_by_id and nodes_by_id[nid].get("module_id")
-    } | spa_entry_modules
+    reachable_modules = (
+        {
+            str(nodes_by_id[nid]["module_id"])
+            for nid in visited
+            if nid in nodes_by_id and nodes_by_id[nid].get("module_id")
+        }
+        | spa_entry_modules
+        | pkg_script_modules
+    )
     depends_on: dict[str, tuple[str, ...]] = {
         str(m["id"]): tuple(str(dep) for dep in m.get("depends_on") or () if isinstance(dep, str))
         for m in modules
@@ -619,6 +719,8 @@ def _detect_dead_modules(
         if _is_infra_module(mod, files_by_mod):
             continue
         if _is_non_exec_or_config_module(mid, mfiles, nodes_by_id):
+            continue
+        if _is_alembic_migration_module(mfiles, alembic_dirs):
             continue
         if _matches_any((mid, mname), ignore_patterns):
             continue
