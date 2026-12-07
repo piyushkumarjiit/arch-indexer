@@ -537,14 +537,15 @@ def _analyze_http_wrappers(
         extra = _json_obj(fact.get("extra_json"))
         callee_line = extra.get("callee_line") if isinstance(extra, dict) else None
         callee_col = extra.get("callee_col") if isinstance(extra, dict) else None
+        point_refs: list[str] = []
         if callee_line is not None and callee_col is not None:
-            for cand in call_refs_by_point.get((fpath, int(callee_line), int(callee_col)), ()):
-                add_target(cand)
+            point_refs = call_refs_by_point.get((fpath, int(callee_line), int(callee_col)), [])
         else:
             col = fact.get("col")
             if col is not None:
-                for cand in call_refs_by_point.get((fpath, int(fact["line"]), int(col)), ()):
-                    add_target(cand)
+                point_refs = call_refs_by_point.get((fpath, int(fact["line"]), int(col)), [])
+        for cand in point_refs:
+            add_target(cand)
 
         nt = str(fact.get("name_text") or "").strip()
         short = nt.rsplit(".", 1)[-1]
@@ -559,15 +560,17 @@ def _analyze_http_wrappers(
             for cand in same_file_by_name.get((fpath, short), ()):
                 if cand.endswith(f".{nt}"):
                     add_target(cand)
+            # Textual singleton fallback only when the indexer recorded no reference at the
+            # callee: a recorded but unresolved ref means the receiver is a shadowing local.
             head, rest = nt.split(".", 1)
-            if (fpath, head) in singletons_by_file:
+            if not point_refs and (fpath, head) in singletons_by_file:
                 add_target(f"{singletons_by_file[(fpath, head)]}.{rest}")
-            for imp in import_refs_by_file.get(fpath, ()):
+            for imp in () if point_refs else import_refs_by_file.get(fpath, ()):
                 imp_norm = _EXT_IN_REF_RE.sub("", imp)
                 if imp_norm.rsplit(".", 1)[-1] == head and imp_norm in singletons_by_fqname:
                     add_target(f"{singletons_by_fqname[imp_norm]}.{rest}")
         nfq = str(fact.get("name_fqname") or "").strip()
-        if nfq and "." in nfq:
+        if not point_refs and nfq and "." in nfq:
             nfq_head, nfq_rest = nfq.rsplit(".", 1)
             if nfq_head in singletons_by_fqname:
                 add_target(f"{singletons_by_fqname[nfq_head]}.{nfq_rest}")

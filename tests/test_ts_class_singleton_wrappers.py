@@ -334,3 +334,60 @@ def test_ts_singleton_preserved_on_incremental_partial_tier2(tmp_path: Path) -> 
     assert ("GET", "/cameras/status") in fe_pairs
     linked_be = {e["target"] for e in graph["edges"] if e.get("kind") == "http_request"}
     assert any("/cameras/status" in t for t in linked_be)
+
+
+def test_ts_function_local_object_shadowing_imported_singleton_is_not_http(
+    tmp_path: Path,
+) -> None:
+    """A function-local ``apiClient`` object literal must not resolve to the imported singleton."""
+    _write(
+        tmp_path / "api" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.get('/cameras')\n"
+            "def list_cameras():\n"
+            "    return []\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "api" / "client.ts",
+        (
+            "export class ApiClient {\n"
+            "  public async get<T>(path: string): Promise<T> {\n"
+            "    const resp = await fetch(`/api${path}`);\n"
+            "    return (await resp.json()) as T;\n"
+            "  }\n"
+            "}\n"
+            "export const apiClient = new ApiClient();\n"
+        ),
+    )
+    _write(
+        tmp_path / "web" / "src" / "features" / "cams.ts",
+        (
+            "import { apiClient } from '../api/client';\n\n"
+            "export function listCameras() {\n"
+            "  return apiClient.get('/cameras');\n"
+            "}\n"
+            "export function shadow() {\n"
+            "  const apiClient = { get: (p: string) => p };\n"
+            "  return apiClient.get('/not-an-http-route');\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        graph = build_graph(store, tmp_path)
+    fe_routes = {
+        (n.get("metadata", {}).get("method"), n.get("metadata", {}).get("route"))
+        for n in graph["nodes"]
+        if n.get("kind") == "frontend_caller"
+    }
+    assert ("GET", "/cameras") in fe_routes
+    assert ("GET", "/not-an-http-route") not in fe_routes
+
+    audit = run_ai_audit(graph, tmp_path, cache_dir=cache_dir)
+    assert "/not-an-http-route" not in {r["route"] for r in audit["dead_fe_routes"]}
