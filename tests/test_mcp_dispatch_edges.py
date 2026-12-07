@@ -156,8 +156,10 @@ def test_query_reach_sql_fastpath_respects_query_time_fanout_cap(tmp_path: Path)
     cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
     with IndexStore(cache_paths.index_db) as store:
         store.conn.execute(
-            "INSERT INTO entrypoints (kind, name, method, route_or_trigger, symbol_fqname, file_path, line) "
-            "VALUES ('cli', 'route_handler', NULL, 'route', 'app.router.Router.route_handler', 'app/router.py', 4)"
+            "INSERT INTO entrypoints "
+            "(kind, name, method, route_or_trigger, symbol_fqname, file_path, line) "
+            "VALUES ('cli', 'route_handler', NULL, 'route', "
+            "'app.router.Router.route_handler', 'app/router.py', 4)"
         )
         store.conn.commit()
         fast_res = query_reach(store.conn, "AlphaHandler.execute", fanout_cap=1)
@@ -200,7 +202,8 @@ def test_mcp_refs_limit_does_not_double_count_and_uses_caller_key(tmp_path: Path
     with IndexStore(cache_paths.index_db) as store:
         store.conn.execute(
             "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
-            "VALUES ('app.extra.Extra.call', 'app.handlers.AlphaHandler.execute', 'app/extra.py', 99, 'dispatch')"
+            "VALUES ('app.extra.Extra.call', 'app.handlers.AlphaHandler.execute', "
+            "'app/extra.py', 99, 'dispatch')"
         )
         store.conn.commit()
 
