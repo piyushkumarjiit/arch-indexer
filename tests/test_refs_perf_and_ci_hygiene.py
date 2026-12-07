@@ -299,7 +299,9 @@ def test_dead_modules_skips_library_with_only_package_json_scripts(tmp_path: Pat
         encoding="utf-8",
     )
     (repo / "scripts" / "build.mjs").write_text("export const ok = true;\n", encoding="utf-8")
-    (repo / "src" / "index.ts").write_text("export function libFn() { return 1; }\n", encoding="utf-8")
+    (repo / "src" / "index.ts").write_text(
+        "export function libFn() { return 1; }\n", encoding="utf-8"
+    )
 
     assert main(["index", str(repo), "--offline", "--cache-dir", str(cache)]) in (0, 2)
     report = check_arch(repo)
