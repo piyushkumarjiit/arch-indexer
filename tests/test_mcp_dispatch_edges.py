@@ -168,7 +168,16 @@ def test_query_reach_sql_fastpath_respects_query_time_fanout_cap(tmp_path: Path)
         fallback_res = query_reach(fallback_conn, "AlphaHandler.execute", fanout_cap=1)
         fallback_conn.close()
 
-        assert fast_res["chains"] == fallback_res["chains"] == []
+        # At cap=1 the persisted dispatch edge (2 implementations) must be ignored. The
+        # only remaining chain is the direct call to the overridden base method, which
+        # reach seeds by design (targets expand to the supertype methods they override).
+        assert fast_res["chains"] == fallback_res["chains"]
+        chain_edges = [
+            (e["caller"], e["callee"], e["kind"]) for c in fast_res["chains"] for e in c["edges"]
+        ]
+        assert chain_edges == [
+            ("app.router.Router.route_handler", "app.handlers.Handler.execute", "call")
+        ]
         assert fast_res["dispatch_dropped"] == fallback_res["dispatch_dropped"]
         assert any(
             d["symbol"].endswith("Handler.execute") and d["implementations"] == 2
