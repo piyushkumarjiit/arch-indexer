@@ -237,7 +237,14 @@ def test_registers_edges_not_expanded_as_dispatch(tmp_path: Path) -> None:
         assert "app.Base.handle" not in cg.dispatch_dropped
 
         reach = query_reach(store.conn, "app.Impl.handle")
-        assert reach["chains"] == []
+        # The supertype seed (Base.handle) is still reached via the registers edge, but the
+        # registers edge itself must never be relabeled or expanded as dispatch.
+        assert len(reach["chains"]) == 1
+        (edge,) = reach["chains"][0]["edges"]
+        assert edge["caller"] == "app.setup"
+        assert edge["callee"] == "app.Base.handle"
+        assert edge["kind"] == "registers"
+        assert not any(e["kind"] == "dispatch" for c in reach["chains"] for e in c["edges"])
         assert reach["dispatch_dropped"] == []
 
         cg_capped = build_call_graph(store.conn, fanout_cap=0)
