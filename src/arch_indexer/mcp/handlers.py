@@ -23,9 +23,9 @@ from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
 from arch_indexer.query import (
     QueryError,
     SymbolNotFoundError,
+    _query_refs_detail,
     _resolve_repo_index,
     query_def,
-    query_refs,
     resolve_symbol,
 )
 
@@ -591,7 +591,7 @@ class ReadOnlyMcpHandlers:
         fetch_lim = max(limit * 10, 500) if ref_roles is not None else limit
         eff_kind = kind if kind is not None else ("all" if ref_roles is not None else None)
         try:
-            refs, total = query_refs(
+            detail = _query_refs_detail(
                 store.conn,
                 symbol,
                 limit=fetch_lim,
@@ -599,6 +599,7 @@ class ReadOnlyMcpHandlers:
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
             )
+            refs, total = detail["references"], detail["total"]
         except SymbolNotFoundError as exc:
             return {
                 "symbol": symbol,
@@ -608,7 +609,7 @@ class ReadOnlyMcpHandlers:
                 "suggestions": list(exc.suggestions),
             }
         if (ref_roles is not None or via_dispatch) and total > len(refs):
-            refs, total = query_refs(
+            detail = _query_refs_detail(
                 store.conn,
                 symbol,
                 limit=total,
@@ -616,6 +617,7 @@ class ReadOnlyMcpHandlers:
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
             )
+            refs, total = detail["references"], detail["total"]
 
         fqs = sorted({r["symbol_fqname"] for r in refs if r.get("symbol_fqname")})
         role_map: dict[tuple[str, str, int, int, str], str | None] = {}
@@ -662,7 +664,7 @@ class ReadOnlyMcpHandlers:
             and (ref_roles is None or "method_call" in ref_roles)
             and _has_table(store.conn, "call_edges")
         ):
-            target_fqs = resolve_symbol(store.conn, symbol).fqnames
+            target_fqs = detail["resolution"].fqnames
             if target_fqs:
                 t_ph = ", ".join("?" for _ in target_fqs)
                 d_rows = store.conn.execute(

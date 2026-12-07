@@ -210,6 +210,12 @@ class _LazyFactReverseIndex:
         self._http_rev: dict[str, list[Edge]] | None = None
         self._trigs: dict[str, list[dict[str, Any]]] = {}
         self._api_eps, self._http_eps, self._http_fqs = [], [], set()
+        meta_row = (
+            conn.execute("SELECT value FROM meta WHERE key = 'call_edges_has_registers'").fetchone()
+            if "meta" in tables
+            else None
+        )
+        self._has_persisted_registers = meta_row is not None and meta_row[0] == "1"
         if not self.has_facts:
             return
         for ep in list_entrypoints(conn, order_by="file_path, line"):
@@ -247,6 +253,8 @@ class _LazyFactReverseIndex:
             self._callers[fp] = built.get(fp, [])
 
     def _register_edges_for(self, frontier: Sequence[str]) -> dict[str, list[Edge]]:
+        if self._has_persisted_registers:
+            return {}
         if self._reg_by_ref is None:
             by_ref: dict[str, list[tuple[int, str, int, str]]] = {}
             q = (
@@ -624,8 +632,9 @@ def _sql_backward_bfs(
         by_callee: dict[str, list[tuple[str, int, int, Edge]]] = {}
         for rowid, caller_fq, callee_fq, fp, ln, kind in _in_query(conn, edge_sql, frontier):
             if caller_fq and caller_fq != callee_fq and in_scope(fp, include_tests):
+                prio = 2 if kind == "registers" else 0
                 by_callee.setdefault(callee_fq, []).append(
-                    (caller_fq, 0, rowid, Edge(caller_fq, callee_fq, fp, ln, kind or "call"))
+                    (caller_fq, prio, rowid, Edge(caller_fq, callee_fq, fp, ln, kind or "call"))
                 )
         if active := dispatch_idx.candidate_sources_for_frontier(frontier):
             for rowid, caller_fq, src_fq, fp, ln, _ in _in_query(conn, edge_sql, sorted(active)):
