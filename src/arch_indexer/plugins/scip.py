@@ -1717,6 +1717,19 @@ def _parse_scip_payload(
                     in_annotation=_in_spans(annotation_spans.get(rel_path, ()), start_line, col),
                     ast_role=ast_role,
                 )
+                if (
+                    unit.language == "python"
+                    and ast_role == RefRole.UNKNOWN
+                    and (is_local or last_suffix in ("/", ":"))
+                ):
+                    # scip-python anchors qualified calls on imported modules at the
+                    # module identifier: a namespace symbol (`httpx/__init__:`) when the
+                    # package is installed, an import-bound `local N` alias otherwise
+                    # (whose simple_name is already the attribute-chain callee). The
+                    # role follows the called member; ref_kind is left unchanged.
+                    qual = py_call_qualifiers.get((start_line, col))
+                    if qual is not None and (not is_local or qual[0] == simple_name):
+                        ast_role = qual[1]
                 ref_role_value = ast_role.value if ast_role else None
                 ref_key = (rel_path, start_line, col, ref_fqname, ref_kind)
                 if ref_key not in seen_refs:

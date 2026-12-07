@@ -520,7 +520,7 @@ def test_scip_python_qualified_calls_anchored_at_object(tmp_path: Path) -> None:
     assert by_line_col[(9, 9)]["ref_kind"] == "type"
     assert by_line_col[(9, 9)]["ref_role"] == RefRole.PACKAGE_QUALIFIER.value
     assert by_line_col[(10, 7)]["ref_kind"] != "call"
-    assert by_line_col[(10, 7)]["ref_role"] == RefRole.UNKNOWN.value
+    assert by_line_col[(10, 7)]["ref_role"] == RefRole.METHOD_CALL.value
 
 
 def test_scip_python_call_receiver_not_upgraded_to_call(tmp_path: Path) -> None:
@@ -560,3 +560,48 @@ def test_scip_python_call_receiver_not_upgraded_to_call(tmp_path: Path) -> None:
     assert unresolved_by_line[3]["ref_role"] == RefRole.UNKNOWN.value
     assert unresolved_by_line[4]["ref_kind"] != "call"
     assert unresolved_by_line[4]["ref_role"] == RefRole.UNKNOWN.value
+
+
+def test_scip_python_qualified_calls_real_module_anchor_symbols(tmp_path: Path) -> None:
+    """Real scip-python anchors module-qualified calls at a namespace or import-alias symbol.
+
+    Installed packages surface as ``pkg/__init__:`` at the module identifier and uninstalled
+    ones as an import-bound ``local N``; both take the role of the called member while
+    keeping their non-call ref_kind.
+    """
+    src = (
+        "import httpx\n"
+        "import redis\n"
+        "import sqlalchemy\n"
+        'req = httpx.Request("GET", "https://example.com")\n'
+        "client = httpx.AsyncClient()\n"
+        'pool = redis.from_url("redis://localhost:6379/0")\n'
+        'col = sqlalchemy.Column("id", sqlalchemy.Integer)\n'
+    )
+    httpx_ns = "scip-python python httpx 0.28.1 httpx/__init__:"
+    res = _ingest_single_file(
+        tmp_path,
+        name="py_real_module_anchors",
+        rel_path="clients.py",
+        language="python",
+        scip_language="Python",
+        source=src,
+        occurrences=[
+            scip_pb2.Occurrence(symbol=httpx_ns, range=[0, 7, 12]),
+            scip_pb2.Occurrence(symbol="local 0", range=[1, 7, 12]),
+            scip_pb2.Occurrence(symbol="local 1", range=[2, 7, 17]),
+            scip_pb2.Occurrence(symbol=httpx_ns, range=[3, 6, 11]),
+            scip_pb2.Occurrence(symbol=httpx_ns, range=[4, 9, 14]),
+            scip_pb2.Occurrence(symbol="local 0", range=[5, 7, 12]),
+            scip_pb2.Occurrence(symbol="local 1", range=[6, 6, 16]),
+            scip_pb2.Occurrence(symbol="local 1", range=[6, 30, 40]),
+        ],
+    )
+    roles = {(r["line"], r["col"]): (r["ref_kind"], r["ref_role"]) for r in res.references}
+    assert roles[(4, 6)][1] == RefRole.CONSTRUCTOR_CALL.value
+    assert roles[(5, 9)][1] == RefRole.CONSTRUCTOR_CALL.value
+    assert roles[(6, 7)][1] == RefRole.METHOD_CALL.value
+    assert roles[(7, 6)][1] == RefRole.CONSTRUCTOR_CALL.value
+    assert roles[(7, 30)][1] == RefRole.PACKAGE_QUALIFIER.value
+    for pos in [(4, 6), (5, 9), (6, 7), (7, 6)]:
+        assert roles[pos][0] != "call"
