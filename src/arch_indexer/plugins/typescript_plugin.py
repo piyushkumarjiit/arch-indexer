@@ -1497,6 +1497,7 @@ class TypeScriptPlugin(LanguagePlugin):
         known_fqnames: set[str] = set()
         known_names: dict[str, str] = {}
         known_files: set[str] = set()
+        scope_options = symbol_context.get("scope_options") if symbol_context else None
 
         if symbol_context:
             known_fqnames = symbol_context.get("fqnames", {}).get(self.name, set())
@@ -1555,7 +1556,9 @@ class TypeScriptPlugin(LanguagePlugin):
         for target_rel in sorted(imported_targets - scanned_singletons):
             if not target_rel.endswith(TS_EXTENSIONS):
                 continue
-            if is_excluded_by_scope(target_rel) or is_minified_or_bundled_js(target_rel):
+            if is_excluded_by_scope(target_rel, scope_options) or is_minified_or_bundled_js(
+                target_rel
+            ):
                 continue
             try:
                 target_bytes = (repo_root / target_rel).read_bytes()
@@ -1581,7 +1584,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 return cached
             if (
                 not target_rel.endswith(TS_EXTENSIONS)
-                or is_excluded_by_scope(target_rel)
+                or is_excluded_by_scope(target_rel, scope_options)
                 or is_minified_or_bundled_js(target_rel)
             ):
                 reexport_cache[target_rel] = ({}, [])

@@ -218,7 +218,6 @@ _MINIFIED_JS_SUFFIXES = (
     ".bundled.mjs",
     ".bundled.cjs",
 )
-_JS_TS_EXTENSIONS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 
 
 def is_vendor_path(path: str) -> bool:
@@ -241,7 +240,7 @@ def is_minified_or_bundled_js(
     basename = lower.rsplit("/", 1)[-1]
     if basename.endswith(_MINIFIED_JS_SUFFIXES):
         return True
-    if not basename.endswith(_JS_TS_EXTENSIONS):
+    if not basename.endswith(_JS_TS_SUFFIXES):
         return False
     if raw_bytes is None:
         if full_path is None:

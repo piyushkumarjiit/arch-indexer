@@ -1099,6 +1099,7 @@ def run_index(
         "names": names_by_language,
         "files": repo_files,
         "file_records": files_by_language,
+        "scope_options": scope_options,
     }
     phase_timings["plan"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 

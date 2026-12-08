@@ -9,6 +9,8 @@ from pathlib import Path
 
 from arch_indexer import indexer
 from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.core.rule_engine import ScopeOptions
 from arch_indexer.core.toolchain import _languages_from_files, detect_repo_files
 from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
 
@@ -148,12 +150,19 @@ def test_out_of_unit_parse_guard_skips_minified_imports_and_reexports(
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "app.js").write_text(
         "import { a } from './lib.min.js';\n"
-        "export * from './barrel.min.js';\n"
-        "export function appFn() { return a; }\n",
+        "import { b } from './barrel.min.js';\n"
+        "import { helper } from './sibling.js';\n"
+        "export function appFn() { return a + b + helper(); }\n",
         encoding="utf-8",
     )
     (repo / "src" / "lib.min.js").write_text("export const a = 1;\n", encoding="utf-8")
-    (repo / "src" / "barrel.min.js").write_text("export const b = 2;\n", encoding="utf-8")
+    (repo / "src" / "barrel.min.js").write_text(
+        "export { b } from './real.js';\n", encoding="utf-8"
+    )
+    (repo / "src" / "real.js").write_text("export const b = 2;\n", encoding="utf-8")
+    (repo / "src" / "sibling.js").write_text(
+        "export function helper() { return 3; }\n", encoding="utf-8"
+    )
 
     parsed_rel_paths: list[str] = []
     orig_get_parser = TypeScriptPlugin._get_parser_for_path
@@ -164,12 +173,82 @@ def test_out_of_unit_parse_guard_skips_minified_imports_and_reexports(
 
     monkeypatch.setattr(TypeScriptPlugin, "_get_parser_for_path", _spy_get_parser)
 
-    cache = tmp_path / "cache"
-    indexer.run_index(repo, force_full=True, offline=True, cache_dir=cache)
+    unit = IndexUnit(
+        unit_id="ts:app",
+        name="app",
+        language="typescript",
+        root_dir=repo,
+        files=[repo / "src" / "app.js"],
+    )
+    symbol_context = {
+        "fqnames": {"typescript": {"src.real.b"}},
+        "names": {"typescript": {}},
+        "files": {
+            "src/app.js",
+            "src/lib.min.js",
+            "src/barrel.min.js",
+            "src/real.js",
+            "src/sibling.js",
+        },
+    }
+    TypeScriptPlugin().index_unit_tier2(unit, symbol_context=symbol_context)
 
     assert "src/app.js" in parsed_rel_paths
+    assert "src/sibling.js" in parsed_rel_paths
     assert "src/lib.min.js" not in parsed_rel_paths
     assert "src/barrel.min.js" not in parsed_rel_paths
+
+
+def test_out_of_unit_parse_guard_respects_scope_include_globs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Out-of-unit singleton and barrel scans must respect [scope] include_globs."""
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "vendor").mkdir(parents=True)
+    (repo / "src" / "app.js").write_text(
+        "import { vendorFn } from '../vendor/lib.js';\n"
+        "export function appFn() { return vendorFn(); }\n",
+        encoding="utf-8",
+    )
+    (repo / "vendor" / "lib.js").write_text(
+        "export function vendorFn() { return 1; }\n", encoding="utf-8"
+    )
+
+    parsed_rel_paths: list[str] = []
+    orig_get_parser = TypeScriptPlugin._get_parser_for_path
+
+    def _spy_get_parser(self, rel_path: str):
+        parsed_rel_paths.append(rel_path)
+        return orig_get_parser(self, rel_path)
+
+    monkeypatch.setattr(TypeScriptPlugin, "_get_parser_for_path", _spy_get_parser)
+
+    unit = IndexUnit(
+        unit_id="ts:app",
+        name="app",
+        language="typescript",
+        root_dir=repo,
+        files=[repo / "src" / "app.js"],
+    )
+    base_context = {
+        "fqnames": {"typescript": set()},
+        "names": {"typescript": {}},
+        "files": {"src/app.js", "vendor/lib.js"},
+    }
+
+    TypeScriptPlugin().index_unit_tier2(unit, symbol_context=dict(base_context))
+    assert "vendor/lib.js" not in parsed_rel_paths
+
+    parsed_rel_paths.clear()
+    TypeScriptPlugin().index_unit_tier2(
+        unit,
+        symbol_context={
+            **base_context,
+            "scope_options": ScopeOptions(include_globs=("**/vendor/**",)),
+        },
+    )
+    assert "vendor/lib.js" in parsed_rel_paths
 
 
 def test_detect_repo_files_and_languages_from_files_js_vs_ts(tmp_path: Path) -> None:
