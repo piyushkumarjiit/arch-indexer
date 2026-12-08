@@ -1064,3 +1064,82 @@ def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> No
         "stripe_alias.charge",
     }
     assert all(c["target"] == "ext:http" for c in remaining)
+
+
+def test_non_settings_top_level_call_does_not_poison_singleton_bindings(tmp_path: Path) -> None:
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class PlatformSettings(BaseSettings):",
+                "    QDRANT_HOST: str",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "settings = PlatformSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "qdrant_client.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import settings",
+                "",
+                "def ping():",
+                '    return httpx.get(f"{settings.base_url}/readyz")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "helper.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from types import SimpleNamespace",
+                "",
+                'settings = SimpleNamespace(base_url="https://api.example.com")',
+                "",
+                "def notify():",
+                '    return httpx.post(f"{settings.base_url}/hook")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "config.py": [
+            _py_sym("PlatformSettings", "config.PlatformSettings", "class", 3, 8),
+            _py_sym("base_url", "config.PlatformSettings.base_url", "method", 7, 8),
+        ],
+        "qdrant_client.py": [
+            _py_sym("ping", "qdrant_client.ping", "function", 4, 5),
+        ],
+        "helper.py": [
+            _py_sym("notify", "helper.notify", "function", 6, 7),
+        ],
+    }
+    candidates = [
+        _http_cand("qdrant_client.ping", "qdrant_client.py", 5),
+        _http_cand("helper.notify", "helper.py", 7),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [_infra_service("api", {"QDRANT_HOST": "qdrant"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+    )
+
+    assert {(e["source_fqname"], e["target"]) for e in sidecar_edges} == {
+        ("qdrant_client.ping", "svc:qdrant"),
+    }
+    assert [c["source_fqname"] for c in remaining] == ["helper.notify"]
+    assert remaining[0]["target"] == "ext:http"

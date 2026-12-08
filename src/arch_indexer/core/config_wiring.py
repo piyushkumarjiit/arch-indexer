@@ -696,6 +696,7 @@ def _discover_python_settings_bindings(
     all_singleton_names: set[str] = set()
     singleton_candidates: dict[str, list[dict[str, ConfigSinkBinding]]] = {}
     file_singleton_aliases: dict[str, dict[str, dict[str, ConfigSinkBinding]]] = {}
+    non_settings_assignments: list[tuple[str, str]] = []
 
     for fpath, lines in file_lines_by_path.items():
         if not fpath.endswith(".py"):
@@ -710,9 +711,12 @@ def _discover_python_settings_bindings(
                 cands = class_bindings_by_name.get(cls_name, [])
                 if len({_binding_sig(c) for c in cands}) == 1:
                     cb = cands[0]
-            eff_cb = cb if cb is not None else {}
-            singleton_candidates.setdefault(sing_name, []).append(eff_cb)
-            file_singleton_aliases.setdefault(fpath, {})[sing_name] = eff_cb
+            if cb is not None or cls_name in class_bindings_by_name:
+                eff_cb = cb if cb is not None else {}
+                singleton_candidates.setdefault(sing_name, []).append(eff_cb)
+                file_singleton_aliases.setdefault(fpath, {})[sing_name] = eff_cb
+            else:
+                non_settings_assignments.append((fpath, sing_name))
 
     singleton_bindings: dict[str, dict[str, ConfigSinkBinding]] = {
         sing_name: cbs[0]
@@ -736,6 +740,10 @@ def _discover_python_settings_bindings(
         }
         if unambiguous:
             singleton_bindings["settings"] = unambiguous
+
+    for fpath, sing_name in non_settings_assignments:
+        if sing_name in singleton_bindings:
+            file_singleton_aliases.setdefault(fpath, {}).setdefault(sing_name, {})
 
     for fpath, lines in file_lines_by_path.items():
         if not fpath.endswith(".py"):
