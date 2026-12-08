@@ -193,7 +193,7 @@ Volatile files (`index.db`, `*.scip`, `index-delta.json`, `docs/.drafts/`, `docs
 ## 3. Dynamic Toolchain Manager
 
 ### 3.1 Language Detection
-`arch-indexer` scans the target repo (respecting `.gitignore` and excluding `node_modules/`, `.venv/`, `target/`, `build/`, `.gradle/`, `dist/`, `.git/`, plus the test fixture trees of §6.1 unless `--include-tests` was passed, and the `e2e/` and `[scope]` exclusions of §6.1) to detect active plugins:
+`arch-indexer` scans the target repo (respecting `.gitignore` and excluding `node_modules/`, `.venv/`, `target/`, `build/`, `.gradle/`, `dist/`, `.git/`, plus the test fixture trees of §6.1 unless `--include-tests` was passed, and the `e2e/`, `vendor/` and `[scope]` exclusions of §6.1) to detect active plugins:
 - **Python**: `*.py`, `pyproject.toml`, `requirements*.txt`, `setup.py`
 - **TypeScript / JavaScript**: `tsconfig*.json`, `package.json`, `*.ts`, `*.tsx`, `*.js`, `*.jsx`, `*.mjs`, `*.cjs` (excluding gateway configs and `vendor/`; `"typescript"` tool activation in `toolchain` requires at least one `.ts`, `.tsx`, `package.json`, or `tsconfig*.json` so stray static `.js`/`.jsx`/`.mjs`/`.cjs` files in Python/Go/Java repos do not trigger `scip-typescript`)
 - **Java (Maven / Gradle)**: `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `*.java`
