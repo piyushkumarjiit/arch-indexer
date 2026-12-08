@@ -203,7 +203,13 @@ def test_backend_only_repo_skips_unwired_on_cli_and_mcp(tmp_path: Path) -> None:
     cli_report = run_ai_audit(graph, repo, cache_dir=cache_dir)
     assert cli_report["unwired_handlers"] == []
     assert cli_report["limitations"] == ["0 in-repo frontend callers; unwired_handlers skipped"]
-    assert set(cli_report["summary"]) == {"dead_fe_routes", "unwired_handlers", "total_dead_routes"}
+    assert set(cli_report["summary"]) == {
+        "dead_fe_routes",
+        "unwired_handlers",
+        "total_dead_routes",
+        "unprotected_mutating_routes",
+        "potential_secrets",
+    }
 
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
     try:

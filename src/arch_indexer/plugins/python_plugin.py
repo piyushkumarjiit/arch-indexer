@@ -103,6 +103,7 @@ ROUTER_MOUNT_ATTRS = frozenset({"include_router", "register_blueprint"})
 # FastAPI security scheme classes; ``Depends(x)`` is auth only when ``x`` resolves to one.
 FASTAPI_SECURITY_SCHEMES = frozenset(
     {
+        "SecurityBase",
         "OAuth2PasswordBearer",
         "OAuth2AuthorizationCodeBearer",
         "HTTPBearer",

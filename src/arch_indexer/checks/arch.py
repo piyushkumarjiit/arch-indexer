@@ -1217,7 +1217,10 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
             "AI audit: "
             f"{audit_summary.get('dead_fe_routes', 0)} dead FE route(s), "
             f"{audit_summary.get('unwired_handlers', 0)} unwired handler(s) (advisory), "
-            f"{audit_summary.get('filtered_noise_violations', 0)} noise violation(s) filtered"
+            f"{audit_summary.get('filtered_noise_violations', 0)} noise violation(s) filtered, "
+            f"{audit_summary.get('unprotected_mutating_routes', 0)} "
+            "unprotected mutating route(s) (advisory), "
+            f"{audit_summary.get('potential_secrets', 0)} potential secret(s) (advisory)"
         )
         for route in report.ai_audit.get("dead_fe_routes", ()):
             loc = f"{route['file']}:{route['line']}" if route.get("file") else "unknown"
@@ -1228,6 +1231,16 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
             lines.append(
                 f"  UNWIRED_HANDLER (advisory): {handler['method']} {handler['route']}{sym} ({loc})"
             )
+        for route in report.ai_audit.get("unprotected_mutating_routes", ()):
+            loc = f"{route['file']}:{route['line']}" if route.get("file") else "unknown"
+            sym = f" [{route['symbol_fqname']}]" if route.get("symbol_fqname") else ""
+            lines.append(
+                f"  UNPROTECTED_MUTATING_ROUTE (advisory): "
+                f"{route['method']} {route['route']}{sym} ({loc})"
+            )
+        for secret in report.ai_audit.get("potential_secrets", ()):
+            loc = f"{secret['file']}:{secret['line']}" if secret.get("file") else "unknown"
+            lines.append(f"  POTENTIAL_SECRET (advisory): {secret['kind']} ({loc})")
 
     if report.valid:
         lines.append(

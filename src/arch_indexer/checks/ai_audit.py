@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -10,14 +11,43 @@ from typing import Any, Literal
 
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.entrypoints import list_entrypoints
+from arch_indexer.core.masking import _PEM_BEGIN_RE, _PEM_END_RE, find_secrets
 from arch_indexer.core.route_link import normalise_route, score
-from arch_indexer.core.source_scope import in_scope
+from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.store import IndexStore
 
 _INFRA_EXACT = frozenset({"/health", "/metrics", "/actuator"})
 _INFRA_PREFIXES = ("/actuator/", "/swagger", "/openapi")
 _INFRA_HEALTH_SEGMENTS = frozenset({"health", "healthz", "livez", "readyz", "ping"})
 _EXTERNAL_ORIGIN_PREFIXES = ("http://", "https://", "ws://", "wss://", "//")
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_PUBLIC_AUTH_INFRA_SEGMENTS = frozenset(
+    {
+        "login",
+        "logout",
+        "auth",
+        "oauth",
+        "register",
+        "signup",
+        "token",
+        "refresh",
+        "health",
+        "webhook",
+        "events",
+        "callback",
+    }
+)
+_HIGH_CONFIDENCE_SECRET_KINDS = frozenset(
+    {
+        "aws_access_key",
+        "github_token",
+        "openai_or_stripe_key",
+        "slack_token",
+        "google_api_key",
+        "private_key",
+    }
+)
+_SECRET_SCAN_MAX_BYTES = 262_144
 
 
 def _edge_key(
@@ -375,12 +405,130 @@ def _collect_fe_findings(
     return dead_fe, unresolved_fe, limitations, api_calls, in_repo_fe_count
 
 
+def _parse_auth_symbols(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw if x]
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    if isinstance(parsed, list):
+        return [str(x) for x in parsed if x]
+    return []
+
+
+def _is_public_allowlisted_route(route: str) -> bool:
+    path = route.split("?", 1)[0].strip().lower()
+    segs = [s for s in path.split("/") if s]
+    return any(seg in _PUBLIC_AUTH_INFRA_SEGMENTS for seg in segs)
+
+
+def _collect_unprotected_mutating_routes(
+    conn: sqlite3.Connection | None,
+    has_ep_table: bool,
+) -> list[dict[str, Any]]:
+    """Flag unprotected mutating HTTP routes in files with >=1 protected sibling."""
+    if conn is None or not has_ep_table:
+        return []
+    by_file: dict[str, list[dict[str, Any]]] = {}
+    for ep in list_entrypoints(conn, kind="http"):
+        fp = str(ep.get("file_path") or "")
+        if not fp or not in_scope(fp, include_tests=False):
+            continue
+        by_file.setdefault(fp, []).append(ep)
+
+    findings: list[dict[str, Any]] = []
+    for fp, eps in by_file.items():
+        protected_count = sum(1 for ep in eps if _parse_auth_symbols(ep.get("auth_symbols_json")))
+        if protected_count == 0:
+            continue
+        for ep in eps:
+            if _parse_auth_symbols(ep.get("auth_symbols_json")):
+                continue
+            method = _norm_method(ep.get("method"))
+            if method not in _MUTATING_METHODS:
+                continue
+            route = str(ep.get("route_or_trigger") or "")
+            if _is_public_allowlisted_route(route):
+                continue
+            findings.append(
+                {
+                    "id": str(ep.get("id") or ""),
+                    "method": method,
+                    "route": route,
+                    "symbol_fqname": str(ep.get("symbol_fqname") or ""),
+                    "file": fp,
+                    "line": int(ep.get("line") or 0),
+                    "protected_siblings": protected_count,
+                }
+            )
+    findings.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"]))
+    return findings
+
+
+def _collect_potential_secrets(
+    conn: sqlite3.Connection | None,
+    repo_root: Path | None,
+    *,
+    include_tests: bool = False,
+) -> list[dict[str, Any]]:
+    """Scan indexed in-scope files for high-confidence secrets without leaking values."""
+    if conn is None or repo_root is None or not _has_table(conn, "files"):
+        return []
+    rows = conn.execute("SELECT path FROM files ORDER BY path").fetchall()
+    findings: list[dict[str, Any]] = []
+    for row in rows:
+        fp = str(row[0] or "")
+        if not fp or not in_scope(fp, include_tests=include_tests):
+            continue
+        if not include_tests and is_test_path(fp):
+            continue
+        full_path = repo_root / fp
+        try:
+            if not full_path.is_file() or full_path.stat().st_size > _SECRET_SCAN_MAX_BYTES:
+                continue
+            raw_bytes = full_path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw_bytes:
+            continue
+        text = raw_bytes.decode("utf-8", errors="replace")
+        in_pem = False
+        for hit in find_secrets(text, file_path=fp):
+            kind = str(hit.get("kind") or "")
+            if kind not in _HIGH_CONFIDENCE_SECRET_KINDS:
+                continue
+            match_text = str(hit.get("match_text") or "")
+            if kind == "openai_or_stripe_key" and match_text.startswith("pk_live_"):
+                continue
+            if kind == "private_key":
+                is_end = bool(_PEM_END_RE.search(match_text))
+                if in_pem:
+                    if is_end:
+                        in_pem = False
+                    continue
+                if _PEM_BEGIN_RE.search(match_text) and not is_end:
+                    in_pem = True
+            findings.append(
+                {
+                    "file": fp,
+                    "line": int(hit.get("line") or 0),
+                    "kind": kind,
+                }
+            )
+    findings.sort(key=lambda r: (r["file"], r["line"], r["kind"]))
+    return findings
+
+
 def _evaluate_audit(
     graph: Mapping[str, Any],
     conn: sqlite3.Connection | None,
     include_infra: bool,
     *,
     repo_root: Path | None = None,
+    include_tests: bool = False,
 ) -> dict[str, Any]:
     nodes = [n for n in graph.get("nodes", ()) if isinstance(n, Mapping)]
     edges = [e for e in graph.get("edges", ()) if isinstance(e, Mapping)]
@@ -446,17 +594,23 @@ def _evaluate_audit(
     unwired_handlers.sort(
         key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["symbol_fqname"])
     )
+    unprotected_mutating_routes = _collect_unprotected_mutating_routes(conn, has_ep_table)
+    potential_secrets = _collect_potential_secrets(conn, repo_root, include_tests=include_tests)
     return {
         "include_infra": include_infra,
         "index_db_used": conn is not None,
         "dead_fe_routes": dead_fe,
         "unresolved_fe_routes": unresolved_fe,
         "unwired_handlers": unwired_handlers,
+        "unprotected_mutating_routes": unprotected_mutating_routes,
+        "potential_secrets": potential_secrets,
         "limitations": limitations,
         "summary": {
             "dead_fe_routes": len(dead_fe),
             "unwired_handlers": len(unwired_handlers),
             "total_dead_routes": len(dead_fe) + len(unwired_handlers),
+            "unprotected_mutating_routes": len(unprotected_mutating_routes),
+            "potential_secrets": len(potential_secrets),
         },
     }
 
@@ -467,6 +621,7 @@ def run_ai_audit(
     *,
     cache_dir: str | Path | None = None,
     include_infra: bool = False,
+    include_tests: bool = False,
 ) -> dict[str, Any]:
     """Run AI-code audit diagnostics over ``graph`` and optional ``index.db``.
 
@@ -476,5 +631,13 @@ def run_ai_audit(
     index_db = RepoCachePaths.from_repo(repo_root, cache_dir_override=cache_dir).index_db
     if index_db.is_file():
         with IndexStore(index_db, read_only=True) as store:
-            return _evaluate_audit(graph, store.conn, include_infra, repo_root=repo_root)
-    return _evaluate_audit(graph, None, include_infra, repo_root=repo_root)
+            return _evaluate_audit(
+                graph,
+                store.conn,
+                include_infra,
+                repo_root=repo_root,
+                include_tests=include_tests,
+            )
+    return _evaluate_audit(
+        graph, None, include_infra, repo_root=repo_root, include_tests=include_tests
+    )
