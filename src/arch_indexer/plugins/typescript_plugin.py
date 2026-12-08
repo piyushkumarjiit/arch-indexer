@@ -23,6 +23,7 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.js_url import _is_valid_http_url_or_route
 from arch_indexer.core.source_scope import (
     in_scope,
     is_excluded_by_scope,
@@ -56,6 +57,7 @@ TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
 # Only the global fetch callees are HTTP calls; other ``*.fetch`` methods are unrelated.
 GLOBAL_FETCH_CALLEES = ("fetch", "window.fetch", "globalThis.fetch", "self.fetch")
+_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 
 # Calls that build an Express app/router; their bound names register routes.
 EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
@@ -922,14 +924,150 @@ def _collect_module_singletons(
 
 
 def _unwrap_single_arg_call(node: Node | None) -> Node | None:
-    """Return the sole argument of ``ident(arg)``, or ``None``."""
+    """Return the sole argument of ``ident(arg)`` or ``obj.method(arg)``, or ``None``."""
     if node is None or node.type != "call_expression":
         return None
     fn = node.child_by_field_name("function")
-    if fn is None or fn.type != "identifier":
+    if fn is None or fn.type not in ("identifier", "member_expression"):
         return None
     args = _arg_nodes(node.child_by_field_name("arguments"))
     return args[0] if len(args) == 1 else None
+
+
+def _extract_http_route_url(arg_node: Node | None, source_bytes: bytes) -> str | None:
+    """Extract a route/URL string from a literal or 1-hop unwrapped helper call."""
+    route_url = _string_value(arg_node, source_bytes)
+    if route_url is not None:
+        return route_url
+    unwrapped = _string_value(_unwrap_single_arg_call(arg_node), source_bytes)
+    if unwrapped and _is_valid_http_url_or_route(unwrapped):
+        return unwrapped
+    return None
+
+
+_XHR_LEXICAL_SCOPES = frozenset(
+    {
+        "statement_block",
+        "arrow_function",
+        "function_expression",
+        "function_declaration",
+        "method_definition",
+        "program",
+    }
+)
+_XHR_NESTED_BOUNDARIES = frozenset(
+    {
+        "statement_block",
+        "arrow_function",
+        "function_expression",
+        "function_declaration",
+        "method_definition",
+        "class_declaration",
+        "abstract_class_declaration",
+        "class",
+    }
+)
+
+
+def _is_new_xhr_expr(node: Node | None, source_bytes: bytes) -> bool:
+    """Return True if ``node`` is ``new XMLHttpRequest(...)``."""
+    expr = _unwrap_ts_value(node)
+    if expr is None or expr.type != "new_expression":
+        return False
+    ctor = expr.child_by_field_name("constructor")
+    if ctor is None:
+        return False
+    ctor_text = _get_node_text(ctor, source_bytes).strip()
+    return ctor_text == "XMLHttpRequest" or ctor_text.endswith(".XMLHttpRequest")
+
+
+def _type_refs_xhr(type_node: Node | None, source_bytes: bytes) -> bool:
+    """Return True if a TypeScript type annotation references ``XMLHttpRequest``."""
+    if type_node is None:
+        return False
+    return re.search(r"\bXMLHttpRequest\b", _get_node_text(type_node, source_bytes)) is not None
+
+
+def _is_xhr_receiver(call_node: Node, recv_name: str, source_bytes: bytes) -> bool:
+    """Return True if ``recv_name`` is bound to ``XMLHttpRequest`` in an enclosing lexical scope."""
+    cur = call_node.parent
+    while cur is not None:
+        if cur.type in _XHR_LEXICAL_SCOPES:
+            shadowed = False
+            if cur.type in (
+                "arrow_function",
+                "function_expression",
+                "function_declaration",
+                "method_definition",
+            ):
+                params = cur.child_by_field_name("parameters")
+                if params is not None:
+                    for p in params.named_children:
+                        if p.type not in ("required_parameter", "optional_parameter"):
+                            continue
+                        pat = p.child_by_field_name("pattern") or p.child_by_field_name("name")
+                        if pat is None:
+                            for ch in p.named_children:
+                                if ch.type == "identifier":
+                                    pat = ch
+                                    break
+                        if pat is not None and _get_node_text(pat, source_bytes) == recv_name:
+                            if _type_refs_xhr(p.child_by_field_name("type"), source_bytes):
+                                return True
+                            shadowed = True
+                single_param = cur.child_by_field_name("parameter")
+                if (
+                    single_param is not None
+                    and single_param.type == "identifier"
+                    and _get_node_text(single_param, source_bytes) == recv_name
+                ):
+                    shadowed = True
+
+            # Scan declarations/assignments in this scope without entering nested functions/classes.
+            scan_root = (
+                cur.child_by_field_name("body")
+                if cur.type
+                in (
+                    "arrow_function",
+                    "function_expression",
+                    "function_declaration",
+                    "method_definition",
+                )
+                else cur
+            )
+            if scan_root is not None:
+                stack: list[Node] = list(reversed(scan_root.named_children))
+                while stack:
+                    n = stack.pop()
+                    if n.type in _XHR_NESTED_BOUNDARIES:
+                        continue
+                    if n.type == "variable_declarator":
+                        name_node = n.child_by_field_name("name")
+                        if (
+                            name_node is not None
+                            and _get_node_text(name_node, source_bytes) == recv_name
+                        ):
+                            val_node = n.child_by_field_name("value")
+                            type_node = n.child_by_field_name("type")
+                            if _is_new_xhr_expr(val_node, source_bytes) or _type_refs_xhr(
+                                type_node, source_bytes
+                            ):
+                                return True
+                            shadowed = True
+                    elif n.type == "assignment_expression":
+                        left_node = n.child_by_field_name("left")
+                        if (
+                            left_node is not None
+                            and _get_node_text(left_node, source_bytes) == recv_name
+                            and _is_new_xhr_expr(n.child_by_field_name("right"), source_bytes)
+                        ):
+                            return True
+                    stack.extend(reversed(n.named_children))
+
+            if shadowed:
+                return False
+        cur = cur.parent
+    return False
 
 
 def _object_property(node: Node | None, key: str, source_bytes: bytes) -> Node | None:
@@ -2204,9 +2342,7 @@ class TypeScriptPlugin(LanguagePlugin):
                     second = args[1] if len(args) > 1 else None
                     api_call: tuple[str, str, str] | None = None
                     if fn_text in GLOBAL_FETCH_CALLEES:
-                        route_url = _string_value(first, source_bytes)
-                        if route_url is None:
-                            route_url = _string_value(_unwrap_single_arg_call(first), source_bytes)
+                        route_url = _extract_http_route_url(first, source_bytes)
                         if route_url:
                             options_node = second
                             if options_node is not None and options_node.type == "call_expression":
@@ -2219,7 +2355,26 @@ class TypeScriptPlugin(LanguagePlugin):
                                 or "GET"
                             )
                             api_call = ("fetch", method.upper(), route_url)
-                    else:
+                    elif fn_node.type == "member_expression":
+                        prop_node = fn_node.child_by_field_name("property")
+                        obj_node = fn_node.child_by_field_name("object")
+                        if (
+                            prop_node is not None
+                            and obj_node is not None
+                            and obj_node.type == "identifier"
+                            and _get_node_text(prop_node, source_bytes) == "open"
+                        ):
+                            recv_name = _get_node_text(obj_node, source_bytes)
+                            verb = _string_value(first, source_bytes)
+                            if (
+                                verb
+                                and verb.upper() in _HTTP_VERBS
+                                and _is_xhr_receiver(node, recv_name, source_bytes)
+                            ):
+                                route_url = _extract_http_route_url(second, source_bytes)
+                                if route_url:
+                                    api_call = (f"{recv_name}.open", verb.upper(), route_url)
+                    if api_call is None:
                         axios_match = re.fullmatch(
                             r"(?:[\w$.]+\.)?axios(?:\.(get|post|put|delete|patch|request))?",
                             fn_text,

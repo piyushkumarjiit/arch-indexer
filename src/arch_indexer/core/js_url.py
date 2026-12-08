@@ -170,7 +170,7 @@ def _url_param_indices(args: list[Any], params: list[Any], url_positions: set[in
 
 
 _IDENT_PATH_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
-_CALL_EXPR_RE = re.compile(r"^([A-Za-z_]\w*)\((.+)\)$", re.DOTALL)
+_CALL_EXPR_RE = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\((.+)\)$", re.DOTALL)
 
 
 def _matching_close_quote(s: str, start: int) -> int:
@@ -502,19 +502,31 @@ def _resolve_expr_inner(
     call_m = _CALL_EXPR_RE.match(s)
     if call_m:
         fn_name = call_m.group(1)
-        if _matching_close_paren(s, len(fn_name)) == len(s) - 1 and fn_name in helpers:
-            prefix, suffix = helpers[fn_name]
+        if _matching_close_paren(s, len(fn_name)) == len(s) - 1:
+            helper_key = (
+                fn_name
+                if fn_name in helpers
+                else (fn_name.rsplit(".", 1)[-1] if "." in fn_name else "")
+            )
             arg_raw = call_m.group(2).strip()
-            arg_res = _resolve_expr_inner(arg_raw, consts, helpers, visited)
-            if arg_res is not None:
-                inner_val = arg_res[0]
-                has_unresolved = arg_res[2]
-            elif re.fullmatch(r"[A-Za-z_]\w*", arg_raw):
-                inner_val = f"{{{arg_raw}}}"
-                has_unresolved = True
-            else:
-                return None
-            return _join_helper_parts(prefix, inner_val, suffix), True, has_unresolved
+            if helper_key and helper_key in helpers:
+                prefix, suffix = helpers[helper_key]
+                arg_res = _resolve_expr_inner(arg_raw, consts, helpers, visited)
+                if arg_res is not None:
+                    inner_val = arg_res[0]
+                    has_unresolved = arg_res[2]
+                elif re.fullmatch(r"[A-Za-z_]\w*", arg_raw):
+                    inner_val = f"{{{arg_raw}}}"
+                    has_unresolved = True
+                else:
+                    return None
+                return _join_helper_parts(prefix, inner_val, suffix), True, has_unresolved
+            if "__call_unwrap__" not in visited:
+                arg_res = _resolve_expr_inner(
+                    arg_raw, consts, helpers, visited | {"__call_unwrap__"}
+                )
+                if arg_res is not None and _is_valid_http_url_or_route(arg_res[0]):
+                    return arg_res
 
     if _IDENT_PATH_RE.fullmatch(s):
         key = s if s in consts else (s.rsplit(".", 1)[-1] if "." in s else "")
