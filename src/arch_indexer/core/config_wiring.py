@@ -40,13 +40,17 @@ _ENV_STMT_KW = frozenset({"return", "if", "elif", "while", "for", "assert", "rai
 _ENV_DECL_KW = frozenset(
     {"const", "let", "var", "export", "final", "private", "public", "protected", "static"}
 )
-_PY_SETTINGS_ATTR_RE = re.compile(r"^[ \t]+([A-Z][A-Z0-9_]*)\s*(?::[^=\n]+)?=")
+_PY_SETTINGS_ATTR_RE = re.compile(
+    r"^[ \t]+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^\s=\n][^=\n]*(?:=.*)?|=(?!=))"
+)
 _PY_PROP_DEF_RE = re.compile(r"^([ \t]*)def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*self\b")
 _PY_SINGLETON_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=\s*([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
-_PY_IMPORT_ALIAS_RE = re.compile(
-    r"^\s*from\s+\S+\s+import\s+.*\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+_PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+\S+\s+import\s+(.+)")
+_PY_AS_PAIR_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_GENERIC_PY_ATTR_NAMES = frozenset(
+    {"url", "base_url", "host", "uri", "endpoint", "addr", "address"}
 )
 
 
@@ -576,7 +580,26 @@ class _PythonSettingsIndex:
     prop_bindings: dict[str, ConfigSinkBinding]
     direct_ref_re: re.Pattern[str] | None
     attr_aliases: dict[str, ConfigSinkBinding]
+    class_attr_aliases: dict[str, dict[str, ConfigSinkBinding]]
     file_var_aliases: dict[str, dict[str, ConfigSinkBinding]]
+
+
+def _iter_class_attr_lines(cls_lines: Sequence[str]) -> list[str]:
+    indents = [
+        len(ln) - len(ln.lstrip(" \t"))
+        for ln in cls_lines[1:]
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    if not indents:
+        return []
+    body_indent = min(indents)
+    return [
+        ln
+        for ln in cls_lines[1:]
+        if ln.strip()
+        and not ln.lstrip().startswith("#")
+        and (len(ln) - len(ln.lstrip(" \t"))) == body_indent
+    ]
 
 
 def _is_python_settings_class(
@@ -590,7 +613,7 @@ def _is_python_settings_class(
         return True
     return any(
         (m := _PY_SETTINGS_ATTR_RE.match(ln)) is not None and _URL_ENV_HINT_RE.search(m.group(1))
-        for ln in cls_lines
+        for ln in _iter_class_attr_lines(cls_lines)
     )
 
 
@@ -623,12 +646,12 @@ def _discover_python_settings_bindings(
             if not _is_python_settings_class(cls_name, header, cls_lines, cls_text):
                 continue
             settings_classes.add(cls_name)
-            attr_bindings: dict[str, ConfigSinkBinding] = {}
-            for ln in cls_lines:
+            cls_bindings: dict[str, ConfigSinkBinding] = {}
+            for ln in _iter_class_attr_lines(cls_lines):
                 if (am := _PY_SETTINGS_ATTR_RE.match(ln)) and _URL_ENV_HINT_RE.search(am.group(1)):
                     attr = am.group(1)
                     if (b := best_binding(attr)) is not None:
-                        attr_bindings[attr] = b
+                        cls_bindings[attr] = b
                         prop_bindings.setdefault(attr, b)
             for i, ln in enumerate(cls_lines):
                 if ln.strip() != "@property":
@@ -650,16 +673,16 @@ def _discover_python_settings_bindings(
                     body_lines.append(raw_ln)
                 body = "\n".join(body_lines)
                 for ref_attr in re.findall(r"\bself\.([A-Za-z_][A-Za-z0-9_]*)\b", body):
-                    if (
-                        b := attr_bindings.get(ref_attr) or prop_bindings.get(ref_attr)
-                    ) is not None:
-                        prop_bindings[prop_name] = ConfigSinkBinding(
+                    if (b := cls_bindings.get(ref_attr)) is not None:
+                        pb = ConfigSinkBinding(
                             prop_name, b.resolved_host, b.sidecar_service, fpath, prop_line
                         )
+                        cls_bindings[prop_name] = pb
+                        prop_bindings[prop_name] = pb
                         break
 
     if not prop_bindings:
-        return _PythonSettingsIndex({}, None, {}, {})
+        return _PythonSettingsIndex({}, None, {}, {}, {})
 
     singleton_names: set[str] = set()
     for fpath, lines in file_lines_by_path.items():
@@ -674,34 +697,54 @@ def _discover_python_settings_bindings(
         if not fpath.endswith(".py"):
             continue
         for ln in lines:
-            if (im := _PY_IMPORT_ALIAS_RE.match(ln)) and im.group(1) in singleton_names:
-                singleton_names.add(im.group(2))
+            if im := _PY_FROM_IMPORT_RE.match(ln):
+                for am in _PY_AS_PAIR_RE.finditer(im.group(1)):
+                    if am.group(1) in singleton_names:
+                        singleton_names.add(am.group(2))
 
     sing_pat = "|".join(re.escape(s) for s in sorted(singleton_names))
     prop_pat = "|".join(re.escape(p) for p in sorted(prop_bindings))
     direct_ref_re = re.compile(rf"\b(?:{sing_pat})\.({prop_pat})\b")
-    attr_aliases: dict[str, ConfigSinkBinding] = {}
+    attr_candidates: dict[str, list[ConfigSinkBinding]] = {}
+    class_attr_aliases: dict[str, dict[str, ConfigSinkBinding]] = {}
     file_var_aliases: dict[str, dict[str, ConfigSinkBinding]] = {}
 
     for fpath, lines in file_lines_by_path.items():
         if not fpath.endswith(".py"):
             continue
-        for ln in lines:
+        syms = symbols_by_file.get(fpath, ())
+        for idx, ln in enumerate(lines, start=1):
             if not (dm := direct_ref_re.search(ln)):
                 continue
             prop_b = prop_bindings[dm.group(1)]
             if am := re.match(r"^\s*self\.([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=", ln):
-                attr_aliases.setdefault(am.group(1), prop_b)
-            elif vm := re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=", ln):
+                attr = am.group(1)
+                attr_candidates.setdefault(attr, []).append(prop_b)
+                if (cls_sym := _enclosing_class(syms, None, idx)) is not None and (
+                    cls_fq := str(cls_sym.get("fqname") or "")
+                ):
+                    class_attr_aliases.setdefault(cls_fq, {}).setdefault(attr, prop_b)
+            elif vm := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=", ln):
                 file_var_aliases.setdefault(fpath, {}).setdefault(vm.group(1), prop_b)
 
-    return _PythonSettingsIndex(prop_bindings, direct_ref_re, attr_aliases, file_var_aliases)
+    attr_aliases: dict[str, ConfigSinkBinding] = {}
+    for attr, bindings in attr_candidates.items():
+        if attr.lower() in _GENERIC_PY_ATTR_NAMES:
+            continue
+        distinct = {(b.resolved_host, b.sidecar_service, b.config_key) for b in bindings}
+        if len(distinct) == 1:
+            attr_aliases[attr] = bindings[0]
+
+    return _PythonSettingsIndex(
+        prop_bindings, direct_ref_re, attr_aliases, class_attr_aliases, file_var_aliases
+    )
 
 
 def _match_python_settings_in_text(
     text: str,
     cfile: str,
     py_settings: _PythonSettingsIndex,
+    enclosing_cls_fq: str | None = None,
 ) -> list[ConfigSinkBinding]:
     if not text or not py_settings.prop_bindings:
         return []
@@ -710,8 +753,12 @@ def _match_python_settings_in_text(
         for prop_name in py_settings.direct_ref_re.findall(text):
             if (b := py_settings.prop_bindings.get(prop_name)) is not None:
                 hits.append(b)
+    if enclosing_cls_fq:
+        for alias, b in py_settings.class_attr_aliases.get(enclosing_cls_fq, {}).items():
+            if re.search(rf"\bself\.{re.escape(alias)}\b", text):
+                hits.append(b)
     for alias, b in py_settings.attr_aliases.items():
-        if re.search(rf"\.\b{re.escape(alias)}\b", text):
+        if re.search(rf"(?<!\bself)\.\b{re.escape(alias)}\b", text):
             hits.append(b)
     for var_name, b in py_settings.file_var_aliases.get(cfile, {}).items():
         if re.search(rf"\b{re.escape(var_name)}\b", text):
@@ -722,6 +769,7 @@ def _match_python_settings_in_text(
 def _match_python_settings_bindings(
     cfile: str,
     sym: Mapping[str, Any] | None,
+    enclosing_cls: Mapping[str, Any] | None,
     method_body: str,
     lines: Sequence[str],
     syms: Sequence[Mapping[str, Any]],
@@ -730,7 +778,8 @@ def _match_python_settings_bindings(
 ) -> list[ConfigSinkBinding]:
     if not cfile.endswith(".py") or not py_settings.prop_bindings:
         return []
-    direct = _match_python_settings_in_text(method_body, cfile, py_settings)
+    enclosing_cls_fq = str(enclosing_cls.get("fqname") or "") if enclosing_cls else None
+    direct = _match_python_settings_in_text(method_body, cfile, py_settings, enclosing_cls_fq)
     if direct:
         return direct
     if sym is None or not sym.get("name"):
@@ -751,10 +800,14 @@ def _match_python_settings_bindings(
         )
         if caller_sym is None or caller_sym is sym:
             continue
+        caller_cls = _enclosing_class(syms, caller_sym, fline)
+        caller_cls_fq = str(caller_cls.get("fqname") or "") if caller_cls else None
         caller_body = "\n".join(
             lines[max(0, int(caller_sym["start_line"]) - 1) : int(caller_sym["end_line"])]
         )
-        caller_hits = _match_python_settings_in_text(caller_body, cfile, py_settings)
+        caller_hits = _match_python_settings_in_text(
+            caller_body, cfile, py_settings, caller_cls_fq
+        )
         if caller_hits:
             return caller_hits
     return []
@@ -932,7 +985,7 @@ def resolve_config_wired_sinks(
             py_body = method_body or (lines[cline - 1] if 0 < cline <= len(lines) else "")
             matched.extend(
                 _match_python_settings_bindings(
-                    cfile, sym, py_body, lines, syms, facts_by_file, py_settings
+                    cfile, sym, enclosing_cls, py_body, lines, syms, facts_by_file, py_settings
                 )
             )
 
