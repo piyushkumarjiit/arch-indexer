@@ -872,8 +872,12 @@ def _match_python_settings_bindings(
         for s in syms
         if s.get("kind") in ("function", "method") and s.get("start_line") and s.get("end_line")
     ]
+    is_method = sym.get("kind") == "method" and bool(enclosing_cls_fq)
+    expected_calls = (
+        {f"self.{callee_name}", f"cls.{callee_name}"} if is_method else {callee_name}
+    )
     for fact in facts_by_file.get(cfile, ()):
-        if fact.get("kind") != "call" or fact.get("name_text") != callee_name:
+        if fact.get("kind") != "call" or fact.get("name_text") not in expected_calls:
             continue
         fline = int(fact.get("line") or 0)
         caller_sym = next(
@@ -884,6 +888,8 @@ def _match_python_settings_bindings(
             continue
         caller_cls = _enclosing_class(syms, caller_sym, fline)
         caller_cls_fq = str(caller_cls.get("fqname") or "") if caller_cls else None
+        if is_method and caller_cls_fq != enclosing_cls_fq:
+            continue
         caller_body = "\n".join(
             lines[max(0, int(caller_sym["start_line"]) - 1) : int(caller_sym["end_line"])]
         )

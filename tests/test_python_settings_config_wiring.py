@@ -1143,3 +1143,93 @@ def test_non_settings_top_level_call_does_not_poison_singleton_bindings(tmp_path
     }
     assert [c["source_fqname"] for c in remaining] == ["helper.notify"]
     assert remaining[0]["target"] == "ext:http"
+
+
+def test_same_class_method_helper_propagation_uses_self_call_and_isolates_other_class(
+    tmp_path: Path,
+) -> None:
+    """Tree-sitter emits 'self.<method>' for method calls; propagate only within the same class."""
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class PlatformSettings(BaseSettings):",
+                "    QDRANT_HOST: str = 'localhost'",
+                "",
+                "    @property",
+                "    def QDRANT_URL(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "settings = PlatformSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "client.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import settings",
+                "",
+                "class VectorClient:",
+                "    def __init__(self):",
+                "        self.qdrant_endpoint = settings.QDRANT_URL",
+                "",
+                "    def _send(self, url: str):",
+                "        return httpx.post(url)",
+                "",
+                "    def upsert(self):",
+                '        return self._send(f"{self.qdrant_endpoint}/points")',
+                "",
+                "class UnrelatedClient:",
+                "    def _send(self, url: str):",
+                "        return httpx.post(url)",
+                "",
+                "    def push(self):",
+                '        return self._send("https://api.unrelated.invalid/push")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "config.py": [
+            _py_sym("PlatformSettings", "config.PlatformSettings", "class", 3, 8),
+            _py_sym("QDRANT_URL", "config.PlatformSettings.QDRANT_URL", "method", 7, 8),
+        ],
+        "client.py": [
+            _py_sym("VectorClient", "client.VectorClient", "class", 4, 12),
+            _py_sym("__init__", "client.VectorClient.__init__", "method", 5, 6),
+            _py_sym("_send", "client.VectorClient._send", "method", 8, 9),
+            _py_sym("upsert", "client.VectorClient.upsert", "method", 11, 12),
+            _py_sym("UnrelatedClient", "client.UnrelatedClient", "class", 14, 19),
+            _py_sym("_send", "client.UnrelatedClient._send", "method", 15, 16),
+            _py_sym("push", "client.UnrelatedClient.push", "method", 18, 19),
+        ],
+    }
+    facts = [
+        {"file_path": "client.py", "line": 12, "kind": "call", "name_text": "self._send"},
+        {"file_path": "client.py", "line": 19, "kind": "call", "name_text": "self._send"},
+    ]
+    candidates = [
+        _http_cand("client.VectorClient._send", "client.py", 9),
+        _http_cand("client.UnrelatedClient._send", "client.py", 16),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [_infra_service("api", {"QDRANT_HOST": "qdrant"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+        facts=facts,
+    )
+
+    assert {(e["source_fqname"], e["target"]) for e in sidecar_edges} == {
+        ("client.VectorClient._send", "svc:qdrant"),
+    }
+    assert [c["source_fqname"] for c in remaining] == ["client.UnrelatedClient._send"]
+    assert remaining[0]["target"] == "ext:http"
