@@ -97,6 +97,7 @@ def _default_export_fqname(
                 "function_declaration",
                 "generator_function_declaration",
                 "class_declaration",
+                "abstract_class_declaration",
             ):
                 name_node = sub.child_by_field_name("name")
                 if name_node is not None:
@@ -529,7 +530,11 @@ def _enclosing_class_fqname(
             if body is None or body.type != "class_body":
                 return None
             cls = body.parent
-            if cls is None or cls.type not in ("class_declaration", "class"):
+            if cls is None or cls.type not in (
+                "class_declaration",
+                "abstract_class_declaration",
+                "class",
+            ):
                 return None
             name_node = cls.child_by_field_name("name")
             if name_node is None:
@@ -596,6 +601,7 @@ def _collect_block_decls(children: list[Node], source_bytes: bytes, out: set[str
             "function_declaration",
             "generator_function_declaration",
             "class_declaration",
+            "abstract_class_declaration",
         ):
             name_node = child.child_by_field_name("name")
             if name_node is not None:
@@ -619,6 +625,7 @@ def _collect_hoisted_var_names(body: Node, source_bytes: bytes, out: set[str]) -
         for child in cur.children:
             if child.type not in _FN_SCOPE_TYPES and child.type not in (
                 "class_declaration",
+                "abstract_class_declaration",
                 "class",
             ):
                 stack.append(child)
@@ -734,6 +741,103 @@ def _unwrap_ts_value(node: Node | None) -> Node | None:
         else:
             break
     return node
+
+
+def _ancestor_classes(
+    cls_fq: str,
+    class_bases: dict[str, list[str]],
+    max_depth: int = 5,
+) -> list[str]:
+    """Return ancestor class fqnames in BFS order with cycle and depth guards."""
+    ancestors: list[str] = []
+    visited: set[str] = {cls_fq}
+    queue: list[tuple[str, int]] = [(cls_fq, 0)]
+    while queue:
+        cur, depth = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        for base_fq in class_bases.get(cur, ()):
+            if base_fq in visited:
+                continue
+            visited.add(base_fq)
+            ancestors.append(base_fq)
+            queue.append((base_fq, depth + 1))
+    return ancestors
+
+
+def _collect_class_bases(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    module_name: str,
+    known_fqnames: set[str],
+    known_names: dict[str, str],
+    known_files: set[str],
+    out_bases: dict[str, list[str]],
+    *,
+    ts_resolver: TsConfigResolver | None = None,
+) -> None:
+    """Record ``class Sub extends Base`` relationships for Tier-2 ``this.<method>`` resolution."""
+    curr_dir = os.path.dirname(rel_path)
+    file_imports: dict[str, str] = {}
+    bound_names: set[str] = set()
+    for child in root.children:
+        if child.type == "import_statement":
+            bound_names.update(_imported_local_names(child, source_bytes))
+            src_node = child.child_by_field_name("source")
+            if src_node:
+                imp_path = _get_node_text(src_node, source_bytes).strip("'\"`")
+                matched, _resolved_path, mod_key = _resolve_ts_import(
+                    imp_path, curr_dir, known_files, ts_resolver
+                )
+                if matched:
+                    spec_nodes, _ns = _import_specifiers(child, source_bytes)
+                    for sp in spec_nodes:
+                        n_node = sp.child_by_field_name("name")
+                        a_node = sp.child_by_field_name("alias")
+                        sname = _get_node_text(n_node or sp, source_bytes)
+                        lname = _get_node_text(a_node, source_bytes) if a_node else sname
+                        file_imports[lname] = f"{mod_key}.{sname}"
+
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in ("class_declaration", "abstract_class_declaration", "class"):
+            name_node = node.child_by_field_name("name")
+            cls_name = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+            if cls_name:
+                cls_fq = f"{module_name}.{cls_name}"
+                for child in node.named_children:
+                    if child.type != "class_heritage":
+                        continue
+                    for clause in child.named_children:
+                        if clause.type == "implements_clause":
+                            continue
+                        items = (
+                            clause.named_children if clause.type == "extends_clause" else [clause]
+                        )
+                        for item in items:
+                            if item.type == "type_arguments":
+                                continue
+                            btxt = (
+                                _get_node_text(item, source_bytes).strip().split("<", 1)[0].strip()
+                            )
+                            if not btxt:
+                                continue
+                            base_fq = _resolve_symbol_ref(
+                                btxt,
+                                module_name,
+                                file_imports,
+                                bound_names,
+                                known_fqnames,
+                                known_names,
+                                case_insensitive_import=True,
+                            )
+                            if base_fq in known_fqnames and base_fq not in out_bases.get(
+                                cls_fq, ()
+                            ):
+                                out_bases.setdefault(cls_fq, []).append(base_fq)
+        stack.extend(reversed(node.named_children))
 
 
 def _collect_module_singletons(
@@ -1355,7 +1459,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 if child.type == "export_statement":
                     stack.append((child, scope, True))
 
-                elif child.type == "class_declaration":
+                elif child.type in ("class_declaration", "abstract_class_declaration"):
                     name_node = child.child_by_field_name("name")
                     if name_node:
                         name = _get_node_text(name_node, source_bytes)
@@ -1531,6 +1635,7 @@ class TypeScriptPlugin(LanguagePlugin):
         nextjs_cache: dict[Path, bool] = {}
         parsed_files: list[tuple[str, str, bytes, Any]] = []
         singleton_classes: dict[str, str] = {}
+        class_bases: dict[str, list[str]] = {}
         scanned_singletons: set[str] = set()
         imported_targets: set[str] = set()
         reexport_cache: dict[str, _BarrelReexports] = {}
@@ -1570,6 +1675,17 @@ class TypeScriptPlugin(LanguagePlugin):
                 imported_targets,
                 ts_resolver=ts_resolver,
             )
+            _collect_class_bases(
+                tree.root_node,
+                source_bytes,
+                rel_path,
+                module_name,
+                known_fqnames,
+                known_names,
+                known_files,
+                class_bases,
+                ts_resolver=ts_resolver,
+            )
 
         for target_rel in sorted(imported_targets - scanned_singletons):
             if not target_rel.endswith(TS_EXTENSIONS):
@@ -1594,6 +1710,17 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_names,
                 known_files,
                 singleton_classes,
+                ts_resolver=ts_resolver,
+            )
+            _collect_class_bases(
+                target_tree.root_node,
+                target_bytes,
+                target_rel,
+                _module_name(target_rel),
+                known_fqnames,
+                known_names,
+                known_files,
+                class_bases,
                 ts_resolver=ts_resolver,
             )
 
@@ -1648,6 +1775,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 include_tests=include_tests,
                 nextjs_cache=nextjs_cache,
                 singleton_classes=singleton_classes,
+                class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
                 ts_resolver=ts_resolver,
             )
@@ -1695,6 +1823,7 @@ class TypeScriptPlugin(LanguagePlugin):
         include_tests: bool = False,
         nextjs_cache: dict[Path, bool] | None = None,
         singleton_classes: dict[str, str] | None = None,
+        class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
     ) -> None:
@@ -1737,6 +1866,12 @@ class TypeScriptPlugin(LanguagePlugin):
                         cand = f"{cls_fq}.{parts[1]}"
                         if cand in known_fqnames:
                             target_fqname = cand
+                        elif class_bases:
+                            for anc_fq in _ancestor_classes(cls_fq, class_bases):
+                                anc_cand = f"{anc_fq}.{parts[1]}"
+                                if anc_cand in known_fqnames:
+                                    target_fqname = anc_cand
+                                    break
                 if target_fqname == fn_text and len(parts) >= 2 and parts[1] in this_fields:
                     rest = f".{parts[2]}" if len(parts) > 2 else ""
                     target_fqname = this_fields[parts[1]] + rest
