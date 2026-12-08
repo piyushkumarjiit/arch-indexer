@@ -1,0 +1,358 @@
+"""Tests for bare sidecar hostnames in compose and Python BaseSettings config wiring."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from arch_indexer.core.config_wiring import resolve_config_wired_sinks
+from arch_indexer.indexer import run_index
+
+
+def _infra_service(name: str, env: dict[str, str]) -> dict[str, object]:
+    return {
+        "file_path": "docker-compose.prod.yml",
+        "line": 10,
+        "summary_json": json.dumps({"type": "service", "name": name, "environment": env}),
+    }
+
+
+def _sidecar(name: str) -> dict:
+    return {
+        "id": f"svc:{name}",
+        "name": name,
+        "image": f"{name}:latest",
+        "source": {"path": "docker-compose.prod.yml", "line": 50},
+        "bound_by": [],
+    }
+
+
+def _py_sym(name: str, fqname: str, kind: str, start_line: int, end_line: int) -> dict[str, object]:
+    return {
+        "name": name,
+        "fqname": fqname,
+        "kind": kind,
+        "start_line": start_line,
+        "end_line": end_line,
+    }
+
+
+def _http_cand(sfq: str, file_path: str, line: int) -> dict[str, object]:
+    return {
+        "source_fqname": sfq,
+        "target": "ext:http",
+        "kind": "http_api",
+        "file": file_path,
+        "line": line,
+    }
+
+
+def test_bare_compose_hostname_and_base_settings_property(tmp_path: Path) -> None:
+    (tmp_path / "pipeline" / "utils").mkdir(parents=True)
+    (tmp_path / "api").mkdir(parents=True)
+
+    (tmp_path / "pipeline" / "utils" / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic import Field",
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class PlatformSettings(BaseSettings):",
+                "    QDRANT_HOST: str | None = Field(default=None)",
+                "    QDRANT_PORT: int = Field(default=6333)",
+                "",
+                "    @property",
+                "    def QDRANT_URL(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:{self.QDRANT_PORT}"',
+                "",
+                "settings = PlatformSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "api" / "main.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from pipeline.utils.config import settings",
+                "",
+                "def readyz():",
+                '    return httpx.get(f"{settings.QDRANT_URL}/readyz", timeout=2.0)',
+                "",
+                "def external_webhook():",
+                '    return httpx.post("https://example.invalid/hook")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "pipeline/utils/config.py": [
+            _py_sym("PlatformSettings", "pipeline.utils.config.PlatformSettings", "class", 4, 10),
+            _py_sym(
+                "QDRANT_URL",
+                "pipeline.utils.config.PlatformSettings.QDRANT_URL",
+                "method",
+                9,
+                10,
+            ),
+        ],
+        "api/main.py": [
+            _py_sym("readyz", "api.main.readyz", "function", 4, 5),
+            _py_sym("external_webhook", "api.main.external_webhook", "function", 7, 8),
+        ],
+    }
+    candidates = [
+        _http_cand("api.main.readyz", "api/main.py", 5),
+        _http_cand("api.main.external_webhook", "api/main.py", 8),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [
+        _infra_service(
+            "api",
+            {
+                "QDRANT_HOST": "qdrant",
+                "QDRANT_PORT": "6333",
+                "QDRANT_API_KEY": "secret_value",
+                "UNKNOWN_HOST": "not_a_sidecar",
+            },
+        )
+    ]
+
+    remaining, sidecar_edges, new_boundaries = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+    )
+
+    assert len(sidecar_edges) == 1
+    assert sidecar_edges[0]["source_fqname"] == "api.main.readyz"
+    assert sidecar_edges[0]["target"] == "svc:qdrant"
+    assert sidecar_edges[0]["confidence"] == "config"
+    assert len(remaining) == 1
+    assert remaining[0]["source_fqname"] == "api.main.external_webhook"
+    assert remaining[0]["target"] == "ext:http"
+    assert not new_boundaries
+    assert {"path": "api/main.py", "line": 5} in sidecars["qdrant"]["bound_by"]
+
+
+def test_python_settings_attribute_alias_and_one_hop_helper(tmp_path: Path) -> None:
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "class AppSettings:",
+                "    QDRANT_HOST: str | None = Field(default=None)",
+                "",
+                "    @property",
+                "    def QDRANT_URL(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "cfg = AppSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "store.py").write_text(
+        "\n".join(
+            [
+                "from config import cfg",
+                "",
+                "class EntityStore:",
+                "    def __init__(self):",
+                "        self.qdrant_base_url = cfg.QDRANT_URL",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "api.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "",
+                "def query_store(store):",
+                '    return httpx.post(f"{store.qdrant_base_url}/collections/cip/points")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "ensure.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import cfg",
+                "",
+                "def _setup_collection(qdrant_base_url: str, name: str):",
+                '    return httpx.put(f"{qdrant_base_url}/collections/{name}")',
+                "",
+                "def ensure_all():",
+                "    base_url = cfg.QDRANT_URL",
+                '    return _setup_collection(base_url, "cip")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "config.py": [
+            _py_sym("AppSettings", "config.AppSettings", "class", 1, 6),
+            _py_sym("QDRANT_URL", "config.AppSettings.QDRANT_URL", "method", 5, 6),
+        ],
+        "store.py": [
+            _py_sym("EntityStore", "store.EntityStore", "class", 3, 5),
+            _py_sym("__init__", "store.EntityStore.__init__", "method", 4, 5),
+        ],
+        "api.py": [
+            _py_sym("query_store", "api.query_store", "function", 3, 4),
+        ],
+        "ensure.py": [
+            _py_sym("_setup_collection", "ensure._setup_collection", "function", 4, 5),
+            _py_sym("ensure_all", "ensure.ensure_all", "function", 7, 9),
+        ],
+    }
+    facts = [
+        {
+            "file_path": "ensure.py",
+            "line": 9,
+            "kind": "call",
+            "name_text": "_setup_collection",
+        }
+    ]
+    candidates = [
+        _http_cand("api.query_store", "api.py", 4),
+        _http_cand("ensure._setup_collection", "ensure.py", 5),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [_infra_service("worker", {"QDRANT_HOST": "${QDRANT_HOST:-qdrant}"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+        facts=facts,
+    )
+
+    assert remaining == []
+    assert {(e["source_fqname"], e["target"], e["confidence"]) for e in sidecar_edges} == {
+        ("api.query_store", "svc:qdrant", "config"),
+        ("ensure._setup_collection", "svc:qdrant", "config"),
+    }
+
+
+def test_bare_host_not_in_sidecars_is_ignored(tmp_path: Path) -> None:
+    (tmp_path / "settings.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class MySettings(BaseSettings):",
+                "    PARTNER_HOST: str = 'partner-api'",
+                "",
+                "settings = MySettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "client.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from settings import settings",
+                "",
+                "def ping():",
+                '    return httpx.get(f"https://{settings.PARTNER_HOST}/ping")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "settings.py": [_py_sym("MySettings", "settings.MySettings", "class", 3, 4)],
+        "client.py": [_py_sym("ping", "client.ping", "function", 4, 5)],
+    }
+    candidates = [_http_cand("client.ping", "client.py", 5)]
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        [_infra_service("app", {"PARTNER_HOST": "partner-api"})],
+        repo=tmp_path,
+        sidecars_by_host={"qdrant": _sidecar("qdrant")},
+    )
+
+    assert sidecar_edges == []
+    assert len(remaining) == 1
+    assert remaining[0]["target"] == "ext:http"
+
+
+def test_end_to_end_index_wires_python_base_settings_to_qdrant(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    docs = tmp_path / "docs"
+    (repo / "pipeline").mkdir(parents=True)
+
+    (repo / "docker-compose.yml").write_text(
+        "\n".join(
+            [
+                "services:",
+                "  api:",
+                "    image: python:3.12",
+                "    environment:",
+                "      QDRANT_HOST: qdrant",
+                "  qdrant:",
+                "    image: qdrant/qdrant:v1.12.0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (repo / "pipeline" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pipeline" / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic import Field",
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class PlatformSettings(BaseSettings):",
+                "    QDRANT_HOST: str | None = Field(default=None)",
+                "",
+                "    @property",
+                "    def QDRANT_URL(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "settings = PlatformSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (repo / "pipeline" / "client.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from pipeline.config import settings",
+                "",
+                "def check_qdrant():",
+                '    return httpx.get(f"{settings.QDRANT_URL}/readyz", timeout=2.0)',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    run_index(
+        repo,
+        cache_dir=str(cache),
+        docs_dir=str(docs),
+        offline=True,
+        force_full=True,
+    )
+
+    graph = json.loads((docs / "graph.json").read_text(encoding="utf-8"))
+    http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
+    assert any(
+        e.get("target") == "svc:qdrant"
+        and e.get("confidence") == "config"
+        and "check_qdrant" in str(e.get("source"))
+        for e in http_edges
+    )
+    assert not any(e.get("target") == "ext:http" for e in graph["edges"])
