@@ -95,8 +95,8 @@ def test_http_wrappers_unwrap_ts_casts_and_hoisted_query_vars(tmp_path: Path) ->
         "  return apiClient.post('/audit/verify' as any, undefined as any);\n"
         "}\n"
         "\n"
-        "export async function submitDynamic(flag: boolean, payload: unknown) {\n"
-        "  const path = flag ? '/review/a' : '/review/b';\n"
+        "export async function submitReview(payload: unknown) {\n"
+        "  const path = '/review/submit';\n"
         "  return apiClient.post(path as any, payload as any);\n"
         "}\n"
         "\n"
@@ -142,9 +142,7 @@ def test_http_wrappers_unwrap_ts_casts_and_hoisted_query_vars(tmp_path: Path) ->
 
     assert ("POST", "/cases/{param}/qa") in routes
     assert ("POST", "/audit/verify") in routes
-    assert (
-        ("POST", "/review/a") in routes or ("POST", "/review/{param}") in routes or len(routes) >= 6
-    )
+    assert ("POST", "/review/submit") in routes
     assert ("GET", "/items") in routes
     assert ("GET", "/oversight/flags") in routes
     assert ("GET", "/cameras") in routes
@@ -192,3 +190,129 @@ def test_hoisted_query_guard_preserves_path_segments_and_non_query_vars(tmp_path
     assert ("GET", "/cases/1{suffix}") in routes
     assert ("GET", "/cases/") not in routes
     assert ("GET", "/cases/1") not in routes
+
+
+def test_ts_cast_forms_ast_unwrapped_and_rhs_cast_hoisted_query(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "app"}\n', encoding="utf-8")
+
+    client_file = repo / "src" / "client.ts"
+    client_file.write_text(
+        "export const apiClient = {\n"
+        "  get: (url: string) => fetch(url, { method: 'GET' }),\n"
+        "};\n"
+        "export function call(url: string) {\n"
+        "  return fetch(url, { method: 'GET' });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    screen_file = repo / "src" / "Views.ts"
+    screen_file.write_text(
+        "import { apiClient, call } from './client';\n"
+        "type RoutePath = string;\n"
+        "const PATH_CONST = '/const-route';\n"
+        "\n"
+        "export function getSatisfies() {\n"
+        "  const path = '/sat-route';\n"
+        "  return apiClient.get(path satisfies RoutePath);\n"
+        "}\n"
+        "\n"
+        "export function getNamedType() {\n"
+        "  const path = '/named-route';\n"
+        "  return apiClient.get(path as RoutePath);\n"
+        "}\n"
+        "\n"
+        "export function getChained() {\n"
+        "  const path = '/chained-route';\n"
+        "  return apiClient.get(path as unknown as string);\n"
+        "}\n"
+        "\n"
+        "export function getConcatCast(id: string) {\n"
+        "  return apiClient.get('/items/' + id as any);\n"
+        "}\n"
+        "\n"
+        "export function getConstCast() {\n"
+        "  return call(PATH_CONST as any);\n"
+        "}\n"
+        "\n"
+        "export function getHoistedWithRhsCast(caseId: string, filter: string) {\n"
+        "  const typeParam = filter !== 'ALL' ? `?type=${filter}` : '';\n"
+        "  const path = `/cases/${encodeURIComponent(caseId)}/entities${typeParam}` as any;\n"
+        "  return apiClient.get(path);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    facts, symbols_by_file, symbols_by_fq, entrypoints, references = _index_ts_files(
+        repo, "app", [client_file, screen_file]
+    )
+    wrapper_calls, _ = _http_wrappers(
+        facts, symbols_by_file, symbols_by_fq, entrypoints, (), reference_rows=references, repo=repo
+    )
+    routes = {(w["method"], w["path"]) for w in wrapper_calls}
+
+    assert ("GET", "/sat-route") in routes
+    assert ("GET", "/named-route") in routes
+    assert ("GET", "/chained-route") in routes
+    assert ("GET", "/items/{id}") in routes
+    assert ("GET", "/const-route") in routes
+    assert ("GET", "/cases/{param}/entities") in routes
+
+    wrapper_calls_no_repo, _ = _http_wrappers(
+        facts, symbols_by_file, symbols_by_fq, entrypoints, (), reference_rows=references, repo=None
+    )
+    routes_no_repo = {(w["method"], w["path"]) for w in wrapper_calls_no_repo}
+    assert ("GET", "/const-route") in routes_no_repo
+
+
+def test_obj_method_span_prevents_cross_method_bleed_and_handles_long_methods(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "app"}\n', encoding="utf-8")
+
+    client_file = repo / "src" / "client.ts"
+    client_file.write_text(
+        "export function call(path: string, method: string) {\n"
+        "  return fetch(path, { method });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    padding = "\n".join(f"    const pad{i} = {i};" for i in range(25))
+    api_file = repo / "src" / "api.ts"
+    api_file.write_text(
+        "import { call } from './client';\n"
+        "\n"
+        "export const api = {\n"
+        "  first: () => {\n"
+        "    const path = '/alerts';\n"
+        "    const q = '?limit=10';\n"
+        "    return [path, q];\n"
+        "  },\n"
+        "  second: (path: string, q: string) => {\n"
+        "    const a = call(path, 'GET');\n"
+        "    const b = call(`/items${q}`, 'GET');\n"
+        "    return [a, b];\n"
+        "  },\n"
+        "  longMethod: (status?: string) => {\n"
+        "    const q = status ? `?status=${status}` : '?limit=50';\n"
+        f"{padding}\n"
+        "    return call(`/reports${q}`, 'GET');\n"
+        "  },\n"
+        "};\n",
+        encoding="utf-8",
+    )
+
+    facts, symbols_by_file, symbols_by_fq, entrypoints, references = _index_ts_files(
+        repo, "app", [client_file, api_file]
+    )
+    wrapper_calls, _ = _http_wrappers(
+        facts, symbols_by_file, symbols_by_fq, entrypoints, (), reference_rows=references, repo=repo
+    )
+    routes = {(w["method"], w["path"]) for w in wrapper_calls}
+
+    assert ("GET", "/reports") in routes
+    assert ("GET", "/alerts") not in routes
+    assert ("GET", "/items") not in routes
