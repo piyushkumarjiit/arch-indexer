@@ -107,6 +107,16 @@ _CALLEE_WRAPPER_TYPES = (
     "await_expression",
 )
 
+_TS_EXPR_WRAPPER_TYPES = frozenset(
+    {
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+        "type_assertion",
+        "parenthesized_expression",
+    }
+)
+
 
 def callee_token_node(node: Node) -> Node:
     """Return the identifier token node for a call target expression."""
@@ -732,6 +742,18 @@ class _Extractor:
             value = node.child_by_field_name("value")
             if value is not None:
                 node = value
+        if self.language == "typescript":
+            while node.type in _TS_EXPR_WRAPPER_TYPES:
+                inner = node.child_by_field_name("expression")
+                if inner is None:
+                    if not node.named_children:
+                        break
+                    inner = (
+                        node.named_children[-1]
+                        if node.type == "type_assertion"
+                        else node.named_children[0]
+                    )
+                node = inner
         kind = self._arg_kind(node)
         if kind == "literal":
             # Literal values are semantic payloads (SQL, routes, topics, paths); keep their

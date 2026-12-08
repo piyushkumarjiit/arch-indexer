@@ -16,9 +16,11 @@ from tree_sitter import Language, Node, Parser
 from arch_indexer.core.boundaries import _graph_token_classifier
 from arch_indexer.core.js_url import (
     _is_valid_http_url_or_route,
+    _strip_ts_type_assertion,
     _url_param_indices,
     resolve_url_expr,
 )
+from arch_indexer.core.route_link import _QUERY_TEMPLATE_RE
 from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
 from arch_indexer.enclosing import resolve_enclosing_symbol
 from arch_indexer.graph_rules import BoundaryRuleIndex
@@ -117,6 +119,7 @@ def _unwrap_ts_expr(node: Node | None) -> Node | None:
     while node is not None and node.type in (
         "as_expression",
         "satisfies_expression",
+        "non_null_expression",
         "type_assertion",
         "parenthesized_expression",
     ):
@@ -124,7 +127,9 @@ def _unwrap_ts_expr(node: Node | None) -> Node | None:
         if expr is not None:
             node = expr
         elif node.named_children:
-            node = node.named_children[0]
+            node = (
+                node.named_children[-1] if node.type == "type_assertion" else node.named_children[0]
+            )
         else:
             break
     return node
@@ -692,6 +697,7 @@ def _analyze_http_wrappers(
         "wrapper_defs": wrapper_defs,
         "wrapper_methods_by_fq": wrapper_methods_by_fq,
         "obj_wrapper_defs": obj_wrapper_defs,
+        "obj_methods_by_file": obj_methods_by_file,
         "import_refs_by_file": import_refs_by_file,
         "wrapper_internal_sites": wrapper_internal_sites,
         "js_symbols_by_fqname": js_symbols_by_fqname,
@@ -740,6 +746,33 @@ def detect_http_wrappers(
 
 _EXT_IN_REF_RE = re.compile(r"\.(?:[cm]?[jt]sx?)(?=\.|$)")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+_TRAILING_TEMPLATE_IDENT_RE = re.compile(r"(?<!/)\$\{\s*([A-Za-z_]\w*)\s*\}`$")
+
+
+def _with_hoisted_query_const(
+    expr_text: str,
+    lines: Sequence[str],
+    start_line: int,
+    call_line: int,
+    local_consts: Mapping[str, str],
+) -> dict[str, str] | Mapping[str, str]:
+    """Return ``local_consts`` with ``{ident: ''}`` if trailing ``${ident}`` is a query var."""
+    s = _strip_ts_type_assertion(expr_text)
+    if not (s.startswith("`") and s.endswith("`")):
+        return local_consts
+    m = _TRAILING_TEMPLATE_IDENT_RE.search(s)
+    if not m:
+        return local_consts
+    ident = m.group(1)
+    if ident in local_consts:
+        return local_consts
+    rhs = _extract_local_var_rhs(lines, start_line, call_line, ident)
+    if rhs is None:
+        return local_consts
+    rhs_s = rhs.lstrip()
+    if rhs_s.startswith(("`?", "'?", '"?')) or _QUERY_TEMPLATE_RE.search(rhs_s) is not None:
+        return {**local_consts, ident: ""}
+    return local_consts
 
 
 def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
@@ -864,6 +897,7 @@ def _http_wrappers(
     calls_with_enclosing = analysis["calls_with_enclosing"]
     resolve_call_target_fqs = analysis["resolve_call_target_fqs"]
     wrapper_methods_by_fq: dict[str, str] = analysis.get("wrapper_methods_by_fq", {})
+    obj_methods_by_file: dict[str, list[_ObjMethod]] = analysis.get("obj_methods_by_file", {})
     _get_file_lines = analysis.get("get_file_lines")
 
     def _module_prefixes(fpath: str) -> tuple[str, ...]:
@@ -989,6 +1023,7 @@ def _http_wrappers(
         file_path: str,
         enc: Mapping[str, Any] | None = None,
         call_line: int = 0,
+        call_fact: Mapping[str, Any] | None = None,
     ) -> str | None:
         raw_txt = str(arg.get("text") or "").strip()
         kind = arg.get("kind")
@@ -1002,14 +1037,27 @@ def _http_wrappers(
         helpers.update(imported_helpers_by_file.get(file_path, {}))
         helpers.update(prefix_fns_by_file.get(file_path, {}))
         if kind in ("ref", "other"):
-            if enc is not None and call_line > 0 and _IDENT_RE.fullmatch(raw_txt):
-                lines = _get_file_lines(file_path)
-                if lines is not None:
-                    rhs = _extract_local_var_rhs(lines, int(enc["start_line"]), call_line, raw_txt)
-                    if rhs is not None:
-                        return resolve_url_expr(
-                            rhs, local_consts, imported_consts, helper_env=helpers
-                        )
+            raw_txt = _strip_ts_type_assertion(raw_txt)
+            lines = _get_file_lines(file_path) if call_line > 0 else None
+            start_line: int | None = None
+            if enc is not None:
+                start_line = int(enc["start_line"])
+            elif call_fact is not None:
+                start_line = max(
+                    (
+                        obj_m.start_line
+                        for obj_m in obj_methods_by_file.get(file_path, ())
+                        if _fact_in_span(call_fact, obj_m)
+                    ),
+                    default=None,
+                )
+            if lines is not None and start_line is not None and _IDENT_RE.fullmatch(raw_txt):
+                rhs = _extract_local_var_rhs(lines, start_line, call_line, raw_txt)
+                if rhs is not None:
+                    rhs_consts = _with_hoisted_query_const(
+                        rhs, lines, start_line, call_line, local_consts
+                    )
+                    return resolve_url_expr(rhs, rhs_consts, imported_consts, helper_env=helpers)
             if kind == "ref":
                 ref_fq = str(arg.get("ref_fqname") or "")
                 if ref_fq and ref_fq in literal_consts_by_fqname:
@@ -1018,7 +1066,12 @@ def _http_wrappers(
                         val, local_consts, imported_consts, helper_env=helpers
                     )
                     return resolved if resolved is not None else val
-            return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
+            expr_consts = (
+                _with_hoisted_query_const(raw_txt, lines, start_line, call_line, local_consts)
+                if lines is not None and start_line is not None
+                else local_consts
+            )
+            return resolve_url_expr(raw_txt, expr_consts, imported_consts, helper_env=helpers)
         return None
 
     existing_api_sites = {
@@ -1053,7 +1106,7 @@ def _http_wrappers(
         url_val: str | None = None
         for arg in args:
             if arg.get("pos") in matched_idxs:
-                url_val = resolve_url_arg(arg, fpath, enc=enc, call_line=line)
+                url_val = resolve_url_arg(arg, fpath, enc=enc, call_line=line, call_fact=fact)
                 if url_val:
                     break
         if url_val:
