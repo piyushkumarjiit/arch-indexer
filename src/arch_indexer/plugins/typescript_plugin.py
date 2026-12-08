@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import threading
+from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -379,6 +381,104 @@ def _resolve_relative_import(
             break
 
     return target_matched, resolved_path, _module_name(resolved_path)
+
+
+_BarrelReexports = tuple[dict[str, tuple[str, str, str]], list[tuple[str, str]]]
+
+
+def _collect_barrel_reexports(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    known_files: set[str],
+) -> _BarrelReexports:
+    """Collect relative named and star re-exports from top-level ``export ... from`` statements."""
+    named: dict[str, tuple[str, str, str]] = {}
+    stars: list[tuple[str, str]] = []
+    curr_dir = os.path.dirname(rel_path)
+
+    for child in root.children:
+        if child.type != "export_statement":
+            continue
+        source_node = child.child_by_field_name("source")
+        if source_node is None:
+            continue
+        reexport_path = _get_node_text(source_node, source_bytes).strip("'\"`")
+        if not reexport_path.startswith("."):
+            continue
+        matched, target_rel, target_mod = _resolve_relative_import(
+            reexport_path, curr_dir, known_files
+        )
+        if not matched:
+            continue
+
+        has_clause = False
+        for sc in child.children:
+            if sc.type == "export_clause":
+                has_clause = True
+                for sp in sc.children:
+                    if sp.type != "export_specifier":
+                        continue
+                    n_node = sp.child_by_field_name("name")
+                    a_node = sp.child_by_field_name("alias")
+                    orig_name = _get_node_text(n_node or sp, source_bytes)
+                    exp_name = _get_node_text(a_node, source_bytes) if a_node else orig_name
+                    if exp_name and orig_name:
+                        named.setdefault(exp_name, (target_rel, target_mod, orig_name))
+            elif sc.type == "namespace_export":
+                has_clause = True
+                ident = next((c for c in sc.children if c.type == "identifier"), None)
+                if ident is not None:
+                    ns_name = _get_node_text(ident, source_bytes)
+                    if ns_name:
+                        named.setdefault(ns_name, (target_rel, target_mod, ""))
+        if not has_clause and any(sc.type == "*" for sc in child.children):
+            stars.append((target_rel, target_mod))
+
+    return named, stars
+
+
+def _resolve_barrel_symbol(
+    start_rel: str,
+    start_mod: str,
+    sym_name: str,
+    known_fqnames: set[str],
+    get_reexports: Callable[[str], _BarrelReexports],
+    *,
+    max_hops: int = 3,
+) -> str | None:
+    """Follow up to ``max_hops`` barrel re-exports to a known fqname."""
+    queue: deque[tuple[str, str, str, int]] = deque([(start_rel, start_mod, sym_name, 0)])
+    visited: set[tuple[str, str]] = {(start_rel, sym_name)}
+
+    while queue:
+        curr_rel, _curr_mod, curr_sym, depth = queue.popleft()
+        if depth >= max_hops:
+            continue
+        named, stars = get_reexports(curr_rel)
+
+        named_hit = named.get(curr_sym)
+        if named_hit is not None:
+            t_rel, t_mod, orig_sym = named_hit
+            if orig_sym == "":
+                return t_mod
+            cand = f"{t_mod}.{orig_sym}"
+            if cand in known_fqnames:
+                return cand
+            if (t_rel, orig_sym) not in visited:
+                visited.add((t_rel, orig_sym))
+                queue.append((t_rel, t_mod, orig_sym, depth + 1))
+            continue
+
+        for t_rel, t_mod in stars:
+            cand = f"{t_mod}.{curr_sym}"
+            if cand in known_fqnames:
+                return cand
+            if (t_rel, curr_sym) not in visited:
+                visited.add((t_rel, curr_sym))
+                queue.append((t_rel, t_mod, curr_sym, depth + 1))
+
+    return None
 
 
 def _enclosing_class_fqname(
@@ -1403,6 +1503,7 @@ class TypeScriptPlugin(LanguagePlugin):
         singleton_classes: dict[str, str] = {}
         scanned_singletons: set[str] = set()
         imported_targets: set[str] = set()
+        reexport_cache: dict[str, _BarrelReexports] = {}
 
         for full_path in unit.files:
             try:
@@ -1420,6 +1521,9 @@ class TypeScriptPlugin(LanguagePlugin):
             parser = self._get_parser_for_path(rel_path)
             tree = parser.parse(source_bytes)
             parsed_files.append((rel_path, module_name, source_bytes, tree))
+            reexport_cache[rel_path] = _collect_barrel_reexports(
+                tree.root_node, source_bytes, rel_path, known_files
+            )
             scanned_singletons.add(rel_path)
             _collect_module_singletons(
                 tree.root_node,
@@ -1452,6 +1556,29 @@ class TypeScriptPlugin(LanguagePlugin):
                 singleton_classes,
             )
 
+        def _get_reexports(target_rel: str) -> _BarrelReexports:
+            cached = reexport_cache.get(target_rel)
+            if cached is not None:
+                return cached
+            if not target_rel.endswith(TS_EXTENSIONS):
+                reexport_cache[target_rel] = ({}, [])
+                return reexport_cache[target_rel]
+            try:
+                target_bytes = (repo_root / target_rel).read_bytes()
+            except OSError:
+                reexport_cache[target_rel] = ({}, [])
+                return reexport_cache[target_rel]
+            target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
+            reexport_cache[target_rel] = _collect_barrel_reexports(
+                target_tree.root_node, target_bytes, target_rel, known_files
+            )
+            return reexport_cache[target_rel]
+
+        barrel_known = known_fqnames | set(singleton_classes)
+
+        def _barrel_resolver(r_path: str, m_key: str, s_name: str) -> str | None:
+            return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
+
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
                 tree.root_node,
@@ -1469,6 +1596,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 include_tests=include_tests,
                 nextjs_cache=nextjs_cache,
                 singleton_classes=singleton_classes,
+                barrel_resolver=_barrel_resolver,
             )
 
         entrypoints.extend(
@@ -1514,6 +1642,7 @@ class TypeScriptPlugin(LanguagePlugin):
         include_tests: bool = False,
         nextjs_cache: dict[Path, bool] | None = None,
         singleton_classes: dict[str, str] | None = None,
+        barrel_resolver: Callable[[str, str, str], str | None] | None = None,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -1623,6 +1752,14 @@ class TypeScriptPlugin(LanguagePlugin):
                             )
                             fq = f"{mod_key}.{sym_name}"
                             if target_matched:
+                                if (
+                                    fq not in known_fqnames
+                                    and (not singleton_classes or fq not in singleton_classes)
+                                    and barrel_resolver is not None
+                                ):
+                                    resolved_fq = barrel_resolver(_resolved_path, mod_key, sym_name)
+                                    if resolved_fq is not None:
+                                        fq = resolved_fq
                                 references.append(
                                     {
                                         "symbol_fqname": fq,

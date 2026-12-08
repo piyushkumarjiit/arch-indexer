@@ -525,6 +525,8 @@ class _ModuleFacts:
     bindings: dict[str, str] = field(default_factory=dict)
     # module-level ``name = callee(...)`` -> callee text (None when not a call)
     variables: dict[str, str | None] = field(default_factory=dict)
+    # module-level ``NAME = "/literal"`` -> string value
+    string_constants: dict[str, str] = field(default_factory=dict)
     # ``name = callee(...)`` in any scope (covers app factories such as ``create_app``)
     scoped_calls: dict[str, str] = field(default_factory=dict)
     functions: dict[str, _FunctionFacts] = field(default_factory=dict)
@@ -666,6 +668,9 @@ def _gather_module_facts(
                 right = node.child_by_field_name("right")
                 if module_level:
                     facts.variables.setdefault(name, callee)
+                    const_str = _extract_string_literal(right, source_bytes)
+                    if const_str is not None:
+                        facts.string_constants.setdefault(name, const_str)
                     if right is not None and right.type == "subscript":
                         deps = [
                             (marker, text)
@@ -858,6 +863,16 @@ class _Resolver:
                     return ("module", module, "")
                 return self.resolve(module, rest, depth)
         return ("external", dotted, "")
+
+    def resolve_string_constant(self, module: str, expr_text: str) -> str | None:
+        """Resolve a module-level or imported top-level string constant expression."""
+        target = self.resolve(module, expr_text)
+        if target is None or target[0] != "internal":
+            return None
+        facts = self.facts(target[1])
+        if facts is None:
+            return None
+        return facts.string_constants.get(target[2])
 
     def factory_kind(self, module: str, callee: str, depth: int = 0) -> str | None:
         """Kind of the object a factory call creates, or ``None`` when unresolved."""
@@ -1841,6 +1856,13 @@ class PythonPlugin(LanguagePlugin):
                         path_node = child
                         break
             extracted_path = _extract_string_literal(path_node, source_bytes)
+            if extracted_path is None:
+                unwrapped = path_node
+                while unwrapped is not None and unwrapped.type == "parenthesized_expression":
+                    unwrapped = unwrapped.named_children[0] if unwrapped.named_children else None
+                if unwrapped is not None and unwrapped.type in ("identifier", "attribute"):
+                    expr_text = re.sub(r"\s+", "", _get_node_text(unwrapped, source_bytes))
+                    extracted_path = resolver.resolve_string_constant(module_name, expr_text)
             if extracted_path is not None:
                 raw_route_path = extracted_path
 
