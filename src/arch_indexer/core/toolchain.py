@@ -314,11 +314,12 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
             matched["python"].append(rel)
 
         # TypeScript / JavaScript: tsconfig*.json, package.json, *.ts, *.tsx
+        # Gateway configs (vite.config.*/next.config.*) are owned exclusively by infra.
         if (
             rel.endswith((".ts", ".tsx"))
             or basename == "package.json"
             or fnmatch.fnmatch(basename, "tsconfig*.json")
-        ):
+        ) and not is_gateway_config_file(rel):
             matched["typescript"].append(rel)
 
         # Java (Maven / Gradle): pom.xml, build.gradle*, settings.gradle*, *.java
