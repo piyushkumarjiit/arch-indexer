@@ -957,6 +957,7 @@ _XHR_LEXICAL_SCOPES = frozenset(
 )
 _XHR_NESTED_BOUNDARIES = frozenset(
     {
+        "statement_block",
         "arrow_function",
         "function_expression",
         "function_declaration",
@@ -1052,8 +1053,7 @@ def _is_xhr_receiver(call_node: Node, recv_name: str, source_bytes: bytes) -> bo
                                 type_node, source_bytes
                             ):
                                 return True
-                            if val_node is not None:
-                                shadowed = True
+                            shadowed = True
                     elif n.type == "assignment_expression":
                         left_node = n.child_by_field_name("left")
                         if (

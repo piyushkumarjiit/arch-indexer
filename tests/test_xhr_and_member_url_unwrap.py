@@ -151,3 +151,57 @@ def test_xhr_open_negative_cases(tmp_path: Path) -> None:
             "SELECT method, route_or_trigger FROM entrypoints WHERE kind = 'api_call'"
         ).fetchall()
         assert api_calls == []
+
+
+def test_xhr_open_block_scoping_and_uninit_shadow(tmp_path: Path) -> None:
+    """Sibling blocks do not leak/shadow XHR bindings, and uninit let shadows outer XHR."""
+    _write(tmp_path / "web" / "tsconfig.json", '{"compilerOptions": {"target": "ES2020"}}\n')
+    _write(
+        tmp_path / "web" / "src" / "scoping.ts",
+        (
+            "declare const flag: boolean;\n"
+            "declare function other(): any;\n"
+            "declare function openDb(): any;\n"
+            "export function siblingBlockLeak() {\n"
+            "  if (flag) { const req = new XMLHttpRequest(); }\n"
+            "  req.open('GET', '/not-xhr-sibling');\n"
+            "}\n"
+            "export function siblingBlockDoesNotShadowOuter() {\n"
+            "  const xhr = new XMLHttpRequest();\n"
+            "  return new Promise(() => {\n"
+            "    if (flag) { const xhr = other(); }\n"
+            "    xhr.open('POST', '/project/file');\n"
+            "  });\n"
+            "}\n"
+            "export function uninitLetShadowsOuter() {\n"
+            "  const xhr = new XMLHttpRequest();\n"
+            "  function inner() {\n"
+            "    let xhr;\n"
+            "    xhr = openDb();\n"
+            "    xhr.open('GET', '/not-xhr-uninit');\n"
+            "  }\n"
+            "  return inner;\n"
+            "}\n"
+            "export function uninitLetReassignedToXhr() {\n"
+            "  let xhr;\n"
+            "  xhr = new XMLHttpRequest();\n"
+            "  xhr.open('GET', '/reassigned-ok');\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+
+    with IndexStore(index_db, read_only=True) as store:
+        api_calls = {
+            (r[0], r[1])
+            for r in store.conn.execute(
+                "SELECT method, route_or_trigger FROM entrypoints WHERE kind = 'api_call'"
+            ).fetchall()
+        }
+        assert ("POST", "/project/file") in api_calls
+        assert ("GET", "/reassigned-ok") in api_calls
+        assert ("GET", "/not-xhr-sibling") not in api_calls
+        assert ("GET", "/not-xhr-uninit") not in api_calls
