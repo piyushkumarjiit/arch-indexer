@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -583,6 +584,103 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
     return sb
 
 
+_DBAPI_CONN_LEAF_RE = re.compile(r"^(?:conn|db_conn|pg_conn|sys_conn|hb_conn|connection|db)$")
+_DBAPI_EVIDENCE_METHODS = frozenset({"execute", "executemany", "fetchone", "fetchall", "commit"})
+_DBAPI_DRIVER_TYPES: dict[str, str] = {
+    "psycopg2": "psycopg2.extensions.connection",
+    "psycopg": "psycopg2.extensions.connection",
+    "sqlite3": "sqlite3.Connection",
+    "pymysql": "pymysql.Connection",
+    "MySQLdb": "pymysql.Connection",
+    "mysql": "pymysql.Connection",
+    "oracledb": "oracledb.Connection",
+    "cx_Oracle": "oracledb.Connection",
+    "pyodbc": "pyodbc.Connection",
+    "pymssql": "pyodbc.Connection",
+}
+
+
+def _has_cursor_factory(fact: dict[str, Any]) -> bool:
+    raw = fact.get("args_json")
+    if not raw or "cursor_factory" not in raw:
+        return False
+    try:
+        args = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(args, list) and any(
+        isinstance(arg, dict) and arg.get("name") == "cursor_factory" for arg in args
+    )
+
+
+def _resolve_dbapi_cursor_token(
+    fact: dict[str, Any],
+    file_imports: dict[str, str],
+    dbapi_evidence_syms: set[tuple[str, str]],
+    sym_fqname: str | None,
+    boundaries: dict[str, dict[str, Any]],
+    active_classifier: BoundaryRuleIndex,
+    ecosystem: str | None,
+) -> tuple[tuple[str, str, str, str, str], str] | None:
+    """Resolve an untyped Python ``*.cursor()`` call to a concrete SQL store."""
+    has_cursor_factory = _has_cursor_factory(fact)
+    receiver = str(fact.get("receiver_text") or "").strip()
+    leaf = receiver.rsplit(".", 1)[-1].lower()
+    file_path = str(fact.get("file_path") or "")
+    has_db_evidence = (
+        has_cursor_factory
+        or bool(_DBAPI_CONN_LEAF_RE.match(leaf))
+        or (sym_fqname is not None and (file_path, sym_fqname) in dbapi_evidence_syms)
+    )
+    if not has_db_evidence:
+        return None
+
+    if has_cursor_factory:
+        token = "psycopg2.extensions.connection.cursor"
+        classified = active_classifier.classify_token_rule(token, ecosystem=ecosystem)
+        return (classified, token) if classified is not None else None
+
+    matched_drivers: set[str] = set()
+    for imp_target in file_imports.values():
+        pkg = imp_target.split(".", 1)[0]
+        if (
+            pkg == "mysql"
+            and imp_target != "mysql"
+            and not imp_target.startswith("mysql.connector")
+        ):
+            continue
+        driver_type = _DBAPI_DRIVER_TYPES.get(pkg)
+        if driver_type is not None:
+            matched_drivers.add(driver_type)
+
+    if len(matched_drivers) == 1:
+        driver_type = next(iter(matched_drivers))
+        token = f"{driver_type}.cursor"
+        classified = active_classifier.classify_token_rule(token, ecosystem=ecosystem)
+        return (classified, token) if classified is not None else None
+
+    if len(matched_drivers) > 1:
+        return None
+
+    concrete_sql_stores = [
+        (tid, rec)
+        for tid, rec in boundaries.items()
+        if rec.get("boundary") == "datastore"
+        and rec.get("kind") == "sql"
+        and tid not in ("ds:sqlalchemy", "ds:sql")
+    ]
+    if len(concrete_sql_stores) != 1:
+        return None
+
+    _tid, rec = concrete_sql_stores[0]
+    canonical = str(rec["canonical"])
+    label = str(rec["label"])
+    rule_ids = rec.get("rule_ids")
+    rule_id = sorted(str(r) for r in rule_ids)[0] if rule_ids else f"di_cursor:{canonical}"
+    classified = ("datastore", "sql", canonical, label, rule_id)
+    return classified, f"{canonical}.cursor"
+
+
 def resolve_receiver_boundary_candidates(
     fact_rows: list[dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
@@ -619,6 +717,21 @@ def resolve_receiver_boundary_candidates(
     suppressed_http = suppressed_http_sites or set()
     existing_evidence = {tid: set(rec.get("evidence") or ()) for tid, rec in boundaries.items()}
     bindings_cache: dict[str, _ScopeBindings | None] = {}
+    dbapi_evidence_syms: set[tuple[str, str]] = set()
+    if any(
+        _lang_for_path(str(f["file_path"])) == "python"
+        and str(f["name_text"]).rsplit(".", 1)[-1].strip() == "cursor"
+        for f in call_facts
+    ):
+        for f in call_facts:
+            fp = str(f["file_path"])
+            if (
+                _lang_for_path(fp) == "python"
+                and str(f["name_text"]).rsplit(".", 1)[-1].strip() in _DBAPI_EVIDENCE_METHODS
+                and (esym := resolve_enclosing_symbol(symbols_by_file, fp, int(f["line"])))
+                is not None
+            ):
+                dbapi_evidence_syms.add((fp, esym["fqname"]))
     seen: set[tuple[str, int, str]] = set()
     candidates: list[dict[str, Any]] = []
 
@@ -630,8 +743,9 @@ def resolve_receiver_boundary_candidates(
         )
         if not receiver or not method:
             continue
+        lang = _lang_for_path(file_path)
         if file_path not in bindings_cache:
-            lang, full_path = _lang_for_path(file_path), repo / file_path
+            full_path = repo / file_path
             if lang is None or not full_path.is_file():
                 bindings_cache[file_path] = None
             else:
@@ -646,11 +760,32 @@ def resolve_receiver_boundary_candidates(
                         else _parse_ts_bindings(src, lang)
                     )
         bindings = bindings_cache[file_path]
-        if bindings is None or not (receiver_type := bindings.lookup(receiver, line)):
-            continue
-        token = f"{receiver_type}.{method}"
-        classified = active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
-        if classified is None:
+        receiver_type = bindings.lookup(receiver, line) if bindings is not None else None
+        if receiver_type:
+            token = f"{receiver_type}.{method}"
+            classified = active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
+            if classified is None:
+                continue
+            symbol = resolve_enclosing_symbol(symbols_by_file, file_path, line)
+            if symbol is None:
+                continue
+        elif lang == "python" and method == "cursor":
+            symbol = resolve_enclosing_symbol(symbols_by_file, file_path, line)
+            if symbol is None:
+                continue
+            resolved_cursor = _resolve_dbapi_cursor_token(
+                fact,
+                bindings.imports if bindings is not None else {},
+                dbapi_evidence_syms,
+                symbol["fqname"],
+                boundaries,
+                active_classifier,
+                ecos.get(file_path),
+            )
+            if resolved_cursor is None:
+                continue
+            classified, token = resolved_cursor
+        else:
             continue
         boundary, kind, canonical, _label, rule_id = classified
         target_id = _boundary_id(boundary, canonical)
@@ -662,9 +797,6 @@ def resolve_receiver_boundary_candidates(
             f"{file_path}:{line}" in existing_evidence.get(target_id, ())
             or (file_path, line, target_id) in seen
         ):
-            continue
-        symbol = resolve_enclosing_symbol(symbols_by_file, file_path, line)
-        if symbol is None:
             continue
         seen.add((file_path, line, target_id))
         _record_boundary_evidence(boundaries, classified, file_path, line)
