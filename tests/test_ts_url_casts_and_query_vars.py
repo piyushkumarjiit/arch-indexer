@@ -283,7 +283,9 @@ def test_ts_cast_forms_ast_unwrapped_and_rhs_cast_hoisted_query(tmp_path: Path) 
     assert ("GET", "/const-route") in routes_no_repo
 
 
-def test_obj_method_span_prevents_cross_method_bleed_and_handles_long_methods(tmp_path: Path) -> None:
+def test_obj_method_span_prevents_cross_method_bleed_and_handles_long_methods(
+    tmp_path: Path,
+) -> None:
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "package.json").write_text('{"name": "app"}\n', encoding="utf-8")

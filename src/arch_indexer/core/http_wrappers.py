@@ -128,9 +128,7 @@ def _unwrap_ts_expr(node: Node | None) -> Node | None:
             node = expr
         elif node.named_children:
             node = (
-                node.named_children[-1]
-                if node.type == "type_assertion"
-                else node.named_children[0]
+                node.named_children[-1] if node.type == "type_assertion" else node.named_children[0]
             )
         else:
             break

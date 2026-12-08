@@ -107,13 +107,15 @@ _CALLEE_WRAPPER_TYPES = (
     "await_expression",
 )
 
-_TS_EXPR_WRAPPER_TYPES = frozenset({
-    "as_expression",
-    "satisfies_expression",
-    "non_null_expression",
-    "type_assertion",
-    "parenthesized_expression",
-})
+_TS_EXPR_WRAPPER_TYPES = frozenset(
+    {
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+        "type_assertion",
+        "parenthesized_expression",
+    }
+)
 
 
 def callee_token_node(node: Node) -> Node:
