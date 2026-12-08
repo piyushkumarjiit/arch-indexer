@@ -38,7 +38,7 @@ from arch_indexer.core.maven import (
     discover_maven_roots,
     parse_maven_version,
 )
-from arch_indexer.core.source_scope import is_fixture_path
+from arch_indexer.core.source_scope import is_fixture_path, is_vendor_path
 
 DB_MIGRATION_DIR_NAMES = frozenset({"flyway", "liquibase"})
 MIGRATION_DIR_NAMES = frozenset(
@@ -304,6 +304,8 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
     }
 
     for rel in files:
+        if is_vendor_path(rel):
+            continue
         basename = os.path.basename(rel)
         # Python: *.py, pyproject.toml, requirements*.txt, setup.py
         if (
@@ -313,10 +315,11 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         ):
             matched["python"].append(rel)
 
-        # TypeScript / JavaScript: tsconfig*.json, package.json, *.ts, *.tsx
+        # TypeScript / JavaScript: tsconfig*.json, package.json, *.ts, *.tsx,
+        # *.js, *.jsx, *.mjs, *.cjs.
         # Gateway configs (vite.config.*/next.config.*) are owned exclusively by infra.
         if (
-            rel.endswith((".ts", ".tsx"))
+            rel.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
             or basename == "package.json"
             or fnmatch.fnmatch(basename, "tsconfig*.json")
         ) and not is_gateway_config_file(rel):
@@ -337,8 +340,27 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
     return matched
 
 
+def _has_typescript_project_file(paths: list[str]) -> bool:
+    for rel in paths:
+        basename = os.path.basename(rel)
+        if (
+            rel.endswith((".ts", ".tsx"))
+            or basename == "package.json"
+            or fnmatch.fnmatch(basename, "tsconfig*.json")
+        ):
+            return True
+    return False
+
+
 def _languages_from_files(matched: dict[str, list[str]]) -> list[str]:
-    active = [lang for lang in ("python", "typescript", "java", "go") if matched.get(lang)]
+    active: list[str] = []
+    for lang in ("python", "typescript", "java", "go"):
+        files = matched.get(lang)
+        if not files:
+            continue
+        if lang == "typescript" and not _has_typescript_project_file(files):
+            continue
+        active.append(lang)
     # Infra is always active (pure Python scanner per spec section 3.1)
     active.append("infra")
     return active

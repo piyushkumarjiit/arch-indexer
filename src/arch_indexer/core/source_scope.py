@@ -14,7 +14,7 @@ import fnmatch
 import re
 from collections.abc import Iterable
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -207,14 +207,72 @@ def _has_dir_segment(path: str, dir_name: str) -> bool:
     return any(part.lower() == dir_name for part in parts[:-1])
 
 
-@lru_cache(maxsize=16384)
-def _is_default_excluded(path: str) -> bool:
-    """Cached default ``e2e/`` exclusion check using string segment splitting."""
+_MINIFIED_JS_SUFFIXES = (
+    ".min.js",
+    ".min.mjs",
+    ".min.cjs",
+    ".bundle.js",
+    ".bundle.mjs",
+    ".bundle.cjs",
+    ".bundled.js",
+    ".bundled.mjs",
+    ".bundled.cjs",
+)
+
+
+def is_vendor_path(path: str) -> bool:
+    """Whether ``path`` lies under a ``vendor/`` directory segment (case-insensitive)."""
     norm = _normalize_rel_path(path)
     if not norm or "/" not in norm:
         return False
     parts = [seg for seg in norm.split("/") if seg]
-    return len(parts) >= 2 and any(_is_e2e_segment(part) for part in parts[:-1])
+    return len(parts) >= 2 and any(part.lower() == "vendor" for part in parts[:-1])
+
+
+def is_minified_or_bundled_js(
+    rel_path: str,
+    raw_bytes: bytes | None = None,
+    *,
+    full_path: Path | None = None,
+) -> bool:
+    """Return True if a JS/TS file is minified or bundled by filename or content heuristics."""
+    lower = rel_path.lower()
+    basename = lower.rsplit("/", 1)[-1]
+    if basename.endswith(_MINIFIED_JS_SUFFIXES):
+        return True
+    if not basename.endswith(_JS_TS_SUFFIXES):
+        return False
+    if raw_bytes is None:
+        if full_path is None:
+            return False
+        try:
+            raw_bytes = full_path.read_bytes()
+        except OSError:
+            return False
+    size = len(raw_bytes)
+    if size <= 32_768:
+        return False
+    lines = raw_bytes.splitlines()
+    max_line_len = max((len(line) for line in lines), default=0)
+    if max_line_len > 5_000:
+        return True
+    if size > 262_144:
+        line_count = max(1, len(lines))
+        if (size / line_count) > 200:
+            return True
+    return False
+
+
+@lru_cache(maxsize=16384)
+def _is_default_excluded(path: str) -> bool:
+    """Cached default ``e2e/`` and ``vendor/`` exclusion check using string segment splitting."""
+    norm = _normalize_rel_path(path)
+    if not norm or "/" not in norm:
+        return False
+    parts = [seg for seg in norm.split("/") if seg]
+    return len(parts) >= 2 and any(
+        _is_e2e_segment(part) or part.lower() == "vendor" for part in parts[:-1]
+    )
 
 
 def is_excluded_by_scope(path: str, scope_options: ScopeOptions | None = None) -> bool:

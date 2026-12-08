@@ -30,7 +30,11 @@ from arch_indexer.config import (
 )
 from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
 from arch_indexer.core.entrypoints import list_entrypoint_files
-from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.source_scope import (
+    is_minified_or_bundled_js,
+    is_test_path,
+    is_vendor_path,
+)
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
@@ -986,6 +990,8 @@ def run_index(
     t_phase = time.perf_counter()
     all_units: list[tuple[Any, IndexUnit]] = []
     claimed_files: dict[str, str] = {}
+    vendor_excluded_count = 0
+    skipped_minified: list[str] = []
     for plugin in plugins:
         units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
         for u in units:
@@ -994,6 +1000,11 @@ def run_index(
                 for f in u.files:
                     rel = _rel_posix(f, target_repo)
                     if is_excluded_by_scope(rel, scope_options):
+                        if is_vendor_path(rel):
+                            vendor_excluded_count += 1
+                        continue
+                    if u.language == "typescript" and is_minified_or_bundled_js(rel, full_path=f):
+                        skipped_minified.append(rel)
                         continue
                     owner = claimed_files.get(rel)
                     if owner is not None:
@@ -1008,6 +1019,17 @@ def run_index(
                 if not u.files:
                     continue
             all_units.append((plugin, u))
+    if vendor_excluded_count > 0:
+        sys.stderr.write(
+            f"excluded {vendor_excluded_count} file(s) under vendor/ "
+            "— re-include via [scope] include_globs\n"
+        )
+    if skipped_minified:
+        preview = ", ".join(skipped_minified[:5])
+        extra = f" (+{len(skipped_minified) - 5} more)" if len(skipped_minified) > 5 else ""
+        sys.stderr.write(
+            f"skipped {len(skipped_minified)} minified/bundled JS/TS file(s): {preview}{extra}\n"
+        )
     phase_timings["discover"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     # Load previous unit/file/symbol state without modifying index.db yet
@@ -1077,6 +1099,7 @@ def run_index(
         "names": names_by_language,
         "files": repo_files,
         "file_records": files_by_language,
+        "scope_options": scope_options,
     }
     phase_timings["plan"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 

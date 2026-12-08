@@ -23,7 +23,13 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
-from arch_indexer.core.source_scope import in_scope, is_test_path, is_test_path_for_entrypoints
+from arch_indexer.core.source_scope import (
+    in_scope,
+    is_excluded_by_scope,
+    is_minified_or_bundled_js,
+    is_test_path,
+    is_test_path_for_entrypoints,
+)
 from arch_indexer.core.toolchain import (
     EXCLUDED_DIR_NAMES,
     check_tool_status,
@@ -1491,6 +1497,7 @@ class TypeScriptPlugin(LanguagePlugin):
         known_fqnames: set[str] = set()
         known_names: dict[str, str] = {}
         known_files: set[str] = set()
+        scope_options = symbol_context.get("scope_options") if symbol_context else None
 
         if symbol_context:
             known_fqnames = symbol_context.get("fqnames", {}).get(self.name, set())
@@ -1549,9 +1556,15 @@ class TypeScriptPlugin(LanguagePlugin):
         for target_rel in sorted(imported_targets - scanned_singletons):
             if not target_rel.endswith(TS_EXTENSIONS):
                 continue
+            if is_excluded_by_scope(target_rel, scope_options) or is_minified_or_bundled_js(
+                target_rel
+            ):
+                continue
             try:
                 target_bytes = (repo_root / target_rel).read_bytes()
             except OSError:
+                continue
+            if is_minified_or_bundled_js(target_rel, target_bytes):
                 continue
             target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
             _collect_module_singletons(
@@ -1569,12 +1582,19 @@ class TypeScriptPlugin(LanguagePlugin):
             cached = reexport_cache.get(target_rel)
             if cached is not None:
                 return cached
-            if not target_rel.endswith(TS_EXTENSIONS):
+            if (
+                not target_rel.endswith(TS_EXTENSIONS)
+                or is_excluded_by_scope(target_rel, scope_options)
+                or is_minified_or_bundled_js(target_rel)
+            ):
                 reexport_cache[target_rel] = ({}, [])
                 return reexport_cache[target_rel]
             try:
                 target_bytes = (repo_root / target_rel).read_bytes()
             except OSError:
+                reexport_cache[target_rel] = ({}, [])
+                return reexport_cache[target_rel]
+            if is_minified_or_bundled_js(target_rel, target_bytes):
                 reexport_cache[target_rel] = ({}, [])
                 return reexport_cache[target_rel]
             target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
