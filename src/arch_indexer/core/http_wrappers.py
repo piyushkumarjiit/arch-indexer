@@ -607,9 +607,15 @@ def _analyze_http_wrappers(
         elif nt.startswith("this.") and nt.count(".") == 1:
             if enc_fq and "." in enc_fq:
                 cls_fq = enc_fq.rsplit(".", 1)[0]
-                add_target(f"{cls_fq}.{short}")
-                for anc_fq in _ancestor_classes(cls_fq, base_classes_by_fq):
-                    add_target(f"{anc_fq}.{short}")
+                own_fq = f"{cls_fq}.{short}"
+                if own_fq in js_symbols_by_fqname:
+                    add_target(own_fq)
+                else:
+                    for anc_fq in _ancestor_classes(cls_fq, base_classes_by_fq):
+                        anc_method_fq = f"{anc_fq}.{short}"
+                        if anc_method_fq in js_symbols_by_fqname:
+                            add_target(anc_method_fq)
+                            break
         else:
             for cand in same_file_by_name.get((fpath, short), ()):
                 if cand.endswith(f".{nt}"):

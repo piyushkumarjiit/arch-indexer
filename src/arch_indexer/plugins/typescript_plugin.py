@@ -97,6 +97,7 @@ def _default_export_fqname(
                 "function_declaration",
                 "generator_function_declaration",
                 "class_declaration",
+                "abstract_class_declaration",
             ):
                 name_node = sub.child_by_field_name("name")
                 if name_node is not None:
@@ -600,6 +601,7 @@ def _collect_block_decls(children: list[Node], source_bytes: bytes, out: set[str
             "function_declaration",
             "generator_function_declaration",
             "class_declaration",
+            "abstract_class_declaration",
         ):
             name_node = child.child_by_field_name("name")
             if name_node is not None:
@@ -623,6 +625,7 @@ def _collect_hoisted_var_names(body: Node, source_bytes: bytes, out: set[str]) -
         for child in cur.children:
             if child.type not in _FN_SCOPE_TYPES and child.type not in (
                 "class_declaration",
+                "abstract_class_declaration",
                 "class",
             ):
                 stack.append(child)
@@ -1456,7 +1459,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 if child.type == "export_statement":
                     stack.append((child, scope, True))
 
-                elif child.type == "class_declaration":
+                elif child.type in ("class_declaration", "abstract_class_declaration"):
                     name_node = child.child_by_field_name("name")
                     if name_node:
                         name = _get_node_text(name_node, source_bytes)

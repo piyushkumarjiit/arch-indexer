@@ -156,3 +156,104 @@ def test_extends_cycle_safety(tmp_path: Path) -> None:
     with IndexStore(index_db, read_only=True) as store:
         graph = build_graph(store, tmp_path)
     assert isinstance(graph["nodes"], list)
+
+
+def test_override_shadows_ancestor_http_wrapper(tmp_path: Path) -> None:
+    """Overriding an ancestor HTTP wrapper method stops inheritance at the override."""
+    _write(
+        tmp_path / "backend" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.post('/shadowed')\n"
+            "def shadowed():\n"
+            "    return {}\n"
+        ),
+    )
+    _write(tmp_path / "web" / "tsconfig.json", '{"compilerOptions": {"target": "ES2020"}}\n')
+    _write(
+        tmp_path / "web" / "src" / "override.ts",
+        (
+            "class Base {\n"
+            "  post(path: string, body: unknown) {\n"
+            "    return fetch(path, { method: 'POST', body: JSON.stringify(body) });\n"
+            "  }\n"
+            "}\n\n"
+            "export class Child extends Base {\n"
+            "  post(path: string, _body: unknown) {\n"
+            "    return { localOnly: path };\n"
+            "  }\n"
+            "  submit() {\n"
+            "    return this.post('/shadowed', {});\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+
+    with IndexStore(index_db, read_only=True) as store:
+        refs = store.conn.execute(
+            'SELECT symbol_fqname FROM "references" '
+            "WHERE file_path = 'web/src/override.ts' AND ref_kind = 'call'"
+        ).fetchall()
+        ref_targets = {r["symbol_fqname"] for r in refs}
+        assert "web.src.override.Child.post" in ref_targets
+        assert "web.src.override.Base.post" not in ref_targets
+        graph = build_graph(store, tmp_path)
+
+    http_edges = [
+        e
+        for e in graph["edges"]
+        if e.get("kind") == "http_request" and "/shadowed" in str(e.get("target", ""))
+    ]
+    assert http_edges == []
+
+
+def test_abstract_base_class_extends_http_wrapper(tmp_path: Path) -> None:
+    """An abstract base class and its methods are indexed and inherited by subclasses."""
+    _write(
+        tmp_path / "backend" / "app.py",
+        (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n\n"
+            "@app.post('/abstract-ok')\n"
+            "def abstract_ok():\n"
+            "    return {}\n"
+        ),
+    )
+    _write(tmp_path / "web" / "tsconfig.json", '{"compilerOptions": {"target": "ES2020"}}\n')
+    _write(
+        tmp_path / "web" / "src" / "abstract_api.ts",
+        (
+            "export abstract class APIBase {\n"
+            "  post(path: string, body: unknown) {\n"
+            "    return fetch(path, { method: 'POST', body: JSON.stringify(body) });\n"
+            "  }\n"
+            "}\n\n"
+            "export class ChildAPI extends APIBase {\n"
+            "  send() {\n"
+            "    return this.post('/abstract-ok', {});\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+
+    with IndexStore(index_db, read_only=True) as store:
+        syms = store.conn.execute(
+            "SELECT fqname FROM symbols WHERE file_path = 'web/src/abstract_api.ts'"
+        ).fetchall()
+        sym_fqnames = {s["fqname"] for s in syms}
+        assert "web.src.abstract_api.APIBase" in sym_fqnames
+        assert "web.src.abstract_api.APIBase.post" in sym_fqnames
+        graph = build_graph(store, tmp_path)
+
+    http_edges = [e for e in graph["edges"] if e.get("kind") == "http_request"]
+    linked_be = {e["target"] for e in http_edges}
+    assert any("/abstract-ok" in t for t in linked_be)
