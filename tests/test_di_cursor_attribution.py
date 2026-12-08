@@ -307,7 +307,7 @@ def test_di_cursor_order_independent_of_mid_loop_boundary_mutations(tmp_path: Pa
         eco_by_file=ecos,
         boundaries=_postgres_boundaries(),
     )
-    assert [(c["file_path"], c["target"]) for c in cands_seq1] == [
+    assert [(c["file"], c["target"]) for c in cands_seq1] == [
         ("a_worker.py", "ds:postgres"),
         ("m_local.py", "ds:sqlite"),
         ("z_worker.py", "ds:postgres"),
@@ -328,7 +328,7 @@ def test_di_cursor_order_independent_of_mid_loop_boundary_mutations(tmp_path: Pa
         eco_by_file={"a_worker.py": "pypi", "m_api.py": "pypi", "z_worker.py": "pypi"},
         boundaries={},
     )
-    assert [(c["file_path"], c["target"]) for c in cands_seq2] == [
+    assert [(c["file"], c["target"]) for c in cands_seq2] == [
         ("m_api.py", "ds:postgres"),
     ]
 
