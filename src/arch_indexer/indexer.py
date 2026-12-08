@@ -30,6 +30,7 @@ from arch_indexer.config import (
 )
 from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
 from arch_indexer.core.entrypoints import list_entrypoint_files
+from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
@@ -768,6 +769,8 @@ def _collect_register_call_edges(
     store: IndexStore,
     callers_by_file: dict[str, Any],
     caller_symbols: list[dict[str, Any]],
+    *,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     """Resolve ``register`` facts into persisted ``call_edges`` rows."""
     reg_rows = store.conn.execute(
@@ -811,6 +814,10 @@ def _collect_register_call_edges(
             for callee in targets:
                 if caller == callee:
                     continue
+                if not include_tests and not is_test_path(fp):
+                    callee_sym = sym_by_fq.get(callee)
+                    if callee_sym is not None and is_test_path(callee_sym["file_path"]):
+                        continue
                 key = (caller, callee, fp, int(ln))
                 if key not in seen:
                     seen.add(key)
@@ -836,6 +843,7 @@ def _populate_call_edges_and_roles(
     *,
     file_recs: list[dict[str, Any]] | None = None,
     fanout_cap: int | None = None,
+    include_tests: bool = False,
 ) -> None:
     """Persist resolved call_edges and symbol_roles after unit indexing."""
     roles = classify_symbol_roles(symbol_recs, rel_recs, entrypoints=entrypoints)
@@ -911,7 +919,11 @@ def _populate_call_edges_and_roles(
                 "edge_kind": "dispatch",
             }
         )
-    call_edge_rows.extend(_collect_register_call_edges(store, callers_by_file, caller_symbols))
+    call_edge_rows.extend(
+        _collect_register_call_edges(
+            store, callers_by_file, caller_symbols, include_tests=include_tests
+        )
+    )
     store.replace_call_edges(call_edge_rows)
     store.set_meta("call_edges_has_registers", "1")
 
@@ -1347,6 +1359,7 @@ def run_index(
             synth_rows,
             file_recs=file_recs,
             fanout_cap=repo_config.graph_options.dispatch_fanout_cap,
+            include_tests=include_tests,
         )
         phase_timings["call_edges"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from collections.abc import Set as AbstractSet
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -253,6 +254,7 @@ class _Extractor:
         self.imports: dict[str, str] = {}
         self.import_specs: list[tuple[Node, str, str | None]] = []
         self._aliases: dict[int, list[tuple[str, int, str]]] = {}
+        self._local_vars: dict[int, frozenset[str]] = {}
         self._explicit_imports = imports or {}
 
     # ----------------------------------------------------------------- imports
@@ -360,7 +362,13 @@ class _Extractor:
     def _is_known(self, fqname: str) -> bool:
         return self.known is None or fqname in self.known
 
-    def resolve_internal(self, text: str, class_fq: str | None) -> str | None:
+    def resolve_internal(
+        self,
+        text: str,
+        class_fq: str | None,
+        *,
+        local_names: AbstractSet[str] = frozenset(),
+    ) -> str | None:
         """Resolve source text to an in-repo fqname (``None`` when it is not known)."""
         text = text.replace("::", ".")
         head, _, rest = text.partition(".")
@@ -373,7 +381,7 @@ class _Extractor:
         candidates.append(f"{self.module}.{text}" if self.module else text)
         if class_fq and head not in _SELF_NAMES:
             candidates.append(f"{class_fq}.{text}")
-        if self.names and "." not in text and text in self.names:
+        if self.names and "." not in text and text not in local_names and text in self.names:
             candidates.append(self.names[text])
         if self.known is None:
             return candidates[0] if candidates else None
@@ -474,6 +482,69 @@ class _Extractor:
                         if pname:
                             out.append(pname)
         return out
+
+    def _local_scope_names(self, function: Node | None) -> frozenset[str]:
+        """Return parameter and local-variable names bound inside ``function``."""
+        if function is None:
+            return frozenset()
+        cached = self._local_vars.get(function.id)
+        if cached is not None:
+            return cached
+        names: set[str] = set(self._function_params(function))
+        stack = list(reversed(function.children))
+        barrier = _FUNCTION_NODES[self.language] | _CLASS_NODES[self.language]
+        if self.language == "python":
+            barrier = barrier | {"lambda"}
+        while stack:
+            node = stack.pop()
+            if node.type in barrier:
+                continue
+            self._collect_local_var(node, names)
+            stack.extend(reversed(node.children))
+        result = frozenset(names)
+        self._local_vars[function.id] = result
+        return result
+
+    def _collect_local_var(self, node: Node, names: set[str]) -> None:
+        if self.language == "python":
+            if node.type in ("assignment", "augmented_assignment", "for_statement"):
+                names.update(_pattern_identifiers(node.child_by_field_name("left"), self.source))
+            elif node.type == "as_pattern_target":
+                for child in node.named_children:
+                    names.update(_pattern_identifiers(child, self.source))
+            elif node.type == "named_expression":
+                names.update(_pattern_identifiers(node.child_by_field_name("name"), self.source))
+        elif self.language == "typescript":
+            if node.type == "variable_declarator":
+                names.update(_pattern_identifiers(node.child_by_field_name("name"), self.source))
+            elif node.type == "for_in_statement":
+                names.update(_pattern_identifiers(node.child_by_field_name("left"), self.source))
+            elif node.type == "catch_clause":
+                names.update(
+                    _pattern_identifiers(node.child_by_field_name("parameter"), self.source)
+                )
+        elif self.language == "java":
+            if node.type == "local_variable_declaration":
+                for decl in node.named_children:
+                    if decl.type == "variable_declarator":
+                        vname = _text(decl.child_by_field_name("name"), self.source)
+                        if vname:
+                            names.add(vname)
+            elif node.type in ("enhanced_for_statement", "catch_formal_parameter"):
+                vname = _text(node.child_by_field_name("name"), self.source)
+                if vname:
+                    names.add(vname)
+        elif self.language == "go":
+            if node.type in ("short_var_declaration", "range_clause"):
+                left = node.child_by_field_name("left")
+                if left is not None:
+                    names.update(_pattern_identifiers(left, self.source))
+            elif node.type == "var_spec":
+                for child in node.named_children:
+                    if child.type == "identifier":
+                        vname = _text(child, self.source)
+                        if vname and vname != "_":
+                            names.add(vname)
 
     # ----------------------------------------------------------------- aliases
     def aliases(self, scope: Node | None, root: Node) -> list[tuple[str, int, str]]:
@@ -632,6 +703,8 @@ class _Extractor:
         row: int,
         class_fq: str | None,
         aliases: list[tuple[str, int, str]],
+        *,
+        local_names: AbstractSet[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         if args_node is None:
             return []
@@ -639,13 +712,19 @@ class _Extractor:
         for child in args_node.named_children:
             if child.type in ("comment", "line_comment", "block_comment"):
                 continue
-            item = self._classify(child, row, class_fq, aliases)
+            item = self._classify(child, row, class_fq, aliases, local_names=local_names)
             item["pos"] = len(out)
             out.append(item)
         return out
 
     def _classify(
-        self, node: Node, row: int, class_fq: str | None, aliases: list[tuple[str, int, str]]
+        self,
+        node: Node,
+        row: int,
+        class_fq: str | None,
+        aliases: list[tuple[str, int, str]],
+        *,
+        local_names: AbstractSet[str] = frozenset(),
     ) -> dict[str, Any]:
         name: str | None = None
         if self.language == "python" and node.type == "keyword_argument":
@@ -664,11 +743,15 @@ class _Extractor:
         if name:
             item["name"] = name
         if kind == "other":
-            constructed = self._constructed_class(node, row, class_fq, aliases)
+            constructed = self._constructed_class(
+                node, row, class_fq, aliases, local_names=local_names
+            )
             if constructed:
                 item.update(kind="ref", ref_fqname=constructed, ctor=True)
         if kind == "ref":
-            ref, via_alias = self._resolve_ref(text, row, class_fq, aliases)
+            ref, via_alias = self._resolve_ref(
+                text, row, class_fq, aliases, local_names=local_names
+            )
             if ref:
                 item["ref_fqname"] = ref
                 if via_alias:
@@ -676,7 +759,13 @@ class _Extractor:
         return item
 
     def _constructed_class(
-        self, node: Node, row: int, class_fq: str | None, aliases: list[tuple[str, int, str]]
+        self,
+        node: Node,
+        row: int,
+        class_fq: str | None,
+        aliases: list[tuple[str, int, str]],
+        *,
+        local_names: AbstractSet[str] = frozenset(),
     ) -> str | None:
         if node.type == "call":
             callee = node.child_by_field_name("function")
@@ -697,7 +786,7 @@ class _Extractor:
         text = _strip_generics(_compact(_text(callee, self.source)))
         if not text:
             return None
-        resolved, _alias = self._resolve_ref(text, row, class_fq, aliases)
+        resolved, _alias = self._resolve_ref(text, row, class_fq, aliases, local_names=local_names)
         return resolved
 
     def _arg_kind(self, node: Node) -> str:
@@ -746,7 +835,13 @@ class _Extractor:
         return "other"
 
     def _resolve_ref(
-        self, text: str, row: int, class_fq: str | None, aliases: list[tuple[str, int, str]]
+        self,
+        text: str,
+        row: int,
+        class_fq: str | None,
+        aliases: list[tuple[str, int, str]],
+        *,
+        local_names: AbstractSet[str] = frozenset(),
     ) -> tuple[str | None, bool]:
         head, _, rest = text.replace("::", ".").partition(".")
         if head not in _SELF_NAMES:
@@ -755,7 +850,7 @@ class _Extractor:
                 callee = bound[-1]
                 resolved = self.resolve_internal(callee + (f".{rest}" if rest else ""), class_fq)
                 return resolved, resolved is not None
-        return self.resolve_internal(text, class_fq), False
+        return self.resolve_internal(text, class_fq, local_names=local_names), False
 
     # ------------------------------------------------------------------- facts
     def make_row(self, kind: str, node: Node, names: list[str], **fields: Any) -> dict[str, Any]:
@@ -1330,11 +1425,14 @@ class _Extractor:
             return []
         names, class_fq, function = self.scope_of(call)
         aliases = self.aliases(function, root)
+        local_names = self._local_scope_names(function)
         row = call.start_point[0]
         callee_text, receiver, is_new = self._callee_parts(call, callee_node)
         args_node = _first(captures, "args")
-        args = self.classify_arguments(args_node, row, class_fq, aliases)
-        name_fqname, _alias = self._resolve_ref(callee_text, row, class_fq, aliases)
+        args = self.classify_arguments(args_node, row, class_fq, aliases, local_names=local_names)
+        name_fqname, _alias = self._resolve_ref(
+            callee_text, row, class_fq, aliases, local_names=local_names
+        )
         if name_fqname is None:
             name_fqname = self.resolve_external(callee_text)
         if name_fqname is None and receiver:
@@ -1388,9 +1486,10 @@ class _Extractor:
         elif self.language == "java":
             args_node = node.child_by_field_name("arguments")
         aliases = self.aliases(function, root)
-        args = self.classify_arguments(args_node, row, class_fq, aliases)
+        local_names = self._local_scope_names(function)
+        args = self.classify_arguments(args_node, row, class_fq, aliases, local_names=local_names)
         text = _compact(_text(name_node, self.source))
-        resolved, _ = self._resolve_ref(text, row, class_fq, aliases)
+        resolved, _ = self._resolve_ref(text, row, class_fq, aliases, local_names=local_names)
         target_name = _text(target.child_by_field_name("name"), self.source) if target else ""
         target_line = (target or node).start_point[0] + 1
         return self.make_row(
@@ -1405,6 +1504,20 @@ class _Extractor:
                 sort_keys=True,
             ),
         )
+
+
+def _pattern_identifiers(node: Node | None, source: bytes) -> list[str]:
+    if node is None:
+        return []
+    if node.type == "identifier":
+        name = _text(node, source)
+        return [name] if name and name != "_" else []
+    if node.type in ("pattern_list", "tuple_pattern", "list_pattern", "expression_list"):
+        out: list[str] = []
+        for child in node.named_children:
+            out.extend(_pattern_identifiers(child, source))
+        return out
+    return []
 
 
 def _cond_id_for(if_node: Node, rel_path: str) -> str:

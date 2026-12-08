@@ -167,7 +167,7 @@ def _fetch_wired_be_symbols(conn: sqlite3.Connection, fqs: Sequence[str]) -> set
     if _has_table(conn, "references"):
         rows = conn.execute(
             f'SELECT symbol_fqname, file_path FROM "references" '
-            f"WHERE symbol_fqname IN ({placeholders})",
+            f"WHERE symbol_fqname IN ({placeholders}) AND ref_kind = 'call'",
             unique,
         )
         # Test-file references mark a handler as exercised/wired even without prod callers.

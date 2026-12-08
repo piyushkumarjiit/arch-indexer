@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from arch_indexer.checks.ai_audit import (
     _collect_fe_findings,
+    _fetch_wired_be_symbols,
     _has_indexed_files,
     _is_infra_path,
 )
@@ -167,34 +168,6 @@ def handle_architecture_violations(
 
 def _norm_method(method: Any) -> str:
     return str(method or "").strip().upper() or "ANY"
-
-
-def _fetch_wired_be_symbols(conn: sqlite3.Connection, fqs: Sequence[str]) -> set[str]:
-    from arch_indexer.mcp.handlers import _has_table
-
-    unique = sorted({fq for fq in fqs if fq})
-    if not unique:
-        return set()
-    ph = ", ".join("?" for _ in unique)
-    wired: set[str] = set()
-    if _has_table(conn, "call_edges"):
-        rows = conn.execute(
-            f"SELECT DISTINCT callee_fqname FROM call_edges "
-            f"WHERE callee_fqname IN ({ph}) AND edge_kind != 'registers'",
-            unique,
-        )
-        wired.update(str(r["callee_fqname"]) for r in rows)
-    if _has_table(conn, "references"):
-        rows = conn.execute(
-            f'SELECT symbol_fqname, file_path FROM "references" WHERE symbol_fqname IN ({ph})',
-            unique,
-        )
-        wired.update(
-            str(r["symbol_fqname"])
-            for r in rows
-            if r["file_path"] and not in_scope(str(r["file_path"]), include_tests=False)
-        )
-    return wired
 
 
 def _collect_be_http_entrypoints(
