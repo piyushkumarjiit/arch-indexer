@@ -533,3 +533,155 @@ def test_python_settings_lowercase_and_unassigned_fields(tmp_path: Path) -> None
     assert remaining == []
     assert len(sidecar_edges) == 2
     assert {e["target"] for e in sidecar_edges} == {"svc:qdrant", "svc:redis"}
+
+
+def test_python_settings_singletons_do_not_leak_across_classes(tmp_path: Path) -> None:
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class QdrantSettings(BaseSettings):",
+                "    QDRANT_HOST: str",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "class RedisSettings(BaseSettings):",
+                "    REDIS_HOST: str",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return f"http://{self.REDIS_HOST}:6379"',
+                "",
+                "class StripeSettings(BaseSettings):",
+                "    STRIPE_KEY: str = 'sk_test'",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return "https://api.stripe.com"',
+                "",
+                "qdrant_settings = QdrantSettings()",
+                "redis_settings = RedisSettings()",
+                "stripe_settings = StripeSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import qdrant_settings, redis_settings, stripe_settings",
+                "",
+                "def call_qdrant():",
+                '    return httpx.get(f"{qdrant_settings.base_url}/readyz")',
+                "",
+                "def call_redis():",
+                '    return httpx.get(f"{redis_settings.base_url}/ping")',
+                "",
+                "def call_stripe():",
+                '    return httpx.post(f"{stripe_settings.base_url}/charges")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "config.py": [
+            _py_sym("QdrantSettings", "config.QdrantSettings", "class", 3, 8),
+            _py_sym("base_url", "config.QdrantSettings.base_url", "method", 7, 8),
+            _py_sym("RedisSettings", "config.RedisSettings", "class", 10, 15),
+            _py_sym("base_url", "config.RedisSettings.base_url", "method", 14, 15),
+            _py_sym("StripeSettings", "config.StripeSettings", "class", 17, 22),
+            _py_sym("base_url", "config.StripeSettings.base_url", "method", 21, 22),
+        ],
+        "app.py": [
+            _py_sym("call_qdrant", "app.call_qdrant", "function", 4, 5),
+            _py_sym("call_redis", "app.call_redis", "function", 7, 8),
+            _py_sym("call_stripe", "app.call_stripe", "function", 10, 11),
+        ],
+    }
+    candidates = [
+        _http_cand("app.call_qdrant", "app.py", 5),
+        _http_cand("app.call_redis", "app.py", 8),
+        _http_cand("app.call_stripe", "app.py", 11),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant"), "redis": _sidecar("redis")}
+    infra_rows = [_infra_service("api", {"QDRANT_HOST": "qdrant", "REDIS_HOST": "redis"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+    )
+
+    assert {(e["source_fqname"], e["target"]) for e in sidecar_edges} == {
+        ("app.call_qdrant", "svc:qdrant"),
+        ("app.call_redis", "svc:redis"),
+    }
+    assert [c["source_fqname"] for c in remaining] == ["app.call_stripe"]
+    assert remaining[0]["target"] == "ext:http"
+
+
+def test_python_settings_multiline_header_and_col0_docstring(tmp_path: Path) -> None:
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class PlatformSettings(",
+                "    BaseSettings,",
+                "):",
+                '    """Settings',
+                "at column 0.",
+                '    """',
+                "    QDRANT_HOST: str",
+                "",
+                "    @property",
+                "    def QDRANT_URL(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "settings = PlatformSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import settings",
+                "",
+                "def readyz():",
+                '    return httpx.get(f"{settings.QDRANT_URL}/readyz")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "config.py": [
+            _py_sym("PlatformSettings", "config.PlatformSettings", "class", 3, 13),
+            _py_sym("QDRANT_URL", "config.PlatformSettings.QDRANT_URL", "method", 12, 13),
+        ],
+        "app.py": [_py_sym("readyz", "app.readyz", "function", 4, 5)],
+    }
+    candidates = [_http_cand("app.readyz", "app.py", 5)]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [_infra_service("api", {"QDRANT_HOST": "qdrant"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+    )
+
+    assert remaining == []
+    assert len(sidecar_edges) == 1
+    assert sidecar_edges[0]["target"] == "svc:qdrant"
