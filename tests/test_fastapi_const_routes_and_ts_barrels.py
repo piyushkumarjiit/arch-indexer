@@ -297,3 +297,79 @@ def test_ts_barrel_eliminates_orphan_entrypoints_end_to_end(tmp_path: Path) -> N
     main(["index", "--offline", str(repo), "--cache-dir", str(cache)])
     report = check_arch(repo, cache_dir=cache)
     assert report.orphan_entrypoints == []
+
+
+def test_ts_barrel_named_reexport_shadows_star(tmp_path: Path) -> None:
+    """Explicit named re-exports shadow star re-exports in the same barrel."""
+    src = tmp_path / "src"
+    src.mkdir(parents=True)
+
+    (src / "a_impl.ts").write_text("export function Foo() { return 1; }\n", encoding="utf-8")
+    (src / "a.ts").write_text("export { Foo } from './a_impl';\n", encoding="utf-8")
+    (src / "b.ts").write_text("export function Bar() { return 2; }\n", encoding="utf-8")
+    (src / "index.ts").write_text(
+        "export { Foo as Bar } from './a';\nexport * from './b';\n",
+        encoding="utf-8",
+    )
+    (src / "app.ts").write_text(
+        "import { Bar } from '.';\nexport function run() { return Bar(); }\n",
+        encoding="utf-8",
+    )
+
+    files = sorted(src.glob("*.ts"))
+    res = TypeScriptPlugin().index_unit_tier2(
+        IndexUnit(unit_id="ts:root", name="root", language="typescript", root_dir=tmp_path, files=files),
+        {},
+    )
+    app_refs = {
+        (r["ref_kind"], r["symbol_fqname"])
+        for r in res.references
+        if r["file_path"] == "src/app.ts"
+    }
+    assert ("import", "src.a_impl.Foo") in app_refs
+    assert ("call", "src.a_impl.Foo") in app_refs
+    assert ("import", "src.b.Bar") not in app_refs
+    assert ("call", "src.b.Bar") not in app_refs
+
+
+def test_ts_barrel_local_singleton_shadows_star(tmp_path: Path) -> None:
+    """A module's own singleton export is not overwritten by a star re-export."""
+    src = tmp_path / "src"
+    src.mkdir(parents=True)
+
+    (src / "Client.ts").write_text(
+        "export class LocalClient { ping() {} }\n",
+        encoding="utf-8",
+    )
+    (src / "other.ts").write_text(
+        "export class OtherClient { ping() {} }\n"
+        "export const client = new OtherClient();\n",
+        encoding="utf-8",
+    )
+    (src / "barrel.ts").write_text(
+        "import { LocalClient } from './Client';\n"
+        "export const client = new LocalClient();\n"
+        "export * from './other';\n",
+        encoding="utf-8",
+    )
+    (src / "app.ts").write_text(
+        "import { client } from './barrel';\n"
+        "export function run() { client.ping(); }\n",
+        encoding="utf-8",
+    )
+
+    files = sorted(src.glob("*.ts"))
+    res = TypeScriptPlugin().index_unit_tier2(
+        IndexUnit(unit_id="ts:root", name="root", language="typescript", root_dir=tmp_path, files=files),
+        {},
+    )
+    app_refs = {
+        (r["ref_kind"], r["symbol_fqname"])
+        for r in res.references
+        if r["file_path"] == "src/app.ts"
+    }
+    assert ("import", "src.barrel.client") in app_refs
+    assert ("call", "src.Client.LocalClient.ping") in app_refs
+    assert ("import", "src.other.client") not in app_refs
+    assert ("call", "src.other.OtherClient.ping") not in app_refs
+

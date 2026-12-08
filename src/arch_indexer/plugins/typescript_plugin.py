@@ -468,6 +468,7 @@ def _resolve_barrel_symbol(
             if (t_rel, orig_sym) not in visited:
                 visited.add((t_rel, orig_sym))
                 queue.append((t_rel, t_mod, orig_sym, depth + 1))
+            continue
 
         for t_rel, t_mod in stars:
             cand = f"{t_mod}.{curr_sym}"
@@ -1751,7 +1752,11 @@ class TypeScriptPlugin(LanguagePlugin):
                             )
                             fq = f"{mod_key}.{sym_name}"
                             if target_matched:
-                                if fq not in known_fqnames and barrel_resolver is not None:
+                                if (
+                                    fq not in known_fqnames
+                                    and (not singleton_classes or fq not in singleton_classes)
+                                    and barrel_resolver is not None
+                                ):
                                     resolved_fq = barrel_resolver(_resolved_path, mod_key, sym_name)
                                     if resolved_fq is not None:
                                         fq = resolved_fq
