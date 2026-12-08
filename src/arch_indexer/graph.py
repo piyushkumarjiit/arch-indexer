@@ -76,7 +76,9 @@ from arch_indexer.viewer import has_viewer_v2_dist, render_viewer, render_viewer
 
 SCHEMA_VERSION = "1.4"
 DEFAULT_DISPATCH_FANOUT_CAP = 5
+DEFAULT_REGISTRY_DISPATCH_CEILING = 50
 DISPATCH_FANOUT_CAP = DEFAULT_DISPATCH_FANOUT_CAP
+_REGISTER_DECORATOR_RE = re.compile(r"register", re.IGNORECASE)
 
 
 # Symbol kinds that may become service nodes; fields, parameters and locals may not.
@@ -436,22 +438,56 @@ def dispatch_unit_by_file(file_rows: Iterable[dict[str, Any]]) -> dict[str, str]
     }
 
 
+def is_registry_registered(sym: dict[str, Any] | None) -> bool:
+    """Return True if ``sym`` carries a decorator matching ``*register*``."""
+    if not sym:
+        return False
+    raw = sym.get("decorators_json")
+    if not raw:
+        return False
+    if isinstance(raw, str):
+        return bool(_REGISTER_DECORATOR_RE.search(raw))
+    return any(_REGISTER_DECORATOR_RE.search(str(d)) for d in raw)
+
+
+def filter_registry_dispatch_targets(
+    targets: list[str],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+) -> tuple[list[str], bool]:
+    """Restrict dispatch targets to ``*register*``-decorated classes when any exist."""
+    registered = [
+        t
+        for t in targets
+        if "." in t and is_registry_registered(symbols_by_fqname.get(t.rsplit(".", 1)[0]))
+    ]
+    if registered:
+        return registered, True
+    return targets, False
+
+
 def dispatch_over_cap(
     owner_unit: str | None,
     target_units: Iterable[str | None],
     target_count: int,
     fanout_cap: int,
+    *,
+    caller_unit: str | None = None,
+    is_registry: bool = False,
+    registry_ceiling: int = DEFAULT_REGISTRY_DISPATCH_CEILING,
 ) -> bool:
     """Interface-role fan-out policy: True when a dispatch expansion must be dropped.
 
     An in-repo interface with an implementer in another build unit is an extension point
     (``ActionExecutor`` in ``acp-jobs`` implemented across solution modules): every
-    expansion is a real cross-unit dependency, so it is never capped. A family whose
-    implementers all share the interface's unit is local polymorphism and keeps
-    ``[graph] dispatch_fanout_cap``.
+    expansion is a real cross-unit dependency, so it is never capped. Decorator-registered
+    plugin families and cross-unit callers are exempt from the local ``fanout_cap`` up to
+    ``registry_ceiling``. A family whose implementers all share the interface's unit
+    (and is neither registered nor cross-unit) keeps ``[graph] dispatch_fanout_cap``.
     """
     if target_count <= fanout_cap:
         return False
+    if is_registry:
+        return target_count > registry_ceiling
     return all(unit == owner_unit for unit in target_units)
 
 
@@ -562,8 +598,14 @@ def _dispatch_edges(
             )
         if not targets:
             continue
+        targets, is_registry = filter_registry_dispatch_targets(targets, symbols_by_fqname)
         if dispatch_over_cap(
-            unit_of(owner_fq), (unit_of(t) for t in targets), len(targets), fanout_cap
+            unit_of(owner_fq),
+            (unit_of(t) for t in targets),
+            len(targets),
+            fanout_cap,
+            caller_unit=unit_of(call["source_fqname"]),
+            is_registry=is_registry,
         ):
             truncated[callee_fq] = len(targets)
             continue

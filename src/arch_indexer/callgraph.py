@@ -25,6 +25,7 @@ from arch_indexer.graph import (
     _matches_boot_callee,
     dispatch_over_cap,
     dispatch_unit_by_file,
+    filter_registry_dispatch_targets,
 )
 from arch_indexer.known_symbols import classify_sink
 from arch_indexer.route_link import link_calls
@@ -44,8 +45,8 @@ __all__ = [
 ]
 
 _SYMBOL_QUERY = (
-    "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, visibility "
-    "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
+    "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, end_col, visibility, "
+    "decorators_json FROM symbols ORDER BY file_path, start_line, end_line, fqname"
 )
 
 _CALL_EDGE_SQL = """
@@ -218,8 +219,14 @@ def build_call_graph(
                             targets.append(m_fq)
                 if not targets:
                     continue
+                targets, is_registry = filter_registry_dispatch_targets(targets, sym_by_fq)
                 if dispatch_over_cap(
-                    unit_of(owner_fq), (unit_of(t) for t in targets), len(targets), cap
+                    unit_of(owner_fq),
+                    (unit_of(t) for t in targets),
+                    len(targets),
+                    cap,
+                    caller_unit=unit_of(caller_fq),
+                    is_registry=is_registry,
                 ):
                     dispatch_dropped[callee_fq] = len(targets)
                     continue
