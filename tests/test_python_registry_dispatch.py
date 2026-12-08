@@ -270,3 +270,139 @@ def test_local_undecorated_same_unit_polymorphism_still_capped(tmp_path: Path) -
         assert dispatch_targets == []
     finally:
         conn.close()
+
+
+def test_filter_registry_ignores_register_in_decorator_arguments() -> None:
+    syms = {
+        "pkg.RouteHandler": {"decorators_json": json.dumps(['@app.route("/register")'])},
+        "pkg.MetricHandler": {"decorators_json": json.dumps(['@metric("register_time")'])},
+        "pkg.JavaHandler": {"decorators_json": json.dumps(['@RequestMapping("/api/register")'])},
+        "pkg.PlainHandler": {"decorators_json": "[]"},
+    }
+    targets = [
+        "pkg.RouteHandler.handle",
+        "pkg.MetricHandler.handle",
+        "pkg.JavaHandler.handle",
+        "pkg.PlainHandler.handle",
+    ]
+    filtered, is_reg = filter_registry_dispatch_targets(targets, syms)
+    assert is_reg is False
+    assert filtered == targets
+
+
+def test_query_reach_same_unit_registry_and_archived_excluded(tmp_path: Path) -> None:
+    pass_classes = "\n".join(
+        f"@register_pass('{i}')\n"
+        f"class Pass{i}(PassRunner):\n"
+        f"    def run(self) -> None:\n"
+        f"        pass\n"
+        for i in range(DEFAULT_DISPATCH_FANOUT_CAP + 2)
+    )
+    repo = _write_repo(
+        tmp_path,
+        {
+            "pyproject.toml": "[project]\nname = 'single-unit'\nversion = '0.1.0'\n",
+            "app.py": (
+                "from typing import Type\n\n"
+                "def register_pass(name: str):\n"
+                "    return lambda cls: cls\n\n"
+                "class PassRunner:\n"
+                "    def run(self) -> None:\n"
+                "        pass\n\n"
+                + pass_classes
+                + "\nclass ArchivedPass(PassRunner):\n"
+                "    def run(self) -> None:\n"
+                "        pass\n\n"
+                "def get_runner(name: str) -> Type[PassRunner]:\n"
+                "    return PassRunner\n\n"
+                "def run_job(name: str) -> None:\n"
+                "    cls = get_runner(name)\n"
+                "    runner = cls()\n"
+                "    runner.run()\n\n"
+                "if __name__ == '__main__':\n"
+                "    run_job('0')\n"
+            ),
+        },
+    )
+    cache = tmp_path / "cache"
+    docs = tmp_path / "docs"
+    rc = cli_main(
+        [
+            "index",
+            str(repo),
+            "--offline",
+            "--force-full",
+            "--cache-dir",
+            str(cache),
+            "--docs-dir",
+            str(docs),
+        ]
+    )
+    assert rc in (0, 2)
+
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    conn = sqlite3.connect(db_path)
+    try:
+        reach_pass0 = query_reach(conn, "app.Pass0.run")
+        assert reach_pass0.get("chains"), "expected reach chain for registered Pass0 in same unit"
+        reach_archived = query_reach(conn, "app.ArchivedPass.run")
+        assert not reach_archived.get("chains"), "ArchivedPass must be excluded from reach chains"
+    finally:
+        conn.close()
+
+
+def test_python_type_base_in_param_and_init(tmp_path: Path) -> None:
+    repo = _write_repo(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/runners.py": (
+                "from typing import Type\n\n"
+                "class PassRunner:\n"
+                "    def run(self) -> None:\n"
+                "        pass\n\n"
+                "class FastRunner(PassRunner):\n"
+                "    def run(self) -> None:\n"
+                "        pass\n\n"
+                "def get_runner(name: str) -> Type[PassRunner]:\n"
+                "    return FastRunner\n\n"
+                "def execute_with_param(runner_cls: Type[PassRunner]) -> None:\n"
+                "    runner = runner_cls()\n"
+                "    runner.run()\n\n"
+                "class Worker:\n"
+                "    def __init__(self, name: str) -> None:\n"
+                "        runner_cls = get_runner(name)\n"
+                "        self.runner = runner_cls()\n\n"
+                "    def work(self) -> None:\n"
+                "        self.runner.run()\n"
+            ),
+        },
+    )
+    cache = tmp_path / "cache"
+    docs = tmp_path / "docs"
+    rc = cli_main(
+        [
+            "index",
+            str(repo),
+            "--offline",
+            "--force-full",
+            "--cache-dir",
+            str(cache),
+            "--docs-dir",
+            str(docs),
+        ]
+    )
+    assert rc in (0, 2)
+
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    conn = sqlite3.connect(db_path)
+    try:
+        cg = build_call_graph(conn)
+        param_callees = {e.callee for e in cg.forward.get("pkg.runners.execute_with_param", [])}
+        init_callees = {e.callee for e in cg.forward.get("pkg.runners.Worker.work", [])}
+        assert "pkg.runners.PassRunner.run" in param_callees
+        assert "pkg.runners.FastRunner.run" in param_callees
+        assert "pkg.runners.PassRunner.run" in init_callees
+        assert "pkg.runners.FastRunner.run" in init_callees
+    finally:
+        conn.close()

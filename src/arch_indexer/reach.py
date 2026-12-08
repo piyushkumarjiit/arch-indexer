@@ -21,6 +21,8 @@ from arch_indexer.graph import (
     _matches_boot_callee,
     dispatch_over_cap,
     dispatch_unit_by_file,
+    filter_registry_dispatch_targets,
+    is_registry_registered,
 )
 from arch_indexer.query import (
     DEFAULT_REACH_MAX_CHAINS,
@@ -62,6 +64,52 @@ def _symbol_or_ref_exists(conn: sqlite3.Connection, fqname: str) -> bool:
     )
 
 
+def _is_excluded_by_registry_dispatch(
+    conn: sqlite3.Connection,
+    child_fq: str,
+    super_fq: str,
+    owner_registered_cache: dict[str, bool],
+) -> bool:
+    """Return True when ``super_fq`` is a registry dispatch excluding ``child_fq``."""
+    if "." not in child_fq or "." not in super_fq:
+        return False
+    child_owner = child_fq.rsplit(".", 1)[0]
+
+    def owner_is_registered(owner_fq: str) -> bool:
+        if owner_fq not in owner_registered_cache:
+            row = conn.execute(
+                "SELECT decorators_json FROM symbols WHERE fqname = ? LIMIT 1",
+                (owner_fq,),
+            ).fetchone()
+            owner_registered_cache[owner_fq] = bool(
+                row is not None and is_registry_registered({"decorators_json": row[0]})
+            )
+        return owner_registered_cache[owner_fq]
+
+    if owner_is_registered(child_owner):
+        return False
+
+    super_owner = super_fq.rsplit(".", 1)[0]
+    sibling_owners: set[str] = {
+        r[0].rsplit(".", 1)[0]
+        for r in conn.execute(
+            "SELECT source_fqname FROM symbol_relations "
+            "WHERE target_fqname = ? AND kind = 'overrides'",
+            (super_fq,),
+        ).fetchall()
+        if "." in r[0]
+    }
+    sibling_owners.update(
+        r[0]
+        for r in conn.execute(
+            "SELECT source_fqname FROM symbol_relations "
+            "WHERE target_fqname = ? AND kind IN ('implements', 'extends')",
+            (super_owner,),
+        ).fetchall()
+    )
+    return any(owner_is_registered(owner_fq) for owner_fq in sibling_owners)
+
+
 def _find_overridden_methods(
     conn: sqlite3.Connection,
     seed_fqnames: Sequence[str],
@@ -75,6 +123,7 @@ def _find_overridden_methods(
     seen: set[str] = set(seed_fqnames)
     queue: deque[str] = deque(seed_fqnames)
     extra: list[str] = []
+    owner_registered_cache: dict[str, bool] = {}
 
     while queue:
         fq = queue.popleft()
@@ -85,7 +134,9 @@ def _find_overridden_methods(
         ).fetchall()
         for row in direct_rows:
             target = row[0]
-            if target not in seen:
+            if target not in seen and not _is_excluded_by_registry_dispatch(
+                conn, fq, target, owner_registered_cache
+            ):
                 seen.add(target)
                 extra.append(target)
                 queue.append(target)
@@ -100,7 +151,13 @@ def _find_overridden_methods(
             ).fetchall()
             for row in owner_rows:
                 candidate = f"{row[0]}.{member_name}"
-                if candidate not in seen and _symbol_or_ref_exists(conn, candidate):
+                if (
+                    candidate not in seen
+                    and _symbol_or_ref_exists(conn, candidate)
+                    and not _is_excluded_by_registry_dispatch(
+                        conn, fq, candidate, owner_registered_cache
+                    )
+                ):
                     seen.add(candidate)
                     extra.append(candidate)
                     queue.append(candidate)
@@ -482,19 +539,23 @@ class _SqlDispatchIndex:
     ) -> None:
         self.conn, self.include_tests, self.cap = conn, include_tests, cap
         self.has_relations = "symbol_relations" in tables
-        self._sym_cache: dict[str, tuple[str, str, str] | None] = {}
+        self._sym_cache: dict[str, tuple[str, str, str, str | None] | None] = {}
         self._unit_by_file: dict[str, str | None] = {}
         self._dispatch_cache: dict[str, tuple[tuple[str, ...], int | None]] = {}
 
-    def _get_symbols(self, fqnames: Iterable[str]) -> dict[str, tuple[str, str, str]]:
+    def _get_symbols(
+        self, fqnames: Iterable[str]
+    ) -> dict[str, tuple[str, str, str, str | None]]:
         missing = sorted({fq for fq in fqnames if fq not in self._sym_cache})
         if missing:
             sql = (
-                "SELECT fqname, name, kind, file_path FROM symbols "
+                "SELECT fqname, name, kind, file_path, decorators_json FROM symbols "
                 "WHERE fqname IN (SELECT value FROM json_each(?)) "
                 "ORDER BY file_path, start_line, end_line, fqname"
             )
-            found = {fq: (nm, k, fp) for fq, nm, k, fp in _in_query(self.conn, sql, missing)}
+            found = {
+                fq: (nm, k, fp, dec) for fq, nm, k, fp, dec in _in_query(self.conn, sql, missing)
+            }
             for fq in missing:
                 self._sym_cache[fq] = found.get(fq)
         return {fq: s for fq in fqnames if (s := self._sym_cache.get(fq)) is not None}
@@ -536,8 +597,19 @@ class _SqlDispatchIndex:
                         break
         if not targets:
             return self._dispatch_cache.setdefault(callee_fq, ((), None))
-        tgt_syms = self._get_symbols((owner_fq, *targets))
-        missing_fps = sorted({s[2] for s in tgt_syms.values() if s[2] not in self._unit_by_file})
+        target_owners = [t.rsplit(".", 1)[0] for t in targets if "." in t]
+        tgt_syms = self._get_symbols((owner_fq, *targets, *target_owners))
+        targets, is_registry = filter_registry_dispatch_targets(
+            targets,
+            {fq: {"decorators_json": s[3]} for fq, s in tgt_syms.items()},
+        )
+        missing_fps = sorted(
+            {
+                tgt_syms[fq][2]
+                for fq in (owner_fq, *targets)
+                if fq in tgt_syms and tgt_syms[fq][2] not in self._unit_by_file
+            }
+        )
         if missing_fps:
             f_sql = (
                 "SELECT path, module, unit_id FROM files "
@@ -551,7 +623,9 @@ class _SqlDispatchIndex:
         tgt_us = (
             self._unit_by_file.get(tgt_syms[t][2]) if t in tgt_syms else None for t in targets
         )
-        over = dispatch_over_cap(owner_u, tgt_us, len(targets), self.cap)
+        over = dispatch_over_cap(
+            owner_u, tgt_us, len(targets), self.cap, is_registry=is_registry
+        )
         return self._dispatch_cache.setdefault(
             callee_fq, ((), len(targets)) if over else (tuple(targets), None)
         )

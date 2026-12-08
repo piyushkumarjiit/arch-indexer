@@ -442,12 +442,10 @@ def is_registry_registered(sym: dict[str, Any] | None) -> bool:
     """Return True if ``sym`` carries a decorator matching ``*register*``."""
     if not sym:
         return False
-    raw = sym.get("decorators_json")
-    if not raw:
+    decs = _json_obj(sym.get("decorators_json"))
+    if not isinstance(decs, list):
         return False
-    if isinstance(raw, str):
-        return bool(_REGISTER_DECORATOR_RE.search(raw))
-    return any(_REGISTER_DECORATOR_RE.search(str(d)) for d in raw)
+    return any(_REGISTER_DECORATOR_RE.search(str(d).split("(", 1)[0]) for d in decs)
 
 
 def filter_registry_dispatch_targets(

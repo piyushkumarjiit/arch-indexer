@@ -2304,16 +2304,6 @@ class PythonPlugin(LanguagePlugin):
                 return False, lookup_var_class(rhs_text, var_scope, class_fq, at_byte)
             return False, None
 
-        def resolve_rhs_class(
-            rhs_node: Node | None,
-            scopes: tuple[str, ...],
-            class_fq: str | None,
-            var_scope: _VarScope | None,
-            at_byte: int,
-        ) -> str | None:
-            is_factory, cls_fq = resolve_rhs_binding(rhs_node, scopes, class_fq, var_scope, at_byte)
-            return None if is_factory else cls_fq
-
         def bind_function_params(
             func_node: Node,
             func_scope: _VarScope,
@@ -2361,7 +2351,8 @@ class PythonPlugin(LanguagePlugin):
                 elif p_name in ("self", "cls") and class_fq is not None:
                     func_scope.bind(p_name, class_fq, param.end_byte)
                 else:
-                    func_scope.bind(p_name, resolve_type_class(p_type_node, scopes), param.end_byte)
+                    is_factory, cls_fq = resolve_type_binding(p_type_node, scopes)
+                    func_scope.bind(p_name, cls_fq, param.end_byte, is_factory=is_factory)
 
         def collect_class_attrs(
             class_node: Node, class_fq: str, scopes: tuple[str, ...]
@@ -2405,26 +2396,31 @@ class PythonPlugin(LanguagePlugin):
                                     if len(targets) == 1:
                                         tgt = targets[0]
                                         right = wn.child_by_field_name("right")
-                                        cls_fq = resolve_type_class(
+                                        is_factory, cls_fq = resolve_type_binding(
                                             wn.child_by_field_name("type"), init_scopes
-                                        ) or resolve_rhs_class(
-                                            right,
-                                            init_scopes,
-                                            class_fq,
-                                            init_scope,
-                                            wn.start_byte,
                                         )
+                                        if cls_fq is None:
+                                            is_factory, cls_fq = resolve_rhs_binding(
+                                                right,
+                                                init_scopes,
+                                                class_fq,
+                                                init_scope,
+                                                wn.start_byte,
+                                            )
                                         if tgt.startswith("self.") and tgt.count(".") == 1:
                                             attr_name = tgt[5:]
+                                            attr_cls = None if is_factory else cls_fq
                                             if not (
-                                                cls_fq is None
+                                                attr_cls is None
                                                 and right is not None
                                                 and right.type == "none"
                                                 and attrs.get(attr_name) is not None
                                             ):
-                                                attrs[attr_name] = cls_fq
+                                                attrs[attr_name] = attr_cls
                                         elif "." not in tgt:
-                                            init_scope.bind(tgt, cls_fq, wn.end_byte)
+                                            init_scope.bind(
+                                                tgt, cls_fq, wn.end_byte, is_factory=is_factory
+                                            )
                                 w_stack.extend(reversed(wn.children))
             return attrs
 
@@ -2859,10 +2855,10 @@ class PythonPlugin(LanguagePlugin):
                         alias_n = child.named_children[1]
                         targets = python_target_names(alias_n, source_bytes)
                         if len(targets) == 1 and "." not in targets[0]:
-                            cls_fq = resolve_rhs_class(
+                            is_factory, cls_fq = resolve_rhs_binding(
                                 val_n, lookup_scopes, enclosing_class_fq, var_scope, node.start_byte
                             )
-                            var_scope.bind(targets[0], cls_fq, node.end_byte)
+                            var_scope.bind(targets[0], cls_fq, node.end_byte, is_factory=is_factory)
                         else:
                             for tgt in targets:
                                 if "." not in tgt:
