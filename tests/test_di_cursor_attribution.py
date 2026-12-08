@@ -374,11 +374,7 @@ def test_non_concrete_orm_and_generic_sql_boundaries_excluded(tmp_path: Path) ->
 
 
 def test_typing_any_param_reaches_di_cursor_fallback(tmp_path: Path) -> None:
-    src = (
-        "from typing import Any\n\n"
-        "def query(conn: Any):\n"
-        "    return conn.cursor()\n"
-    )
+    src = "from typing import Any\n\ndef query(conn: Any):\n    return conn.cursor()\n"
     facts, syms = _extract(tmp_path, "svc/any_param.py", src, "app.any_param.query", 3, 4)
     cands = resolve_receiver_boundary_candidates(
         facts,
