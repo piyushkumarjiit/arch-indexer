@@ -224,3 +224,39 @@ def test_tsconfig_resolver_paths_base_semantics_and_cycles(tmp_path: Path) -> No
     assert resolver.resolve("@local/mod", known) == (True, "child/local/mod.ts", "child.local.mod")
     assert resolver.resolve("bare", known) == (True, "parent/src/bare.ts", "parent.src.bare")
     assert TsConfigResolver.from_unit_dir(repo / "cyc", repo).resolve("x", known) == (False, "", "")
+
+
+def test_tsconfig_out_of_unit_singleton_incremental_partial_tier2(tmp_path: Path) -> None:
+    """Out-of-unit singleton scan on incremental partial_tier2 resolves tsconfig aliases."""
+    repo, cache, db = _build_and_index(
+        tmp_path,
+        {
+            "web/tsconfig.json": json.dumps(
+                {"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/*"]}}}
+            ),
+            "web/src/api/clientClass.ts": (
+                "export class ApiClient {\n  public get() { return 1; }\n}\n"
+            ),
+            "web/src/api/singleton.ts": (
+                "import { ApiClient } from '@/api/clientClass';\n"
+                "export const apiClient = new ApiClient();\n"
+            ),
+            "web/src/features/home.ts": (
+                "import { apiClient } from '@/api/singleton';\n"
+                "export function load() { return apiClient.get(); }\n"
+            ),
+        },
+    )
+    expected_ref = "web.src.api.clientClass.ApiClient.get"
+    call_sql = "SELECT symbol_fqname FROM \"references\" WHERE file_path = ? AND ref_kind = 'call'"
+    assert expected_ref in _q(db, call_sql, "web/src/features/home.ts")
+
+    (repo / "web/src/features/home.ts").write_text(
+        "import { apiClient } from '@/api/singleton';\n"
+        "export function load() { return apiClient.get(); }\n"
+        "export function reload() { return apiClient.get(); }\n",
+        encoding="utf-8",
+    )
+    indexer.run_index(repo, force_full=False, offline=True, cache_dir=cache)
+
+    assert expected_ref in _q(db, call_sql, "web/src/features/home.ts")

@@ -1594,6 +1594,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_names,
                 known_files,
                 singleton_classes,
+                ts_resolver=ts_resolver,
             )
 
         def _get_reexports(target_rel: str) -> _BarrelReexports:
