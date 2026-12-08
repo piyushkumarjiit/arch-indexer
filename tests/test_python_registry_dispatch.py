@@ -31,7 +31,6 @@ def test_dispatch_over_cap_registry_and_cross_unit_policy() -> None:
     # Ordinary same-unit polymorphism still caps at DEFAULT_DISPATCH_FANOUT_CAP (5).
     assert not dispatch_over_cap("u1", ["u1"] * 5, 5, DEFAULT_DISPATCH_FANOUT_CAP)
     assert dispatch_over_cap("u1", ["u1"] * 6, 6, DEFAULT_DISPATCH_FANOUT_CAP)
-    assert dispatch_over_cap("u1", ["u1"] * 6, 6, DEFAULT_DISPATCH_FANOUT_CAP, caller_unit="u1")
 
     # Decorator-registered plugin family is exempt up to ceiling even within same unit.
     assert not dispatch_over_cap(

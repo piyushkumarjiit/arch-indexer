@@ -469,7 +469,6 @@ def dispatch_over_cap(
     target_count: int,
     fanout_cap: int,
     *,
-    caller_unit: str | None = None,
     is_registry: bool = False,
     registry_ceiling: int = DEFAULT_REGISTRY_DISPATCH_CEILING,
 ) -> bool:
@@ -478,9 +477,9 @@ def dispatch_over_cap(
     An in-repo interface with an implementer in another build unit is an extension point
     (``ActionExecutor`` in ``acp-jobs`` implemented across solution modules): every
     expansion is a real cross-unit dependency, so it is never capped. Decorator-registered
-    plugin families and cross-unit callers are exempt from the local ``fanout_cap`` up to
-    ``registry_ceiling``. A family whose implementers all share the interface's unit
-    (and is neither registered nor cross-unit) keeps ``[graph] dispatch_fanout_cap``.
+    plugin families are exempt from the local ``fanout_cap`` up to ``registry_ceiling``.
+    A family whose implementers all share the interface's unit (and is not registered)
+    keeps ``[graph] dispatch_fanout_cap``.
     """
     if target_count <= fanout_cap:
         return False
@@ -602,7 +601,6 @@ def _dispatch_edges(
             (unit_of(t) for t in targets),
             len(targets),
             fanout_cap,
-            caller_unit=unit_of(call["source_fqname"]),
             is_registry=is_registry,
         ):
             truncated[callee_fq] = len(targets)

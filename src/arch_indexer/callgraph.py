@@ -225,7 +225,6 @@ def build_call_graph(
                     (unit_of(t) for t in targets),
                     len(targets),
                     cap,
-                    caller_unit=unit_of(caller_fq),
                     is_registry=is_registry,
                 ):
                     dispatch_dropped[callee_fq] = len(targets)
