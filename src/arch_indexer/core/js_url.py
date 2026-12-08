@@ -398,17 +398,73 @@ def _resolve_template_body(
     return ("".join(out), True, has_unresolved) if concrete else None
 
 
+def _strip_ts_type_assertion(expr: str) -> str:
+    """Strip trailing top-level TS ``as <Type>``, ``satisfies <Type>``, or ``!`` assertions."""
+    s = expr.strip()
+    while s:
+        if len(s) >= 2 and s[0] == "(" and _matching_close_paren(s, 0) == len(s) - 1:
+            s = s[1:-1].strip()
+            continue
+        if s.endswith("!") and not s.endswith(("!=", "!==")):
+            s = s[:-1].rstrip()
+            continue
+        cut_at = -1
+        n = len(s)
+        i = 0
+        paren = bracket = brace = 0
+        while i < n:
+            ch = s[i]
+            if ch in ("'", '"'):
+                close = _matching_close_quote(s, i)
+                i = (close + 1) if close != -1 else n
+                continue
+            if ch == "`":
+                close = _matching_close_template(s, i)
+                i = (close + 1) if close != -1 else n
+                continue
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                bracket += 1
+            elif ch == "]":
+                bracket = max(0, bracket - 1)
+            elif ch == "{":
+                brace += 1
+            elif ch == "}":
+                brace = max(0, brace - 1)
+            elif paren == 0 and bracket == 0 and brace == 0 and i > 0:
+                prev = s[i - 1]
+                is_delim_prev = prev in ("'", '"', "`", ")", "]", "}", "!")
+                if prev.isspace() or is_delim_prev:
+                    for kw in ("as", "satisfies"):
+                        klen = len(kw)
+                        if not (s.startswith(kw, i) and i + klen < n):
+                            continue
+                        nxt = s[i + klen]
+                        if is_delim_prev or nxt.isspace() or nxt in ("(", "{", "["):
+                            cut_at = i
+                            break
+                    if cut_at != -1:
+                        break
+            i += 1
+        if cut_at != -1:
+            s = s[:cut_at].rstrip()
+            continue
+        break
+    return s
+
+
 def _resolve_expr_inner(
     expr: str,
     consts: dict[str, str],
     helpers: dict[str, tuple[str, str]],
     visited: set[str],
 ) -> tuple[str, bool, bool] | None:
-    s = expr.strip()
+    s = _strip_ts_type_assertion(expr)
     if not s:
         return None
-    if len(s) >= 2 and s[0] == "(" and _matching_close_paren(s, 0) == len(s) - 1:
-        return _resolve_expr_inner(s[1:-1], consts, helpers, visited)
 
     plus_parts = _split_top_level_plus(s)
     if len(plus_parts) > 1:

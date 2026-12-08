@@ -16,9 +16,11 @@ from tree_sitter import Language, Node, Parser
 from arch_indexer.core.boundaries import _graph_token_classifier
 from arch_indexer.core.js_url import (
     _is_valid_http_url_or_route,
+    _strip_ts_type_assertion,
     _url_param_indices,
     resolve_url_expr,
 )
+from arch_indexer.core.route_link import _QUERY_TEMPLATE_RE
 from arch_indexer.core.source_scope import is_js_ts_path, is_test_path, is_tool_config_file
 from arch_indexer.enclosing import resolve_enclosing_symbol
 from arch_indexer.graph_rules import BoundaryRuleIndex
@@ -740,6 +742,34 @@ def detect_http_wrappers(
 
 _EXT_IN_REF_RE = re.compile(r"\.(?:[cm]?[jt]sx?)(?=\.|$)")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+_COMPACTED_IDENT_CAST_RE = re.compile(r"^([A-Za-z_]\w*?)(?:as(?:any|unknown|const|string))$")
+_TRAILING_TEMPLATE_IDENT_RE = re.compile(r"(?<!/)\$\{\s*([A-Za-z_]\w*)\s*\}`$")
+
+
+def _with_hoisted_query_const(
+    expr_text: str,
+    lines: Sequence[str],
+    start_line: int,
+    call_line: int,
+    local_consts: Mapping[str, str],
+) -> dict[str, str] | Mapping[str, str]:
+    """Return ``local_consts`` with ``{ident: ''}`` if trailing ``${ident}`` is a query var."""
+    s = expr_text.strip()
+    if not (s.startswith("`") and s.endswith("`")):
+        return local_consts
+    m = _TRAILING_TEMPLATE_IDENT_RE.search(s)
+    if not m:
+        return local_consts
+    ident = m.group(1)
+    if ident in local_consts:
+        return local_consts
+    rhs = _extract_local_var_rhs(lines, start_line, call_line, ident)
+    if rhs is None:
+        return local_consts
+    rhs_s = _strip_ts_type_assertion(rhs).lstrip()
+    if rhs_s.startswith(("`?", "'?", '"?')) or _QUERY_TEMPLATE_RE.search(rhs_s) is not None:
+        return {**local_consts, ident: ""}
+    return local_consts
 
 
 def _slice_before_token(text: str, *, stop_semicolon: bool = False) -> str:
@@ -1002,14 +1032,21 @@ def _http_wrappers(
         helpers.update(imported_helpers_by_file.get(file_path, {}))
         helpers.update(prefix_fns_by_file.get(file_path, {}))
         if kind in ("ref", "other"):
-            if enc is not None and call_line > 0 and _IDENT_RE.fullmatch(raw_txt):
-                lines = _get_file_lines(file_path)
-                if lines is not None:
-                    rhs = _extract_local_var_rhs(lines, int(enc["start_line"]), call_line, raw_txt)
-                    if rhs is not None:
-                        return resolve_url_expr(
-                            rhs, local_consts, imported_consts, helper_env=helpers
-                        )
+            raw_txt = _strip_ts_type_assertion(raw_txt)
+            lines = _get_file_lines(file_path) if call_line > 0 else None
+            start_line = int(enc["start_line"]) if enc is not None else max(1, call_line - 20)
+            if lines is not None and _IDENT_RE.fullmatch(raw_txt):
+                rhs = _extract_local_var_rhs(lines, start_line, call_line, raw_txt)
+                if rhs is None:
+                    cast_m = _COMPACTED_IDENT_CAST_RE.fullmatch(raw_txt)
+                    if cast_m and raw_txt not in local_consts and raw_txt not in imported_consts:
+                        raw_txt = cast_m.group(1)
+                        rhs = _extract_local_var_rhs(lines, start_line, call_line, raw_txt)
+                if rhs is not None:
+                    rhs_consts = _with_hoisted_query_const(
+                        rhs, lines, start_line, call_line, local_consts
+                    )
+                    return resolve_url_expr(rhs, rhs_consts, imported_consts, helper_env=helpers)
             if kind == "ref":
                 ref_fq = str(arg.get("ref_fqname") or "")
                 if ref_fq and ref_fq in literal_consts_by_fqname:
@@ -1018,7 +1055,12 @@ def _http_wrappers(
                         val, local_consts, imported_consts, helper_env=helpers
                     )
                     return resolved if resolved is not None else val
-            return resolve_url_expr(raw_txt, local_consts, imported_consts, helper_env=helpers)
+            expr_consts = (
+                _with_hoisted_query_const(raw_txt, lines, start_line, call_line, local_consts)
+                if lines is not None
+                else local_consts
+            )
+            return resolve_url_expr(raw_txt, expr_consts, imported_consts, helper_env=helpers)
         return None
 
     existing_api_sites = {
