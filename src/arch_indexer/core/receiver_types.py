@@ -598,6 +598,26 @@ _DBAPI_DRIVER_TYPES: dict[str, str] = {
     "pyodbc": "pyodbc.Connection",
     "pymssql": "pyodbc.Connection",
 }
+_NON_CONCRETE_SQL_BOUNDARIES = frozenset(
+    {
+        "ds:sqlalchemy",
+        "ds:sql",
+        "ds:django-orm",
+        "ds:jpa",
+        "ds:jdbc",
+        "ds:prisma",
+        "ds:typeorm",
+        "ds:sequelize",
+        "ds:knex",
+        "ds:gorm",
+        "ds:sqlx",
+        "ds:ent",
+        "ds:bun",
+        "ds:diesel",
+        "ds:rds",
+    }
+)
+_UNTYPED_RECEIVER_TYPES = frozenset({"typing.Any", "typing_extensions.Any"})
 
 
 def _has_cursor_factory(fact: dict[str, Any]) -> bool:
@@ -618,7 +638,7 @@ def _resolve_dbapi_cursor_token(
     file_imports: dict[str, str],
     dbapi_evidence_syms: set[tuple[str, str]],
     sym_fqname: str | None,
-    boundaries: dict[str, dict[str, Any]],
+    concrete_sql_stores: list[tuple[str, str, str]],
     active_classifier: BoundaryRuleIndex,
     ecosystem: str | None,
 ) -> tuple[tuple[str, str, str, str, str], str] | None:
@@ -662,21 +682,10 @@ def _resolve_dbapi_cursor_token(
     if len(matched_drivers) > 1:
         return None
 
-    concrete_sql_stores = [
-        (tid, rec)
-        for tid, rec in boundaries.items()
-        if rec.get("boundary") == "datastore"
-        and rec.get("kind") == "sql"
-        and tid not in ("ds:sqlalchemy", "ds:sql")
-    ]
     if len(concrete_sql_stores) != 1:
         return None
 
-    _tid, rec = concrete_sql_stores[0]
-    canonical = str(rec["canonical"])
-    label = str(rec["label"])
-    rule_ids = rec.get("rule_ids")
-    rule_id = sorted(str(r) for r in rule_ids)[0] if rule_ids else f"di_cursor:{canonical}"
+    canonical, label, rule_id = concrete_sql_stores[0]
     classified = ("datastore", "sql", canonical, label, rule_id)
     return classified, f"{canonical}.cursor"
 
@@ -716,6 +725,19 @@ def resolve_receiver_boundary_candidates(
     ecos = eco_by_file or {}
     suppressed_http = suppressed_http_sites or set()
     existing_evidence = {tid: set(rec.get("evidence") or ()) for tid, rec in boundaries.items()}
+    concrete_sql_stores = [
+        (
+            str(rec["canonical"]),
+            str(rec["label"]),
+            sorted(str(r) for r in rec["rule_ids"])[0]
+            if rec.get("rule_ids")
+            else f"di_cursor:{rec['canonical']}",
+        )
+        for tid, rec in boundaries.items()
+        if rec.get("boundary") == "datastore"
+        and rec.get("kind") == "sql"
+        and tid not in _NON_CONCRETE_SQL_BOUNDARIES
+    ]
     bindings_cache: dict[str, _ScopeBindings | None] = {}
     dbapi_evidence_syms: set[tuple[str, str]] = set()
     if any(
@@ -761,6 +783,8 @@ def resolve_receiver_boundary_candidates(
                     )
         bindings = bindings_cache[file_path]
         receiver_type = bindings.lookup(receiver, line) if bindings is not None else None
+        if receiver_type in _UNTYPED_RECEIVER_TYPES:
+            receiver_type = None
         if receiver_type:
             token = f"{receiver_type}.{method}"
             classified = active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
@@ -778,7 +802,7 @@ def resolve_receiver_boundary_candidates(
                 bindings.imports if bindings is not None else {},
                 dbapi_evidence_syms,
                 symbol["fqname"],
-                boundaries,
+                concrete_sql_stores,
                 active_classifier,
                 ecos.get(file_path),
             )
