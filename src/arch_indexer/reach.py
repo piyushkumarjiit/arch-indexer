@@ -543,9 +543,7 @@ class _SqlDispatchIndex:
         self._unit_by_file: dict[str, str | None] = {}
         self._dispatch_cache: dict[str, tuple[tuple[str, ...], int | None]] = {}
 
-    def _get_symbols(
-        self, fqnames: Iterable[str]
-    ) -> dict[str, tuple[str, str, str, str | None]]:
+    def _get_symbols(self, fqnames: Iterable[str]) -> dict[str, tuple[str, str, str, str | None]]:
         missing = sorted({fq for fq in fqnames if fq not in self._sym_cache})
         if missing:
             sql = (
@@ -623,9 +621,7 @@ class _SqlDispatchIndex:
         tgt_us = (
             self._unit_by_file.get(tgt_syms[t][2]) if t in tgt_syms else None for t in targets
         )
-        over = dispatch_over_cap(
-            owner_u, tgt_us, len(targets), self.cap, is_registry=is_registry
-        )
+        over = dispatch_over_cap(owner_u, tgt_us, len(targets), self.cap, is_registry=is_registry)
         return self._dispatch_cache.setdefault(
             callee_fq, ((), len(targets)) if over else (tuple(targets), None)
         )

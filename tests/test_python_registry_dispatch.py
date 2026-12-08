@@ -307,9 +307,7 @@ def test_query_reach_same_unit_registry_and_archived_excluded(tmp_path: Path) ->
                 "    return lambda cls: cls\n\n"
                 "class PassRunner:\n"
                 "    def run(self) -> None:\n"
-                "        pass\n\n"
-                + pass_classes
-                + "\nclass ArchivedPass(PassRunner):\n"
+                "        pass\n\n" + pass_classes + "\nclass ArchivedPass(PassRunner):\n"
                 "    def run(self) -> None:\n"
                 "        pass\n\n"
                 "def get_runner(name: str) -> Type[PassRunner]:\n"
