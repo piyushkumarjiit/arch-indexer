@@ -540,6 +540,52 @@ class _ModuleFacts:
     router_prefixes: dict[str, str] = field(default_factory=dict)
     # ``router = APIRouter(dependencies=[...])`` -> ``(marker, dependency_text)``
     router_dependencies: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # qualname (``fn`` or ``Cls.method``) -> ``(is_class_factory, raw_type_text)``
+    return_types: dict[str, tuple[bool, str]] = field(default_factory=dict)
+
+
+def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
+    """Extract ``(is_class_factory, type_text)`` from a Python return-type annotation."""
+    if node.type == "type" and node.named_children:
+        return _unwrap_return_type(node.named_children[0], source)
+    if node.type == "binary_operator":
+        for child in node.named_children:
+            if child.type != "none":
+                res = _unwrap_return_type(child, source)
+                if res is not None:
+                    return res
+        return None
+    if node.type in ("subscript", "generic_type"):
+        if node.type == "subscript":
+            val = node.child_by_field_name("value")
+            sub = node.child_by_field_name("subscript")
+            args = (
+                [c for c in sub.named_children if c.type != "none"]
+                if sub is not None and sub.type == "tuple"
+                else ([sub] if sub is not None else [])
+            )
+        else:
+            if len(node.named_children) < 2:
+                return None
+            val, sub = node.named_children[0], node.named_children[1]
+            args = [c for c in sub.named_children if c.type != "none"]
+        base = _get_node_text(val, source).rsplit(".", 1)[-1] if val is not None else ""
+        if base in ("Type", "type"):
+            for arg in args:
+                inner = unwrap_python_type(arg, source)
+                if inner:
+                    return True, inner
+            return None
+        if base in ("Optional", "Annotated", "Union"):
+            for arg in args:
+                res = _unwrap_return_type(arg, source)
+                if res is not None:
+                    return res
+            return None
+        outer = unwrap_python_type(val, source) if val is not None else None
+        return (False, outer) if outer else None
+    t = unwrap_python_type(node, source)
+    return (False, t) if t else None
 
 
 def _enclosing_local_bindings(call_node: Node, source_bytes: bytes) -> dict[str, str | None]:
@@ -654,9 +700,9 @@ def _gather_module_facts(
 ) -> _ModuleFacts:
     """Collect the imports, variables, functions, classes and router facts a module defines."""
     facts = _ModuleFacts(module, importable, is_package, project)
-    stack: list[tuple[Node, bool]] = [(root, True)]
+    stack: list[tuple[Node, bool, str | None]] = [(root, True, None)]
     while stack:
-        node, module_level = stack.pop()
+        node, module_level, class_scope = stack.pop()
         if node.type in ("import_statement", "import_from_statement"):
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
                 facts.bindings.setdefault(local, target)
@@ -694,31 +740,41 @@ def _gather_module_facts(
                                 facts.router_dependencies.setdefault(name, deps)
                 if callee is not None:
                     facts.scoped_calls.setdefault(name, callee)
-        elif node.type == "function_definition" and module_level:
+        elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
-                ffacts = _FunctionFacts()
-                parent = node.parent
-                if parent is not None and parent.type == "decorated_definition":
-                    for dec in parent.children:
-                        if dec.type == "decorator":
-                            split = _split_decorator(dec, source_bytes)
-                            if split is not None:
-                                ffacts.decorators.append((split[0], split[1]))
-                ffacts.dependencies, ffacts.annotations = _function_dependencies(node, source_bytes)
-                seen_calls: set[str] = set()
-                f_stack = [node]
-                while f_stack:
-                    f_curr = f_stack.pop()
-                    if f_curr.type == "call":
-                        fn = f_curr.child_by_field_name("function")
-                        if fn is not None and fn.type in ("identifier", "attribute"):
-                            fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-                            if fn_txt and fn_txt not in seen_calls:
-                                seen_calls.add(fn_txt)
-                                ffacts.calls.append(fn_txt)
-                    f_stack.extend(f_curr.children)
-                facts.functions.setdefault(_get_node_text(name_node, source_bytes), ffacts)
+                fn_name = _get_node_text(name_node, source_bytes)
+                ret_node = node.child_by_field_name("return_type")
+                if ret_node is not None:
+                    ret_info = _unwrap_return_type(ret_node, source_bytes)
+                    if ret_info is not None:
+                        qual = f"{class_scope}.{fn_name}" if class_scope else fn_name
+                        facts.return_types.setdefault(qual, ret_info)
+                if module_level:
+                    ffacts = _FunctionFacts()
+                    parent = node.parent
+                    if parent is not None and parent.type == "decorated_definition":
+                        for dec in parent.children:
+                            if dec.type == "decorator":
+                                split = _split_decorator(dec, source_bytes)
+                                if split is not None:
+                                    ffacts.decorators.append((split[0], split[1]))
+                    ffacts.dependencies, ffacts.annotations = _function_dependencies(
+                        node, source_bytes
+                    )
+                    seen_calls: set[str] = set()
+                    f_stack = [node]
+                    while f_stack:
+                        f_curr = f_stack.pop()
+                        if f_curr.type == "call":
+                            fn = f_curr.child_by_field_name("function")
+                            if fn is not None and fn.type in ("identifier", "attribute"):
+                                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                                if fn_txt and fn_txt not in seen_calls:
+                                    seen_calls.add(fn_txt)
+                                    ffacts.calls.append(fn_txt)
+                        f_stack.extend(f_curr.children)
+                    facts.functions.setdefault(fn_name, ffacts)
         elif node.type == "class_definition" and module_level:
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -731,8 +787,13 @@ def _gather_module_facts(
                         if c.type in ("identifier", "attribute"):
                             bases.append(_get_node_text(c, source_bytes))
                 facts.classes[cls_name] = bases
+                body = node.child_by_field_name("body")
+                if body is not None:
+                    stack.append((body, False, cls_name))
+                continue
         nested = module_level and node.type not in ("function_definition", "class_definition")
-        stack.extend((child, nested) for child in reversed(node.children))
+        child_cls = class_scope if node.type in ("decorated_definition", "block") else None
+        stack.extend((child, nested, child_cls) for child in reversed(node.children))
     return facts
 
 
@@ -763,6 +824,31 @@ class _Resolver:
         self.auth_cache: dict[tuple[str, str], bool] = {}
         self.mounts: dict[_Target, list[_MountRecord]] = {}
         self._base_cache: dict[str, list[str]] = {}
+        self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
+
+    def resolve_return_type(self, fqname: str, known_fqnames: set[str]) -> tuple[bool, str] | None:
+        """Resolve ``fqname``'s return annotation to ``(is_class_factory, class_fq)``."""
+        if fqname in self._return_type_cache:
+            return self._return_type_cache[fqname]
+        result: tuple[bool, str] | None = None
+        mod_name, sep, local_qual = fqname.rpartition(".")
+        if sep:
+            if mod_name not in self.paths and "." in mod_name:
+                mod2, sep2, cls_name = mod_name.rpartition(".")
+                if sep2 and mod2 in self.paths:
+                    mod_name = mod2
+                    local_qual = f"{cls_name}.{local_qual}"
+            facts = self.facts(mod_name)
+            if facts is not None:
+                ret = facts.return_types.get(local_qual)
+                if ret is not None:
+                    is_factory, type_text = ret
+                    target = self.resolve(mod_name, type_text)
+                    cls_fq = self.fqname(target, "")
+                    if cls_fq and cls_fq in known_fqnames and self.is_class(cls_fq):
+                        result = (is_factory, cls_fq)
+        self._return_type_cache[fqname] = result
+        return result
 
     def is_class(self, fqname: str) -> bool:
         """Return True when ``fqname`` refers to a known module-level class."""
@@ -1183,19 +1269,21 @@ class _VarScope:
 
     def __init__(self, parent: _VarScope | None = None) -> None:
         self.parent = parent
-        self.bindings: dict[str, list[tuple[int, str | None]]] = {}
+        self.bindings: dict[str, list[tuple[int, str | None, bool]]] = {}
 
-    def bind(self, name: str, class_fq: str | None, effective_byte: int) -> None:
+    def bind(
+        self, name: str, class_fq: str | None, effective_byte: int, *, is_factory: bool = False
+    ) -> None:
         if name:
-            self.bindings.setdefault(name, []).append((effective_byte, class_fq))
+            self.bindings.setdefault(name, []).append((effective_byte, class_fq, is_factory))
 
     def lookup_local_entry(self, name: str, at_byte: int) -> tuple[bool, int, str | None]:
         entries = self.bindings.get(name)
         if entries:
-            matched = [(b, cls_fq) for b, cls_fq in entries if b <= at_byte]
+            matched = [(b, cls_fq, is_f) for b, cls_fq, is_f in entries if b <= at_byte]
             if matched:
-                b, cls_fq = matched[-1]
-                return True, b, cls_fq
+                b, cls_fq, is_f = matched[-1]
+                return True, b, (None if is_f else cls_fq)
         return False, -1, None
 
     def lookup_local(self, name: str, at_byte: int) -> tuple[bool, str | None]:
@@ -1208,6 +1296,18 @@ class _VarScope:
             return True, cls_fq
         if self.parent is not None:
             return self.parent.lookup(name, at_byte)
+        return False, None
+
+    def lookup_factory(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+        """Look up a class-factory (``Type[Cls]``) variable binding."""
+        entries = self.bindings.get(name)
+        if entries:
+            matched = [(b, cls_fq, is_f) for b, cls_fq, is_f in entries if b <= at_byte]
+            if matched:
+                _, cls_fq, is_f = matched[-1]
+                return True, (cls_fq if is_f else None)
+        if self.parent is not None:
+            return self.parent.lookup_factory(name, at_byte)
         return False, None
 
 
@@ -2087,14 +2187,23 @@ class PythonPlugin(LanguagePlugin):
         def is_known_class(fqname: str) -> bool:
             return fqname in unit_classes or resolver.is_class(fqname)
 
-        def resolve_type_class(type_node: Node | None, scopes: tuple[str, ...]) -> str | None:
-            type_text = (
-                unwrap_python_type(type_node, source_bytes) if type_node is not None else None
-            )
-            if not type_text:
-                return None
+        def resolve_type_binding(
+            type_node: Node | None, scopes: tuple[str, ...]
+        ) -> tuple[bool, str | None]:
+            if type_node is None:
+                return False, None
+            ret = _unwrap_return_type(type_node, source_bytes)
+            if ret is None:
+                return False, None
+            is_factory, type_text = ret
             resolved = resolve_symbol_fqname(type_text, scopes, default="")
-            return resolved if resolved and is_known_class(resolved) else None
+            if resolved and is_known_class(resolved):
+                return is_factory, resolved
+            return False, None
+
+        def resolve_type_class(type_node: Node | None, scopes: tuple[str, ...]) -> str | None:
+            is_factory, cls_fq = resolve_type_binding(type_node, scopes)
+            return None if is_factory else cls_fq
 
         def lookup_class_attr(class_fq: str, attr_name: str) -> str | None:
             if class_fq in class_attr_types and attr_name in class_attr_types[class_fq]:
@@ -2151,31 +2260,49 @@ class PythonPlugin(LanguagePlugin):
                 return class_fq
             return None
 
-        def resolve_rhs_class(
+        def lookup_var_factory(
+            name: str,
+            var_scope: _VarScope | None,
+            at_byte: int,
+        ) -> str | None:
+            if var_scope is not None:
+                found, cls_fq = var_scope.lookup_factory(name, at_byte)
+                if found:
+                    return cls_fq
+            return None
+
+        def resolve_rhs_binding(
             rhs_node: Node | None,
             scopes: tuple[str, ...],
             class_fq: str | None,
             var_scope: _VarScope | None,
             at_byte: int,
-        ) -> str | None:
+        ) -> tuple[bool, str | None]:
             if rhs_node is not None and rhs_node.type == "await" and rhs_node.named_children:
                 rhs_node = rhs_node.named_children[0]
             if rhs_node is None:
-                return None
+                return False, None
             if rhs_node.type == "call":
                 fn_n = rhs_node.child_by_field_name("function")
                 if fn_n is not None and fn_n.type in ("identifier", "attribute"):
                     callee_t = _get_node_text(fn_n, source_bytes).strip()
-                    resolved = resolve_symbol_fqname(callee_t, scopes, default="")
-                    return resolved if resolved and is_known_class(resolved) else None
+                    factory_cls = lookup_var_factory(callee_t, var_scope, at_byte)
+                    if factory_cls is not None:
+                        return False, factory_cls
+                    callee_fq = resolve_call_target(callee_t, scopes, class_fq, var_scope, at_byte)
+                    if callee_fq and is_known_class(callee_fq):
+                        return False, callee_fq
+                    ret = resolver.resolve_return_type(callee_fq, known_fqnames)
+                    if ret is not None and ret[0]:
+                        return ret
+                return False, None
             if rhs_node.type in ("identifier", "attribute"):
-                return lookup_var_class(
-                    _get_node_text(rhs_node, source_bytes).strip(),
-                    var_scope,
-                    class_fq,
-                    at_byte,
-                )
-            return None
+                rhs_text = _get_node_text(rhs_node, source_bytes).strip()
+                factory_cls = lookup_var_factory(rhs_text, var_scope, at_byte)
+                if factory_cls is not None:
+                    return True, factory_cls
+                return False, lookup_var_class(rhs_text, var_scope, class_fq, at_byte)
+            return False, None
 
         def bind_function_params(
             func_node: Node,
@@ -2224,7 +2351,8 @@ class PythonPlugin(LanguagePlugin):
                 elif p_name in ("self", "cls") and class_fq is not None:
                     func_scope.bind(p_name, class_fq, param.end_byte)
                 else:
-                    func_scope.bind(p_name, resolve_type_class(p_type_node, scopes), param.end_byte)
+                    is_factory, cls_fq = resolve_type_binding(p_type_node, scopes)
+                    func_scope.bind(p_name, cls_fq, param.end_byte, is_factory=is_factory)
 
         def collect_class_attrs(
             class_node: Node, class_fq: str, scopes: tuple[str, ...]
@@ -2268,26 +2396,31 @@ class PythonPlugin(LanguagePlugin):
                                     if len(targets) == 1:
                                         tgt = targets[0]
                                         right = wn.child_by_field_name("right")
-                                        cls_fq = resolve_type_class(
+                                        is_factory, cls_fq = resolve_type_binding(
                                             wn.child_by_field_name("type"), init_scopes
-                                        ) or resolve_rhs_class(
-                                            right,
-                                            init_scopes,
-                                            class_fq,
-                                            init_scope,
-                                            wn.start_byte,
                                         )
+                                        if cls_fq is None:
+                                            is_factory, cls_fq = resolve_rhs_binding(
+                                                right,
+                                                init_scopes,
+                                                class_fq,
+                                                init_scope,
+                                                wn.start_byte,
+                                            )
                                         if tgt.startswith("self.") and tgt.count(".") == 1:
                                             attr_name = tgt[5:]
+                                            attr_cls = None if is_factory else cls_fq
                                             if not (
-                                                cls_fq is None
+                                                attr_cls is None
                                                 and right is not None
                                                 and right.type == "none"
                                                 and attrs.get(attr_name) is not None
                                             ):
-                                                attrs[attr_name] = cls_fq
+                                                attrs[attr_name] = attr_cls
                                         elif "." not in tgt:
-                                            init_scope.bind(tgt, cls_fq, wn.end_byte)
+                                            init_scope.bind(
+                                                tgt, cls_fq, wn.end_byte, is_factory=is_factory
+                                            )
                                 w_stack.extend(reversed(wn.children))
             return attrs
 
@@ -2440,16 +2573,18 @@ class PythonPlugin(LanguagePlugin):
                     if len(targets) == 1:
                         tgt = targets[0]
                         if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
-                            cls_fq = resolve_type_class(
+                            is_factory, cls_fq = resolve_type_binding(
                                 node.child_by_field_name("type"), lookup_scopes
-                            ) or resolve_rhs_class(
-                                right,
-                                lookup_scopes,
-                                enclosing_class_fq,
-                                var_scope,
-                                node.start_byte,
                             )
-                            var_scope.bind(tgt, cls_fq, node.end_byte)
+                            if cls_fq is None:
+                                is_factory, cls_fq = resolve_rhs_binding(
+                                    right,
+                                    lookup_scopes,
+                                    enclosing_class_fq,
+                                    var_scope,
+                                    node.start_byte,
+                                )
+                            var_scope.bind(tgt, cls_fq, node.end_byte, is_factory=is_factory)
                     else:
                         for tgt in targets:
                             if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
@@ -2720,10 +2855,10 @@ class PythonPlugin(LanguagePlugin):
                         alias_n = child.named_children[1]
                         targets = python_target_names(alias_n, source_bytes)
                         if len(targets) == 1 and "." not in targets[0]:
-                            cls_fq = resolve_rhs_class(
+                            is_factory, cls_fq = resolve_rhs_binding(
                                 val_n, lookup_scopes, enclosing_class_fq, var_scope, node.start_byte
                             )
-                            var_scope.bind(targets[0], cls_fq, node.end_byte)
+                            var_scope.bind(targets[0], cls_fq, node.end_byte, is_factory=is_factory)
                         else:
                             for tgt in targets:
                                 if "." not in tgt:
