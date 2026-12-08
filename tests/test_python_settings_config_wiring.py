@@ -903,3 +903,146 @@ def test_python_settings_fallback_skipped_when_unbound_settings_exists(tmp_path:
     assert sidecar_edges == []
     assert [c["source_fqname"] for c in remaining] == ["stripe_client.charge"]
     assert remaining[0]["target"] == "ext:http"
+
+
+def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> None:
+    (tmp_path / "qdrant_mod.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class Settings(BaseSettings):",
+                "    QDRANT_HOST: str",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "settings = Settings()",
+                "",
+                "def ping():",
+                '    return httpx.get(f"{settings.base_url}/readyz")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "stripe_mod.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class Settings(BaseSettings):",
+                "    STRIPE_KEY: str = 'sk_test'",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return "https://api.stripe.com"',
+                "",
+                "settings = Settings()",
+                "",
+                "def charge():",
+                '    return httpx.post(f"{settings.base_url}/charges")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "config.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class QdrantSettings(BaseSettings):",
+                "    QDRANT_HOST: str",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return f"http://{self.QDRANT_HOST}:6333"',
+                "",
+                "class StripeSettings(BaseSettings):",
+                "    STRIPE_KEY: str = 'sk_test'",
+                "",
+                "    @property",
+                "    def base_url(self) -> str:",
+                '        return "https://api.stripe.com"',
+                "",
+                "q_settings = QdrantSettings()",
+                "stripe_settings = StripeSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "stripe_s.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import StripeSettings",
+                "",
+                "q_settings = StripeSettings()",
+                "",
+                "def charge():",
+                '    return httpx.post(f"{q_settings.base_url}/charges")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "stripe_alias.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import stripe_settings as q_settings",
+                "",
+                "def charge():",
+                '    return httpx.post(f"{q_settings.base_url}/charges")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    symbols_by_file = {
+        "qdrant_mod.py": [
+            _py_sym("Settings", "qdrant_mod.Settings", "class", 4, 9),
+            _py_sym("base_url", "qdrant_mod.Settings.base_url", "method", 8, 9),
+            _py_sym("ping", "qdrant_mod.ping", "function", 13, 14),
+        ],
+        "stripe_mod.py": [
+            _py_sym("Settings", "stripe_mod.Settings", "class", 4, 9),
+            _py_sym("base_url", "stripe_mod.Settings.base_url", "method", 8, 9),
+            _py_sym("charge", "stripe_mod.charge", "function", 13, 14),
+        ],
+        "config.py": [
+            _py_sym("QdrantSettings", "config.QdrantSettings", "class", 3, 8),
+            _py_sym("base_url", "config.QdrantSettings.base_url", "method", 7, 8),
+            _py_sym("StripeSettings", "config.StripeSettings", "class", 10, 15),
+            _py_sym("base_url", "config.StripeSettings.base_url", "method", 14, 15),
+        ],
+        "stripe_s.py": [_py_sym("charge", "stripe_s.charge", "function", 6, 7)],
+        "stripe_alias.py": [_py_sym("charge", "stripe_alias.charge", "function", 4, 5)],
+    }
+    candidates = [
+        _http_cand("qdrant_mod.ping", "qdrant_mod.py", 14),
+        _http_cand("stripe_mod.charge", "stripe_mod.py", 14),
+        _http_cand("stripe_s.charge", "stripe_s.py", 7),
+        _http_cand("stripe_alias.charge", "stripe_alias.py", 5),
+    ]
+    sidecars = {"qdrant": _sidecar("qdrant")}
+    infra_rows = [_infra_service("api", {"QDRANT_HOST": "qdrant"})]
+
+    remaining, sidecar_edges, _ = resolve_config_wired_sinks(
+        candidates,
+        symbols_by_file,
+        infra_rows,
+        repo=tmp_path,
+        sidecars_by_host=sidecars,
+    )
+
+    assert [(e["source_fqname"], e["target"]) for e in sidecar_edges] == [
+        ("qdrant_mod.ping", "svc:qdrant")
+    ]
+    assert {c["source_fqname"] for c in remaining} == {
+        "stripe_mod.charge",
+        "stripe_s.charge",
+        "stripe_alias.charge",
+    }
+    assert all(c["target"] == "ext:http" for c in remaining)

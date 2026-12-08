@@ -682,11 +682,10 @@ def _discover_python_settings_bindings(
                             prop_name, b.resolved_host, b.sidecar_service, fpath, prop_line
                         )
                         break
-            if cls_bindings:
-                class_bindings_by_loc[(fpath, cls_name)] = cls_bindings
-                class_bindings_by_name.setdefault(cls_name, []).append(cls_bindings)
+            class_bindings_by_loc[(fpath, cls_name)] = cls_bindings
+            class_bindings_by_name.setdefault(cls_name, []).append(cls_bindings)
 
-    if not class_bindings_by_loc:
+    if not any(class_bindings_by_loc.values()):
         return _PythonSettingsIndex({}, {}, None, {}, {}, {})
 
     def _binding_sig(
@@ -711,17 +710,21 @@ def _discover_python_settings_bindings(
                 cands = class_bindings_by_name.get(cls_name, [])
                 if len({_binding_sig(c) for c in cands}) == 1:
                     cb = cands[0]
-            if cb is not None:
-                singleton_candidates.setdefault(sing_name, []).append(cb)
-                file_singleton_aliases.setdefault(fpath, {})[sing_name] = cb
+            eff_cb = cb if cb is not None else {}
+            singleton_candidates.setdefault(sing_name, []).append(eff_cb)
+            file_singleton_aliases.setdefault(fpath, {})[sing_name] = eff_cb
 
     singleton_bindings: dict[str, dict[str, ConfigSinkBinding]] = {
         sing_name: cbs[0]
         for sing_name, cbs in singleton_candidates.items()
-        if len({_binding_sig(cb) for cb in cbs}) == 1
+        if len({_binding_sig(cb) for cb in cbs}) == 1 and cbs[0]
     }
 
-    if not singleton_bindings and not file_singleton_aliases and "settings" not in all_singleton_names:
+    if (
+        not singleton_bindings
+        and not any(sb for fa in file_singleton_aliases.values() for sb in fa.values())
+        and "settings" not in all_singleton_names
+    ):
         prop_candidates: dict[str, list[ConfigSinkBinding]] = {}
         for cb in class_bindings_by_loc.values():
             for prop_name, b in cb.items():
@@ -740,11 +743,14 @@ def _discover_python_settings_bindings(
         for ln in lines:
             if im := _PY_FROM_IMPORT_RE.match(ln):
                 for am in _PY_AS_PAIR_RE.finditer(im.group(1)):
-                    if (sb := singleton_bindings.get(am.group(1))) is not None:
-                        file_singleton_aliases.setdefault(fpath, {})[am.group(2)] = sb
+                    orig, alias = am.group(1), am.group(2)
+                    if (sb := singleton_bindings.get(orig)) is not None:
+                        file_singleton_aliases.setdefault(fpath, {})[alias] = sb
+                    elif alias in singleton_bindings:
+                        file_singleton_aliases.setdefault(fpath, {})[alias] = {}
 
     all_sing_names = set(singleton_bindings) | {
-        alias for fa in file_singleton_aliases.values() for alias in fa
+        alias for fa in file_singleton_aliases.values() for alias, sb in fa.items() if sb
     }
     all_props = {p for sb in singleton_bindings.values() for p in sb} | {
         p for fa in file_singleton_aliases.values() for sb in fa.values() for p in sb
