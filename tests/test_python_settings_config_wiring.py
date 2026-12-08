@@ -968,7 +968,20 @@ def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> No
                 '        return "https://api.stripe.com"',
                 "",
                 "q_settings = QdrantSettings()",
+                "alias_target = QdrantSettings()",
                 "stripe_settings = StripeSettings()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "qdrant_alias_consumer.py").write_text(
+        "\n".join(
+            [
+                "import httpx",
+                "from config import alias_target",
+                "",
+                "def ping():",
+                '    return httpx.get(f"{alias_target.base_url}/readyz")',
             ]
         ),
         encoding="utf-8",
@@ -991,10 +1004,10 @@ def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> No
         "\n".join(
             [
                 "import httpx",
-                "from config import stripe_settings as q_settings",
+                "from config import stripe_settings as alias_target",
                 "",
                 "def charge():",
-                '    return httpx.post(f"{q_settings.base_url}/charges")',
+                '    return httpx.post(f"{alias_target.base_url}/charges")',
             ]
         ),
         encoding="utf-8",
@@ -1017,11 +1030,15 @@ def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> No
             _py_sym("StripeSettings", "config.StripeSettings", "class", 10, 15),
             _py_sym("base_url", "config.StripeSettings.base_url", "method", 14, 15),
         ],
+        "qdrant_alias_consumer.py": [
+            _py_sym("ping", "qdrant_alias_consumer.ping", "function", 4, 5),
+        ],
         "stripe_s.py": [_py_sym("charge", "stripe_s.charge", "function", 6, 7)],
         "stripe_alias.py": [_py_sym("charge", "stripe_alias.charge", "function", 4, 5)],
     }
     candidates = [
         _http_cand("qdrant_mod.ping", "qdrant_mod.py", 14),
+        _http_cand("qdrant_alias_consumer.ping", "qdrant_alias_consumer.py", 5),
         _http_cand("stripe_mod.charge", "stripe_mod.py", 14),
         _http_cand("stripe_s.charge", "stripe_s.py", 7),
         _http_cand("stripe_alias.charge", "stripe_alias.py", 5),
@@ -1037,9 +1054,10 @@ def test_python_settings_unbound_class_and_alias_shadowing(tmp_path: Path) -> No
         sidecars_by_host=sidecars,
     )
 
-    assert [(e["source_fqname"], e["target"]) for e in sidecar_edges] == [
-        ("qdrant_mod.ping", "svc:qdrant")
-    ]
+    assert {(e["source_fqname"], e["target"]) for e in sidecar_edges} == {
+        ("qdrant_mod.ping", "svc:qdrant"),
+        ("qdrant_alias_consumer.ping", "svc:qdrant"),
+    }
     assert {c["source_fqname"] for c in remaining} == {
         "stripe_mod.charge",
         "stripe_s.charge",
