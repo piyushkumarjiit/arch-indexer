@@ -578,6 +578,7 @@ def _discover_bean_factory_bindings(
 @dataclass(frozen=True)
 class _PythonSettingsIndex:
     singleton_bindings: dict[str, dict[str, ConfigSinkBinding]]
+    file_singleton_aliases: dict[str, dict[str, dict[str, ConfigSinkBinding]]]
     direct_ref_re: re.Pattern[str] | None
     attr_aliases: dict[str, ConfigSinkBinding]
     class_attr_aliases: dict[str, dict[str, ConfigSinkBinding]]
@@ -628,7 +629,8 @@ def _discover_python_settings_bindings(
     best_binding: Any,
 ) -> _PythonSettingsIndex:
     """Discover Python BaseSettings URL/host attributes, @property getters, and aliases."""
-    class_prop_bindings: dict[str, dict[str, ConfigSinkBinding]] = {}
+    class_bindings_by_loc: dict[tuple[str, str], dict[str, ConfigSinkBinding]] = {}
+    class_bindings_by_name: dict[str, list[dict[str, ConfigSinkBinding]]] = {}
 
     for fpath, syms in symbols_by_file.items():
         if not fpath.endswith(".py"):
@@ -681,23 +683,47 @@ def _discover_python_settings_bindings(
                         )
                         break
             if cls_bindings:
-                class_prop_bindings[cls_name] = cls_bindings
+                class_bindings_by_loc[(fpath, cls_name)] = cls_bindings
+                class_bindings_by_name.setdefault(cls_name, []).append(cls_bindings)
 
-    if not class_prop_bindings:
-        return _PythonSettingsIndex({}, None, {}, {}, {})
+    if not class_bindings_by_loc:
+        return _PythonSettingsIndex({}, {}, None, {}, {}, {})
 
-    singleton_bindings: dict[str, dict[str, ConfigSinkBinding]] = {}
+    def _binding_sig(
+        cb: dict[str, ConfigSinkBinding],
+    ) -> frozenset[tuple[str, str | None, str | None, str]]:
+        return frozenset((p, b.resolved_host, b.sidecar_service, b.config_key) for p, b in cb.items())
+
+    all_singleton_names: set[str] = set()
+    singleton_candidates: dict[str, list[dict[str, ConfigSinkBinding]]] = {}
+    file_singleton_aliases: dict[str, dict[str, dict[str, ConfigSinkBinding]]] = {}
+
     for fpath, lines in file_lines_by_path.items():
         if not fpath.endswith(".py"):
             continue
         for ln in lines:
-            if (sm := _PY_SINGLETON_RE.match(ln)) and (
-                cb := class_prop_bindings.get(sm.group(2))
-            ) is not None:
-                singleton_bindings[sm.group(1)] = cb
-    if not singleton_bindings:
+            if not (sm := _PY_SINGLETON_RE.match(ln)):
+                continue
+            sing_name, cls_name = sm.group(1), sm.group(2)
+            all_singleton_names.add(sing_name)
+            cb = class_bindings_by_loc.get((fpath, cls_name))
+            if cb is None:
+                cands = class_bindings_by_name.get(cls_name, [])
+                if len({_binding_sig(c) for c in cands}) == 1:
+                    cb = cands[0]
+            if cb is not None:
+                singleton_candidates.setdefault(sing_name, []).append(cb)
+                file_singleton_aliases.setdefault(fpath, {})[sing_name] = cb
+
+    singleton_bindings: dict[str, dict[str, ConfigSinkBinding]] = {
+        sing_name: cbs[0]
+        for sing_name, cbs in singleton_candidates.items()
+        if len({_binding_sig(cb) for cb in cbs}) == 1
+    }
+
+    if not singleton_bindings and not file_singleton_aliases and "settings" not in all_singleton_names:
         prop_candidates: dict[str, list[ConfigSinkBinding]] = {}
-        for cb in class_prop_bindings.values():
+        for cb in class_bindings_by_loc.values():
             for prop_name, b in cb.items():
                 prop_candidates.setdefault(prop_name, []).append(b)
         unambiguous = {
@@ -707,6 +733,7 @@ def _discover_python_settings_bindings(
         }
         if unambiguous:
             singleton_bindings["settings"] = unambiguous
+
     for fpath, lines in file_lines_by_path.items():
         if not fpath.endswith(".py"):
             continue
@@ -714,13 +741,18 @@ def _discover_python_settings_bindings(
             if im := _PY_FROM_IMPORT_RE.match(ln):
                 for am in _PY_AS_PAIR_RE.finditer(im.group(1)):
                     if (sb := singleton_bindings.get(am.group(1))) is not None:
-                        singleton_bindings.setdefault(am.group(2), sb)
+                        file_singleton_aliases.setdefault(fpath, {})[am.group(2)] = sb
 
-    all_props = {p for sb in singleton_bindings.values() for p in sb}
-    if not singleton_bindings or not all_props:
-        return _PythonSettingsIndex({}, None, {}, {}, {})
+    all_sing_names = set(singleton_bindings) | {
+        alias for fa in file_singleton_aliases.values() for alias in fa
+    }
+    all_props = {p for sb in singleton_bindings.values() for p in sb} | {
+        p for fa in file_singleton_aliases.values() for sb in fa.values() for p in sb
+    }
+    if not all_sing_names or not all_props:
+        return _PythonSettingsIndex({}, {}, None, {}, {}, {})
 
-    sing_pat = "|".join(re.escape(s) for s in sorted(singleton_bindings))
+    sing_pat = "|".join(re.escape(s) for s in sorted(all_sing_names))
     prop_pat = "|".join(re.escape(p) for p in sorted(all_props))
     direct_ref_re = re.compile(rf"\b({sing_pat})\.({prop_pat})\b")
     attr_candidates: dict[str, list[ConfigSinkBinding]] = {}
@@ -731,10 +763,13 @@ def _discover_python_settings_bindings(
         if not fpath.endswith(".py"):
             continue
         syms = symbols_by_file.get(fpath, ())
+        local_aliases = file_singleton_aliases.get(fpath, {})
         for idx, ln in enumerate(lines, start=1):
             if not (dm := direct_ref_re.search(ln)):
                 continue
-            prop_b = singleton_bindings.get(dm.group(1), {}).get(dm.group(2))
+            sing_name, prop_name = dm.group(1), dm.group(2)
+            sb = local_aliases.get(sing_name) if sing_name in local_aliases else singleton_bindings.get(sing_name)
+            prop_b = sb.get(prop_name) if sb is not None else None
             if prop_b is None:
                 continue
             if am := re.match(r"^\s*self\.([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=", ln):
@@ -756,7 +791,12 @@ def _discover_python_settings_bindings(
             attr_aliases[attr] = bindings[0]
 
     return _PythonSettingsIndex(
-        singleton_bindings, direct_ref_re, attr_aliases, class_attr_aliases, file_var_aliases
+        singleton_bindings,
+        file_singleton_aliases,
+        direct_ref_re,
+        attr_aliases,
+        class_attr_aliases,
+        file_var_aliases,
     )
 
 
@@ -766,12 +806,18 @@ def _match_python_settings_in_text(
     py_settings: _PythonSettingsIndex,
     enclosing_cls_fq: str | None = None,
 ) -> list[ConfigSinkBinding]:
-    if not text or not py_settings.singleton_bindings:
+    if not text or (not py_settings.singleton_bindings and not py_settings.file_singleton_aliases):
         return []
     hits: list[ConfigSinkBinding] = []
     if py_settings.direct_ref_re is not None:
+        local_aliases = py_settings.file_singleton_aliases.get(cfile, {})
         for sing_name, prop_name in py_settings.direct_ref_re.findall(text):
-            if (b := py_settings.singleton_bindings.get(sing_name, {}).get(prop_name)) is not None:
+            sb = (
+                local_aliases.get(sing_name)
+                if sing_name in local_aliases
+                else py_settings.singleton_bindings.get(sing_name)
+            )
+            if sb is not None and (b := sb.get(prop_name)) is not None:
                 hits.append(b)
     if enclosing_cls_fq:
         for alias, b in py_settings.class_attr_aliases.get(enclosing_cls_fq, {}).items():
@@ -796,7 +842,9 @@ def _match_python_settings_bindings(
     facts_by_file: Mapping[str, Sequence[Mapping[str, Any]]],
     py_settings: _PythonSettingsIndex,
 ) -> list[ConfigSinkBinding]:
-    if not cfile.endswith(".py") or not py_settings.singleton_bindings:
+    if not cfile.endswith(".py") or (
+        not py_settings.singleton_bindings and not py_settings.file_singleton_aliases
+    ):
         return []
     enclosing_cls_fq = str(enclosing_cls.get("fqname") or "") if enclosing_cls else None
     direct = _match_python_settings_in_text(method_body, cfile, py_settings, enclosing_cls_fq)
