@@ -199,9 +199,7 @@ def test_out_of_unit_parse_guard_skips_minified_imports_and_reexports(
     assert "src/barrel.min.js" not in parsed_rel_paths
 
 
-def test_out_of_unit_parse_guard_respects_scope_include_globs(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_out_of_unit_parse_guard_respects_scope_include_globs(tmp_path: Path, monkeypatch) -> None:
     """Out-of-unit singleton and barrel scans must respect [scope] include_globs."""
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
