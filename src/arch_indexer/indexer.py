@@ -985,15 +985,26 @@ def run_index(
     # Discover units across plugins
     t_phase = time.perf_counter()
     all_units: list[tuple[Any, IndexUnit]] = []
+    claimed_files: dict[str, str] = {}
     for plugin in plugins:
         units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
         for u in units:
             if u.files:
-                u.files = [
-                    f
-                    for f in u.files
-                    if not is_excluded_by_scope(_rel_posix(f, target_repo), scope_options)
-                ]
+                deduped_files: list[Path] = []
+                for f in u.files:
+                    rel = _rel_posix(f, target_repo)
+                    if is_excluded_by_scope(rel, scope_options):
+                        continue
+                    owner = claimed_files.get(rel)
+                    if owner is not None:
+                        sys.stderr.write(
+                            f"Warning: duplicate unit ownership for {rel}: "
+                            f"kept {owner}, dropped from {u.unit_id}\n"
+                        )
+                        continue
+                    claimed_files[rel] = u.unit_id
+                    deduped_files.append(f)
+                u.files = deduped_files
                 if not u.files:
                     continue
             all_units.append((plugin, u))

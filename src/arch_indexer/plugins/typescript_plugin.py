@@ -24,7 +24,12 @@ from arch_indexer.core.config import (
     get_node_heap_mb,
 )
 from arch_indexer.core.source_scope import in_scope, is_test_path, is_test_path_for_entrypoints
-from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, check_tool_status, get_repo_files
+from arch_indexer.core.toolchain import (
+    EXCLUDED_DIR_NAMES,
+    check_tool_status,
+    get_repo_files,
+    is_gateway_config_file,
+)
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -1078,7 +1083,11 @@ class TypeScriptPlugin(LanguagePlugin):
         """Discover TypeScript/JavaScript projects per tsconfig.json workspace/package."""
         repo_path = repo.resolve()
         files = get_repo_files(repo_path, include_tests=include_tests)
-        all_ts_files = [repo_path / f for f in files if f.endswith(TS_EXTENSIONS)]
+        all_ts_files = [
+            repo_path / f
+            for f in files
+            if f.endswith(TS_EXTENSIONS) and not is_gateway_config_file(f)
+        ]
 
         if not all_ts_files:
             return []
