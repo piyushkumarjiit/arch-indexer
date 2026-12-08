@@ -89,12 +89,34 @@ def _unquote_arg(text: str) -> str | None:
 def _json_obj(raw: Any) -> Any:
     if isinstance(raw, (dict, list)):
         return raw
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return None
+    if isinstance(raw, str) and raw:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def _ancestor_classes(
+    cls_fq: str,
+    base_classes_by_fq: Mapping[str, Sequence[str]],
+    max_depth: int = 5,
+) -> list[str]:
+    """Return ancestor class fqnames in BFS order with cycle and depth guards."""
+    ancestors: list[str] = []
+    visited: set[str] = {cls_fq}
+    queue: list[tuple[str, int]] = [(cls_fq, 0)]
+    while queue:
+        cur, depth = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        for base_fq in base_classes_by_fq.get(cur, ()):
+            if base_fq in visited:
+                continue
+            visited.add(base_fq)
+            ancestors.append(base_fq)
+            queue.append((base_fq, depth + 1))
+    return ancestors
 
 
 def _json_list(raw: Any) -> list[Any]:
@@ -529,6 +551,30 @@ def _analyze_http_wrappers(
                     ),
                 )
 
+    base_classes_by_fq: dict[str, list[str]] = {}
+    for fact in all_facts:
+        if fact.get("kind") != "inherits":
+            continue
+        fpath = str(fact.get("file_path") or "")
+        if not in_wrapper_scope(fpath):
+            continue
+        args_obj = _json_obj(fact.get("args_json"))
+        if not isinstance(args_obj, dict):
+            continue
+        if args_obj.get("relation") != "extends":
+            continue
+        child_fq = str(args_obj.get("child_fqname") or fact.get("enclosing_fqname") or "").strip()
+        if not child_fq:
+            continue
+        base_fq = str(args_obj.get("base_fqname") or fact.get("name_fqname") or "").strip()
+        base_name = str(args_obj.get("base_name") or fact.get("name_text") or "").strip()
+        if base_fq not in js_symbols_by_fqname and base_name:
+            resolved_base = _resolve_singleton_class(fpath, base_name)
+            if resolved_base is not None:
+                base_fq = resolved_base
+        if base_fq and base_fq not in base_classes_by_fq.get(child_fq, ()):
+            base_classes_by_fq.setdefault(child_fq, []).append(base_fq)
+
     def resolve_call_target_fqs(fact: Mapping[str, Any], enc_fq: str | None = None) -> list[str]:
         out: list[str] = []
 
@@ -560,7 +606,10 @@ def _analyze_http_wrappers(
                     add_target(cand)
         elif nt.startswith("this.") and nt.count(".") == 1:
             if enc_fq and "." in enc_fq:
-                add_target(f"{enc_fq.rsplit('.', 1)[0]}.{short}")
+                cls_fq = enc_fq.rsplit(".", 1)[0]
+                add_target(f"{cls_fq}.{short}")
+                for anc_fq in _ancestor_classes(cls_fq, base_classes_by_fq):
+                    add_target(f"{anc_fq}.{short}")
         else:
             for cand in same_file_by_name.get((fpath, short), ()):
                 if cand.endswith(f".{nt}"):
