@@ -203,6 +203,8 @@ def test_check_arch_ai_audit_filters_noise_and_reports_advisory_routes(
         "unwired_handlers": 1,
         "total_dead_routes": 2,
         "filtered_noise_violations": 1,
+        "unprotected_mutating_routes": 0,
+        "potential_secrets": 0,
     }
     assert [r["route"] for r in audit["dead_fe_routes"]] == ["/api/ghost"]
     assert [h["route"] for h in audit["unwired_handlers"]] == ["/api/orphan-handler"]

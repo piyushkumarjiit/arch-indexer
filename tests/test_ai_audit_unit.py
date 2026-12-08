@@ -160,6 +160,8 @@ def test_run_ai_audit_graph_only_without_index_db(tmp_path: Path) -> None:
         "dead_fe_routes": 1,
         "unwired_handlers": 1,
         "total_dead_routes": 2,
+        "unprotected_mutating_routes": 0,
+        "potential_secrets": 0,
     }
 
     report_infra = run_ai_audit(graph, repo, cache_dir=cache_dir, include_infra=True)
