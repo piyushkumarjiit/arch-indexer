@@ -318,7 +318,13 @@ def test_ts_barrel_named_reexport_shadows_star(tmp_path: Path) -> None:
 
     files = sorted(src.glob("*.ts"))
     res = TypeScriptPlugin().index_unit_tier2(
-        IndexUnit(unit_id="ts:root", name="root", language="typescript", root_dir=tmp_path, files=files),
+        IndexUnit(
+            unit_id="ts:root",
+            name="root",
+            language="typescript",
+            root_dir=tmp_path,
+            files=files,
+        ),
         {},
     )
     app_refs = {
@@ -342,8 +348,7 @@ def test_ts_barrel_local_singleton_shadows_star(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (src / "other.ts").write_text(
-        "export class OtherClient { ping() {} }\n"
-        "export const client = new OtherClient();\n",
+        "export class OtherClient { ping() {} }\nexport const client = new OtherClient();\n",
         encoding="utf-8",
     )
     (src / "barrel.ts").write_text(
@@ -353,14 +358,19 @@ def test_ts_barrel_local_singleton_shadows_star(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (src / "app.ts").write_text(
-        "import { client } from './barrel';\n"
-        "export function run() { client.ping(); }\n",
+        "import { client } from './barrel';\nexport function run() { client.ping(); }\n",
         encoding="utf-8",
     )
 
     files = sorted(src.glob("*.ts"))
     res = TypeScriptPlugin().index_unit_tier2(
-        IndexUnit(unit_id="ts:root", name="root", language="typescript", root_dir=tmp_path, files=files),
+        IndexUnit(
+            unit_id="ts:root",
+            name="root",
+            language="typescript",
+            root_dir=tmp_path,
+            files=files,
+        ),
         {},
     )
     app_refs = {
@@ -372,4 +382,3 @@ def test_ts_barrel_local_singleton_shadows_star(tmp_path: Path) -> None:
     assert ("call", "src.Client.LocalClient.ping") in app_refs
     assert ("import", "src.other.client") not in app_refs
     assert ("call", "src.other.OtherClient.ping") not in app_refs
-
