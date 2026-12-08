@@ -881,7 +881,9 @@ def test_python_settings_fallback_skipped_when_unbound_settings_exists(tmp_path:
 
     symbols_by_file = {
         "config.py": [
-            _py_sym("UninstantiatedQdrantSettings", "config.UninstantiatedQdrantSettings", "class", 3, 8),
+            _py_sym(
+                "UninstantiatedQdrantSettings", "config.UninstantiatedQdrantSettings", "class", 3, 8
+            ),
             _py_sym("base_url", "config.UninstantiatedQdrantSettings.base_url", "method", 7, 8),
             _py_sym("StripeSettings", "config.StripeSettings", "class", 10, 15),
             _py_sym("base_url", "config.StripeSettings.base_url", "method", 14, 15),

@@ -691,7 +691,9 @@ def _discover_python_settings_bindings(
     def _binding_sig(
         cb: dict[str, ConfigSinkBinding],
     ) -> frozenset[tuple[str, str | None, str | None, str]]:
-        return frozenset((p, b.resolved_host, b.sidecar_service, b.config_key) for p, b in cb.items())
+        return frozenset(
+            (p, b.resolved_host, b.sidecar_service, b.config_key) for p, b in cb.items()
+        )
 
     all_singleton_names: set[str] = set()
     singleton_candidates: dict[str, list[dict[str, ConfigSinkBinding]]] = {}
@@ -782,7 +784,11 @@ def _discover_python_settings_bindings(
             if not (dm := direct_ref_re.search(ln)):
                 continue
             sing_name, prop_name = dm.group(1), dm.group(2)
-            sb = local_aliases.get(sing_name) if sing_name in local_aliases else singleton_bindings.get(sing_name)
+            sb = (
+                local_aliases.get(sing_name)
+                if sing_name in local_aliases
+                else singleton_bindings.get(sing_name)
+            )
             prop_b = sb.get(prop_name) if sb is not None else None
             if prop_b is None:
                 continue
@@ -873,9 +879,7 @@ def _match_python_settings_bindings(
         if s.get("kind") in ("function", "method") and s.get("start_line") and s.get("end_line")
     ]
     is_method = sym.get("kind") == "method" and bool(enclosing_cls_fq)
-    expected_calls = (
-        {f"self.{callee_name}", f"cls.{callee_name}"} if is_method else {callee_name}
-    )
+    expected_calls = {f"self.{callee_name}", f"cls.{callee_name}"} if is_method else {callee_name}
     for fact in facts_by_file.get(cfile, ()):
         if fact.get("kind") != "call" or fact.get("name_text") not in expected_calls:
             continue
@@ -893,9 +897,7 @@ def _match_python_settings_bindings(
         caller_body = "\n".join(
             lines[max(0, int(caller_sym["start_line"]) - 1) : int(caller_sym["end_line"])]
         )
-        caller_hits = _match_python_settings_in_text(
-            caller_body, cfile, py_settings, caller_cls_fq
-        )
+        caller_hits = _match_python_settings_in_text(caller_body, cfile, py_settings, caller_cls_fq)
         if caller_hits:
             return caller_hits
     return []
