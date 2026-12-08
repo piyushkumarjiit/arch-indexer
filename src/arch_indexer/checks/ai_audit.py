@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""AI-code audit diagnostics: noise-filtered violations, dead FE routes, unwired BE handlers."""
+"""AI-code audit diagnostics: noise-filtered violations, dead FE routes, unwired BE handlers, unprotected mutating routes, and potential secrets."""
 
 from __future__ import annotations
 
