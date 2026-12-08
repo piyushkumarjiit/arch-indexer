@@ -436,14 +436,14 @@ def _strip_ts_type_assertion(expr: str) -> str:
                 brace = max(0, brace - 1)
             elif paren == 0 and bracket == 0 and brace == 0 and i > 0:
                 prev = s[i - 1]
-                is_delim_prev = prev in ("'", '"', "`", ")", "]", "}", "!")
+                is_delim_prev = prev in ("'", '"', "`", ")", "]", "}")
                 if prev.isspace() or is_delim_prev:
                     for kw in ("as", "satisfies"):
                         klen = len(kw)
                         if not (s.startswith(kw, i) and i + klen < n):
                             continue
                         nxt = s[i + klen]
-                        if is_delim_prev or nxt.isspace() or nxt in ("(", "{", "["):
+                        if nxt.isspace() or nxt in ("(", "{", "["):
                             cut_at = i
                             break
                     if cut_at != -1:

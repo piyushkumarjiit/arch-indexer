@@ -771,7 +771,7 @@ def _with_hoisted_query_const(
     rhs = _extract_local_var_rhs(lines, start_line, call_line, ident)
     if rhs is None:
         return local_consts
-    rhs_s = _strip_ts_type_assertion(rhs).lstrip()
+    rhs_s = rhs.lstrip()
     if rhs_s.startswith(("`?", "'?", '"?')) or _QUERY_TEMPLATE_RE.search(rhs_s) is not None:
         return {**local_consts, ident: ""}
     return local_consts

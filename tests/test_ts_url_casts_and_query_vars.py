@@ -47,6 +47,10 @@ def test_strip_ts_type_assertion_and_resolve_url_expr() -> None:
     assert _strip_ts_type_assertion("path as any") == "path"
     assert _strip_ts_type_assertion("'/alias' + '/as/satisfies'") == "'/alias' + '/as/satisfies'"
     assert _strip_ts_type_assertion("alias") == "alias"
+    assert _strip_ts_type_assertion("!asyncMode") == "!asyncMode"
+    assert _strip_ts_type_assertion("!asDefault") == "!asDefault"
+    assert _strip_ts_type_assertion("!satisfiesFilter") == "!satisfiesFilter"
+    assert _strip_ts_type_assertion("foo! as any") == "foo"
 
     assert (
         resolve_url_expr("`/cases/${encodeURIComponent(caseId)}/qa` as any", {})
@@ -241,6 +245,16 @@ def test_ts_cast_forms_ast_unwrapped_and_rhs_cast_hoisted_query(tmp_path: Path) 
         "  const typeParam = filter !== 'ALL' ? `?type=${filter}` : '';\n"
         "  const path = `/cases/${encodeURIComponent(caseId)}/entities${typeParam}` as any;\n"
         "  return apiClient.get(path);\n"
+        "}\n"
+        "\n"
+        "export function getHoistedUnaryNot(asyncMode: boolean) {\n"
+        "  const q = !asyncMode ? `?sync=1` : '';\n"
+        "  return apiClient.get(`/sync-items${q}`);\n"
+        "}\n"
+        "\n"
+        "export function getHoistedCastInTernary(filter: unknown) {\n"
+        "  const q = filter as string ? `?type=${filter}` : '';\n"
+        "  return apiClient.get(`/filtered-items${q}`);\n"
         "}\n",
         encoding="utf-8",
     )
@@ -259,6 +273,8 @@ def test_ts_cast_forms_ast_unwrapped_and_rhs_cast_hoisted_query(tmp_path: Path) 
     assert ("GET", "/items/{id}") in routes
     assert ("GET", "/const-route") in routes
     assert ("GET", "/cases/{param}/entities") in routes
+    assert ("GET", "/sync-items") in routes
+    assert ("GET", "/filtered-items") in routes
 
     wrapper_calls_no_repo, _ = _http_wrappers(
         facts, symbols_by_file, symbols_by_fq, entrypoints, (), reference_rows=references, repo=None
