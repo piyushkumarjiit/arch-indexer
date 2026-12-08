@@ -253,6 +253,7 @@ class _Extractor:
         imports: dict[str, str] | None,
         known_fqnames: set[str] | frozenset[str] | None,
         known_names: dict[str, str] | None,
+        internal_specifiers: frozenset[str] = frozenset(),
     ) -> None:
         self.language = language
         self.rel_path = rel_path
@@ -266,6 +267,7 @@ class _Extractor:
         self._aliases: dict[int, list[tuple[str, int, str]]] = {}
         self._local_vars: dict[int, frozenset[str]] = {}
         self._explicit_imports = imports or {}
+        self._internal_specifiers = internal_specifiers
 
     # ----------------------------------------------------------------- imports
     def collect_imports(self, root: Node) -> None:
@@ -328,7 +330,7 @@ class _Extractor:
     ) -> None:
         source_node = node.child_by_field_name("source")
         specifier = _text(source_node, self.source).strip("'\"`")
-        if not specifier or specifier.startswith("."):
+        if not specifier or specifier.startswith(".") or specifier in self._internal_specifiers:
             return
         specs.append((node, specifier, None))
         for clause in node.named_children:
@@ -1562,6 +1564,7 @@ def extract_facts(
     imports: dict[str, str] | None = None,
     known_fqnames: Iterable[str] | None = None,
     known_names: dict[str, str] | None = None,
+    internal_specifiers: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract ``call``, ``decorator``, ``register``, ``compare``, ``import``, ``literal_const``,
     and ``inherits`` fact rows.
@@ -1581,6 +1584,13 @@ def extract_facts(
         else frozenset(known_fqnames)
     )
     extractor = _Extractor(
-        language, rel_path, source_bytes, module_name, imports, known, known_names
+        language,
+        rel_path,
+        source_bytes,
+        module_name,
+        imports,
+        known,
+        known_names,
+        internal_specifiers=frozenset(internal_specifiers or ()),
     )
     return extractor.run(root, key)
