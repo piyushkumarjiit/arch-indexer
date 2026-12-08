@@ -36,6 +36,7 @@ from arch_indexer.core.toolchain import (
     get_repo_files,
     is_gateway_config_file,
 )
+from arch_indexer.core.tsconfig import TsConfigResolver
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -394,6 +395,20 @@ def _resolve_relative_import(
     return target_matched, resolved_path, _module_name(resolved_path)
 
 
+def _resolve_ts_import(
+    import_path: str,
+    curr_dir: str,
+    known_files: set[str],
+    ts_resolver: TsConfigResolver | None = None,
+) -> tuple[bool, str, str]:
+    """Resolve a relative or tsconfig-aliased TS/JS import path against ``known_files``."""
+    if import_path.startswith("."):
+        return _resolve_relative_import(import_path, curr_dir, known_files)
+    if ts_resolver is not None:
+        return ts_resolver.resolve(import_path, known_files)
+    return False, "", ""
+
+
 _BarrelReexports = tuple[dict[str, tuple[str, str, str]], list[tuple[str, str]]]
 
 
@@ -402,8 +417,9 @@ def _collect_barrel_reexports(
     source_bytes: bytes,
     rel_path: str,
     known_files: set[str],
+    ts_resolver: TsConfigResolver | None = None,
 ) -> _BarrelReexports:
-    """Collect relative named and star re-exports from top-level ``export ... from`` statements."""
+    """Collect relative or aliased named and star re-exports from ``export ... from`` statements."""
     named: dict[str, tuple[str, str, str]] = {}
     stars: list[tuple[str, str]] = []
     curr_dir = os.path.dirname(rel_path)
@@ -415,10 +431,8 @@ def _collect_barrel_reexports(
         if source_node is None:
             continue
         reexport_path = _get_node_text(source_node, source_bytes).strip("'\"`")
-        if not reexport_path.startswith("."):
-            continue
-        matched, target_rel, target_mod = _resolve_relative_import(
-            reexport_path, curr_dir, known_files
+        matched, target_rel, target_mod = _resolve_ts_import(
+            reexport_path, curr_dir, known_files, ts_resolver
         )
         if not matched:
             continue
@@ -732,6 +746,7 @@ def _collect_module_singletons(
     known_files: set[str],
     out: dict[str, str],
     imported_files: set[str] | None = None,
+    ts_resolver: TsConfigResolver | None = None,
 ) -> None:
     """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
     curr_dir = os.path.dirname(rel_path)
@@ -743,20 +758,19 @@ def _collect_module_singletons(
             src_node = child.child_by_field_name("source")
             if src_node:
                 imp_path = _get_node_text(src_node, source_bytes).strip("'\"`")
-                if imp_path.startswith("."):
-                    matched, resolved_path, mod_key = _resolve_relative_import(
-                        imp_path, curr_dir, known_files
-                    )
-                    if matched:
-                        if imported_files is not None:
-                            imported_files.add(resolved_path)
-                        spec_nodes, _ns = _import_specifiers(child, source_bytes)
-                        for sp in spec_nodes:
-                            n_node = sp.child_by_field_name("name")
-                            a_node = sp.child_by_field_name("alias")
-                            sname = _get_node_text(n_node or sp, source_bytes)
-                            lname = _get_node_text(a_node, source_bytes) if a_node else sname
-                            file_imports[lname] = f"{mod_key}.{sname}"
+                matched, resolved_path, mod_key = _resolve_ts_import(
+                    imp_path, curr_dir, known_files, ts_resolver
+                )
+                if matched:
+                    if imported_files is not None:
+                        imported_files.add(resolved_path)
+                    spec_nodes, _ns = _import_specifiers(child, source_bytes)
+                    for sp in spec_nodes:
+                        n_node = sp.child_by_field_name("name")
+                        a_node = sp.child_by_field_name("alias")
+                        sname = _get_node_text(n_node or sp, source_bytes)
+                        lname = _get_node_text(a_node, source_bytes) if a_node else sname
+                        file_imports[lname] = f"{mod_key}.{sname}"
 
     mod_prefixes = (
         (module_name, module_name[: -len(".index")])
@@ -1520,6 +1534,9 @@ class TypeScriptPlugin(LanguagePlugin):
         scanned_singletons: set[str] = set()
         imported_targets: set[str] = set()
         reexport_cache: dict[str, _BarrelReexports] = {}
+        tsconfig_rel = unit.metadata.get("tsconfig")
+        unit_dir = (repo_root / tsconfig_rel).parent if tsconfig_rel else unit.root_dir
+        ts_resolver = TsConfigResolver.from_unit_dir(unit_dir, repo_root)
 
         for full_path in unit.files:
             try:
@@ -1538,7 +1555,7 @@ class TypeScriptPlugin(LanguagePlugin):
             tree = parser.parse(source_bytes)
             parsed_files.append((rel_path, module_name, source_bytes, tree))
             reexport_cache[rel_path] = _collect_barrel_reexports(
-                tree.root_node, source_bytes, rel_path, known_files
+                tree.root_node, source_bytes, rel_path, known_files, ts_resolver=ts_resolver
             )
             scanned_singletons.add(rel_path)
             _collect_module_singletons(
@@ -1551,6 +1568,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_files,
                 singleton_classes,
                 imported_targets,
+                ts_resolver=ts_resolver,
             )
 
         for target_rel in sorted(imported_targets - scanned_singletons):
@@ -1576,6 +1594,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_names,
                 known_files,
                 singleton_classes,
+                ts_resolver=ts_resolver,
             )
 
         def _get_reexports(target_rel: str) -> _BarrelReexports:
@@ -1599,7 +1618,11 @@ class TypeScriptPlugin(LanguagePlugin):
                 return reexport_cache[target_rel]
             target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
             reexport_cache[target_rel] = _collect_barrel_reexports(
-                target_tree.root_node, target_bytes, target_rel, known_files
+                target_tree.root_node,
+                target_bytes,
+                target_rel,
+                known_files,
+                ts_resolver=ts_resolver,
             )
             return reexport_cache[target_rel]
 
@@ -1626,6 +1649,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 nextjs_cache=nextjs_cache,
                 singleton_classes=singleton_classes,
                 barrel_resolver=_barrel_resolver,
+                ts_resolver=ts_resolver,
             )
 
         entrypoints.extend(
@@ -1672,10 +1696,12 @@ class TypeScriptPlugin(LanguagePlugin):
         nextjs_cache: dict[Path, bool] | None = None,
         singleton_classes: dict[str, str] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
+        ts_resolver: TsConfigResolver | None = None,
     ) -> None:
         """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
         file_imports: dict[str, str] = {}
+        internal_specifiers: set[str] = set()
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
         express_receivers: set[str] = set()
@@ -1765,10 +1791,12 @@ class TypeScriptPlugin(LanguagePlugin):
                 source_node = node.child_by_field_name("source")
                 if source_node:
                     import_path = _get_node_text(source_node, source_bytes).strip("'\"`")
-                    if import_path.startswith("."):
-                        target_matched, _resolved_path, mod_key = _resolve_relative_import(
-                            import_path, curr_dir, known_files
-                        )
+                    target_matched, _resolved_path, mod_key = _resolve_ts_import(
+                        import_path, curr_dir, known_files, ts_resolver
+                    )
+                    if import_path.startswith(".") or target_matched:
+                        if target_matched and not import_path.startswith("."):
+                            internal_specifiers.add(import_path)
 
                         spec_nodes, namespace_alias = _import_specifiers(node, source_bytes)
 
@@ -1958,9 +1986,9 @@ class TypeScriptPlugin(LanguagePlugin):
                     args = _arg_nodes(args_node)
                     first = args[0] if args else None
                     import_path = _string_value(first, source_bytes)
-                    if import_path and import_path.startswith("."):
-                        target_matched, _resolved_path, mod_key = _resolve_relative_import(
-                            import_path, curr_dir, known_files
+                    if import_path:
+                        target_matched, _resolved_path, mod_key = _resolve_ts_import(
+                            import_path, curr_dir, known_files, ts_resolver
                         )
                         if target_matched:
                             references.append(
@@ -2167,5 +2195,6 @@ class TypeScriptPlugin(LanguagePlugin):
                     imports=file_imports,
                     known_fqnames=known_fqnames,
                     known_names=known_names,
+                    internal_specifiers=internal_specifiers,
                 )
             )
