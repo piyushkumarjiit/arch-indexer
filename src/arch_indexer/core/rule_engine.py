@@ -217,6 +217,39 @@ class DescribeOptions:
 
 
 @dataclass(frozen=True)
+class StyleLengthOptions:
+    """Word-count targets and outlier ceilings from ``[style.length]``."""
+
+    descriptive_target: int = 25
+    descriptive_outlier: int = 50
+    procedural_target: int = 20
+    procedural_outlier: int = 35
+
+
+@dataclass(frozen=True)
+class StyleVocabOverride:
+    """Repo-specific banned-term override from ``[[style.vocabulary]]``."""
+
+    preferred: str
+    banned: tuple[str, ...]
+    scope: str = "all"
+
+
+@dataclass(frozen=True)
+class StyleOptions:
+    """Configurable clear-writing style options from ``[style]``."""
+
+    gate: str = "advisory"
+    min_units: int = 20
+    allow_terms: tuple[str, ...] = ()
+    allow_acronyms: tuple[str, ...] = ()
+    length: StyleLengthOptions = field(default_factory=StyleLengthOptions)
+    max_pct: dict[str, int | float | str] = field(default_factory=dict)
+    glossary: dict[str, str] = field(default_factory=dict)
+    vocabulary: tuple[StyleVocabOverride, ...] = ()
+
+
+@dataclass(frozen=True)
 class ArchForbidRule:
     """One forbidden dependency rule parsed from ``[arch.rules] forbid``."""
 
@@ -269,6 +302,7 @@ class RepoRuleConfig:
     part_overrides: tuple[tuple[str, tuple[str, ...]], ...] = ()
     viewer_options: ViewerOptions = field(default_factory=ViewerOptions)
     describe_options: DescribeOptions = field(default_factory=DescribeOptions)
+    style_options: StyleOptions = field(default_factory=StyleOptions)
     arch_options: ArchOptions = field(default_factory=ArchOptions)
     scope_options: ScopeOptions = field(default_factory=ScopeOptions)
     external_sinks: tuple[SinkOverride, ...] = ()
@@ -674,6 +708,133 @@ def load_builtin_entrypoint_rules() -> tuple[EntrypointRule, ...]:
     return tuple(_parse_entrypoint_rule(r, source="builtin") for r in raw_rules)
 
 
+_VALID_STYLE_GATES = frozenset({"off", "advisory", "error"})
+_VALID_STYLE_SCOPES = frozenset({"all", "docs", "procedural", "descriptions"})
+_VALID_STYLE_RULE_IDS = frozenset(
+    {f"STYLE-{i:02d}" for i in range(1, 15) if i != 13}
+    | {"STYLE-01-outlier", "STYLE-02-outlier", "FACT-01"}
+)
+_STYLE_KEYS = frozenset(
+    {
+        "gate",
+        "min_units",
+        "allow_terms",
+        "allow_acronyms",
+        "length",
+        "max_pct",
+        "glossary",
+        "vocabulary",
+    }
+)
+_STYLE_LENGTH_KEYS = frozenset(
+    {"descriptive_target", "descriptive_outlier", "procedural_target", "procedural_outlier"}
+)
+_STYLE_VOCAB_KEYS = frozenset({"preferred", "banned", "scope"})
+
+
+def _check_table_keys(tbl: Any, allowed: frozenset[str], ctx: str) -> dict[str, Any]:
+    if not isinstance(tbl, dict):
+        raise ValueError(f"{REPO_CONFIG_NAME}: {ctx} must be a table")
+    unknown = set(tbl) - allowed
+    if unknown:
+        raise ValueError(f"{REPO_CONFIG_NAME}: {ctx} unknown key(s): {', '.join(sorted(unknown))}")
+    return tbl
+
+
+def _parse_pos_int(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise ValueError(f"{REPO_CONFIG_NAME}: {label} must be an integer >= 1")
+    return val
+
+
+def _parse_style_options(raw_style: Any, allow_jargon: list[str]) -> StyleOptions:
+    """Parse ``[style]`` configuration and merge ``[describe] allow_jargon``."""
+    merged_terms: list[str] = list(dict.fromkeys(allow_jargon))
+    if raw_style is None:
+        return StyleOptions(allow_terms=tuple(merged_terms))
+    st = _check_table_keys(raw_style, _STYLE_KEYS, "[style]")
+    gate = st.get("gate", "advisory")
+    if not isinstance(gate, str) or gate not in _VALID_STYLE_GATES:
+        raise ValueError(f"{REPO_CONFIG_NAME}: style.gate must be one of off, advisory, error")
+    min_units = _parse_pos_int(st.get("min_units", 20), "style.min_units")
+    for t in _parse_string_list(st.get("allow_terms"), "style.allow_terms"):
+        if (low := t.lower()) not in merged_terms:
+            merged_terms.append(low)
+    allow_acronyms = _parse_string_list(st.get("allow_acronyms"), "style.allow_acronyms")
+
+    length = StyleLengthOptions()
+    if "length" in st:
+        rl = _check_table_keys(st["length"], _STYLE_LENGTH_KEYS, "[style.length]")
+        dt = _parse_pos_int(rl.get("descriptive_target", 25), "style.length.descriptive_target")
+        do = _parse_pos_int(rl.get("descriptive_outlier", 50), "style.length.descriptive_outlier")
+        pt = _parse_pos_int(rl.get("procedural_target", 20), "style.length.procedural_target")
+        po = _parse_pos_int(rl.get("procedural_outlier", 35), "style.length.procedural_outlier")
+        if do < dt or po < pt:
+            raise ValueError(f"{REPO_CONFIG_NAME}: style.length outlier must be >= target")
+        length = StyleLengthOptions(dt, do, pt, po)
+
+    max_pct: dict[str, int | float | str] = {}
+    if "max_pct" in st:
+        if not isinstance(rmp := st["max_pct"], dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [style.max_pct] must be a table")
+        for rid, val in rmp.items():
+            if rid not in _VALID_STYLE_RULE_IDS:
+                raise ValueError(f"{REPO_CONFIG_NAME}: [style.max_pct] unknown rule {rid!r}")
+            if val == "report":
+                max_pct[rid] = "report"
+            elif (
+                isinstance(val, bool) or not isinstance(val, (int, float)) or not (0 <= val <= 100)
+            ):
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: style.max_pct.{rid} must be 0..100 or 'report'"
+                )
+            else:
+                max_pct[rid] = val
+
+    glossary: dict[str, str] = {}
+    if "glossary" in st:
+        if not isinstance(rgl := st["glossary"], dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [style.glossary] must be a table")
+        for k, v in rgl.items():
+            if not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip():
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: [style.glossary] entries must be non-empty strings"
+                )
+            glossary[k.strip()] = v.strip()
+
+    vocab: list[StyleVocabOverride] = []
+    if "vocabulary" in st:
+        if not isinstance(rvoc := st["vocabulary"], list):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [[style.vocabulary]] must be an array of tables")
+        for idx, item in enumerate(rvoc):
+            ent = _check_table_keys(item, _STYLE_VOCAB_KEYS, f"style.vocabulary[{idx}]")
+            pref = ent.get("preferred")
+            if not isinstance(pref, str) or not pref.strip():
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: style.vocabulary[{idx}].preferred must be non-empty"
+                )
+            banned = _parse_string_list(ent.get("banned"), f"style.vocabulary[{idx}].banned")
+            if not banned:
+                raise ValueError(
+                    f"{REPO_CONFIG_NAME}: style.vocabulary[{idx}].banned must be non-empty"
+                )
+            scope = ent.get("scope", "all")
+            if not isinstance(scope, str) or scope not in _VALID_STYLE_SCOPES:
+                raise ValueError(f"{REPO_CONFIG_NAME}: style.vocabulary[{idx}].scope invalid")
+            vocab.append(StyleVocabOverride(preferred=pref.strip(), banned=banned, scope=scope))
+
+    return StyleOptions(
+        gate=gate,
+        min_units=min_units,
+        allow_terms=tuple(merged_terms),
+        allow_acronyms=allow_acronyms,
+        length=length,
+        max_pct=max_pct,
+        glossary=glossary,
+        vocabulary=tuple(vocab),
+    )
+
+
 def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     """Load overrides (``[[rule]]``, ``[boundaries]``, ``[external_sinks]``,
     ``[sidecars]``, ``[graph]``) from ``.arch-indexer.toml``.
@@ -869,6 +1030,8 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
     external_sinks = parse_sink_overrides(data.get("external_sinks"), section="external_sinks")
 
+    style_options = _parse_style_options(data.get("style"), allow_jargon)
+
     return RepoRuleConfig(
         boundary_rules=tuple(boundary_rules),
         entrypoint_rules=tuple(entrypoint_rules),
@@ -876,6 +1039,7 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
         part_overrides=tuple(part_overrides),
         viewer_options=ViewerOptions(editor_url=editor_url),
         describe_options=DescribeOptions(allow_jargon=tuple(allow_jargon)),
+        style_options=style_options,
         arch_options=ArchOptions(
             forbid=tuple(forbid_rules),
             ignore_dead_modules=ignore_dead_modules,

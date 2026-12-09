@@ -20,6 +20,7 @@ from arch_indexer.checks.claims import (
     run_verify_claims_plan,
 )
 from arch_indexer.checks.mermaid import run_check_mermaid
+from arch_indexer.checks.style import run_check_style
 from arch_indexer.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_DOCS_DIR,
@@ -731,6 +732,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     arch_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # 7c. check-style
+    style_p = subparsers.add_parser("check-style", help="Check docs against clear-writing rules")
+    style_p.add_argument("repo", help="Target repository path")
+    style_p.add_argument(
+        "--docs-dir", default=DEFAULT_DOCS_DIR, help="Target docs output directory"
+    )
+    style_p.add_argument(
+        "--file", action="append", dest="files", default=None, help="Check file(s)"
+    )
+    style_p.add_argument(
+        "--include-descriptions", action="store_true", default=False, help="Check descriptions.json"
+    )
+    style_p.add_argument("--format", choices=["json", "text"], default="text", help="Output format")
+    style_p.add_argument(
+        "--max-pct",
+        action="append",
+        dest="max_pct",
+        default=None,
+        metavar="RULE=VAL",
+        help="Override max_pct",
+    )
+    style_p.add_argument(
+        "--min-units", type=int, default=None, help="Min units for percentage rules"
+    )
+    style_p.add_argument(
+        "--advisory", action="store_true", default=False, help="Always exit 0 on findings"
+    )
+    style_p.add_argument("--cache-dir", default=None, help="Cache directory override")
+
     # 8. describe
     describe_parser = subparsers.add_parser(
         "describe", help="Plan and validate plain-language descriptions"
@@ -1296,6 +1326,23 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             )
         except Exception as e:
             sys.stderr.write(f"Error checking architecture: {e}\n")
+            return EXIT_ERROR
+
+    elif args.command == "check-style":
+        try:
+            return run_check_style(
+                args.repo,
+                args.docs_dir,
+                args.format,
+                args.files,
+                args.include_descriptions,
+                args.max_pct,
+                args.min_units,
+                args.advisory,
+                args.cache_dir,
+            )
+        except Exception as e:
+            sys.stderr.write(f"Error checking style: {e}\n")
             return EXIT_ERROR
 
     elif args.command == "trace":
