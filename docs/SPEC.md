@@ -36,7 +36,7 @@ arch-indexer/
 │   │   ├── columns.py               # UTF-8 byte-offset to str-index helper for stored spans
 │   │   ├── ast_roles.py             # Tree-sitter per-occurrence reference-role classifier (RefRole)
 │   │   ├── graph_io.py              # Git HEAD lookup and graph.json read helpers
-│   │   ├── markdown_utils.py        # Markdown line splitting, fenced-code & comment masking
+│   │   ├── markdown_utils.py        # Markdown line splitting, masking, sentence splitting & prose-unit parser
 │   │   ├── masking.py               # Secret masking & descriptions.js serialization
 │   │   ├── toolchain.py             # Language detection, pinned tool installation & Maven/Gradle priming
 │   │   ├── maven.py                 # Maven RequireMavenVersion ranges parsed from pom.xml
