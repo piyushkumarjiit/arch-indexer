@@ -1732,3 +1732,81 @@ def test_assemble_reports_missing_user_guide_once_across_both_gates(tmp_path):
     assert "not found, skipping" not in output
     assert (repo / "docs" / "DESIGN.md").is_file()
     assert not (repo / "docs" / "USER_GUIDE.md").exists()
+
+
+def test_assemble_style_gate_default_advisory(tmp_path):
+    """Default style gate (advisory) prints compliance table, exits 0, and deletes drafts."""
+    repo, drafts = _repo_with_app(tmp_path)
+    _write_design_draft(
+        drafts,
+        "d.md",
+        "d",
+        ["design-sec2"],
+        "Components utilize this service[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+    )
+    out = io.StringIO()
+    err = io.StringIO()
+
+    code = assemble(repo=repo, drafts_dir="docs/.drafts", out=out, err=err)
+
+    assert code == 0, out.getvalue() + err.getvalue()
+    assert "check-style: ADVISORY" in out.getvalue()
+    assert "STYLE-11" in out.getvalue()
+    assert not (drafts / "d.md").exists()
+
+
+def test_assemble_style_gate_off_skips_check_style(tmp_path, monkeypatch):
+    """--style-gate off does not invoke run_check_style, exits 0, and deletes drafts."""
+    repo, drafts = _repo_with_app(tmp_path)
+    _write_design_draft(
+        drafts,
+        "d.md",
+        "d",
+        ["design-sec2"],
+        "Components utilize this service[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+    )
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("run_check_style should not be called when style_gate='off'")
+
+    monkeypatch.setattr("arch_indexer.assembler.run_check_style", _fail_if_called)
+
+    code = main(["assemble", str(repo), "--drafts-dir", "docs/.drafts", "--style-gate", "off"])
+
+    assert code == 0
+    assert not (drafts / "d.md").exists()
+
+
+def test_assemble_style_gate_error_retains_drafts_and_exits_3(tmp_path):
+    """--style-gate error retains drafts and exits 3 on STYLE-11 hit."""
+    repo, drafts = _repo_with_app(tmp_path)
+    _write_design_draft(
+        drafts,
+        "d.md",
+        "d",
+        ["design-sec2"],
+        "Components utilize this service[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+    )
+
+    code = main(["assemble", str(repo), "--drafts-dir", "docs/.drafts", "--style-gate", "error"])
+
+    assert code == 3
+    assert (drafts / "d.md").is_file()
+
+
+def test_assemble_cli_style_gate_overrides_toml(tmp_path):
+    """--style-gate advisory overrides [style] gate = 'error' in .arch-indexer.toml."""
+    repo, drafts = _repo_with_app(tmp_path)
+    (repo / ".arch-indexer.toml").write_text('[style]\ngate = "error"\n', encoding="utf-8")
+    _write_design_draft(
+        drafts,
+        "d.md",
+        "d",
+        ["design-sec2"],
+        "Components utilize this service[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+    )
+
+    code = main(["assemble", str(repo), "--drafts-dir", "docs/.drafts", "--style-gate", "advisory"])
+
+    assert code == 0
+    assert not (drafts / "d.md").exists()
