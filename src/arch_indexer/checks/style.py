@@ -57,10 +57,14 @@ _CODE_IDENT_RES = (
 )
 
 
+_URL_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+
+
 def _is_code_identifier(tok: str) -> bool:
     if not tok or any(c.isspace() for c in tok) or tok.startswith("-"):
         return False
-    if tok.startswith(("http://", "https://", "ws://", "wss://")):
+    scheme, sep, _ = tok.partition("://")
+    if sep and scheme.lower() in _URL_SCHEMES:
         return False
     if len(tok) < 4 and tok.islower():
         return False

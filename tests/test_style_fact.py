@@ -7,7 +7,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from arch_indexer.checks.style import check_style, run_check_style
+from arch_indexer.checks.style import _is_code_identifier, check_style, run_check_style
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
 
@@ -85,3 +85,8 @@ def test_fact01_skips_gracefully_without_index_db(tmp_path: Path) -> None:
     assert [f for f in report.findings if f.rule_id == "FACT-01"] == []
     assert report.valid
     assert run_check_style(tmp_path) == 0
+
+
+def test_is_code_identifier_exempts_ws_urls() -> None:
+    assert not _is_code_identifier("ws://localhost:8080/events")
+    assert not _is_code_identifier("wss://stream.example.com/ws")
