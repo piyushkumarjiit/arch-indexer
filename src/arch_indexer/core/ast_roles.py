@@ -400,7 +400,10 @@ def _rust_imports(root: Node, source: bytes) -> frozenset[str]:
     pkgs: set[str] = set()
     for child in root.children:
         if child.type == "use_declaration":
-            text = _text(child, source).removeprefix("use ").rstrip(";").strip()
+            arg = child.child_by_field_name("argument")
+            if arg is None:
+                continue
+            text = _text(arg, source).lstrip(":").strip()
             head = text.split("::", 1)[0].strip()
             if head:
                 pkgs.add(head)

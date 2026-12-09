@@ -97,8 +97,14 @@ def _resolve_rust_use(
     if head == "self":
         return (".".join([current_module, *tail]) if tail else current_module), True
     if head == "super":
-        parent = current_module.rsplit(".", 1)[0] if "." in current_module else current_module
-        return (".".join([parent, *tail]) if tail else parent), True
+        mod = current_module
+        idx = 0
+        while idx < len(segs) and segs[idx] == "super":
+            if "." in mod:
+                mod = mod.rsplit(".", 1)[0]
+            idx += 1
+        rest = segs[idx:]
+        return (".".join([mod, *rest]) if rest else mod), True
     if head in workspace_crates:
         base = workspace_crates[head]
         return (".".join([base, *tail]) if tail else base), True
@@ -154,9 +160,15 @@ class RustPlugin(LanguagePlugin):
         }
         for ct, (_cname, members) in list(manifests.items()):
             for pat in members:
+                if not pat or Path(pat).is_absolute():
+                    continue
                 for match_dir in ct.parent.glob(pat):
-                    member_toml = match_dir / "Cargo.toml"
-                    if member_toml.is_file() and member_toml not in manifests:
+                    member_toml = (match_dir / "Cargo.toml").resolve()
+                    if (
+                        member_toml.is_relative_to(repo_path)
+                        and member_toml.is_file()
+                        and member_toml not in manifests
+                    ):
                         manifests[member_toml] = _parse_cargo_manifest(member_toml)
 
         pkg_tomls = sorted(
@@ -353,6 +365,85 @@ class RustPlugin(LanguagePlugin):
             reason="tool_unavailable", message="Rust uses Tier-2 tree-sitter indexing"
         )
 
+    def _collect_container_imports(
+        self,
+        container: Node,
+        current_module: str,
+        source_bytes: bytes,
+        rel_path: str,
+        crate_name: str,
+        ws_crates: dict[str, str],
+        explicit_imports: dict[str, str],
+        references: list[dict[str, Any]],
+        unresolved_refs: list[dict[str, Any]],
+    ) -> None:
+        for child in container.children:
+            if child.type == "use_declaration":
+                arg = child.child_by_field_name("argument")
+                if arg is None:
+                    continue
+                line, col = child.start_point[0] + 1, child.start_point[1]
+                for path, alias in _rust_use_paths(arg, source_bytes):
+                    target, is_internal = _resolve_rust_use(
+                        path, current_module, crate_name, ws_crates
+                    )
+                    if not target:
+                        continue
+                    local = alias or path.rsplit("::", 1)[-1]
+                    if local and local != "*":
+                        explicit_imports[local] = target
+                    if is_internal:
+                        references.append(
+                            {
+                                "file_path": rel_path,
+                                "line": line,
+                                "col": col,
+                                "symbol_fqname": target,
+                                "ref_kind": "import",
+                                "enclosing_fqname": current_module,
+                                "ref_role": "import",
+                            }
+                        )
+                    elif target.split(".", 1)[0] not in _STD_CRATES:
+                        unresolved_refs.append(
+                            {
+                                "file_path": rel_path,
+                                "line": line,
+                                "raw_symbol": target.split(".", 1)[0],
+                                "language": "rust",
+                                "ref_kind": "import",
+                                "ref_role": "import",
+                            }
+                        )
+            elif child.type == "mod_item":
+                submod = _node_text(child.child_by_field_name("name"), source_bytes)
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    next_mod = f"{current_module}.{submod}" if submod else current_module
+                    self._collect_container_imports(
+                        body,
+                        next_mod,
+                        source_bytes,
+                        rel_path,
+                        crate_name,
+                        ws_crates,
+                        explicit_imports,
+                        references,
+                        unresolved_refs,
+                    )
+                elif submod:
+                    references.append(
+                        {
+                            "file_path": rel_path,
+                            "line": child.start_point[0] + 1,
+                            "col": child.start_point[1],
+                            "symbol_fqname": f"{current_module}.{submod}",
+                            "ref_kind": "import",
+                            "enclosing_fqname": current_module,
+                            "ref_role": "import",
+                        }
+                    )
+
     def index_unit_tier2(
         self,
         unit: IndexUnit,
@@ -391,45 +482,17 @@ class RustPlugin(LanguagePlugin):
             tree = self._parser.parse(source_bytes)
             module_name = _module_for_rust_file(rel_path, unit_dir_rel, crate_name)
             explicit_imports: dict[str, str] = {}
-            for child in tree.root_node.children:
-                if child.type != "use_declaration":
-                    continue
-                arg = child.child_by_field_name("argument")
-                if arg is None:
-                    continue
-                line, col = child.start_point[0] + 1, child.start_point[1]
-                for path, alias in _rust_use_paths(arg, source_bytes):
-                    target, is_internal = _resolve_rust_use(
-                        path, module_name, crate_name, ws_crates
-                    )
-                    if not target:
-                        continue
-                    local = alias or path.rsplit("::", 1)[-1]
-                    if local and local != "*":
-                        explicit_imports[local] = target
-                    if is_internal:
-                        references.append(
-                            {
-                                "file_path": rel_path,
-                                "line": line,
-                                "col": col,
-                                "symbol_fqname": target,
-                                "ref_kind": "import",
-                                "enclosing_fqname": module_name,
-                                "ref_role": "import",
-                            }
-                        )
-                    elif target.split(".", 1)[0] not in _STD_CRATES:
-                        unresolved_refs.append(
-                            {
-                                "file_path": rel_path,
-                                "line": line,
-                                "raw_symbol": target.split(".", 1)[0],
-                                "language": "rust",
-                                "ref_kind": "import",
-                                "ref_role": "import",
-                            }
-                        )
+            self._collect_container_imports(
+                tree.root_node,
+                module_name,
+                source_bytes,
+                rel_path,
+                crate_name,
+                ws_crates,
+                explicit_imports,
+                references,
+                unresolved_refs,
+            )
 
             file_facts = extract_facts(
                 "rust",

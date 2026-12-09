@@ -247,7 +247,7 @@ def _parse_cargo_toml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
 
 
 def _cargo_package_names(manifests: list[tuple[str, Path]]) -> frozenset[str]:
-    names: set[str] = {"crate", "self", "super", "std", "core", "alloc"}
+    names: set[str] = {"crate", "self", "super", "std", "core", "alloc", "proc_macro", "test"}
     for _rel, full in manifests:
         if full.name != "Cargo.toml":
             continue
