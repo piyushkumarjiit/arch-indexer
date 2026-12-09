@@ -179,13 +179,16 @@ def test_cli_fail_on_thresholds_and_untouched_exclusion(
             repo,
             {
                 "app.py": (
-                    "from fastapi import FastAPI\n"
+                    "from fastapi import FastAPI, Security\n"
                     "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.get('/api/ok', dependencies=[Security(auth)])\n"
+                    "def ok_ep():\n    return 1\n"
                     "@app.post('/api/unsafe')\n"
-                    "def unsafe():\n    pass\n"
+                    "def unsafe():\n    return 2\n"
                 )
             },
-            "add unprotected post",
+            "add unprotected post with protected sibling",
         )
     elif scenario == "medium_in_diff":
         _commit(
@@ -250,19 +253,50 @@ def test_cli_fail_on_thresholds_and_untouched_exclusion(
             repo,
             {
                 "ignored/routes.py": (
-                    "from fastapi import FastAPI\n"
+                    "from fastapi import FastAPI, Security\n"
                     "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.get('/api/ok', dependencies=[Security(auth)])\n"
+                    "def ok_ep():\n    return 1\n"
                     "@app.post('/api/unsafe')\n"
-                    "def unsafe():\n    pass\n"
+                    "def unsafe():\n    return 2\n"
                 )
             },
-            "add suppressed route",
+            "add suppressed route with protected sibling",
         )
 
-    argv = ["pr-check", str(repo), "--base", "HEAD^1", "--offline", "--fail-on", fail_on]
+    json_out = tmp_path / "report.json"
+    argv = [
+        "pr-check",
+        str(repo),
+        "--base",
+        "HEAD^1",
+        "--offline",
+        "--fail-on",
+        fail_on,
+        "--json-out",
+        str(json_out),
+    ]
     if advisory:
         argv.append("--advisory")
     assert main(argv) == expected_rc
+
+    summary = json.loads(json_out.read_text(encoding="utf-8"))["summary"]
+    if scenario == "high_in_diff":
+        assert summary["new_high"] >= 1
+    elif scenario == "medium_in_diff":
+        assert summary["new_medium"] >= 1
+        assert summary["new_high"] == 0
+    elif scenario == "low_in_diff":
+        assert summary["new_low"] >= 1
+        assert summary["new_high"] == 0
+        assert summary["new_medium"] == 0
+    elif scenario == "untouched_high":
+        assert summary["untouched_count"] >= 1
+        assert summary["new_high"] == 0
+    elif scenario == "suppressed_high":
+        assert summary["suppressed_count"] >= 1
+        assert summary["new_high"] == 0
 
 
 def test_cli_output_write_and_internal_errors_exit_1(
