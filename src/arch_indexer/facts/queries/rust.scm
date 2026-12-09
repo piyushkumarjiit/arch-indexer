@@ -9,4 +9,4 @@
   right: (_) @literal) @compare
 
 (attribute_item
-  (attribute (_) @decorator)) @decorator_node
+  (attribute . (_) @decorator)) @decorator_node

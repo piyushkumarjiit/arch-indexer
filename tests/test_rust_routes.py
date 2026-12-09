@@ -164,3 +164,81 @@ def test_actix_web_attributes_and_scope(tmp_path: Path) -> None:
         assert http_eps[("GET", "/api/health")] == "actix_api.health"
     finally:
         conn.close()
+
+
+def test_actix_httpserver_closure_route_attr_and_single_decorator_facts(tmp_path: Path) -> None:
+    graph, conn = _index_crate(
+        tmp_path,
+        "actix-srv",
+        {
+            "src/main.rs": (
+                "use actix_web::{App, HttpServer, get, route, web};\n"
+                '#[get("/items/{id}")]\nasync fn get_item() {}\n'
+                '#[route("/multi", method = "GET", method = "POST")]\nasync fn multi() {}\n'
+                "async fn health() {}\n"
+                "#[actix_web::main]\nasync fn main() -> std::io::Result<()> {\n"
+                "    HttpServer::new(|| {\n"
+                "        App::new()\n"
+                '            .service(web::scope("/api").service(get_item).service(multi))\n'
+                '            .route("/health", web::get().to(health))\n'
+                "    })\n"
+                '    .bind("127.0.0.1:8080")?\n'
+                "    .run()\n"
+                "    .await\n"
+                "}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert http_eps[("GET", "/api/items/{id}")] == "actix_srv.get_item"
+        assert http_eps[("GET", "/api/multi")] == "actix_srv.multi"
+        assert http_eps[("POST", "/api/multi")] == "actix_srv.multi"
+        assert http_eps[("GET", "/health")] == "actix_srv.health"
+        assert ("GET", "/items/{id}") not in http_eps
+        assert ("GET", "/multi") not in http_eps
+        node_ids = {n["id"] for n in graph["nodes"]}
+        assert {
+            "ep:GET:/api/items/{id}",
+            "ep:GET:/api/multi",
+            "ep:POST:/api/multi",
+            "ep:GET:/health",
+        } <= node_ids
+        decorator_names = [
+            r[0]
+            for r in conn.execute(
+                "SELECT name_text FROM facts WHERE kind = 'decorator' ORDER BY line, name_text"
+            ).fetchall()
+        ]
+        assert decorator_names == ["get", "route", "actix_web::main"]
+    finally:
+        conn.close()
+
+
+def test_axum_serve_inline_and_nested_local_chain_prefix(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "axum-nested",
+        {
+            "src/main.rs": (
+                "use axum::{Router, routing::get};\n"
+                "async fn list_users() {}\n"
+                "async fn ping() {}\n"
+                "#[tokio::main]\nasync fn main() {\n"
+                '    let users = Router::new().route("/users/:id", get(list_users));\n'
+                "    axum::serve(\n"
+                "        listener,\n"
+                '        Router::new().nest("/api", users.with_state(state))'
+                '.route("/ping", get(ping)),\n'
+                "    ).await.unwrap();\n"
+                "}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert http_eps[("GET", "/api/users/{id}")] == "axum_nested.list_users"
+        assert http_eps[("GET", "/ping")] == "axum_nested.ping"
+        assert ("GET", "/users/{id}") not in http_eps
+    finally:
+        conn.close()

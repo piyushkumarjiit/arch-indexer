@@ -248,20 +248,22 @@ class _RustRouteCollector:
             args_node = attr.child_by_field_name("arguments")
             if args_node is None:
                 continue
-            children = args_node.named_children
+            tokens = [
+                c for c in args_node.children if c.type not in ("line_comment", "block_comment")
+            ]
             first_str = next(
-                (s for c in children if (s := _unquote_rust_str(c, self._src)) is not None), None
+                (s for c in tokens if (s := _unquote_rust_str(c, self._src)) is not None), None
             )
             if first_str is None:
                 continue
             methods: list[str] = []
             if attr_name == "route":
-                for idx, c in enumerate(children[:-2]):
+                for idx, c in enumerate(tokens[:-2]):
                     if (
                         c.type == "identifier"
                         and _node_text(c, self._src) == "method"
-                        and _node_text(children[idx + 1], self._src) == "="
-                        and (ms := _unquote_rust_str(children[idx + 2], self._src))
+                        and _node_text(tokens[idx + 1], self._src) == "="
+                        and (ms := _unquote_rust_str(tokens[idx + 2], self._src))
                     ):
                         methods.append(ms.upper())
             elif attr_name in _HTTP_METHODS:
@@ -305,15 +307,23 @@ class _RustRouteCollector:
             if p := _unquote_rust_str(base_args[0], self._src):
                 cur_prefix = _join_rust_route(prefix, p)
         elif not (is_axum_new or is_actix_app or base_var):
-            if len(chain) == 1 and base_fn.rsplit("::", 1)[-1] not in _HTTP_METHODS:
-                _, tfq = self._resolve_handler(fn_0 or base_node, mod)
+            if (
+                len(chain) == 1
+                and fn_0 is not None
+                and fn_0.type in ("identifier", "scoped_identifier")
+                and base_fn.rsplit("::", 1)[-1] not in _HTTP_METHODS
+            ):
+                _, tfq = self._resolve_handler(fn_0, mod)
                 if tfq:
                     self._fn_mounts.append((tfq, prefix))
                     self.mounted_router_fns.add(tfq)
             return None
         routes: list[_RawRoute] = []
         if base_var:
-            routes.extend(self._locals[base_var])
+            routes.extend(
+                (m, _join_rust_route(cur_prefix, p), hn, hfq, fp, ln, cl)
+                for m, p, hn, hfq, fp, ln, cl in self._locals[base_var]
+            )
             self._mounted_locals.add(base_var)
         for _call, mname, args in chain if base_var else chain[1:]:
             if mname == "route":
@@ -387,36 +397,63 @@ class _RustRouteCollector:
         self._locals, self._mounted_locals, self._fn_mounts = {}, set(), []
         direct_routes: list[_RawRoute] = []
 
-        def handle(expr: Node, target_var: str | None = None) -> None:
+        def handle(expr: Node, target_var: str | None = None) -> bool:
             res = self._collect_router_expr(expr, "", mod)
             if res is None:
-                return
+                return False
             if target_var is not None:
                 self._locals[target_var] = res
                 self._mounted_locals.discard(target_var)
             else:
                 direct_routes.extend(res)
+            return True
+
+        def visit(node: Node) -> None:
+            ntype = node.type
+            if ntype in (
+                "function_item",
+                "struct_item",
+                "enum_item",
+                "trait_item",
+                "impl_item",
+                "mod_item",
+            ):
+                return
+            if ntype == "let_declaration":
+                pat, val = node.child_by_field_name("pattern"), node.child_by_field_name("value")
+                if val is not None:
+                    if pat is not None and pat.type == "identifier" and val.type in (
+                        "call_expression",
+                        "identifier",
+                    ):
+                        if handle(val, _node_text(pat, self._src)):
+                            return
+                        for child in val.named_children:
+                            visit(child)
+                        return
+                    visit(val)
+                return
+            if ntype == "assignment_expression":
+                left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+                if right is not None:
+                    if left is not None and left.type == "identifier" and right.type in (
+                        "call_expression",
+                        "identifier",
+                    ):
+                        if handle(right, _node_text(left, self._src)):
+                            return
+                        for child in right.named_children:
+                            visit(child)
+                        return
+                    visit(right)
+                return
+            if ntype == "call_expression" and handle(node):
+                return
+            for child in node.named_children:
+                visit(child)
 
         for stmt in block.named_children:
-            if stmt.type == "let_declaration":
-                pat, val = stmt.child_by_field_name("pattern"), stmt.child_by_field_name("value")
-                if pat is not None and pat.type == "identifier" and val is not None:
-                    handle(val, _node_text(pat, self._src))
-            elif stmt.type == "expression_statement" and stmt.named_children:
-                inner = stmt.named_children[0]
-                if inner.type == "assignment_expression":
-                    left, right = (
-                        inner.child_by_field_name("left"),
-                        inner.child_by_field_name("right"),
-                    )
-                    if left is not None and left.type == "identifier" and right is not None:
-                        handle(right, _node_text(left, self._src))
-                elif inner.type == "call_expression":
-                    handle(inner)
-            elif stmt.type == "call_expression":
-                handle(stmt)
-            elif stmt.type == "return_expression" and stmt.named_children:
-                handle(stmt.named_children[0])
+            visit(stmt)
         for var, rts in self._locals.items():
             if var not in self._mounted_locals:
                 direct_routes.extend(rts)
