@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
 import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -31,6 +32,71 @@ from arch_indexer.plugins.base import (
 
 _RUST_LANGUAGE = Language(tsrust.language())
 _STD_CRATES = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "any"})
+_AXUM_PARAM_RE = re.compile(r"(?<=/):([A-Za-z_][A-Za-z0-9_]*)")
+_AXUM_WILD_RE = re.compile(r"(?<=/)\*([A-Za-z_][A-Za-z0-9_]*)")
+_RawRoute = tuple[str, str, str, str | None, str, int, int]
+
+
+def _join_rust_route(prefix: str, path: str) -> str:
+    """Join and normalize Rust HTTP route segments (including ``:id`` -> ``{id}``)."""
+    parts = [p.strip("/") for p in (prefix, path) if p and p.strip("/")]
+    route = "/" + "/".join(parts) if parts else "/"
+    return _AXUM_WILD_RE.sub(r"{*\1}", _AXUM_PARAM_RE.sub(r"{\1}", route))
+
+
+def _unquote_rust_str(node: Node | None, source_bytes: bytes) -> str | None:
+    if node is None:
+        return None
+    if node.type == "string_literal":
+        for child in node.named_children:
+            if child.type == "string_content":
+                return _node_text(child, source_bytes)
+        txt = _node_text(node, source_bytes)
+        return txt[1:-1] if len(txt) >= 2 and txt.startswith('"') and txt.endswith('"') else None
+    if node.type == "raw_string_literal":
+        m = re.match(r'^r#*"(.*)"#*$', _node_text(node, source_bytes), re.DOTALL)
+        return m.group(1) if m else None
+    return None
+
+
+def _preceding_attributes(node: Node) -> list[Node]:
+    attrs: list[Node] = []
+    cur = node.prev_named_sibling
+    while cur is not None:
+        if cur.type == "attribute_item":
+            attrs.append(cur)
+        elif cur.type not in ("line_comment", "block_comment"):
+            break
+        cur = cur.prev_named_sibling
+    attrs.reverse()
+    return attrs
+
+
+def _unwrap_call_chain(
+    node: Node | None, source_bytes: bytes
+) -> list[tuple[Node, str, list[Node]]]:
+    """Unwind ``base.m1(a).m2(b)`` into ``[(call_node, method_or_fn, args), ...]`` in order."""
+    chain: list[tuple[Node, str, list[Node]]] = []
+    cur = node
+    while cur is not None and cur.type == "call_expression":
+        fn_node = cur.child_by_field_name("function")
+        args_node = cur.child_by_field_name("arguments")
+        args = (
+            [c for c in args_node.named_children if c.type not in ("line_comment", "block_comment")]
+            if args_node is not None
+            else []
+        )
+        if fn_node is not None and fn_node.type == "field_expression":
+            chain.append(
+                (cur, _node_text(fn_node.child_by_field_name("field"), source_bytes), args)
+            )
+            cur = fn_node.child_by_field_name("value")
+        else:
+            chain.append((cur, _node_text(fn_node, source_bytes), args))
+            break
+    chain.reverse()
+    return chain
 
 
 def _node_text(node: Node | None, source_bytes: bytes) -> str:
@@ -116,6 +182,358 @@ def _rel_to(path: Path, root: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
+
+
+class _RustRouteCollector:
+    """Collects CLI ``main`` and Axum/Actix-web HTTP route entrypoints across a Rust unit."""
+
+    def __init__(
+        self,
+        crate_name: str,
+        ws_crates: dict[str, str],
+        known_fqnames: set[str],
+        known_names: dict[str, str],
+    ) -> None:
+        self.crate_name = crate_name
+        self.ws_crates = ws_crates
+        self.known_fqnames = known_fqnames
+        self.known_names = known_names
+        self.direct_entrypoints: list[dict[str, Any]] = []
+        self.actix_attr_routes: dict[str, list[_RawRoute]] = {}
+        self.actix_scope_mounts: list[tuple[str, str]] = []
+        self.mounted_actix_fns: set[str] = set()
+        self.fn_router_routes: dict[str, list[_RawRoute]] = {}
+        self.fn_router_mounts: dict[str, list[tuple[str, str]]] = {}
+        self.mounted_router_fns: set[str] = set()
+        self._src: bytes = b""
+        self._rel: str = ""
+        self._imp: dict[str, str] = {}
+        self._locals: dict[str, list[_RawRoute]] = {}
+        self._mounted_locals: set[str] = set()
+        self._fn_mounts: list[tuple[str, str]] = []
+
+    def _resolve_handler(self, expr: Node, mod: str) -> tuple[str, str | None]:
+        raw = _node_text(expr, self._src).strip()
+        if not raw or expr.type == "closure_expression":
+            return "", None
+        short = raw.rsplit("::", 1)[-1]
+        cands: list[str] = []
+        if "::" in raw:
+            head, tail = raw.split("::", 1)
+            if head in self._imp:
+                cands.append(f"{self._imp[head]}.{tail.replace('::', '.')}")
+            resolved, _ = _resolve_rust_use(raw, mod, self.crate_name, self.ws_crates)
+            if resolved:
+                cands.append(resolved)
+            cands.extend(
+                (f"{mod}.{raw.replace('::', '.')}", f"{self.crate_name}.{raw.replace('::', '.')}")
+            )
+        else:
+            if raw in self._imp:
+                cands.append(self._imp[raw])
+            cands.append(f"{mod}.{raw}")
+            if raw in self.known_names:
+                cands.append(self.known_names[raw])
+        for cand in cands:
+            if cand in self.known_fqnames:
+                return short, cand
+        return short, cands[0] if cands else f"{mod}.{short}"
+
+    def _collect_actix_attrs(self, fn_node: Node, fn_name: str, fn_fq: str) -> None:
+        for attr_item in _preceding_attributes(fn_node):
+            attr = next((c for c in attr_item.named_children if c.type == "attribute"), None)
+            if attr is None or not attr.named_children:
+                continue
+            attr_name = _node_text(attr.named_children[0], self._src).rsplit("::", 1)[-1]
+            args_node = attr.child_by_field_name("arguments")
+            if args_node is None:
+                continue
+            children = args_node.named_children
+            first_str = next(
+                (s for c in children if (s := _unquote_rust_str(c, self._src)) is not None), None
+            )
+            if first_str is None:
+                continue
+            methods: list[str] = []
+            if attr_name == "route":
+                for idx, c in enumerate(children[:-2]):
+                    if (
+                        c.type == "identifier"
+                        and _node_text(c, self._src) == "method"
+                        and _node_text(children[idx + 1], self._src) == "="
+                        and (ms := _unquote_rust_str(children[idx + 2], self._src))
+                    ):
+                        methods.append(ms.upper())
+            elif attr_name in _HTTP_METHODS:
+                methods = [attr_name.upper()]
+            ln, cl = attr_item.start_point[0] + 1, attr_item.start_point[1]
+            for m in methods:
+                self.actix_attr_routes.setdefault(fn_fq, []).append(
+                    (m, first_str, fn_name, fn_fq, self._rel, ln, cl)
+                )
+
+    def _collect_router_expr(self, expr: Node, prefix: str, mod: str) -> list[_RawRoute] | None:
+        if expr.type == "identifier":
+            var = _node_text(expr, self._src)
+            if var not in self._locals:
+                return None
+            self._mounted_locals.add(var)
+            return [
+                (m, _join_rust_route(prefix, p), hn, hfq, fp, ln, cl)
+                for m, p, hn, hfq, fp, ln, cl in self._locals[var]
+            ]
+        chain = _unwrap_call_chain(expr, self._src)
+        if not chain:
+            return None
+        base_node, base_fn, base_args = chain[0]
+        is_axum_new = base_fn.endswith(("Router::new", "Router::default"))
+        is_actix_app = base_fn.endswith("App::new")
+        is_actix_scope = base_fn.endswith("web::scope") or base_fn == "scope"
+        is_actix_res = base_fn.endswith("web::resource") or base_fn == "resource"
+        fn_0 = base_node.child_by_field_name("function")
+        base_var: str | None = None
+        if fn_0 is not None and fn_0.type == "field_expression":
+            recv = fn_0.child_by_field_name("value")
+            if (
+                recv is not None
+                and recv.type == "identifier"
+                and (v := _node_text(recv, self._src)) in self._locals
+            ):
+                base_var = v
+        cur_prefix = prefix
+        if (is_actix_scope or is_actix_res) and base_args:
+            if p := _unquote_rust_str(base_args[0], self._src):
+                cur_prefix = _join_rust_route(prefix, p)
+        elif not (is_axum_new or is_actix_app or base_var):
+            if len(chain) == 1 and base_fn.rsplit("::", 1)[-1] not in _HTTP_METHODS:
+                _, tfq = self._resolve_handler(fn_0 or base_node, mod)
+                if tfq:
+                    self._fn_mounts.append((tfq, prefix))
+                    self.mounted_router_fns.add(tfq)
+            return None
+        routes: list[_RawRoute] = []
+        if base_var:
+            routes.extend(self._locals[base_var])
+            self._mounted_locals.add(base_var)
+        for _call, mname, args in chain if base_var else chain[1:]:
+            if mname == "route":
+                route_str, spec = (
+                    ("", args[0])
+                    if is_actix_res and len(args) == 1
+                    else (
+                        (_unquote_rust_str(args[0], self._src), args[1])
+                        if len(args) >= 2
+                        else (None, None)
+                    )
+                )
+                if route_str is None or spec is None:
+                    continue
+                full_path = _join_rust_route(cur_prefix, route_str)
+                actix_m: str | None = None
+                for m_call, mn, m_args in _unwrap_call_chain(spec, self._src):
+                    ms = mn.rsplit("::", 1)[-1]
+                    if ms in _HTTP_METHODS and not m_args:
+                        actix_m = ms.upper()
+                    elif m_args and ((ms == "to" and actix_m) or ms in _HTTP_METHODS):
+                        method = actix_m if ms == "to" and actix_m else ms.upper()
+                        hn, hfq = self._resolve_handler(m_args[0], mod)
+                        routes.append(
+                            (
+                                method,
+                                full_path,
+                                hn or full_path,
+                                hfq,
+                                self._rel,
+                                m_call.start_point[0] + 1,
+                                m_call.start_point[1],
+                            )
+                        )
+                        actix_m = None
+            elif mname in ("nest", "merge"):
+                sub_p = (
+                    _unquote_rust_str(args[0], self._src)
+                    if mname == "nest" and len(args) >= 2
+                    else ("" if mname == "merge" and args else None)
+                )
+                sub_expr = (
+                    args[1]
+                    if mname == "nest" and len(args) >= 2
+                    else (args[0] if mname == "merge" and args else None)
+                )
+                if (
+                    sub_p is not None
+                    and sub_expr is not None
+                    and (
+                        sub := self._collect_router_expr(
+                            sub_expr, _join_rust_route(cur_prefix, sub_p), mod
+                        )
+                    )
+                ):
+                    routes.extend(sub)
+            elif mname == "service" and args:
+                svc = args[0]
+                if svc.type in ("identifier", "scoped_identifier") and not (
+                    svc.type == "identifier" and _node_text(svc, self._src) in self._locals
+                ):
+                    _, tfq = self._resolve_handler(svc, mod)
+                    if tfq:
+                        self.actix_scope_mounts.append((tfq, cur_prefix))
+                        self.mounted_actix_fns.add(tfq)
+                elif sub := self._collect_router_expr(svc, cur_prefix, mod):
+                    routes.extend(sub)
+        return routes
+
+    def _scan_block(self, block: Node, fn_fq: str, mod: str) -> None:
+        self._locals, self._mounted_locals, self._fn_mounts = {}, set(), []
+        direct_routes: list[_RawRoute] = []
+
+        def handle(expr: Node, target_var: str | None = None) -> None:
+            res = self._collect_router_expr(expr, "", mod)
+            if res is None:
+                return
+            if target_var is not None:
+                self._locals[target_var] = res
+                self._mounted_locals.discard(target_var)
+            else:
+                direct_routes.extend(res)
+
+        for stmt in block.named_children:
+            if stmt.type == "let_declaration":
+                pat, val = stmt.child_by_field_name("pattern"), stmt.child_by_field_name("value")
+                if pat is not None and pat.type == "identifier" and val is not None:
+                    handle(val, _node_text(pat, self._src))
+            elif stmt.type == "expression_statement" and stmt.named_children:
+                inner = stmt.named_children[0]
+                if inner.type == "assignment_expression":
+                    left, right = (
+                        inner.child_by_field_name("left"),
+                        inner.child_by_field_name("right"),
+                    )
+                    if left is not None and left.type == "identifier" and right is not None:
+                        handle(right, _node_text(left, self._src))
+                elif inner.type == "call_expression":
+                    handle(inner)
+            elif stmt.type == "call_expression":
+                handle(stmt)
+            elif stmt.type == "return_expression" and stmt.named_children:
+                handle(stmt.named_children[0])
+        for var, rts in self._locals.items():
+            if var not in self._mounted_locals:
+                direct_routes.extend(rts)
+        if direct_routes:
+            self.fn_router_routes.setdefault(fn_fq, []).extend(direct_routes)
+        if self._fn_mounts:
+            self.fn_router_mounts.setdefault(fn_fq, []).extend(self._fn_mounts)
+
+    def collect_file(
+        self, container: Node, mod: str, rel_path: str, source_bytes: bytes, imports: dict[str, str]
+    ) -> None:
+        self._src, self._rel, self._imp = source_bytes, rel_path, imports
+        self._collect_container(container, mod)
+
+    def _collect_container(self, container: Node, mod: str) -> None:
+        for child in container.named_children:
+            if any(
+                "cfg(test)" in _node_text(a, self._src).replace(" ", "")
+                for a in _preceding_attributes(child)
+            ):
+                continue
+            if child.type == "function_item":
+                fn_name = _node_text(child.child_by_field_name("name"), self._src)
+                if not fn_name:
+                    continue
+                fn_fq = f"{mod}.{fn_name}"
+                if fn_name == "main":
+                    self.direct_entrypoints.append(
+                        {
+                            "kind": "main",
+                            "name": "main",
+                            "method": None,
+                            "route_or_trigger": f"crate {self.crate_name}",
+                            "file_path": self._rel,
+                            "line": child.start_point[0] + 1,
+                            "col": child.start_point[1],
+                            "symbol_fqname": fn_fq,
+                            "auth_symbols_json": "[]",
+                            "confidence": "exact",
+                        }
+                    )
+                self._collect_actix_attrs(child, fn_name, fn_fq)
+                if body := child.child_by_field_name("body"):
+                    self._scan_block(body, fn_fq, mod)
+            elif (
+                child.type == "mod_item"
+                and (body := child.child_by_field_name("body"))
+                and (submod := _node_text(child.child_by_field_name("name"), self._src))
+            ):
+                self._collect_container(body, f"{mod}.{submod}")
+
+    def finalize(self) -> list[dict[str, Any]]:
+        entrypoints = list(self.direct_entrypoints)
+        seen: set[tuple[Any, ...]] = {
+            (
+                e["kind"],
+                e.get("method"),
+                e["route_or_trigger"],
+                e["file_path"],
+                e["line"],
+                e.get("symbol_fqname"),
+            )
+            for e in entrypoints
+        }
+
+        def add_http(
+            m: str, route: str, hn: str, hfq: str | None, fp: str, ln: int, cl: int
+        ) -> None:
+            key = ("http", m, route, fp, ln, hfq)
+            if key not in seen:
+                seen.add(key)
+                entrypoints.append(
+                    {
+                        "kind": "http",
+                        "name": hn or route,
+                        "method": m,
+                        "route_or_trigger": route,
+                        "file_path": fp,
+                        "line": ln,
+                        "col": cl,
+                        "symbol_fqname": hfq,
+                        "auth_symbols_json": "[]",
+                        "confidence": "exact",
+                    }
+                )
+
+        for target_fq, prefix in self.actix_scope_mounts:
+            for m, raw_p, hn, hfq, fp, ln, cl in self.actix_attr_routes.get(target_fq, ()):
+                add_http(m, _join_rust_route(prefix, raw_p), hn, hfq, fp, ln, cl)
+        for fn_fq, routes in self.actix_attr_routes.items():
+            if fn_fq not in self.mounted_actix_fns:
+                for m, raw_p, hn, hfq, fp, ln, cl in routes:
+                    add_http(m, _join_rust_route("", raw_p), hn, hfq, fp, ln, cl)
+
+        def emit_fn_router(fn_fq: str, prefix: str, visited: set[str]) -> None:
+            if fn_fq in visited:
+                return
+            visited.add(fn_fq)
+            for m, raw_p, hn, hfq, fp, ln, cl in self.fn_router_routes.get(fn_fq, ()):
+                add_http(m, _join_rust_route(prefix, raw_p), hn, hfq, fp, ln, cl)
+            for sub_fq, sub_prefix in self.fn_router_mounts.get(fn_fq, ()):
+                emit_fn_router(sub_fq, _join_rust_route(prefix, sub_prefix), visited)
+            visited.discard(fn_fq)
+
+        for fn_fq in sorted(set(self.fn_router_routes) | set(self.fn_router_mounts)):
+            if fn_fq not in self.mounted_router_fns:
+                emit_fn_router(fn_fq, "", set())
+        return sorted(
+            entrypoints,
+            key=lambda e: (
+                e["file_path"],
+                e["line"],
+                e["kind"],
+                e.get("method") or "",
+                e["route_or_trigger"],
+            ),
+        )
 
 
 class RustPlugin(LanguagePlugin):
@@ -452,7 +870,6 @@ class RustPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
     ) -> IndexResult:
-        del include_tests
         repo_root = unit.root_dir.resolve()
         file_records, symbol_records = (
             definitions if definitions is not None else self.extract_definitions(unit)
@@ -472,6 +889,7 @@ class RustPlugin(LanguagePlugin):
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
+        route_collector = _RustRouteCollector(crate_name, ws_crates, known_fqnames, known_names)
 
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
@@ -518,6 +936,10 @@ class RustPlugin(LanguagePlugin):
                             "ref_role": "method_call",
                         }
                     )
+            if include_tests or not is_test_path(rel_path):
+                route_collector.collect_file(
+                    tree.root_node, module_name, rel_path, source_bytes, explicit_imports
+                )
 
         return IndexResult(
             unit_id=unit.unit_id,
@@ -530,7 +952,7 @@ class RustPlugin(LanguagePlugin):
             files=file_records,
             symbols=symbol_records,
             references=references,
-            entrypoints=[],
+            entrypoints=route_collector.finalize(),
             infra_artifacts=[],
             facts=facts,
             symbol_relations=relations_from_inherits_facts(facts),

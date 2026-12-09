@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for PR-R2: Rust entrypoints & HTTP routes (CLI main, Axum, Actix-web)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from arch_indexer.indexer import run_index
+from arch_indexer.reach import query_reach
+
+
+def _index_crate(root: Path, name: str, files: dict[str, str]) -> tuple[dict, sqlite3.Connection]:
+    (root / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    for rel, content in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    cache_dir = root / ".cache"
+    assert run_index(root, offline=True, cache_dir=cache_dir) in (0, 2)
+    graph = json.loads((root / "docs" / "graph.json").read_text(encoding="utf-8"))
+    return graph, sqlite3.connect(next((cache_dir / "repos").glob("*/index.db")))
+
+
+def _http_eps(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+    rows = conn.execute(
+        "SELECT method, route_or_trigger, symbol_fqname FROM entrypoints WHERE kind = 'http'"
+    ).fetchall()
+    return {(r[0], r[1]): r[2] for r in rows}
+
+
+def test_cli_main_and_tokio_main_reach(tmp_path: Path) -> None:
+    graph, conn = _index_crate(
+        tmp_path,
+        "cli-app",
+        {
+            "src/main.rs": (
+                "mod worker;\nuse worker::run;\n\n"
+                "#[tokio::main]\nasync fn main() {\n    run().await;\n}\n"
+            ),
+            "src/worker.rs": "pub async fn run() {\n    step();\n}\nfn step() {}\n",
+            "tests/integration.rs": "fn main() {}\n",
+        },
+    )
+    try:
+        assert "ep:main:main" in {n["id"] for n in graph["nodes"]}
+        eps = conn.execute(
+            "SELECT kind, name, symbol_fqname, file_path FROM entrypoints"
+        ).fetchall()
+        assert eps == [("main", "main", "cli_app.main", "src/main.rs")]
+        assert "cli_app.main" in {
+            c["entrypoint"]["symbol_fqname"] for c in query_reach(conn, "run")["chains"]
+        }
+        assert "cli_app.main" in {
+            c["entrypoint"]["symbol_fqname"] for c in query_reach(conn, "step")["chains"]
+        }
+    finally:
+        conn.close()
+
+
+def test_sync_fn_main_excludes_cfg_test(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "sync-cli",
+        {
+            "src/main.rs": (
+                "fn helper() {}\nfn main() { helper(); }\n"
+                "#[cfg(test)]\nmod tests { fn main() {} }\n"
+            )
+        },
+    )
+    try:
+        assert conn.execute("SELECT kind, name, symbol_fqname FROM entrypoints").fetchall() == [
+            ("main", "main", "sync_cli.main")
+        ]
+        assert query_reach(conn, "helper")["count"] >= 1
+    finally:
+        conn.close()
+
+
+def test_axum_nested_router_and_reach(tmp_path: Path) -> None:
+    graph, conn = _index_crate(
+        tmp_path,
+        "axum-api",
+        {
+            "src/main.rs": (
+                "mod handlers;\nmod service;\nmod db;\n"
+                "use axum::{Router, routing::{get, post}};\nuse handlers::{create, list};\n\n"
+                'fn sub_router() -> Router { Router::new().route("/health", get(health)) }\n'
+                "async fn health() {}\n\n"
+                "#[tokio::main]\nasync fn main() {\n"
+                '    let users = Router::new().route("/users/:id", post(create).get(list));\n'
+                '    let _app = Router::new().nest("/api", users).nest("/sys", sub_router())'
+                '.nest("/inline", Router::new().route("/ping/:key", get(health)));\n}\n'
+            ),
+            "src/handlers.rs": (
+                "use crate::service;\n"
+                "pub async fn create() { service::create_user().await; }\n"
+                "pub async fn list() {}\n"
+            ),
+            "src/service.rs": "use crate::db;\npub async fn create_user() { db::insert_user(); }\n",
+            "src/db.rs": "pub fn insert_user() {}\n",
+        },
+    )
+    try:
+        node_ids = {n["id"] for n in graph["nodes"]}
+        assert {
+            "ep:POST:/api/users/{id}",
+            "ep:GET:/api/users/{id}",
+            "ep:GET:/sys/health",
+            "ep:GET:/inline/ping/{key}",
+        } <= node_ids
+        assert "ep:POST:/users/{id}" not in node_ids
+        assert "ep:GET:/health" not in node_ids
+        http_eps = _http_eps(conn)
+        assert http_eps[("POST", "/api/users/{id}")] == "axum_api.handlers.create"
+        assert http_eps[("GET", "/api/users/{id}")] == "axum_api.handlers.list"
+        assert ("POST", "/api/users/{id}") in {
+            (c["entrypoint"]["method"], c["entrypoint"]["route_or_trigger"])
+            for c in query_reach(conn, "insert_user")["chains"]
+            if c["entrypoint"]["kind"] == "http"
+        }
+    finally:
+        conn.close()
+
+
+def test_actix_web_attributes_and_scope(tmp_path: Path) -> None:
+    graph, conn = _index_crate(
+        tmp_path,
+        "actix-api",
+        {
+            "src/main.rs": (
+                "use actix_web::{App, get, post, put, delete, patch, web};\n"
+                '#[post("/items")]\nasync fn create_item() {}\n'
+                '#[get("/items/{id}")]\nasync fn get_item() {}\n'
+                '#[put("/items/{id}")]\nasync fn update_item() {}\n'
+                '#[delete("/items/{id}")]\nasync fn delete_item() {}\n'
+                '#[patch("/items/{id}")]\nasync fn patch_item() {}\n'
+                "async fn health() {}\n"
+                "#[actix_web::main]\nasync fn main() {\n"
+                '    let _app = App::new().service(web::scope("/api").service(get_item)'
+                ".service(update_item).service(delete_item).service(patch_item)"
+                '.route("/health", web::get().to(health)));\n}\n'
+            ),
+        },
+    )
+    try:
+        node_ids = {n["id"] for n in graph["nodes"]}
+        assert {
+            "ep:POST:/items",
+            "ep:GET:/api/items/{id}",
+            "ep:PUT:/api/items/{id}",
+            "ep:DELETE:/api/items/{id}",
+            "ep:PATCH:/api/items/{id}",
+            "ep:GET:/api/health",
+        } <= node_ids
+        assert "ep:GET:/items/{id}" not in node_ids
+        http_eps = _http_eps(conn)
+        assert http_eps[("POST", "/items")] == "actix_api.create_item"
+        assert http_eps[("GET", "/api/items/{id}")] == "actix_api.get_item"
+        assert http_eps[("GET", "/api/health")] == "actix_api.health"
+    finally:
+        conn.close()
