@@ -294,6 +294,15 @@ class ScopeOptions:
 
 
 @dataclass(frozen=True)
+class PrCheckOptions:
+    """Configurable PR check suppression options from ``.arch-indexer.toml`` ``[pr_check]``."""
+
+    ignore_categories: tuple[str, ...] = ()
+    ignore_paths: tuple[str, ...] = ()
+    ignore_finding_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RepoRuleConfig:
     """Overrides loaded from a repository `.arch-indexer.toml`."""
 
@@ -306,6 +315,7 @@ class RepoRuleConfig:
     style_options: StyleOptions = field(default_factory=StyleOptions)
     arch_options: ArchOptions = field(default_factory=ArchOptions)
     scope_options: ScopeOptions = field(default_factory=ScopeOptions)
+    pr_check_options: PrCheckOptions = field(default_factory=PrCheckOptions)
     external_sinks: tuple[SinkOverride, ...] = ()
     sidecars: tuple[SinkOverride, ...] = ()
 
@@ -1034,6 +1044,21 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
                 raise ValueError(f"{REPO_CONFIG_NAME}: scope.exclude_scripts must be a boolean")
             exclude_scripts = raw_exclude_scripts
 
+    ignore_categories: tuple[str, ...] = ()
+    ignore_paths: tuple[str, ...] = ()
+    ignore_finding_ids: tuple[str, ...] = ()
+    raw_pr_check = data.get("pr_check")
+    if raw_pr_check is not None:
+        if not isinstance(raw_pr_check, dict):
+            raise ValueError(f"{REPO_CONFIG_NAME}: [pr_check] must be a table")
+        ignore_categories = _parse_string_list(
+            raw_pr_check.get("ignore_categories"), "pr_check.ignore_categories"
+        )
+        ignore_paths = _parse_string_list(raw_pr_check.get("ignore_paths"), "pr_check.ignore_paths")
+        ignore_finding_ids = _parse_string_list(
+            raw_pr_check.get("ignore_finding_ids"), "pr_check.ignore_finding_ids"
+        )
+
     sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
     external_sinks = parse_sink_overrides(data.get("external_sinks"), section="external_sinks")
 
@@ -1056,6 +1081,11 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
             exclude_globs=exclude_globs,
             include_globs=include_globs,
             exclude_scripts=exclude_scripts,
+        ),
+        pr_check_options=PrCheckOptions(
+            ignore_categories=ignore_categories,
+            ignore_paths=ignore_paths,
+            ignore_finding_ids=ignore_finding_ids,
         ),
         external_sinks=external_sinks,
         sidecars=sidecars,

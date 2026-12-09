@@ -193,7 +193,8 @@ def _matches_scope_glob(rel_path: str, pattern: str) -> bool:
     return _match_glob_parts(path_parts, pat_parts)
 
 
-def _matches_any_glob(path: str, patterns: Iterable[str]) -> bool:
+def matches_any_glob(path: str, patterns: Iterable[str]) -> bool:
+    """Whether ``path`` matches any segment-aware scope glob in ``patterns``."""
     norm = _normalize_rel_path(path)
     if not norm:
         return False
@@ -279,9 +280,9 @@ def is_excluded_by_scope(path: str, scope_options: ScopeOptions | None = None) -
     """Whether ``path`` is excluded by ``[scope]`` rules or default ``e2e/`` exclusion."""
     if scope_options is None:
         return _is_default_excluded(path)
-    if _matches_any_glob(path, scope_options.include_globs):
+    if matches_any_glob(path, scope_options.include_globs):
         return False
-    if _matches_any_glob(path, scope_options.exclude_globs):
+    if matches_any_glob(path, scope_options.exclude_globs):
         return True
     if scope_options.exclude_scripts and _has_dir_segment(path, "scripts"):
         return True
@@ -294,7 +295,7 @@ def in_scope(
     scope_options: ScopeOptions | None = None,
 ) -> bool:
     """Whether a path may shape architecture outputs under the current scope."""
-    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+    if scope_options is not None and matches_any_glob(path, scope_options.include_globs):
         return True
     if is_excluded_by_scope(path, scope_options):
         return False
@@ -307,7 +308,7 @@ def in_scope_for_entrypoints(
     scope_options: ScopeOptions | None = None,
 ) -> bool:
     """Whether a path may contribute rule-based entrypoints under the current scope."""
-    if scope_options is not None and _matches_any_glob(path, scope_options.include_globs):
+    if scope_options is not None and matches_any_glob(path, scope_options.include_globs):
         return True
     if is_excluded_by_scope(path, scope_options):
         return False

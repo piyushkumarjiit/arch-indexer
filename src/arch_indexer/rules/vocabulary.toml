@@ -1,0 +1,239 @@
+schema_version = "1.0"
+
+[[terms]]
+preferred = "use"
+meaning = "Apply or invoke a tool, library, flag, or value."
+banned = ["utilize", "utilise", "utilizing", "utilized", "utilizes", "utilization", "leverage", "leveraging", "leveraged", "leverages", "employ"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "start"
+meaning = "Begin a process, service, or task."
+banned = ["commence", "initiate", "spin up", "kick off"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "stop"
+meaning = "End a running process, service, or task."
+banned = ["cease", "tear down"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "verify"
+meaning = "Confirm a condition, state, or output."
+banned = ["ascertain", "sanity-check", "sanity check"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "enable"
+meaning = "Allow a feature or workflow to run."
+banned = ["facilitate", "empower", "streamline", "unlock"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "return"
+meaning = "Produce a value or response from a function or endpoint."
+banned = ["yield back", "hand back", "spit out"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "fail"
+meaning = "Stop with an error or non-zero status."
+banned = ["blow up", "crash out", "choke"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "data store"
+meaning = "Database, cache, or file system that holds state."
+banned = ["persistence layer", "storage tier", "backing store"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "create"
+meaning = "Make a new file, record, or resource."
+banned = ["instantiate", "stand up", "spin out"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "delete"
+meaning = "Remove a file, record, or resource."
+banned = ["nuke", "purge out", "obliterate"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "send"
+meaning = "Transmit a message, request, or event."
+banned = ["dispatch out", "fire off", "emit out"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "receive"
+meaning = "Accept an incoming message, request, or event."
+banned = ["ingest in", "consume in"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "show"
+meaning = "Display output or state to the user."
+banned = ["surface up", "expose out"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "change"
+meaning = "Modify a configuration, file, or state."
+banned = ["mutate", "tweak"]
+scope = "docs"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "need"
+meaning = "Require a prerequisite, dependency, or input."
+banned = ["necessitate"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "help"
+meaning = "Assist a user or component in completing a task."
+banned = ["ameliorate"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "before"
+meaning = "Preceding a step or event in time or order."
+banned = ["prior to"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "after"
+meaning = "Following a step or event in time or order."
+banned = ["subsequent to"]
+scope = "all"
+category = "vocabulary"
+source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "many"
+meaning = "A large count of items or requests."
+banned = ["myriad", "plethora"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "reliable"
+meaning = "Behaves consistently without unexpected failures."
+banned = ["bulletproof", "battle-tested", "rock-solid"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "complex"
+meaning = "Having many interacting parts."
+banned = ["convoluted", "labyrinthine"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "run"
+meaning = "Execute a command, script, or workflow."
+banned = ["kickstart", "trigger off"]
+scope = "procedural"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "endpoint"
+meaning = "HTTP or RPC address exposed by a server."
+banned = ["end-point", "end point"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "entrypoint"
+meaning = "Primary function, CLI command, or route where execution begins."
+banned = ["entry-point", "entry point"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "codebase"
+meaning = "All source files belonging to a repository."
+banned = ["code base", "code-base"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "webhook"
+meaning = "HTTP callback triggered by an event."
+banned = ["web-hook", "web hook"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "database"
+meaning = "Structured store queried by the application."
+banned = ["data base", "data-base"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "microservice"
+meaning = "Independently deployed service in a distributed system."
+banned = ["micro-service"]
+scope = "all"
+category = "spelling"
+source = "authored"
+
+[acronyms]
+# Starter list of common software acronyms exempt from STYLE-12; extended by [style] allow_acronyms
+starter_allow = [
+  "AI", "API", "ASCII", "AST", "AWS", "CD", "CDN", "CI", "CLI", "CORS", "CPU",
+  "CRUD", "CSRF", "CSS", "CSV", "DAO", "DB", "DNS", "DOM", "DTO", "EOF", "GCP",
+  "GHCR", "GRPC", "HTML", "HTTP", "HTTPS", "IAM", "ID", "IDE", "IDS", "IO", "IP",
+  "JDBC", "JDK", "JPA", "JS", "JSON", "JVM", "JWT", "K8S", "LAN", "LLM", "MCP",
+  "MFA", "ML", "OAUTH", "OCR", "OIDC", "ORM", "OS", "OTLP", "PDF", "PEM", "PG",
+  "PID", "PII", "PR", "RAM", "RBAC", "REST", "RFC", "RPC", "S3", "SARIF", "SCC",
+  "SCIP", "SDK", "SHA", "SLA", "SLO", "SPA", "SQL", "SSE", "SSH", "SSL", "SSO",
+  "SVG", "TCP", "TLS", "TOML", "TS", "TSX", "TTL", "UDP", "UI", "UID", "URI",
+  "URL", "UTF", "UUID", "UX", "VM", "WS", "XML", "XSS", "YAML", "YML",
+]

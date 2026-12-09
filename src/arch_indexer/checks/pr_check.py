@@ -1,0 +1,724 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Base-vs-head PR architectural diff engine (``arch-indexer pr-check``)."""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import importlib.metadata
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.blast_radius import compute_blast_radius
+from arch_indexer.checks.arch import ArchCheckReport, check_arch
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.rule_engine import REPO_CONFIG_NAME, load_rule_overrides
+from arch_indexer.core.source_scope import is_test_path, matches_any_glob
+from arch_indexer.core.store import IndexStore
+from arch_indexer.core.toolchain import GRADLE_BUILD_FILES, is_gateway_config_file, is_infra_file
+from arch_indexer.indexer import EXIT_ERROR, run_index
+from arch_indexer.storage.state import RepoSnapshot, compute_delta, symbol_key
+
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_ORIGIN_SLUG_RE = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
+_CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".go", ".rs")
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        raise ValueError(
+            f"git {' '.join(args)} failed: {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    return proc.stdout.strip()
+
+
+def _resolve_tool_version(override: str | None) -> str:
+    if override and override.strip():
+        return override.strip()
+    pkg_root = Path(__file__).resolve().parents[3]
+    if (pkg_root / ".git").exists():
+        try:
+            return _git(pkg_root, "rev-parse", "HEAD")
+        except ValueError:
+            pass
+    try:
+        return importlib.metadata.version("arch-indexer")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.1.0"
+
+
+def _resolve_repo_slug(repo: Path, override: str | None) -> str:
+    if override and override.strip():
+        return override.strip()
+    try:
+        match = _ORIGIN_SLUG_RE.search(_git(repo, "config", "--get", "remote.origin.url"))
+        if match:
+            return match.group(1)
+    except ValueError:
+        pass
+    return repo.name
+
+
+def _parse_name_status(repo: Path, base_sha: str, head_sha: str) -> tuple[set[str], dict[str, str]]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "-M", "--name-status", "-z", f"{base_sha}..{head_sha}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ValueError(proc.stderr.decode("utf-8", errors="replace").strip() or "git diff failed")
+    tokens = [t for t in proc.stdout.decode("utf-8", errors="replace").split("\0") if t]
+    changed_files: set[str] = set()
+    rename_map: dict[str, str] = {}
+    i = 0
+    while i < len(tokens):
+        code = tokens[i][0]
+        if code in ("R", "C") and i + 2 < len(tokens):
+            if code == "R":
+                rename_map[tokens[i + 1]] = tokens[i + 2]
+            changed_files.add(tokens[i + 2])
+            i += 3
+        elif i + 1 < len(tokens):
+            changed_files.add(tokens[i + 1])
+            i += 2
+        else:
+            i += 1
+    return changed_files, rename_map
+
+
+def _parse_changed_lines(repo: Path, base_sha: str, head_sha: str) -> dict[str, set[int]]:
+    out = _git(repo, "diff", "-M", "-U0", f"{base_sha}..{head_sha}")
+    changed_lines: dict[str, set[int]] = {}
+    current_file: str | None = None
+    in_header = False
+    for line in out.splitlines():
+        if line.startswith("diff --git "):
+            current_file = None
+            in_header = True
+        elif in_header and line.startswith("+++ "):
+            target = line[4:].strip()
+            current_file = None if target == "/dev/null" else target.removeprefix("b/")
+            in_header = False
+        elif line.startswith("@@ ") and current_file is not None:
+            in_header = False
+            match = _HUNK_RE.match(line)
+            if match:
+                start = int(match.group(1))
+                count = int(match.group(2)) if match.group(2) is not None else 1
+                changed_lines.setdefault(current_file, set()).update(
+                    range(start, start + max(count, 1))
+                )
+    return changed_lines
+
+
+def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
+    norm_docs = docs_dir.strip("/")
+    overview_rel = f"{norm_docs}/arch/overview.json" if norm_docs else "arch/overview.json"
+    if rel in (REPO_CONFIG_NAME, overview_rel) or is_gateway_config_file(rel):
+        return True
+    base = os.path.basename(rel)
+    if (
+        rel.endswith(_CODE_SUFFIXES)
+        or base
+        in (
+            "pyproject.toml",
+            "setup.py",
+            "package.json",
+            "pom.xml",
+            "go.mod",
+            "Cargo.toml",
+            "Cargo.lock",
+            *GRADLE_BUILD_FILES,
+        )
+        or fnmatch.fnmatch(base, "requirements*.txt")
+        or fnmatch.fnmatch(base, "tsconfig*.json")
+    ):
+        return True
+    full = repo / rel
+    return is_infra_file(rel, full_path=full if full.is_file() else None)
+
+
+def _extract_base_archive(repo: Path, base_sha: str, dest: Path) -> None:
+    proc = subprocess.Popen(
+        ["git", "-C", str(repo), "archive", "--format=tar", base_sha],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+            tf.extractall(dest, filter="data")
+    finally:
+        proc.stdout.close()
+    stderr = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
+    if proc.wait() != 0:
+        raise ValueError(f"git archive failed for {base_sha}: {stderr}")
+
+
+def _copy_overview(repo_root: Path, docs_dir: str, out_docs: Path) -> None:
+    src = repo_root / docs_dir / "arch" / "overview.json"
+    if src.is_file():
+        dst = out_docs / "arch" / "overview.json"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def _secret_digest(root: Path, rel_path: str, line_no: int) -> str:
+    try:
+        lines = (root / rel_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    raw = lines[line_no - 1].strip() if 1 <= line_no <= len(lines) else ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _rename_snapshot(snapshot: RepoSnapshot, rename_map: Mapping[str, str]) -> RepoSnapshot:
+    if not rename_map:
+        return snapshot
+    files = {
+        rename_map.get(p, p): {**rec, "path": rename_map.get(p, p)}
+        for p, rec in snapshot.files.items()
+    }
+    symbols: dict[str, list[dict[str, Any]]] = {}
+    for recs in snapshot.symbols.values():
+        for rec in recs:
+            np = rename_map.get(rec["file_path"], rec["file_path"])
+            symbols.setdefault(symbol_key(np, rec["fqname"], rec["kind"]), []).append(
+                {**rec, "file_path": np}
+            )
+    return RepoSnapshot(files=files, symbols={k: tuple(v) for k, v in symbols.items()})
+
+
+def _iter_keyed_items(
+    report: ArchCheckReport,
+    root: Path,
+    rename_map: Mapping[str, str],
+) -> list[tuple[str, str, str, str, int, str, str, dict[str, Any]]]:
+    """Return ``(cat, sev, stable_key, file, line, sym, msg, details)`` for 7 categories."""
+    ai = report.ai_audit or {}
+    items: list[tuple[str, str, str, str, int, str, str, dict[str, Any]]] = []
+    for r in ai.get("unprotected_mutating_routes", ()):
+        fp, sym = rename_map.get(r["file"], r["file"]), str(r.get("symbol_fqname") or "")
+        items.append(
+            (
+                "NEW_UNPROTECTED_MUTATING_ROUTE",
+                "high",
+                f"{fp}|{r['method']}|{r['route']}|{sym}",
+                fp,
+                int(r.get("line") or 0),
+                sym,
+                f"{r['method']} {r['route']} has no auth middleware "
+                f"({r.get('protected_siblings', 0)} protected siblings)",
+                {
+                    "method": r["method"],
+                    "route": r["route"],
+                    "protected_siblings": r.get("protected_siblings", 0),
+                },
+            )
+        )
+    for s in ai.get("potential_secrets", ()):
+        orig, line, kind = s["file"], int(s.get("line") or 0), str(s["kind"])
+        fp = rename_map.get(orig, orig)
+        items.append(
+            (
+                "NEW_POTENTIAL_SECRET",
+                "high",
+                f"{fp}|{kind}|{_secret_digest(root, orig, line)}",
+                fp,
+                line,
+                "",
+                f"Potential {kind} secret detected in {fp}:{line}",
+                {"kind": kind},
+            )
+        )
+    for v in report.rule_violations:
+        fp = rename_map.get(str(v.get("file") or ""), str(v.get("file") or ""))
+        items.append(
+            (
+                "NEW_FORBIDDEN_DEPENDENCY",
+                "high",
+                f"{v['rule']}|{v['source_node']}|{v['target_node']}|{v['edge_kind']}|{fp}",
+                fp,
+                int(v.get("line") or 0),
+                str(v.get("source_node") or ""),
+                f"Forbidden dependency '{v['rule']}': {v['source_node']} -> {v['target_node']}",
+                {"rule": v["rule"], "edge_kind": v["edge_kind"]},
+            )
+        )
+    for m in report.dead_modules:
+        mid, mpath = str(m["module_id"]), str(m.get("path") or ".")
+        items.append(
+            (
+                "NEW_DEAD_MODULE",
+                "medium",
+                mid,
+                mpath,
+                0,
+                "",
+                f"Dead/unreachable module {mid} ({mpath})",
+                {"module_id": mid, "language": m.get("language", "unknown")},
+            )
+        )
+    for r in ai.get("dead_fe_routes", ()):
+        fp = rename_map.get(r["file"], r["file"])
+        items.append(
+            (
+                "NEW_DEAD_FE_ROUTE",
+                "medium",
+                f"{fp}|{r['method']}|{r['route']}",
+                fp,
+                int(r.get("line") or 0),
+                "",
+                f"Frontend route {r['method']} {r['route']} has no matching backend handler",
+                {"method": r["method"], "route": r["route"]},
+            )
+        )
+    for h in ai.get("unwired_handlers", ()):
+        fp, sym = rename_map.get(h["file"], h["file"]), str(h.get("symbol_fqname") or "")
+        items.append(
+            (
+                "NEW_UNWIRED_HANDLER",
+                "low",
+                f"{fp}|{h['method']}|{h['route']}|{sym}",
+                fp,
+                int(h.get("line") or 0),
+                sym,
+                f"Backend handler {h['method']} {h['route']} has no frontend caller",
+                {"method": h["method"], "route": h["route"]},
+            )
+        )
+    for ep in report.orphan_entrypoints:
+        fp = rename_map.get(str(ep.get("file") or ""), str(ep.get("file") or ""))
+        items.append(
+            (
+                "NEW_ORPHAN_ENTRYPOINT",
+                "low",
+                f"{ep['node_id']}|{fp}",
+                fp,
+                int(ep.get("line") or 0),
+                "",
+                f"Orphan entrypoint {ep['node_id']} has no incoming or outgoing edges",
+                {"node_id": ep["node_id"]},
+            )
+        )
+    return items
+
+
+def _collect_findings(
+    base_report: ArchCheckReport,
+    base_root: Path,
+    head_report: ArchCheckReport,
+    head_root: Path,
+    head_graph: Mapping[str, Any],
+    rename_map: Mapping[str, str],
+    changed_files: set[str],
+    changed_lines: Mapping[str, set[int]],
+    changed_symbols: set[str],
+) -> tuple[list[dict[str, Any]], int]:
+    base_items = _iter_keyed_items(base_report, base_root, rename_map)
+    base_keys = {(cat, skey) for cat, _, skey, *_ in base_items}
+    base_sccs = [frozenset(str(m) for m in s["modules"]) for s in base_report.sccs]
+    preexisting_count = len(base_items) + len(base_sccs)
+
+    mod_files: dict[str, set[str]] = {}
+    for f in head_graph.get("files", ()):
+        if isinstance(f, Mapping) and f.get("module_id") and f.get("path"):
+            mod_files.setdefault(str(f["module_id"]), set()).add(str(f["path"]))
+
+    findings: list[dict[str, Any]] = []
+    for cat, sev, skey, fp, line, sym, msg, details in _iter_keyed_items(
+        head_report, head_root, {}
+    ):
+        if (cat, skey) in base_keys:
+            continue
+        if cat == "NEW_DEAD_MODULE":
+            mfiles = mod_files.get(skey, set())
+            in_diff = bool(mfiles & changed_files) or (
+                fp != "."
+                and any(cf == fp or cf.startswith(fp.rstrip("/") + "/") for cf in changed_files)
+            )
+        elif cat in ("NEW_UNPROTECTED_MUTATING_ROUTE", "NEW_UNWIRED_HANDLER"):
+            in_diff = line in changed_lines.get(fp, ()) or (bool(sym) and sym in changed_symbols)
+        elif cat in ("NEW_DEAD_FE_ROUTE", "NEW_ORPHAN_ENTRYPOINT"):
+            in_diff = (line in changed_lines.get(fp, ())) if line > 0 else (fp in changed_files)
+        elif cat == "NEW_FORBIDDEN_DEPENDENCY":
+            in_diff = fp in changed_files and (line <= 0 or line in changed_lines.get(fp, ()))
+        else:
+            in_diff = line in changed_lines.get(fp, ())
+        findings.append(
+            {
+                "finding_id": hashlib.sha256(f"{cat}|{skey}".encode()).hexdigest()[:12],
+                "category": cat,
+                "severity": sev,
+                "in_diff": in_diff,
+                "file": fp,
+                "line": line,
+                "symbol": sym,
+                "message": msg,
+                "details": details,
+                "suppressed": False,
+                "suppression_reason": None,
+            }
+        )
+
+    for scc in head_report.sccs:
+        h_set = frozenset(str(m) for m in scc["modules"])
+        if any(h_set <= b_set for b_set in base_sccs):
+            continue
+        mods = sorted(h_set)
+        expanded = sorted(set().union(*(b for b in base_sccs if b < h_set)))
+        details = {"modules": mods, **({"expanded_from": expanded} if expanded else {})}
+        scc_files = set().union(*(mod_files.get(m, set()) for m in h_set))
+        skey = ",".join(mods)
+        findings.append(
+            {
+                "finding_id": hashlib.sha256(f"NEW_DEPENDENCY_CYCLE|{skey}".encode()).hexdigest()[
+                    :12
+                ],
+                "category": "NEW_DEPENDENCY_CYCLE",
+                "severity": "medium",
+                "in_diff": bool(scc_files & changed_files),
+                "file": sorted(scc_files)[0] if scc_files else "",
+                "line": 0,
+                "symbol": "",
+                "message": f"Dependency cycle among {len(mods)} modules: {', '.join(mods[:5])}",
+                "details": details,
+                "suppressed": False,
+                "suppression_reason": None,
+            }
+        )
+    return findings, preexisting_count
+
+
+def _apply_suppressions(
+    findings: list[dict[str, Any]],
+    ignore_categories: Sequence[str],
+    ignore_paths: Sequence[str],
+    ignore_finding_ids: Sequence[str],
+) -> None:
+    cat_set, id_set = set(ignore_categories), set(ignore_finding_ids)
+    for f in findings:
+        if f["category"] in cat_set:
+            f["suppressed"], f["suppression_reason"] = True, "category"
+        elif f["file"] and matches_any_glob(f["file"], ignore_paths):
+            f["suppressed"], f["suppression_reason"] = True, "path"
+        elif f["finding_id"] in id_set:
+            f["suppressed"], f["suppression_reason"] = True, "finding_id"
+
+
+def _merge_blast_radius(head_br: dict[str, Any], del_br: dict[str, Any] | None) -> dict[str, Any]:
+    ep_keys = ("id", "kind", "method", "route_or_trigger", "file_path", "line", "min_depth")
+    eps: dict[str, dict[str, Any]] = {}
+    mods: set[str] = set()
+    bounds: set[str] = set()
+    for br in (head_br, del_br):
+        if not br:
+            continue
+        for ep in br.get("impacted_entrypoints", ()):
+            eid = str(ep.get("id") or "")
+            if eid not in eps or int(ep.get("min_depth", 0)) < int(eps[eid].get("min_depth", 0)):
+                eps[eid] = {k: ep.get(k) for k in ep_keys}
+        mods.update(str(m) for m in br.get("impacted_modules", ()) if m)
+        for b in br.get("impacted_boundaries", ()):
+            bid = str(b.get("id") or "") if isinstance(b, Mapping) else str(b or "")
+            if bid:
+                bounds.add(bid)
+    return {
+        "seeds_count": len(head_br.get("seeds", ()))
+        + (len(del_br.get("seeds", ())) if del_br else 0),
+        "truncated": bool(head_br.get("truncated")) or bool(del_br and del_br.get("truncated")),
+        "impacted_entrypoints": sorted(
+            eps.values(), key=lambda e: (int(e.get("min_depth") or 0), str(e.get("id") or ""))
+        ),
+        "impacted_modules": sorted(mods),
+        "impacted_boundaries": sorted(bounds),
+    }
+
+
+def _evaluate_passed(findings: Sequence[dict[str, Any]], fail_on: str) -> bool:
+    if fail_on == "none":
+        return True
+    active = [f for f in findings if not f["suppressed"] and f["in_diff"]]
+    if fail_on == "high":
+        return not any(f["severity"] == "high" for f in active)
+    if fail_on == "medium":
+        return not any(f["severity"] in ("high", "medium") for f in active)
+    return not active
+
+
+def run_pr_check(
+    repo_path: str | Path,
+    *,
+    base: str,
+    head: str = "HEAD",
+    docs_dir: str = "docs",
+    extra_forbid: Sequence[str] | None = None,
+    offline: bool = True,
+    max_depth: int = 4,
+    tool_version: str | None = None,
+    pr_number: int | None = None,
+    repo_slug: str | None = None,
+    include_tests: bool = False,
+    fail_on: str = "none",
+) -> dict[str, Any]:
+    """Run base-vs-head architectural diff and blast radius analysis."""
+    if max_depth < 0 or max_depth > 12:
+        raise ValueError("max_depth must be between 0 and 12")
+    repo = Path(repo_path).resolve()
+    if not repo.is_dir():
+        raise ValueError(f"Repository path does not exist: {repo}")
+
+    t_start = time.perf_counter()
+    checked_out_sha = _git(repo, "rev-parse", "HEAD")
+    head_sha = _git(repo, "rev-parse", head)
+    if head_sha != checked_out_sha:
+        raise ValueError(
+            f"--head ({head} -> {head_sha[:7]}) must match checked-out HEAD ({checked_out_sha[:7]})"
+        )
+    base_sha = _git(repo, "rev-parse", base)
+    now_utc = datetime.now(timezone.utc)
+    slug = _resolve_repo_slug(repo, repo_slug)
+    pr_tag = f"pr{pr_number}" if pr_number is not None else "local"
+    run_id = (
+        f"{now_utc.strftime('%Y%m%dT%H%M%SZ')}-{slug.replace('/', '-')}-{pr_tag}-{head_sha[:7]}"
+    )
+
+    t0 = time.perf_counter()
+    changed_files, rename_map = _parse_name_status(repo, base_sha, head_sha)
+    changed_lines = _parse_changed_lines(repo, base_sha, head_sha)
+    git_diff_sec = round(time.perf_counter() - t0, 3)
+
+    base_payload: dict[str, Any] = {
+        "schema_version": "1.0",
+        "run_id": run_id,
+        "timestamp_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tool_version": _resolve_tool_version(tool_version),
+        "repo": slug,
+        "pr_number": pr_number,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "index_tier": "tier2-offline" if offline else "tier1-auto",
+    }
+    if not any(_is_code_or_config_file(p, repo, docs_dir) for p in changed_files):
+        return {
+            **base_payload,
+            "status": "no_code_changes",
+            "timing_sec": {
+                "git_diff": git_diff_sec,
+                "total": round(time.perf_counter() - t_start, 3),
+            },
+            "delta": {
+                "changed_files": len(changed_files),
+                "renamed_files": len(rename_map),
+                "added_symbols": 0,
+                "modified_symbols": 0,
+                "moved_symbols": 0,
+                "deleted_symbols": 0,
+            },
+            "blast_radius": {
+                "seeds_count": 0,
+                "truncated": False,
+                "impacted_entrypoints": [],
+                "impacted_modules": [],
+                "impacted_boundaries": [],
+            },
+            "findings": [],
+            "summary": {
+                "new_high": 0,
+                "new_medium": 0,
+                "new_low": 0,
+                "untouched_count": 0,
+                "suppressed_count": 0,
+                "preexisting_count": 0,
+                "fail_on": fail_on,
+                "passed": True,
+            },
+            "limitations": [],
+        }
+
+    with tempfile.TemporaryDirectory(prefix="arch-pr-check-") as tmp:
+        tp = Path(tmp)
+        base_dir, base_docs, base_cache, head_docs, head_cache = (
+            tp / "base",
+            tp / "base-docs",
+            tp / "base-cache",
+            tp / "head-docs",
+            tp / "head-cache",
+        )
+        for d in (base_dir, base_docs, base_cache, head_docs, head_cache):
+            d.mkdir()
+
+        t0 = time.perf_counter()
+        _extract_base_archive(repo, base_sha, base_dir)
+        base_archive_sec = round(time.perf_counter() - t0, 3)
+
+        t0 = time.perf_counter()
+        _copy_overview(base_dir, docs_dir, base_docs)
+        if (
+            run_index(
+                base_dir,
+                offline=offline,
+                docs_dir=str(base_docs),
+                cache_dir=base_cache,
+                include_tests=include_tests,
+            )
+            == EXIT_ERROR
+        ):
+            raise RuntimeError("Base repository indexing failed")
+        base_index_sec = round(time.perf_counter() - t0, 3)
+
+        t0 = time.perf_counter()
+        base_cp = RepoCachePaths.from_repo(base_dir, cache_dir_override=base_cache)
+        head_cp = RepoCachePaths.from_repo(repo, cache_dir_override=head_cache)
+        head_cp.ensure_dirs()
+        if base_cp.index_db.is_file():
+            shutil.copy2(base_cp.index_db, head_cp.index_db)
+        _copy_overview(repo, docs_dir, head_docs)
+        if (
+            run_index(
+                repo,
+                offline=offline,
+                docs_dir=str(head_docs),
+                cache_dir=head_cache,
+                include_tests=include_tests,
+            )
+            == EXIT_ERROR
+        ):
+            raise RuntimeError("Head repository indexing failed")
+        head_index_sec = round(time.perf_counter() - t0, 3)
+
+        t0 = time.perf_counter()
+        base_report = check_arch(
+            base_dir,
+            docs_dir=str(base_docs),
+            extra_forbid=extra_forbid,
+            cache_dir=base_cache,
+            ai_audit=True,
+        )
+        head_report = check_arch(
+            repo,
+            docs_dir=str(head_docs),
+            extra_forbid=extra_forbid,
+            cache_dir=head_cache,
+            ai_audit=True,
+        )
+        checks_sec = round(time.perf_counter() - t0, 3)
+
+        base_graph = json.loads((base_docs / "graph.json").read_text(encoding="utf-8"))
+        head_graph = json.loads((head_docs / "graph.json").read_text(encoding="utf-8"))
+
+        t0 = time.perf_counter()
+        with (
+            IndexStore(base_cp.index_db, read_only=True) as base_store,
+            IndexStore(head_cp.index_db, read_only=True) as head_store,
+        ):
+            delta = compute_delta(
+                _rename_snapshot(
+                    RepoSnapshot.from_store(base_store, repo_path=base_dir), rename_map
+                ),
+                RepoSnapshot.from_store(head_store, repo_path=repo),
+            )
+            changed_syms = (*delta.added_symbols, *delta.modified_symbols)
+            seeds = [s["fqname"] for s in changed_syms if not is_test_path(s["file_path"])] + [
+                s["fqname"] for s in changed_syms if is_test_path(s["file_path"])
+            ]
+            sym_files = {s["file_path"] for s in changed_syms}
+            seed_files = sorted(
+                f for f in changed_files if f not in sym_files and (repo / f).is_file()
+            )
+            head_br = compute_blast_radius(
+                head_store.conn,
+                head_graph,
+                seeds,
+                seed_files,
+                max_depth=max_depth,
+                include_tests=include_tests,
+                match_files=set(seed_files),
+            )
+            renamed_targets = set(rename_map.values())
+            del_seeds = [
+                s["fqname"] for s in delta.deleted_symbols if s["file_path"] not in renamed_targets
+            ]
+            del_br = (
+                compute_blast_radius(
+                    base_store.conn,
+                    base_graph,
+                    del_seeds,
+                    (),
+                    max_depth=max_depth,
+                    include_tests=include_tests,
+                )
+                if del_seeds
+                else None
+            )
+        blast_sec = round(time.perf_counter() - t0, 3)
+
+        findings, preexisting_count = _collect_findings(
+            base_report,
+            base_dir,
+            head_report,
+            repo,
+            head_graph,
+            rename_map,
+            changed_files,
+            changed_lines,
+            {s["fqname"] for s in changed_syms},
+        )
+
+    repo_cfg = load_rule_overrides(repo)
+    pr_opts = repo_cfg.pr_check_options
+    _apply_suppressions(
+        findings,
+        pr_opts.ignore_categories,
+        (*repo_cfg.scope_options.exclude_globs, *pr_opts.ignore_paths),
+        pr_opts.ignore_finding_ids,
+    )
+
+    active_in_diff = [f for f in findings if not f["suppressed"] and f["in_diff"]]
+    return {
+        **base_payload,
+        "status": "ok",
+        "timing_sec": {
+            "git_diff": git_diff_sec,
+            "base_archive": base_archive_sec,
+            "base_index": base_index_sec,
+            "head_index": head_index_sec,
+            "checks": checks_sec,
+            "blast_radius": blast_sec,
+            "total": round(time.perf_counter() - t_start, 3),
+        },
+        "delta": {
+            "changed_files": len(changed_files),
+            "renamed_files": len(rename_map),
+            "added_symbols": len(delta.added_symbols),
+            "modified_symbols": len(delta.modified_symbols),
+            "moved_symbols": len(delta.moved_symbols),
+            "deleted_symbols": len(delta.deleted_symbols),
+        },
+        "blast_radius": _merge_blast_radius(head_br, del_br),
+        "findings": findings,
+        "summary": {
+            "new_high": sum(1 for f in active_in_diff if f["severity"] == "high"),
+            "new_medium": sum(1 for f in active_in_diff if f["severity"] == "medium"),
+            "new_low": sum(1 for f in active_in_diff if f["severity"] == "low"),
+            "untouched_count": sum(1 for f in findings if not f["suppressed"] and not f["in_diff"]),
+            "suppressed_count": sum(1 for f in findings if f["suppressed"]),
+            "preexisting_count": preexisting_count,
+            "fail_on": fail_on,
+            "passed": _evaluate_passed(findings, fail_on),
+        },
+        "limitations": list((head_report.ai_audit or {}).get("limitations", ())),
+    }
