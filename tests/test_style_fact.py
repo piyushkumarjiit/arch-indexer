@@ -90,3 +90,64 @@ def test_fact01_skips_gracefully_without_index_db(tmp_path: Path) -> None:
 def test_is_code_identifier_exempts_ws_urls() -> None:
     assert not _is_code_identifier("ws://localhost:8080/events")
     assert not _is_code_identifier("wss://stream.example.com/ws")
+    assert not _is_code_identifier("postgres://db:5432/app")
+    assert not _is_code_identifier("redis://cache:6379")
+
+
+def test_is_code_identifier_matches_acronyms_and_underscores() -> None:
+    assert _is_code_identifier("HTTPClient")
+    assert _is_code_identifier("APIHandler")
+    assert _is_code_identifier("_eval_doc_units")
+    assert _is_code_identifier("__init__")
+    assert _is_code_identifier("_MAX_RETRIES")
+
+
+def test_fact01_flags_acronym_and_private_phantoms_exempts_urls(tmp_path: Path) -> None:
+    cache_dir = _seed_index_db(tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "DESIGN.md").write_text(
+        "Connect via `postgres://db:5432/app` using `HTTPClient` or `_eval_doc_units`.\n",
+        encoding="utf-8",
+    )
+
+    report = check_style(tmp_path, cache_dir=cache_dir)
+    tokens = {f.token for f in report.findings if f.rule_id == "FACT-01"}
+    assert tokens == {"HTTPClient", "_eval_doc_units"}
+
+
+def test_fact01_tolerates_missing_optional_table(tmp_path: Path) -> None:
+    cache_dir = _seed_index_db(tmp_path)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    conn = sqlite3.connect(db_path)
+    conn.execute("DROP TABLE resources")
+    conn.commit()
+    conn.close()
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "DESIGN.md").write_text(
+        "The `RealHandler` class is indexed; `GhostService` is not.\n",
+        encoding="utf-8",
+    )
+
+    report = check_style(tmp_path, cache_dir=cache_dir)
+    fact_findings = [f for f in report.findings if f.rule_id == "FACT-01"]
+    assert [f.token for f in fact_findings] == ["GhostService"]
+    assert all("FACT-01" not in note for note in report.notes)
+
+
+def test_fact01_reports_unreadable_index_db(tmp_path: Path) -> None:
+    cache_dir = tmp_path / ".cache_root"
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.write_text("not a sqlite database", encoding="utf-8")
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "DESIGN.md").write_text("The `GhostService` class runs here.\n", encoding="utf-8")
+
+    report = check_style(tmp_path, cache_dir=cache_dir)
+    assert "Note: index.db unreadable; skipping FACT-01." in report.notes
+    assert "Note: index.db not found; skipping FACT-01." not in report.notes
+    assert [f for f in report.findings if f.rule_id == "FACT-01"] == []

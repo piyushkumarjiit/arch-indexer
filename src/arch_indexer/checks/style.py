@@ -52,19 +52,21 @@ _RULE_KEY_LOOKUP = {k.lower(): k for k in DEFAULT_STYLE_THRESHOLDS}
 _CODE_IDENT_RES = (
     re.compile(r"[a-z]+[A-Z][A-Za-z0-9]*"),
     re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+"),
-    re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+"),
-    re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"),
+    re.compile(r"[A-Z]{2,}[a-z][A-Za-z0-9]*"),
+    re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+_*"),
+    re.compile(r"_+[a-z][a-z0-9]*(?:_[a-z0-9]+)*_*"),
+    re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+_*"),
+    re.compile(r"_+[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_*"),
 )
 
-
-_URL_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
 
 
 def _is_code_identifier(tok: str) -> bool:
     if not tok or any(c.isspace() for c in tok) or tok.startswith("-"):
         return False
     scheme, sep, _ = tok.partition("://")
-    if sep and scheme.lower() in _URL_SCHEMES:
+    if sep and _URL_SCHEME_RE.fullmatch(scheme):
         return False
     if len(tok) < 4 and tok.islower():
         return False
@@ -78,28 +80,35 @@ def _is_code_identifier(tok: str) -> bool:
     )
 
 
+def _query_rows(conn: sqlite3.Connection, sql: str) -> list[tuple[Any, ...]]:
+    try:
+        return conn.execute(sql).fetchall()
+    except sqlite3.Error:
+        return []
+
+
 def _build_fact_allow_set(conn: sqlite3.Connection, so: StyleOptions) -> tuple[set[str], set[str]]:
     """Build exact and lowercased allow-sets for ``FACT-01`` from ``index.db`` and config."""
     exact: set[str] = set(so.glossary.keys())
     lower: set[str] = {k.lower() for k in so.glossary} | {t.lower() for t in so.allow_terms}
 
-    for name, fqname in conn.execute("SELECT name, fqname FROM symbols"):
+    for name, fqname in _query_rows(conn, "SELECT name, fqname FROM symbols"):
         for val in (name, fqname):
             if val:
                 exact.add(val)
                 for sep in (".", "::", ":"):
                     if sep in val:
                         exact.add(val.rsplit(sep, 1)[-1])
-    for (fpath,) in conn.execute("SELECT path FROM files"):
+    for (fpath,) in _query_rows(conn, "SELECT path FROM files"):
         if fpath:
             p = Path(fpath)
             exact.update((fpath, p.name, p.stem))
-    for ename, route in conn.execute("SELECT name, route_or_trigger FROM entrypoints"):
+    for ename, route in _query_rows(conn, "SELECT name, route_or_trigger FROM entrypoints"):
         if ename:
             exact.add(ename)
         if route:
             exact.add(route)
-    for (rval,) in conn.execute("SELECT value FROM resources"):
+    for (rval,) in _query_rows(conn, "SELECT value FROM resources"):
         if rval:
             exact.add(rval)
     exact.update(extract_infra_env_vars(conn))
@@ -353,16 +362,21 @@ def check_style(
 
     notes: list[str] = []
     fact_allow: tuple[set[str], set[str]] | None = None
+    index_db_note: str | None = None
     index_db_path = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
-    if index_db_path.is_file():
+    if not index_db_path.is_file():
+        index_db_note = "Note: index.db not found; skipping FACT-01."
+    else:
         try:
             conn = sqlite3.connect(f"file:{index_db_path}?mode=ro", uri=True)
             try:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
                 fact_allow = _build_fact_allow_set(conn, so)
             finally:
                 conn.close()
         except sqlite3.Error:
             fact_allow = None
+            index_db_note = "Note: index.db unreadable; skipping FACT-01."
     findings: list[StyleFinding] = []
     rates: list[RuleRate] = []
     docs_checked = sents_checked = 0
@@ -378,8 +392,8 @@ def check_style(
                 f"Note: {dr} not found, skipping."
             )
 
-    if fact_allow is None and targets:
-        notes.append("Note: index.db not found; skipping FACT-01.")
+    if fact_allow is None and targets and index_db_note:
+        notes.append(index_db_note)
 
     for dp, dr in targets:
         docs_checked += 1
