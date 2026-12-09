@@ -180,12 +180,28 @@ def test_plan_work_writing_context_resolves_canonical_module_files(tmp_path: Pat
     conn.execute(
         "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("com.example.billing.core.charge", "charge", "function", "src/billing/core.py", 1, 10, "s1"),
+        (
+            "com.example.billing.core.charge",
+            "charge",
+            "function",
+            "src/billing/core.py",
+            1,
+            10,
+            "s1",
+        ),
     )
     conn.execute(
         "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("tests.test_billing.test_charge", "test_charge", "function", "tests/test_billing.py", 1, 10, "s2"),
+        (
+            "tests.test_billing.test_charge",
+            "test_charge",
+            "function",
+            "tests/test_billing.py",
+            1,
+            10,
+            "s2",
+        ),
     )
     conn.execute(
         "INSERT INTO entrypoints (kind, name, method, route_or_trigger, file_path, line) "

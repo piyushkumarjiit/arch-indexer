@@ -94,13 +94,13 @@ def _query_top_symbols(
         if not paths:
             return []
         sql = (
-            'SELECT s.fqname, COUNT(r.id) AS ref_count '
-            'FROM symbols s '
+            "SELECT s.fqname, COUNT(r.id) AS ref_count "
+            "FROM symbols s "
             'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
-            'WHERE s.file_path IN (SELECT value FROM json_each(?)) '
-            'GROUP BY s.fqname '
-            'ORDER BY ref_count DESC, s.fqname ASC '
-            'LIMIT ?'
+            "WHERE s.file_path IN (SELECT value FROM json_each(?)) "
+            "GROUP BY s.fqname "
+            "ORDER BY ref_count DESC, s.fqname ASC "
+            "LIMIT ?"
         )
         params: list[Any] = [json.dumps(paths), max_symbols]
     else:
