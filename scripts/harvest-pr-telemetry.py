@@ -327,6 +327,29 @@ def _format_group_table(
     return [*lines, ""]
 
 
+def _dedupe_findings(
+    findings: list[dict[str, Any]], runs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    runs_by_id = {str(r.get("run_id") or ""): r for r in runs}
+    latest: dict[tuple[str, str, int, str], tuple[tuple[bool, str, str], dict[str, Any]]] = {}
+    for f in findings:
+        rid = str(f.get("run_id") or "")
+        run = runs_by_id.get(rid, {})
+        merged_at = run.get("merged_at")
+        ts = str(f.get("timestamp_utc") or run.get("timestamp_utc") or "")
+        is_pre = not merged_at or ts <= str(merged_at)
+        key = (
+            str(f.get("tool_version") or "unknown"),
+            str(f.get("repo") or "unknown"),
+            int(f.get("pr_number") or 0),
+            str(f.get("finding_id") or ""),
+        )
+        rank = (is_pre, ts, rid)
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (rank, f)
+    return [pair[1] for pair in latest.values()]
+
+
 def generate_report(out_dir: Path) -> str:
     """Build Markdown precision/recall tables from harvested JSONL telemetry."""
     runs, findings, misses = (
@@ -334,6 +357,7 @@ def generate_report(out_dir: Path) -> str:
         _load_jsonl(out_dir / "findings.jsonl"),
         _load_jsonl(out_dir / "misses.jsonl"),
     )
+    deduped = _dedupe_findings(findings, runs)
     lines = [
         "# arch-indexer PR Check Telemetry Report",
         "",
@@ -354,7 +378,7 @@ def generate_report(out_dir: Path) -> str:
         ("By in_diff", "in_diff", lambda f: "true" if f.get("in_diff") else "false"),
     ]
     for title, col, fn in groups:
-        lines.extend(_format_group_table(title, col, findings, fn))
+        lines.extend(_format_group_table(title, col, deduped, fn))
 
     fp_clusters = Counter(
         (
@@ -362,7 +386,7 @@ def generate_report(out_dir: Path) -> str:
             str(f.get("category") or "UNKNOWN"),
             _file_pattern(str(f.get("file") or "")),
         )
-        for f in findings
+        for f in deduped
         if not f.get("suppressed") and f.get("label") == "fp"
     )
     miss_counts = Counter(

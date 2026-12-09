@@ -112,7 +112,7 @@ def test_disappeared_before_merge_not_counted_as_tp(tmp_path: Path) -> None:
     assert by_key[("run-1", "aaaa11112222")]["disappeared_before_merge"] is True
     assert by_key[("run-1", "bbbb11112222")]["disappeared_before_merge"] is False
     assert by_key[("run-1", "aaaa11112222")]["label"] is None
-    assert f"| {sha} | 2 | 0 | 0 | N/A | 1 (50.0%) |" in telemetry.generate_report(tmp_path)
+    assert f"| {sha} | 1 | 0 | 0 | N/A | 1 (100.0%) |" in telemetry.generate_report(tmp_path)
 
 
 def test_idempotent_harvest_no_duplicates(tmp_path: Path) -> None:
@@ -267,3 +267,30 @@ def test_null_fields_fall_back_to_defaults(tmp_path: Path) -> None:
     report = telemetry.generate_report(tmp_path)
     assert "| owner/app | UNKNOWN | <unknown> | 1 |" in report
     assert "None" not in report
+
+
+def test_multi_push_pr_dedupes_in_report_preserving_raw_jsonl(tmp_path: Path) -> None:
+    repo, sha = "owner/app", "5" * 40
+    t4 = "2026-12-09T04:00:00Z"
+    arts = [
+        _art(60, "arch-indexer-pr-check-pr-15-a"),
+        _art(61, "arch-indexer-pr-check-pr-15-b"),
+        _art(62, "arch-indexer-pr-check-pr-15-c"),
+    ]
+    fp_finding = _f("ffff11112222", True, "backend/api/x.go")
+    tp_finding = _f("eeee11112222", True, "backend/api/y.go")
+    r1 = _rep("run-15-1", repo, 15, sha, T1, [fp_finding, tp_finding])
+    r2 = _rep("run-15-2", repo, 15, sha, T2, [fp_finding])
+    r3 = _rep("run-15-3", repo, 15, sha, T3, [fp_finding])
+    c1 = _c(301, "OWNER", T1, "/arch-fp ffff11112222 persistent fp\n/arch-tp eeee11112222 fixed")
+    client = FakeClient(
+        {repo: arts},
+        {(repo, 60): r1, (repo, 61): r2, (repo, 62): r3},
+        {(repo, 15): [c1]},
+        {(repo, 15): {"merged": True, "merged_at": t4}},
+    )
+    counts = telemetry.harvest_repos([repo], tmp_path, client)
+    assert counts["findings"] == 4
+    report = telemetry.generate_report(tmp_path)
+    assert f"| {sha} | 2 | 1 | 1 | 50.0% | 1 (50.0%) |" in report
+    assert "| owner/app | NEW_POTENTIAL_SECRET | backend/api/... | 1 |" in report
