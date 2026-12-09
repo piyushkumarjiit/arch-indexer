@@ -371,7 +371,9 @@ def generate_report(out_dir: Path) -> str:
         (
             "By tool_version & in_diff",
             "tool_version / in_diff",
-            lambda f: f"{f.get('tool_version') or 'unknown'} / {str(bool(f.get('in_diff'))).lower()}",
+            lambda f: (
+                f"{f.get('tool_version') or 'unknown'} / {str(bool(f.get('in_diff'))).lower()}"
+            ),
         ),
         ("By repo", "repo", lambda f: f.get("repo") or "unknown"),
         ("By category", "category", lambda f: f.get("category") or "UNKNOWN"),
