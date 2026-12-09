@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -13,13 +15,17 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from arch_indexer.checks.citations import CANONICAL_DOCS
-from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths, validate_cache_dir
 from arch_indexer.core.markdown_utils import (
+    FENCE_OPEN_RE,
     _split_markdown_sentences,
     count_prose_words,
     iter_prose_units,
+    strip_inline_code_and_links,
 )
-from arch_indexer.core.rule_engine import StyleLengthOptions, load_rule_overrides
+from arch_indexer.core.rule_engine import StyleLengthOptions, StyleOptions, load_rule_overrides
+from arch_indexer.core.vocabulary import load_builtin_vocabulary
+from arch_indexer.humanize import _FRAMEWORK_JARGON, _GENERIC_JARGON
 
 DEFAULT_STYLE_THRESHOLDS: dict[str, int | float | str] = {
     "STYLE-01": 35,
@@ -44,7 +50,100 @@ _MODE_SENT_RULES = {
     "descriptive": ("STYLE-01", "STYLE-01-outlier"),
     "procedural": ("STYLE-02", "STYLE-02-outlier"),
 }
+_LEXICAL_SENT_RULES = (
+    "STYLE-05",
+    "STYLE-07",
+    "STYLE-08",
+    "STYLE-09",
+    "STYLE-10",
+    "STYLE-11",
+    "STYLE-12",
+    "STYLE-14",
+)
+_DESC_SENT_RULES = ("STYLE-01", "STYLE-01-outlier", *_LEXICAL_SENT_RULES)
+_PROC_SENT_RULES = ("STYLE-02", "STYLE-02-outlier", *_LEXICAL_SENT_RULES)
+_PROC_STEP_RULES = ("STYLE-04", "STYLE-06")
 _RULE_KEY_LOOKUP = {k.lower(): k for k in DEFAULT_STYLE_THRESHOLDS}
+
+_SUPPRESS_DIRECTIVE_RE = re.compile(
+    r"<!--\s*style-ignore-(?P<kind>next-line|start)\s*:\s*(?P<body>.*?)\s*-->"
+)
+_SUPPRESS_END_RE = re.compile(r"<!--\s*style-ignore-end\s*-->")
+_CHAINER_RE = re.compile(r"(?:,\s*then|;\s*then|\band\s+then)\b", re.IGNORECASE)
+_INDIRECT_STEP_RE = re.compile(
+    r"^(?:you\s+(?:should|can|must|need\s+to)|the\s+user\s+(?:should|can|must)"
+    r"|it\s+is\s+recommended|make\s+sure\s+to|please\b)",
+    re.IGNORECASE,
+)
+_IRREGULAR_PARTICIPLES = (
+    "built|written|read|sent|given|taken|made|done|known|seen|shown|found|told|kept|held|"
+    "left|set|put|cut|run|begun|broken|chosen|driven|eaten|fallen|felt|forgotten|forgiven|"
+    "frozen|gotten|grown|hidden|hit|hurt|laid|led|lent|let|lost|meant|met|paid|proven|"
+    "ridden|risen|rung|said|sold|shaken|shot|shut|sung|sunk|sat|slept|spoken|spent|split|"
+    "spread|stood|stolen|struck|sworn|swept|swum|swung|taught|torn|thought|thrown|"
+    "understood|woken|worn|won|wound|drawn|brought|bought|caught|fought|sought|dealt|dug|"
+    "fed|fled|flung|hung|knelt|lit|quit|rid|shed|shrunk|slid|slit|spun|stung|stunk|stuck|"
+    "striven|trod|trodden|woven|wept|wrung|bound|bled|bred|cast|cost|crept|overcome|"
+    "overrun|overseen|overtaken|overthrown|rewritten|rebuilt|undergone|withdrawn|withheld"
+)
+_PASSIVE_RE = re.compile(
+    rf"\b(?:is|are|was|were|be|been|being)\s+(?:\w+ly\s+)?(?P<part>{_IRREGULAR_PARTICIPLES}|[a-z]+ed)\s+by\b",
+    re.IGNORECASE,
+)
+_STATIVE_BY = frozenset(
+    {
+        "followed",
+        "preceded",
+        "accompanied",
+        "surrounded",
+        "bordered",
+        "ordered",
+        "sorted",
+        "grouped",
+        "keyed",
+        "indexed",
+        "partitioned",
+        "identified",
+    }
+)
+_QUOTED_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+_FUTURE_RE = re.compile(r"\b(?:will|would)\s+[a-z]+\b", re.IGNORECASE)
+_FILLER_RE = re.compile(
+    r"\betc\.|\b(?:due to the fact that|at this point in time|in order to|and so on|"
+    r"a number of|simply|just|easily|obviously|clearly|basically|actually|various)\b",
+    re.IGNORECASE,
+)
+_FILLER_HINTS = {
+    "in order to": "to",
+    "due to the fact that": "because",
+    "at this point in time": "now",
+}
+_MODAL_RE = re.compile(
+    r"\b(?:as a result of|as well as|since|may|should)\b",
+    re.IGNORECASE,
+)
+_MODAL_HINTS = {
+    "since": "because / after",
+    "as well as": "and",
+    "as a result of": "because of",
+    "may": "can / might",
+    "should": "must / imperative",
+}
+_NOMINAL_RE = re.compile(
+    r"\b(?:is responsible for|is used to|perform validation of|make a request to|"
+    r"provide support for|have the ability to|conduct an analysis of|take action to)\b",
+    re.IGNORECASE,
+)
+_NOMINAL_HINTS = {
+    "perform validation of": "validate",
+    "make a request to": "call / request",
+    "provide support for": "support",
+    "have the ability to": "can",
+    "conduct an analysis of": "analyze",
+}
+_ACRONYM_RE = re.compile(r"\b([A-Z][A-Z0-9]{2,7})\b")
+_ACRONYM_DEF_1 = re.compile(r"\b([A-Z][A-Z0-9]{2,7})\s*\([^)]{3,}\)")
+_ACRONYM_DEF_2 = re.compile(r"\b[A-Za-z][A-Za-z0-9\s-]{2,}\(([A-Z][A-Z0-9]{2,7})\)")
 
 
 @dataclass(frozen=True)
@@ -172,29 +271,221 @@ def _eval_status(hits: int, units: int, max_pct: int | float | str, min_units: i
     return "fail" if (Decimal(hits) * 100) > (Decimal(str(max_pct)) * units) else "pass"
 
 
+def _parse_suppression_rules(body: str, thresholds: Mapping[str, int | float | str]) -> set[str]:
+    rule_part, _, reason = body.partition("--")
+    has_reason = bool(reason.strip())
+    rules: set[str] = set()
+    for raw in rule_part.split(","):
+        tok = raw.strip()
+        if not tok:
+            continue
+        if tok == "*":
+            for rid, mp in thresholds.items():
+                if mp != 0 or has_reason:
+                    rules.add(rid)
+        elif (rid := _RULE_KEY_LOOKUP.get(tok.lower())) is not None:
+            rules.add(rid)
+    return rules
+
+
+def _parse_inline_suppressions(
+    raw_text: str, thresholds: Mapping[str, int | float | str]
+) -> dict[int, set[str]]:
+    suppressed: dict[int, set[str]] = defaultdict(set)
+    active_ranges: list[set[str]] = []
+    in_fence_char = ""
+    in_fence_len = 0
+    for idx, line in enumerate(raw_text.splitlines(), start=1):
+        if in_fence_char:
+            stripped = line.strip()
+            if len(stripped) >= in_fence_len and set(stripped) == {in_fence_char}:
+                in_fence_char = ""
+                in_fence_len = 0
+            continue
+        if m_fence := FENCE_OPEN_RE.match(line):
+            fence = m_fence.group("fence")
+            if not (fence[0] == "`" and "`" in m_fence.group("info")):
+                in_fence_char, in_fence_len = fence[0], len(fence)
+                continue
+        for rset in active_ranges:
+            suppressed[idx].update(rset)
+        if _SUPPRESS_END_RE.search(line) and active_ranges:
+            active_ranges.pop()
+        for m in _SUPPRESS_DIRECTIVE_RE.finditer(line):
+            rules = _parse_suppression_rules(m.group("body"), thresholds)
+            if m.group("kind") == "next-line":
+                suppressed[idx + 1].update(rules)
+            elif rules:
+                active_ranges.append(rules)
+    return suppressed
+
+
+def _collect_repo_acronyms(
+    repo_path: Path, cache_dir: str | Path | None, so: StyleOptions
+) -> frozenset[str]:
+    exempt: set[str] = set(load_builtin_vocabulary().starter_allow_acronyms)
+    exempt.update(a.upper() for a in so.allow_acronyms)
+    exempt.update(k.upper() for k in so.glossary)
+    repo_upper = repo_path.name.upper()
+    exempt.add(repo_upper)
+    exempt.add(re.sub(r"[^A-Z0-9]", "", repo_upper))
+    for part in re.split(r"[^A-Z0-9]+", repo_upper):
+        if len(part) >= 3:
+            exempt.add(part)
+
+    readme = repo_path / "README.md"
+    if readme.is_file():
+        for line in readme.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("# "):
+                exempt.update(_ACRONYM_RE.findall(line[2:]))
+                break
+
+    db_path = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
+    if db_path.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                for table, col in (("symbols", "name"), ("infra_artifacts", "env_key")):
+                    try:
+                        for (val,) in conn.execute(f"SELECT DISTINCT {col} FROM {table}"):
+                            if isinstance(val, str):
+                                for part in re.split(r"[^A-Za-z0-9]+", val):
+                                    if _ACRONYM_RE.fullmatch(part):
+                                        exempt.add(part)
+                    except sqlite3.Error:
+                        pass
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    return frozenset(exempt)
+
+
+def _compile_terms_pattern(terms: Sequence[str]) -> re.Pattern[str] | None:
+    if not terms:
+        return None
+    escaped = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+    return re.compile(rf"\b(?:{escaped})\b", re.IGNORECASE)
+
+
+def _build_vocab_matchers(so: StyleOptions) -> list[tuple[str, str, str, re.Pattern[str]]]:
+    allowed = {t.lower() for t in so.allow_terms}
+    vocab = load_builtin_vocabulary()
+    matchers: list[tuple[str, str, str, re.Pattern[str]]] = []
+    seen_style11: set[str] = set()
+    for ov in so.vocabulary:
+        banned = [b for b in ov.banned if b.lower() not in allowed]
+        seen_style11.update(b.lower() for b in banned)
+        if pat := _compile_terms_pattern(banned):
+            matchers.append(("STYLE-11", ov.scope, ov.preferred, pat))
+    for entry in vocab.terms:
+        rid = "STYLE-14" if entry.category == "spelling" else "STYLE-11"
+        banned = [
+            b
+            for b in entry.banned
+            if b.lower() not in allowed and (rid != "STYLE-11" or b.lower() not in seen_style11)
+        ]
+        if rid == "STYLE-11":
+            seen_style11.update(b.lower() for b in banned)
+        if pat := _compile_terms_pattern(banned):
+            matchers.append((rid, entry.scope, entry.preferred, pat))
+    generic = [
+        t for t in _GENERIC_JARGON if t.lower() not in allowed and t.lower() not in seen_style11
+    ]
+    if pat := _compile_terms_pattern(generic):
+        matchers.append(("STYLE-11", "all", "", pat))
+    if pat := _compile_terms_pattern([t for t in _FRAMEWORK_JARGON if t.lower() not in allowed]):
+        matchers.append(("STYLE-11", "descriptions", "", pat))
+    return matchers
+
+
+def _scope_active(scope: str, mode: str, kind: str) -> bool:
+    if scope == "all":
+        return True
+    if scope == "docs":
+        return kind != "description"
+    if scope == "procedural":
+        return mode == "procedural"
+    if scope == "descriptions":
+        return kind == "description"
+    return False
+
+
 def _eval_doc_units(
     doc_rel: str,
-    units: Iterable[tuple[int, str, str, str]],
+    units: Iterable[tuple[int, str, str, str, str]],
     lo: StyleLengthOptions,
     thresholds: Mapping[str, int | float | str],
     min_units: int,
-) -> tuple[list[StyleFinding], list[RuleRate], int]:
+    *,
+    suppressed: Mapping[int, set[str]] | None = None,
+    vocab_matchers: Sequence[tuple[str, str, str, re.Pattern[str]]] = (),
+    exempt_acronyms: frozenset[str] = frozenset(),
+    doc_defined_acronyms: frozenset[str] = frozenset(),
+) -> tuple[list[StyleFinding], list[RuleRate], int, int]:
     findings: list[StyleFinding] = []
     counts: dict[tuple[str, str], int] = defaultdict(int)
     hits_map: dict[tuple[str, str], set[int]] = defaultdict(set)
-    sent_idx = para_idx = 0
-    for line, mode, kind, text in units:
+    sent_idx = para_idx = step_idx = suppressed_count = 0
+    sup_map = suppressed or {}
+    all_exempt_acr = exempt_acronyms | doc_defined_acronyms
+
+    def _record(
+        rule_id: str,
+        line: int,
+        mode: str,
+        unit_idx: int,
+        msg: str,
+        *,
+        token: str = "",
+        suggestion: str = "",
+        snippet: str = "",
+    ) -> None:
+        nonlocal suppressed_count
+        if rule_id in sup_map.get(line, ()):
+            suppressed_count += 1
+            return
+        hits_map[(mode, rule_id)].add(unit_idx)
+        findings.append(StyleFinding(rule_id, doc_rel, line, mode, msg, token, suggestion, snippet))
+
+    for line, section_id, mode, kind, text in units:
         sents = _split_markdown_sentences(text)
         if kind == "paragraph":
             para_idx += 1
             counts[(mode, "paragraph")] += 1
             lim = 6 if mode == "descriptive" else 4
             if len(sents) > lim:
-                hits_map[(mode, "STYLE-03")].add(para_idx)
                 msg = f"Paragraph has {len(sents)} sentences (max: {lim}); consider splitting."
-                findings.append(
-                    StyleFinding("STYLE-03", doc_rel, line, mode, msg, snippet=text[:120])
+                _record("STYLE-03", line, mode, para_idx, msg, snippet=text[:120])
+
+        if mode == "procedural" and kind == "step":
+            step_idx += 1
+            counts[(mode, "step")] += 1
+            cleaned_step = strip_inline_code_and_links(text)
+            if m_imp := _INDIRECT_STEP_RE.match(cleaned_step.lstrip("*_ \"'")):
+                _record(
+                    "STYLE-06",
+                    line,
+                    mode,
+                    step_idx,
+                    f"Use direct imperative in numbered step (found '{m_imp.group(0)}').",
+                    token=m_imp.group(0),
+                    snippet=text[:120],
                 )
+            m_chain = _CHAINER_RE.search(cleaned_step)
+            has_chainer = bool(
+                m_chain and not re.search(r"\b(?:if|when)\b", cleaned_step[: m_chain.start()], re.I)
+            )
+            if has_chainer or len(sents) > 2:
+                _record(
+                    "STYLE-04",
+                    line,
+                    mode,
+                    step_idx,
+                    "Limit numbered step to one action (split chained actions or >2 sentences).",
+                    snippet=text[:120],
+                )
+
         rid, out_id = _MODE_SENT_RULES[mode]
         tgt, out_lim, lbl = (
             (lo.descriptive_target, lo.descriptive_outlier, "Descriptive")
@@ -205,29 +496,114 @@ def _eval_doc_units(
             sent_idx += 1
             counts[(mode, "sentence")] += 1
             w, snip = count_prose_words(sent), sent[:120]
+
+            def _hit(
+                r_id: str,
+                msg: str,
+                tok: str = "",
+                sug: str = "",
+                _ln: int = line,
+                _md: str = mode,
+                _si: int = sent_idx,
+                _sn: str = snip,
+            ) -> None:
+                _record(r_id, _ln, _md, _si, msg, token=tok, suggestion=sug, snippet=_sn)
+
             if w > tgt:
-                hits_map[(mode, rid)].add(sent_idx)
-                msg = f"{lbl} sentence has {w} words (target: {tgt}); consider splitting."
-                findings.append(StyleFinding(rid, doc_rel, line, mode, msg, snippet=snip))
+                _hit(rid, f"{lbl} sentence has {w} words (target: {tgt}); consider splitting.")
             if w > out_lim:
-                hits_map[(mode, out_id)].add(sent_idx)
-                msg = f"{lbl} sentence has {w} words (outlier ceiling: {out_lim})."
-                findings.append(StyleFinding(out_id, doc_rel, line, mode, msg, snippet=snip))
-    rates: list[RuleRate] = []
-    for mode in ("descriptive", "procedural"):
-        for uk, rids in (("sentence", _MODE_SENT_RULES[mode]), ("paragraph", ("STYLE-03",))):
-            if (total := counts.get((mode, uk), 0)) <= 0:
-                continue
-            for r_id in rids:
-                h, mp = len(hits_map.get((mode, r_id), set())), thresholds[r_id]
-                st = _eval_status(h, total, mp, min_units)
-                rates.append(
-                    RuleRate(doc_rel, mode, r_id, uk, h, total, round(h / total * 100, 2), mp, st)
+                _hit(out_id, f"{lbl} sentence has {w} words (outlier ceiling: {out_lim}).")
+
+            cleaned = strip_inline_code_and_links(sent)
+            for m_pas in _PASSIVE_RE.finditer(cleaned):
+                if m_pas.group("part").lower() not in _STATIVE_BY:
+                    _hit(
+                        "STYLE-05",
+                        f"Use active voice instead of '{m_pas.group(0)}'.",
+                        m_pas.group(0),
+                    )
+                    break
+
+            has_human_marker = "[HUMAN INTENT NEEDED]" in sent
+            no_quotes = _QUOTED_RE.sub(" ", cleaned)
+            if (
+                not has_human_marker
+                and not (section_id == "design-sec8" and re.search(r"\bif\b", no_quotes, re.I))
+                and (m_fut := _FUTURE_RE.search(no_quotes))
+            ):
+                _hit(
+                    "STYLE-07", f"Use present tense instead of '{m_fut.group(0)}'.", m_fut.group(0)
                 )
-    return findings, rates, sent_idx
+
+            if m_fil := _FILLER_RE.search(cleaned):
+                tok = m_fil.group(0)
+                _hit(
+                    "STYLE-08",
+                    f"Avoid filler or vague qualifier '{tok}'.",
+                    tok,
+                    _FILLER_HINTS.get(tok.lower(), "remove filler"),
+                )
+
+            if not has_human_marker:
+                for m_mod in _MODAL_RE.finditer(cleaned):
+                    tok = m_mod.group(0)
+                    if section_id == "design-sec8" and tok.lower() == "may":
+                        continue
+                    _hit(
+                        "STYLE-09",
+                        f"Use unambiguous modal/connector instead of '{tok}'.",
+                        tok,
+                        _MODAL_HINTS.get(tok.lower(), ""),
+                    )
+                    break
+
+            if m_nom := _NOMINAL_RE.search(cleaned):
+                tok = m_nom.group(0)
+                _hit(
+                    "STYLE-10",
+                    f"Use a direct verb instead of '{tok}'.",
+                    tok,
+                    _NOMINAL_HINTS.get(tok.lower(), ""),
+                )
+
+            for v_rid, v_scope, v_pref, v_pat in vocab_matchers:
+                if _scope_active(v_scope, mode, kind) and (m_voc := v_pat.search(cleaned)):
+                    tok, sug = m_voc.group(0), v_pref or "use plain wording"
+                    msg = f"Avoid '{tok}'; use '{sug}'." if v_pref else f"Avoid jargon '{tok}'."
+                    _hit(v_rid, msg, tok, sug)
+
+            for m_acr in _ACRONYM_RE.finditer(cleaned):
+                acr = m_acr.group(1)
+                if not re.fullmatch(r"V\d+", acr) and acr not in all_exempt_acr:
+                    _hit(
+                        "STYLE-12",
+                        f"Undefined acronym '{acr}'.",
+                        acr,
+                        f"Define '{acr}' on first use or add to allow_acronyms.",
+                    )
+                    break
+
+    rates: list[RuleRate] = []
+    unit_groups = (
+        ("descriptive", "sentence", _DESC_SENT_RULES),
+        ("descriptive", "paragraph", ("STYLE-03",)),
+        ("procedural", "sentence", _PROC_SENT_RULES),
+        ("procedural", "paragraph", ("STYLE-03",)),
+        ("procedural", "step", _PROC_STEP_RULES),
+    )
+    for mode, uk, rids in unit_groups:
+        if (total := counts.get((mode, uk), 0)) <= 0:
+            continue
+        for r_id in rids:
+            h, mp = len(hits_map.get((mode, r_id), set())), thresholds[r_id]
+            st = _eval_status(h, total, mp, min_units)
+            rates.append(
+                RuleRate(doc_rel, mode, r_id, uk, h, total, round(h / total * 100, 2), mp, st)
+            )
+    return findings, rates, sent_idx, suppressed_count
 
 
-def _iter_desc_units(desc_path: Path) -> Iterable[tuple[int, str, str, str]]:
+def _iter_desc_units(desc_path: Path) -> Iterable[tuple[int, str, str, str, str]]:
     data = json.loads(desc_path.read_text(encoding="utf-8"))
     entries = data.get("entries", data) if isinstance(data, dict) else {}
     if not isinstance(entries, dict):
@@ -237,10 +613,10 @@ def _iter_desc_units(desc_path: Path) -> Iterable[tuple[int, str, str, str]]:
             continue
         for k in ("summary", "details", "title"):
             if isinstance(v := entry.get(k), str) and v.strip():
-                yield (1, "descriptive", "description", v)
+                yield (1, "", "descriptive", "description", v)
         for s in entry.get("steps") or ():
             if isinstance(s, dict) and isinstance(n := s.get("narration"), str) and n.strip():
-                yield (1, "descriptive", "description", n)
+                yield (1, "", "descriptive", "description", n)
 
 
 def check_style(
@@ -272,7 +648,9 @@ def check_style(
     notes: list[str] = []
     findings: list[StyleFinding] = []
     rates: list[RuleRate] = []
-    docs_checked = sents_checked = 0
+    docs_checked = sents_checked = suppressed_inline = 0
+    vocab_matchers = _build_vocab_matchers(so)
+    exempt_acronyms = _collect_repo_acronyms(repo_path, cache_dir, so)
     targets: list[tuple[Path, str]] = []
     if files:
         for f in files:
@@ -287,14 +665,28 @@ def check_style(
 
     for dp, dr in targets:
         docs_checked += 1
+        raw_text = dp.read_text(encoding="utf-8")
+        suppressed = _parse_inline_suppressions(raw_text, thresholds)
+        doc_defined = frozenset(_ACRONYM_DEF_1.findall(raw_text) + _ACRONYM_DEF_2.findall(raw_text))
         units = (
-            (u.line, u.mode, u.kind, u.text)
-            for u in iter_prose_units(dp.read_text(encoding="utf-8"), doc_name=dr)
+            (u.line, u.section_id, u.mode, u.kind, u.text)
+            for u in iter_prose_units(raw_text, doc_name=dr)
         )
-        df, drates, ds = _eval_doc_units(dr, units, so.length, thresholds, eff_min)
+        df, drates, ds, dsup = _eval_doc_units(
+            dr,
+            units,
+            so.length,
+            thresholds,
+            eff_min,
+            suppressed=suppressed,
+            vocab_matchers=vocab_matchers,
+            exempt_acronyms=exempt_acronyms,
+            doc_defined_acronyms=doc_defined,
+        )
         findings.extend(df)
         rates.extend(drates)
         sents_checked += ds
+        suppressed_inline += dsup
 
     if include_descriptions:
         dp, dr = t_docs / "arch" / "descriptions.json", f"{docs_dir}/arch/descriptions.json"
@@ -302,12 +694,19 @@ def check_style(
             notes.append(f"Note: {dr} not found, skipping.")
         else:
             docs_checked += 1
-            df, drates, ds = _eval_doc_units(
-                dr, _iter_desc_units(dp), so.length, thresholds, eff_min
+            df, drates, ds, dsup = _eval_doc_units(
+                dr,
+                _iter_desc_units(dp),
+                so.length,
+                thresholds,
+                eff_min,
+                vocab_matchers=vocab_matchers,
+                exempt_acronyms=exempt_acronyms,
             )
             findings.extend(df)
             rates.extend(drates)
             sents_checked += ds
+            suppressed_inline += dsup
 
     findings.sort(key=lambda f: (f.document, f.line, f.rule_id, f.message))
     failed = sum(1 for r in rates if r.status == "fail")
@@ -317,7 +716,7 @@ def check_style(
         eff_min,
         docs_checked,
         sents_checked,
-        0,
+        suppressed_inline,
         failed,
         rates,
         notes,
