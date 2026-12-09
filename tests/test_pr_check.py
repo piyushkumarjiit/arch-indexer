@@ -555,3 +555,34 @@ def test_rust_files_do_not_short_circuit(tmp_path: Path) -> None:
     )
     report_toml = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
     assert report_toml["status"] == "ok"
+
+
+def test_mixed_symbol_and_symbolless_file_blast_radius(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "package.json": '{"name": "demo"}\n',
+            "helper.py": "def helper():\n    return 1\n",
+            "routes.js": (
+                "const express = require('express');\n"
+                "const app = express();\n"
+                "app.get('/health', (req, res) => res.send('ok'));\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "helper.py": "def helper():\n    return 2\n",
+            "routes.js": (
+                "const express = require('express');\n"
+                "const app = express();\n"
+                "app.get('/health', (req, res) => res.send('healthy'));\n"
+            ),
+        },
+        "modify symbol file and symbol-less route file",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    routes = [ep["route_or_trigger"] for ep in report["blast_radius"]["impacted_entrypoints"]]
+    assert "/health" in routes

@@ -646,6 +646,7 @@ def run_pr_check(
                 seed_files,
                 max_depth=max_depth,
                 include_tests=include_tests,
+                match_files=set(seed_files),
             )
             renamed_targets = set(rename_map.values())
             del_seeds = [
