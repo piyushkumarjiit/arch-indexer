@@ -69,7 +69,7 @@ class GhCliClient:
         pages = self._gh_api_json(f"/repos/{repo}/actions/artifacts?per_page=100", paginate=True)
         if not isinstance(pages, list):
             return []
-        return [a for p in pages if isinstance(p, dict) for a in p.get("artifacts", [])]
+        return [a for p in pages if isinstance(p, dict) for a in (p.get("artifacts") or [])]
 
     def download_artifact_report(self, repo: str, artifact_id: int) -> dict[str, Any] | None:
         endpoint = _validate_gh_endpoint(f"/repos/{repo}/actions/artifacts/{artifact_id}/zip")
@@ -106,15 +106,17 @@ def parse_slash_commands(
     """Extract authorized /arch-tp, /arch-fp, and /arch-miss commands from PR comments."""
     labels: dict[str, dict[str, Any]] = {}
     misses: list[dict[str, Any]] = []
-    ordered = sorted(comments, key=lambda c: (str(c.get("created_at", "")), int(c.get("id", 0))))
+    ordered = sorted(
+        comments, key=lambda c: (str(c.get("created_at") or ""), int(c.get("id") or 0))
+    )
     for comment in ordered:
-        assoc = str(comment.get("author_association", "")).upper()
+        assoc = str(comment.get("author_association") or "").upper()
         body = str(comment.get("body") or "")
         if assoc not in ALLOWED_AUTHOR_ASSOCIATIONS or STICKY_MARKER in body:
             continue
-        cid = int(comment.get("id", 0))
-        author = str((comment.get("user") or {}).get("login", ""))
-        created_at = str(comment.get("created_at", ""))
+        cid = int(comment.get("id") or 0)
+        author = str((comment.get("user") or {}).get("login") or "")
+        created_at = str(comment.get("created_at") or "")
         miss_idx = 0
         for line in body.splitlines():
             if m_label := _LABEL_RE.match(line):
@@ -180,7 +182,7 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
     for repo in repos:
         pr_reports: dict[int, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
         for art in client.list_pr_artifacts(repo):
-            if not str(art.get("name", "")).startswith(ARTIFACT_PREFIX) or art.get("expired"):
+            if not str(art.get("name") or "").startswith(ARTIFACT_PREFIX) or art.get("expired"):
                 continue
             art_id = int(art["id"])
             rep = client.download_artifact_report(repo, art_id)
@@ -194,24 +196,25 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
                 client.list_pr_comments(repo, pr_num), repo, pr_num
             )
             misses_in.extend(misses)
-            items.sort(key=lambda pair: str(pair[1].get("timestamp_utc", "")))
+            items.sort(key=lambda pair: str(pair[1].get("timestamp_utc") or ""))
             pre = [
                 p
                 for p in items
-                if not merged_at or str(p[1].get("timestamp_utc", "")) <= str(merged_at)
+                if not merged_at or str(p[1].get("timestamp_utc") or "") <= str(merged_at)
             ]
+            pre_ids = {str(p[1]["run_id"]) for p in pre}
             last_id = str(pre[-1][1]["run_id"]) if merged and pre else None
             last_fids = (
                 {
                     str(f["finding_id"]).lower()
-                    for f in pre[-1][1].get("findings", [])
+                    for f in (pre[-1][1].get("findings") or [])
                     if f.get("finding_id")
                 }
                 if merged and pre
                 else set()
             )
             for art_id, rep in items:
-                run_id, tv = str(rep["run_id"]), str(rep.get("tool_version", "unknown"))
+                run_id, tv = str(rep["run_id"]), str(rep.get("tool_version") or "unknown")
                 is_last = run_id == last_id
                 runs_in.append(
                     {
@@ -227,14 +230,14 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
                         "merged": merged,
                         "merged_at": merged_at,
                         "is_last_pre_merge": is_last,
-                        "summary": rep.get("summary", {}),
+                        "summary": rep.get("summary") or {},
                     }
                 )
-                for f in rep.get("findings", []):
-                    fid = str(f.get("finding_id", "")).lower()
+                for f in rep.get("findings") or []:
+                    fid = str(f.get("finding_id") or "").lower()
                     if not fid:
                         continue
-                    sup, lbl = bool(f.get("suppressed")), labels.get(fid, {})
+                    sup, lbl = bool(f.get("suppressed")), labels.get(fid) or {}
                     findings_in.append(
                         {
                             **{
@@ -248,9 +251,9 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
                             "tool_version": tv,
                             "head_sha": rep.get("head_sha"),
                             "timestamp_utc": rep.get("timestamp_utc"),
-                            "category": f.get("category", "UNKNOWN"),
-                            "severity": f.get("severity", "unknown"),
-                            "in_diff": bool(f.get("in_diff", True)),
+                            "category": f.get("category") or "UNKNOWN",
+                            "severity": f.get("severity") or "unknown",
+                            "in_diff": True if f.get("in_diff") is None else bool(f.get("in_diff")),
                             "suppressed": sup,
                             **{
                                 k: lbl.get(k) for k in ("label", "label_reason", "label_comment_id")
@@ -258,6 +261,7 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
                             "disappeared_before_merge": (
                                 merged
                                 and last_id is not None
+                                and run_id in pre_ids
                                 and not is_last
                                 and not sup
                                 and fid not in last_fids
@@ -268,7 +272,7 @@ def harvest_repos(repos: list[str], out_dir: Path, client: GitHubClient) -> dict
     specs = [
         ("runs.jsonl", runs_in, lambda r: r["run_id"]),
         ("findings.jsonl", findings_in, lambda f: (f["run_id"], f["finding_id"])),
-        ("misses.jsonl", misses_in, lambda m: (m["comment_id"], m.get("miss_index", 0))),
+        ("misses.jsonl", misses_in, lambda m: (m["comment_id"], m.get("miss_index") or 0)),
     ]
     counts: dict[str, int] = {}
     for fname, incoming, key_fn in specs:
@@ -339,14 +343,14 @@ def generate_report(out_dir: Path) -> str:
         "",
     ]
     groups = [
-        ("By tool_version (SHA)", "tool_version", lambda f: f.get("tool_version", "unknown")),
+        ("By tool_version (SHA)", "tool_version", lambda f: f.get("tool_version") or "unknown"),
         (
             "By tool_version & in_diff",
             "tool_version / in_diff",
-            lambda f: f"{f.get('tool_version', 'unknown')} / {str(bool(f.get('in_diff'))).lower()}",
+            lambda f: f"{f.get('tool_version') or 'unknown'} / {str(bool(f.get('in_diff'))).lower()}",
         ),
-        ("By repo", "repo", lambda f: f.get("repo", "unknown")),
-        ("By category", "category", lambda f: f.get("category", "UNKNOWN")),
+        ("By repo", "repo", lambda f: f.get("repo") or "unknown"),
+        ("By category", "category", lambda f: f.get("category") or "UNKNOWN"),
         ("By in_diff", "in_diff", lambda f: "true" if f.get("in_diff") else "false"),
     ]
     for title, col, fn in groups:
@@ -354,15 +358,15 @@ def generate_report(out_dir: Path) -> str:
 
     fp_clusters = Counter(
         (
-            str(f.get("repo", "unknown")),
-            str(f.get("category", "UNKNOWN")),
-            _file_pattern(str(f.get("file", ""))),
+            str(f.get("repo") or "unknown"),
+            str(f.get("category") or "UNKNOWN"),
+            _file_pattern(str(f.get("file") or "")),
         )
         for f in findings
         if not f.get("suppressed") and f.get("label") == "fp"
     )
     miss_counts = Counter(
-        (str(m.get("repo", "unknown")), str(m.get("category", "UNKNOWN"))) for m in misses
+        (str(m.get("repo") or "unknown"), str(m.get("category") or "UNKNOWN")) for m in misses
     )
     for title, hdr, rows, empty in (
         (

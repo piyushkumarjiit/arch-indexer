@@ -195,3 +195,75 @@ def test_gh_cli_client_rejects_invalid_repo_in_download() -> None:
     client = telemetry.GhCliClient()
     with pytest.raises(ValueError, match="Invalid GitHub API endpoint"):
         client.download_artifact_report("../evil", 1)
+
+
+def test_post_merge_run_not_marked_disappeared(tmp_path: Path) -> None:
+    repo, sha = "owner/app", "3" * 40
+    arts = [_art(40, "arch-indexer-pr-check-pr-8-a"), _art(41, "arch-indexer-pr-check-pr-8-b")]
+    r_pre = _rep("run-pre", repo, 8, sha, T1, [_f("aaaa11112222")])
+    r_post = _rep("run-post", repo, 8, sha, T3, [_f("bbbb11112222")])
+    client = FakeClient(
+        {repo: arts},
+        {(repo, 40): r_pre, (repo, 41): r_post},
+        {(repo, 8): []},
+        {(repo, 8): {"merged": True, "merged_at": T2}},
+    )
+    telemetry.harvest_repos([repo], tmp_path, client)
+    rows = [json.loads(x) for x in (tmp_path / "findings.jsonl").read_text("utf-8").splitlines()]
+    by_key = {(r["run_id"], r["finding_id"]): r for r in rows}
+    assert by_key[("run-pre", "aaaa11112222")]["disappeared_before_merge"] is False
+    assert by_key[("run-post", "bbbb11112222")]["disappeared_before_merge"] is False
+
+
+def test_null_fields_fall_back_to_defaults(tmp_path: Path) -> None:
+    repo = "owner/app"
+    arts = [_art(50, "arch-indexer-pr-check-pr-12-a"), _art(51, "arch-indexer-pr-check-pr-12-b")]
+    r1 = {
+        "run_id": "run-null-1",
+        "timestamp_utc": None,
+        "tool_version": None,
+        "repo": repo,
+        "pr_number": 12,
+        "summary": None,
+        "findings": [
+            {
+                "finding_id": None,
+                "category": "NEW_DEAD_MODULE",
+                "file": None,
+            },
+            {
+                "finding_id": "deadbeef1111",
+                "category": None,
+                "severity": None,
+                "in_diff": None,
+                "file": None,
+                "suppressed": False,
+            },
+        ],
+    }
+    r2 = {
+        "run_id": "run-null-2",
+        "timestamp_utc": T1,
+        "tool_version": "4" * 40,
+        "repo": repo,
+        "pr_number": 12,
+        "findings": None,
+    }
+    c1 = _c(201, "OWNER", T1, "/arch-fp deadbeef1111 module level")
+    client = FakeClient(
+        {repo: arts},
+        {(repo, 50): r1, (repo, 51): r2},
+        {(repo, 12): [c1]},
+        {(repo, 12): {"merged": False, "merged_at": None}},
+    )
+    counts = telemetry.harvest_repos([repo], tmp_path, client)
+    assert counts["findings"] == 1
+    rows = [json.loads(x) for x in (tmp_path / "findings.jsonl").read_text("utf-8").splitlines()]
+    assert rows[0]["finding_id"] == "deadbeef1111"
+    assert rows[0]["tool_version"] == "unknown"
+    assert rows[0]["category"] == "UNKNOWN"
+    assert rows[0]["severity"] == "unknown"
+    assert rows[0]["in_diff"] is True
+    report = telemetry.generate_report(tmp_path)
+    assert "| owner/app | UNKNOWN | <unknown> | 1 |" in report
+    assert "None" not in report
