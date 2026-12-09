@@ -739,6 +739,7 @@ def check_style(
     min_units: int | None = None,
     advisory: bool = False,
     cache_dir: str | Path | None = None,
+    report_missing_docs: bool = True,
 ) -> StyleCheckReport:
     """Run deterministic clear-writing style checks across docs in ``repo``."""
     validate_cache_dir(cache_dir)
@@ -786,9 +787,10 @@ def check_style(
     else:
         for doc_name in CANONICAL_DOCS:
             dp, dr = t_docs / doc_name, f"{docs_dir}/{doc_name}"
-            targets.append((dp, dr)) if dp.is_file() else notes.append(
-                f"Note: {dr} not found, skipping."
-            )
+            if dp.is_file():
+                targets.append((dp, dr))
+            elif report_missing_docs:
+                notes.append(f"Note: {dr} not found, skipping.")
 
     if fact_allow is None and targets and index_db_note:
         notes.append(index_db_note)
@@ -905,6 +907,7 @@ def run_check_style(
     cache_dir: str | Path | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
+    report_missing_docs: bool = True,
 ) -> int:
     """CLI execution handler for ``check-style``."""
     stdout, stderr, repo_path = (out or sys.stdout), (err or sys.stderr), Path(repo)
@@ -926,6 +929,7 @@ def run_check_style(
             min_units,
             advisory,
             cache_dir,
+            report_missing_docs=report_missing_docs,
         )
     except ValueError as exc:
         stderr.write(f"Error: {exc}\n")
