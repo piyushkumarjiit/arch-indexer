@@ -150,3 +150,47 @@ def test_trademark_guard_across_repo() -> None:
         and pat.search(p.read_text(encoding="utf-8", errors="ignore"))
     ]
     assert matches == []
+
+
+def test_style_06_word_boundary_and_style_07_apostrophes(tmp_path: Path) -> None:
+    _write_doc(
+        tmp_path,
+        "USER_GUIDE.md",
+        "1. Make sure tools are installed.\n\n2. You cannot skip this.\n",
+    )
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "The user's config will update the server's cache.\n\nRun 'will fail' to test.\n",
+    )
+    rep = check_style(tmp_path, min_units=1)
+    assert [f for f in rep.findings if f.rule_id == "STYLE-06"] == []
+    r07 = [f for f in rep.findings if f.rule_id == "STYLE-07"]
+    assert [(f.line, f.token) for f in r07] == [(1, "will update")]
+
+
+def test_style_12_infra_summary_json_and_masked_code_blocks(tmp_path: Path) -> None:
+    cache_dir = tmp_path / ".cache"
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE infra_artifacts ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, "
+            "file_path TEXT NOT NULL, line INTEGER NOT NULL, summary_json TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO infra_artifacts (kind, file_path, line, summary_json) VALUES (?, ?, ?, ?)",
+            ("compose", "docker-compose.yml", 1, json.dumps({"environment": {"APPENV": "prod"}})),
+        )
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "```python\nprocess(FOOBAR)\nBAZQUX(1, 2, 3)\n```\n\n"
+        "APPENV configures FOOBAR. Then BAZQUX runs.\n",
+    )
+    rep = check_style(tmp_path, min_units=1, cache_dir=cache_dir)
+    assert [(f.line, f.token) for f in rep.findings if f.rule_id == "STYLE-12"] == [
+        (6, "BAZQUX"),
+        (6, "FOOBAR"),
+    ]

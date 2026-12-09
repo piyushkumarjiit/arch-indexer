@@ -21,6 +21,7 @@ from arch_indexer.core.markdown_utils import (
     _split_markdown_sentences,
     count_prose_words,
     iter_prose_units,
+    mask_fenced_code_blocks,
     strip_inline_code_and_links,
 )
 from arch_indexer.core.rule_engine import StyleLengthOptions, StyleOptions, load_rule_overrides
@@ -72,7 +73,7 @@ _SUPPRESS_END_RE = re.compile(r"<!--\s*style-ignore-end\s*-->")
 _CHAINER_RE = re.compile(r"(?:,\s*then|;\s*then|\band\s+then)\b", re.IGNORECASE)
 _INDIRECT_STEP_RE = re.compile(
     r"^(?:you\s+(?:should|can|must|need\s+to)|the\s+user\s+(?:should|can|must)"
-    r"|it\s+is\s+recommended|make\s+sure\s+to|please\b)",
+    r"|it\s+is\s+recommended|make\s+sure\s+to|please)\b",
     re.IGNORECASE,
 )
 _IRREGULAR_PARTICIPLES = (
@@ -106,7 +107,7 @@ _STATIVE_BY = frozenset(
         "identified",
     }
 )
-_QUOTED_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+_QUOTED_RE = re.compile(r'"[^"]*"|(?<!\w)\'[^\']*\'(?!\w)')
 _FUTURE_RE = re.compile(r"\b(?:will|would)\s+[a-z]+\b", re.IGNORECASE)
 _FILLER_RE = re.compile(
     r"\betc\.|\b(?:due to the fact that|at this point in time|in order to|and so on|"
@@ -143,7 +144,7 @@ _NOMINAL_HINTS = {
 }
 _ACRONYM_RE = re.compile(r"\b([A-Z][A-Z0-9]{2,7})\b")
 _ACRONYM_DEF_1 = re.compile(r"\b([A-Z][A-Z0-9]{2,7})\s*\([^)]{3,}\)")
-_ACRONYM_DEF_2 = re.compile(r"\b[A-Za-z][A-Za-z0-9\s-]{2,}\(([A-Z][A-Z0-9]{2,7})\)")
+_ACRONYM_DEF_2 = re.compile(r"\b[A-Za-z][A-Za-z0-9 \t-]{2,}\(([A-Z][A-Z0-9]{2,7})\)")
 
 
 @dataclass(frozen=True)
@@ -340,23 +341,40 @@ def _collect_repo_acronyms(
                 exempt.update(_ACRONYM_RE.findall(line[2:]))
                 break
 
+    def _add_acronym_parts(val: str) -> None:
+        for part in re.split(r"[^A-Za-z0-9]+", val):
+            if _ACRONYM_RE.fullmatch(part):
+                exempt.add(part)
+
     db_path = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
     if db_path.is_file():
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
             try:
-                for query in (
-                    "SELECT DISTINCT name FROM symbols",
-                    "SELECT DISTINCT env_key FROM infra_artifacts",
-                ):
-                    try:
-                        for (val,) in conn.execute(query):
-                            if isinstance(val, str):
-                                for part in re.split(r"[^A-Za-z0-9]+", val):
-                                    if _ACRONYM_RE.fullmatch(part):
-                                        exempt.add(part)
-                    except sqlite3.Error:
-                        pass
+                try:
+                    for (val,) in conn.execute("SELECT DISTINCT name FROM symbols"):
+                        if isinstance(val, str):
+                            _add_acronym_parts(val)
+                except sqlite3.Error:
+                    pass
+                try:
+                    for (raw_summary,) in conn.execute("SELECT summary_json FROM infra_artifacts"):
+                        if not isinstance(raw_summary, str):
+                            continue
+                        try:
+                            summary = json.loads(raw_summary)
+                        except ValueError:
+                            continue
+                        if not isinstance(summary, dict):
+                            continue
+                        for env_field in ("environment", "env"):
+                            env_map = summary.get(env_field)
+                            if isinstance(env_map, dict):
+                                for env_key in env_map:
+                                    if isinstance(env_key, str):
+                                        _add_acronym_parts(env_key)
+                except sqlite3.Error:
+                    pass
             finally:
                 conn.close()
         except sqlite3.Error:
@@ -670,7 +688,10 @@ def check_style(
         docs_checked += 1
         raw_text = dp.read_text(encoding="utf-8")
         suppressed = _parse_inline_suppressions(raw_text, thresholds)
-        doc_defined = frozenset(_ACRONYM_DEF_1.findall(raw_text) + _ACRONYM_DEF_2.findall(raw_text))
+        masked_text = mask_fenced_code_blocks(raw_text)
+        doc_defined = frozenset(
+            _ACRONYM_DEF_1.findall(masked_text) + _ACRONYM_DEF_2.findall(masked_text)
+        )
         units = (
             (u.line, u.section_id, u.mode, u.kind, u.text)
             for u in iter_prose_units(raw_text, doc_name=dr)
