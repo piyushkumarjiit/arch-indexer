@@ -194,6 +194,18 @@ def test_cli_fail_on_thresholds_and_untouched_exclusion(
         _commit(
             repo,
             {
+                "app.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.get('/api/ok')\n"
+                    "def ok_ep():\n    return 1\n"
+                )
+            },
+            "add baseline entrypoint",
+        )
+        _commit(
+            repo,
+            {
                 "dead_mod/__init__.py": "",
                 "dead_mod/unused.py": "def never_called():\n    return 42\n",
             },
@@ -393,10 +405,10 @@ def test_markdown_truncation_cap_60k() -> None:
     assert "/arch-fp" in md_huge
 
     mixed_findings = [
-        _finding(f"{i:012x}", severity="high", in_diff=True, message="Z" * 3200) for i in range(18)
+        _finding(f"{i:012x}", severity="high", in_diff=True, message="Z" * 3000) for i in range(18)
     ] + [
-        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 500)
-        for i in range(5)
+        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 800)
+        for i in range(8)
     ]
     md_mixed = format_pr_check_markdown(_sample_report(mixed_findings))
     assert len(md_mixed) <= MAX_MARKDOWN_CHARS
