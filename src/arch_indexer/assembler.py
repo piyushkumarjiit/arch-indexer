@@ -20,7 +20,9 @@ from arch_indexer.checks.citations import (
     run_check_citations,
 )
 from arch_indexer.checks.mermaid import run_check_mermaid
+from arch_indexer.checks.style import run_check_style
 from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.core.rule_engine import load_rule_overrides
 from arch_indexer.skeletons import load_skeleton
 
 AUTO_DIAGRAM_SLOT_RE = re.compile(
@@ -667,6 +669,7 @@ def assemble(
     diagrams: str | Path | None = None,
     remove_slices: Sequence[str] | None = None,
     cache_dir: str | Path | None = None,
+    style_gate: str | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -702,6 +705,23 @@ def assemble(
             f"root, equal the docs directory '{target_docs_dir}', or contain it\n"
         )
         return 1
+
+    if style_gate is not None:
+        if style_gate not in {"off", "advisory", "error"}:
+            stderr.write("Error: --style-gate must be one of off, advisory, error\n")
+            return 1
+        effective_gate = style_gate
+    else:
+        effective_gate = None
+
+    if effective_gate != "off":
+        try:
+            loaded_gate = load_rule_overrides(repo_path).style_options.gate
+        except ValueError as exc:
+            stderr.write(f"Error: {exc}\n")
+            return 1
+        if effective_gate is None:
+            effective_gate = loaded_gate
 
     created_drafts_dir = False
     if not resolved_drafts_dir.is_dir() and not requested_removals:
@@ -864,10 +884,34 @@ def assemble(
         err=stderr,
         report_missing_docs=False,
     )
+    style_exit = 0
+    if effective_gate != "off":
+        style_exit = run_check_style(
+            repo=repo_path,
+            docs_dir=docs_dir,
+            advisory=(effective_gate == "advisory"),
+            cache_dir=cache_dir,
+            out=stdout,
+            err=stderr,
+            report_missing_docs=False,
+        )
 
-    if cite_exit != 0 or mermaid_exit != 0:
+    for code in (cite_exit, mermaid_exit, style_exit):
+        if code not in (0, 3):
+            return code
+
+    if cite_exit != 0 or mermaid_exit != 0 or (effective_gate == "error" and style_exit != 0):
+        failed = [
+            name
+            for name, code in (
+                ("check-citations", cite_exit),
+                ("check-mermaid", mermaid_exit),
+                ("check-style", style_exit if effective_gate == "error" else 0),
+            )
+            if code != 0
+        ]
         stderr.write(
-            "Validation gates failed (check-citations or check-mermaid). "
+            f"Validation gates failed ({', '.join(failed)}). "
             f"Retaining drafts in '{resolved_drafts_dir}'.\n"
         )
         return 3

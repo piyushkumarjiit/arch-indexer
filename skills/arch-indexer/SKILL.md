@@ -107,11 +107,13 @@ Instruct every section worker to follow these rules:
 5. **Cite every claim**: Format every citation as a local footnote:
    `[^n]: `file_path:line` — `symbol``
    Use the definition line reported as `symbol_line` by `entrypoints --json`, not the `line` discovery/annotation line.
-6. **Pre-completion citation check**: Run before finishing:
+6. **Clear writing & footnote preservation**: Keep sentences short (one claim per sentence), use active voice and concrete subjects (module, command, or role name), and state the condition before the action in procedures (`If X fails, run Y`). When splitting or shortening sentences, keep every `[^n]` footnote attached to the exact clause it supports.
+7. **Pre-completion citation & style checks**: Run before finishing:
    ```bash
    arch-indexer check-citations <repo> --file docs/.drafts/<packet_id>.md
+   arch-indexer check-style <repo> --file docs/.drafts/<packet_id>.md
    ```
-   Fix all citation errors (exit `3`). Do not complete until citation verification exits `0`.
+   Fix all citation errors (exit `3`). For style, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-02-outlier`, `FACT-01`) and stop after **one** rewrite pass on percentage rules. Do not complete until citation verification exits `0`.
 
 #### 2c. Per-Packet Worker Instruction Template
 Use this template when dispatching each section worker:
@@ -144,10 +146,12 @@ Rules:
 7. Support every technical assertion with a footnote citation:
    [^n]: `file_path:line` — `symbol`
    Cite the definition line reported as `symbol_line` by `entrypoints --json`, not the discovery/annotation `line`.
-8. Before completing, verify your draft citations:
+8. Clear writing: one architectural claim per sentence; active voice; concrete subjects; condition before action in procedures (`If X fails, run Y`). When splitting sentences, keep every `[^n]` footnote attached to the exact clause it supports.
+9. Before completing, verify your draft citations and style:
    arch-indexer check-citations <repo> --file docs/.drafts/{{packet_id}}.md
-   Resolve all citation errors until this command exits 0.
-9. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
+   arch-indexer check-style <repo> --file docs/.drafts/{{packet_id}}.md
+   Resolve all citation errors until check-citations exits 0. For style, fix absolute failures (STYLE-06/11/14, outliers, FACT-01) and stop after one rewrite pass on percentage rules.
+10. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
 ```
 
 ---
@@ -175,12 +179,13 @@ The assembly command automatically:
 3. Renumbers footnotes globally across each document into sequential `[^1]..[^N]` entries in `## References`.
 4. Injects Mermaid into `AUTO-DIAGRAM` slots. When `docs/graph.json` exists, it derives the mapping from that graph and rewrites every slot to match, inserting missing `flow-<domain>` slots and dropping slots the graph does not produce, so a fresh document passes `check-mermaid`; `--diagrams <json>` is optional and the graph-derived diagrams win (spec §7.1).
 5. Leaves graph export (`docs/graph.json`, `docs/flow-viewer.html`) to `arch-indexer index`; `assemble` does not write them.
-6. Executes mandatory validation gates:
+6. Executes validation gates (`check-style` runs in `advisory` mode by default; pass `--style-gate error` or set `[style] gate = "error"` to enforce):
    ```bash
    arch-indexer check-citations <repo> --docs-dir docs
    arch-indexer check-mermaid <repo> --docs-dir docs
+   arch-indexer check-style <repo> --docs-dir docs
    ```
-7. Deletes the consumed `*.md` drafts from `docs/.drafts/` (and the directory itself once empty) only after both gates pass; a failed gate exits `3` and keeps the drafts for the targeted fix pass.
+7. Deletes the consumed `*.md` drafts from `docs/.drafts/` (and the directory itself once empty) only after all enforcing gates pass; a failed gate exits `3` and keeps the drafts for the targeted fix pass.
 
 #### 3d. Gate Verification, Cross-Model Claim Check & Targeted Fixes
 - If `assemble` exits `0`: run cross-model claim verification under the **M3(a) Repo-Reading Judge Contract** (see [judge-rubric.md](judge-rubric.md); `src/arch_indexer/` stays strictly 0-LLM):
@@ -200,9 +205,9 @@ The assembly command automatically:
   Never hand-author `verified_by` in `descriptions.json`: the gate writes it for every judged entry (and clears it on any `contradicted`/`bad-citation` claim), and `describe check` validates its shape.
   If `verify-claims gate` exits `3`, dispatch targeted fix workers for the failing claims and re-assemble; if it exits `0`, proceed to commit (Step 3e).
 - If `assemble` exits `3` (`EXIT_VALIDATION_FAILED`):
-  1. Inspect error diagnostics from `check-citations` or `check-mermaid` (the drafts are retained).
+  1. Inspect error diagnostics from `check-citations`, `check-mermaid`, or `check-style` (when `--style-gate error` or `[style] gate = "error"` is active; the drafts are retained).
   2. Identify specific failing section(s).
-  3. Dispatch a targeted worker only for the failing section(s).
+  3. Dispatch a targeted worker only for the failing section(s). For style failures, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-02-outlier`, `FACT-01`), stop after **one** rewrite pass on percentage rules, and keep every `[^n]` footnote attached to its clause.
   4. Re-run assembly after fixes.
 - If `assemble` exits `1`: Abort and report error.
 

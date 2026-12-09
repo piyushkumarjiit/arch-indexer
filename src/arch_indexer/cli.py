@@ -656,6 +656,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PACKET_ID",
         help="Delete the slice of this packet id from the canonical docs (repeatable)",
     )
+    assemble_parser.add_argument(
+        "--style-gate",
+        choices=("off", "advisory", "error"),
+        default=None,
+        help="Style gate mode: off, advisory, or error (overrides [style] gate)",
+    )
     assemble_parser.add_argument("--cache-dir", default=None, help="Cache directory override")
 
     # 6. check-citations
@@ -1254,6 +1260,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 diagrams=args.diagrams,
                 remove_slices=args.remove_slices,
                 cache_dir=args.cache_dir,
+                style_gate=args.style_gate,
             )
         except Exception as e:
             sys.stderr.write(f"Error assembling documentation: {e}\n")
