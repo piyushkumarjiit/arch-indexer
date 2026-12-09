@@ -23,7 +23,7 @@ from arch_indexer.blast_radius import compute_blast_radius
 from arch_indexer.checks.arch import ArchCheckReport, check_arch
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.rule_engine import REPO_CONFIG_NAME, load_rule_overrides
-from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.source_scope import is_test_path, matches_any_glob
 from arch_indexer.core.store import IndexStore
 from arch_indexer.core.toolchain import GRADLE_BUILD_FILES, is_gateway_config_file, is_infra_file
 from arch_indexer.indexer import EXIT_ERROR, run_index
@@ -31,7 +31,7 @@ from arch_indexer.storage.state import RepoSnapshot, compute_delta, symbol_key
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _ORIGIN_SLUG_RE = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
-_CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".go")
+_CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".go", ".rs")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -103,11 +103,17 @@ def _parse_changed_lines(repo: Path, base_sha: str, head_sha: str) -> dict[str, 
     out = _git(repo, "diff", "-M", "-U0", f"{base_sha}..{head_sha}")
     changed_lines: dict[str, set[int]] = {}
     current_file: str | None = None
+    in_header = False
     for line in out.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            current_file = None
+            in_header = True
+        elif in_header and line.startswith("+++ "):
             target = line[4:].strip()
             current_file = None if target == "/dev/null" else target.removeprefix("b/")
+            in_header = False
         elif line.startswith("@@ ") and current_file is not None:
+            in_header = False
             match = _HUNK_RE.match(line)
             if match:
                 start = int(match.group(1))
@@ -127,7 +133,16 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
     if (
         rel.endswith(_CODE_SUFFIXES)
         or base
-        in ("pyproject.toml", "setup.py", "package.json", "pom.xml", "go.mod", *GRADLE_BUILD_FILES)
+        in (
+            "pyproject.toml",
+            "setup.py",
+            "package.json",
+            "pom.xml",
+            "go.mod",
+            "Cargo.toml",
+            "Cargo.lock",
+            *GRADLE_BUILD_FILES,
+        )
         or fnmatch.fnmatch(base, "requirements*.txt")
         or fnmatch.fnmatch(base, "tsconfig*.json")
     ):
@@ -398,7 +413,7 @@ def _apply_suppressions(
     for f in findings:
         if f["category"] in cat_set:
             f["suppressed"], f["suppression_reason"] = True, "category"
-        elif f["file"] and any(fnmatch.fnmatchcase(f["file"], pat) for pat in ignore_paths):
+        elif f["file"] and matches_any_glob(f["file"], ignore_paths):
             f["suppressed"], f["suppression_reason"] = True, "path"
         elif f["finding_id"] in id_set:
             f["suppressed"], f["suppression_reason"] = True, "finding_id"
@@ -407,6 +422,8 @@ def _apply_suppressions(
 def _merge_blast_radius(head_br: dict[str, Any], del_br: dict[str, Any] | None) -> dict[str, Any]:
     ep_keys = ("id", "kind", "method", "route_or_trigger", "file_path", "line", "min_depth")
     eps: dict[str, dict[str, Any]] = {}
+    mods: set[str] = set()
+    bounds: set[str] = set()
     for br in (head_br, del_br):
         if not br:
             continue
@@ -414,12 +431,11 @@ def _merge_blast_radius(head_br: dict[str, Any], del_br: dict[str, Any] | None) 
             eid = str(ep.get("id") or "")
             if eid not in eps or int(ep.get("min_depth", 0)) < int(eps[eid].get("min_depth", 0)):
                 eps[eid] = {k: ep.get(k) for k in ep_keys}
-    mods = set(head_br.get("impacted_modules", ())) | set(
-        (del_br or {}).get("impacted_modules", ())
-    )
-    bounds = set(head_br.get("impacted_boundaries", ())) | set(
-        (del_br or {}).get("impacted_boundaries", ())
-    )
+        mods.update(str(m) for m in br.get("impacted_modules", ()) if m)
+        for b in br.get("impacted_boundaries", ()):
+            bid = str(b.get("id") or "") if isinstance(b, Mapping) else str(b or "")
+            if bid:
+                bounds.add(bid)
     return {
         "seeds_count": len(head_br.get("seeds", ()))
         + (len(del_br.get("seeds", ())) if del_br else 0),

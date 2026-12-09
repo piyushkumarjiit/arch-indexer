@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from arch_indexer.checks.pr_check import run_pr_check
+from arch_indexer.checks.pr_check import _merge_blast_radius, run_pr_check
 from arch_indexer.core.rule_engine import load_rule_overrides
 
 
@@ -413,3 +413,145 @@ def test_replay_harness_writes_outputs(tmp_path: Path) -> None:
         "label",
         "reason",
     ]
+
+
+def test_merge_blast_radius_extracts_boundary_ids(tmp_path: Path) -> None:
+    merged = _merge_blast_radius(
+        {
+            "seeds": ["app.save"],
+            "truncated": False,
+            "impacted_entrypoints": [],
+            "impacted_modules": ["mod:app"],
+            "impacted_boundaries": [
+                {"id": "ds:postgres", "kind": "datastore", "name": "postgres"},
+                {"id": "ext:stripe", "kind": "external", "name": "stripe"},
+            ],
+        },
+        {
+            "seeds": ["app.old_save"],
+            "truncated": False,
+            "impacted_entrypoints": [],
+            "impacted_modules": ["mod:app"],
+            "impacted_boundaries": [
+                {"id": "ds:postgres", "kind": "datastore", "name": "postgres"},
+                {"id": "sidecar:redis", "kind": "sidecar", "name": "redis"},
+            ],
+        },
+    )
+    assert merged["impacted_boundaries"] == ["ds:postgres", "ext:stripe", "sidecar:redis"]
+
+    repo = _init_repo(
+        tmp_path,
+        {
+            "app.py": (
+                "import sqlite3\n"
+                "def read_data():\n"
+                "    conn = sqlite3.connect('app.db')\n"
+                "    return conn.execute('SELECT 1').fetchall()\n"
+            )
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "app.py": (
+                "import sqlite3\n"
+                "def read_data():\n"
+                "    conn = sqlite3.connect('app.db')\n"
+                "    return conn.execute('SELECT 2').fetchall()\n"
+            )
+        },
+        "modify sqlite query",
+    )
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert report["status"] == "ok"
+    assert all(isinstance(b, str) for b in report["blast_radius"]["impacted_boundaries"])
+
+
+def test_glob_suppressions_segment_aware(tmp_path: Path) -> None:
+    secret_a = "AKIA" + "1111222233334444"
+    secret_b = "AKIA" + "2222333344445555"
+    secret_c = "AKIA" + "3333444455556666"
+    repo = _init_repo(
+        tmp_path,
+        {
+            ".arch-indexer.toml": (
+                "[pr_check]\n"
+                'ignore_paths = ["scripts", "**/fixtures/**", "tools/**/*.py", "dead_mod/**"]\n'
+            ),
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.get('/ok')\n"
+                "def ok():\n    return 1\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "scripts/gen.py": f'TOKEN = "{secret_a}"\n',
+            "fixtures/a.py": f'TOKEN = "{secret_b}"\n',
+            "tools/gen.py": f'TOKEN = "{secret_c}"\n',
+            "dead_mod/__init__.py": "",
+            "dead_mod/unused.py": "def unused():\n    return 1\n",
+        },
+        "add findings under excluded paths",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    by_file = {f["file"]: f for f in report["findings"]}
+    for path in ("scripts/gen.py", "fixtures/a.py", "tools/gen.py", "dead_mod"):
+        assert path in by_file
+        assert by_file[path]["suppressed"] is True
+        assert by_file[path]["suppression_reason"] == "path"
+
+
+def test_diff_header_ignores_added_triple_plus_in_hunk(tmp_path: Path) -> None:
+    secret_val = "AKIA" + "777788889999AAAA"
+    filler = "\n".join(f"LINE_{i} = {i}" for i in range(1, 15))
+    repo = _init_repo(
+        tmp_path,
+        {
+            "app.py": f'DOC = """\nhello\n"""\n{filler}\nEND = 1\n',
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "app.py": (
+                f'DOC = """\nhello\n++ counter\n"""\n{filler}\nEND = 1\nSECRET = "{secret_val}"\n'
+            ),
+        },
+        "add ++ line and secret in later hunk",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    secrets = [f for f in report["findings"] if f["category"] == "NEW_POTENTIAL_SECRET"]
+    assert len(secrets) == 1
+    assert secrets[0]["in_diff"] is True
+
+
+def test_rust_files_do_not_short_circuit(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+            "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        },
+    )
+    _commit_files(
+        repo,
+        {"src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n"},
+        "update rust source",
+    )
+    report_rs = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert report_rs["status"] == "ok"
+
+    _commit_files(
+        repo,
+        {"Cargo.toml": '[package]\nname = "demo"\nversion = "0.2.0"\n'},
+        "bump cargo version",
+    )
+    report_toml = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert report_toml["status"] == "ok"
