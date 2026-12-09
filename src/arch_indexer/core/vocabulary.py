@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import importlib.resources
 import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 _VALID_SCOPES = frozenset({"all", "docs", "procedural", "descriptions"})
@@ -90,5 +90,5 @@ def validate_vocabulary_data(data: dict[str, Any]) -> BuiltinVocabulary:
 @lru_cache(maxsize=1)
 def load_builtin_vocabulary() -> BuiltinVocabulary:
     """Load and validate ``src/arch_indexer/rules/vocabulary.toml``."""
-    ref = importlib.resources.files("arch_indexer.rules").joinpath("vocabulary.toml")
+    ref = Path(__file__).resolve().parent.parent / "rules" / "vocabulary.toml"
     return validate_vocabulary_data(tomllib.loads(ref.read_text(encoding="utf-8")))

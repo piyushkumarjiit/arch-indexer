@@ -345,9 +345,12 @@ def _collect_repo_acronyms(
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
             try:
-                for table, col in (("symbols", "name"), ("infra_artifacts", "env_key")):
+                for query in (
+                    "SELECT DISTINCT name FROM symbols",
+                    "SELECT DISTINCT env_key FROM infra_artifacts",
+                ):
                     try:
-                        for (val,) in conn.execute(f"SELECT DISTINCT {col} FROM {table}"):
+                        for (val,) in conn.execute(query):
                             if isinstance(val, str):
                                 for part in re.split(r"[^A-Za-z0-9]+", val):
                                     if _ACRONYM_RE.fullmatch(part):
