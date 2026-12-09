@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -26,9 +27,10 @@ def _fetch_symbol_roles(conn: sqlite3.Connection, fqs: Sequence[str]) -> dict[st
     unique = sorted({fq for fq in fqs if fq})
     if not unique or not _has_table(conn, "symbol_roles"):
         return {}
-    ph = ", ".join("?" for _ in unique)
     rows = conn.execute(
-        f"SELECT fqname, role, reason FROM symbol_roles WHERE fqname IN ({ph})", unique
+        "SELECT fqname, role, reason FROM symbol_roles "
+        "WHERE fqname IN (SELECT value FROM json_each(?))",
+        (json.dumps(unique),),
     )
     return {r["fqname"]: {"role": r["role"], "reason": r["reason"]} for r in rows}
 
@@ -47,8 +49,16 @@ def _bfs_single_direction(
     frontier = sorted(depths)
     edges_out: list[dict[str, Any]] = []
     seen_edges: set[tuple[str, str, str, int]] = set()
-    cols = "caller_fqname, callee_fqname, file_path, line, edge_kind"
-    key_col = "caller_fqname" if direction == "forward" else "callee_fqname"
+    if direction == "forward":
+        sql = (
+            "SELECT caller_fqname, callee_fqname, file_path, line, edge_kind "
+            "FROM call_edges WHERE caller_fqname IN (SELECT value FROM json_each(?))"
+        )
+    else:
+        sql = (
+            "SELECT caller_fqname, callee_fqname, file_path, line, edge_kind "
+            "FROM call_edges WHERE callee_fqname IN (SELECT value FROM json_each(?))"
+        )
     known_internal: set[str] = set(depths)
     # Only forward callees can be external: a backward caller is the code at an
     # indexed call site (including synthetic ``<module>``/``__main__`` anchors).
@@ -59,8 +69,6 @@ def _bfs_single_direction(
     for depth in range(1, max_depth + 1):
         if not frontier or len(depths) >= limit:
             break
-        ph = ", ".join("?" for _ in frontier)
-        sql = f"SELECT {cols} FROM call_edges WHERE {key_col} IN ({ph})"
         candidates = sorted(
             (
                 r["caller_fqname"],
@@ -69,7 +77,7 @@ def _bfs_single_direction(
                 int(r["line"]),
                 r["edge_kind"] or "call",
             )
-            for r in conn.execute(sql, frontier)
+            for r in conn.execute(sql, (json.dumps(frontier),))
             if in_scope(r["file_path"], include_tests)
         )
         if filter_external and candidates:
@@ -82,24 +90,24 @@ def _bfs_single_direction(
                 }
             )
             if to_check and has_symbols:
-                sph = ", ".join("?" for _ in to_check)
                 known_internal.update(
                     r["fqname"]
                     for r in conn.execute(
-                        f"SELECT fqname FROM symbols WHERE fqname IN ({sph})", to_check
+                        "SELECT fqname FROM symbols "
+                        "WHERE fqname IN (SELECT value FROM json_each(?))",
+                        (json.dumps(to_check),),
                     )
                 )
             # Entrypoint anchors (e.g. synthetic ``mod.__main__`` blocks) are in-repo
             # even without a ``symbols`` row; keep them so upstream traces reach them.
             to_check = [nb for nb in to_check if nb not in known_internal]
             if to_check and has_entrypoints:
-                eph = ", ".join("?" for _ in to_check)
                 known_internal.update(
                     r["symbol_fqname"]
                     for r in conn.execute(
                         "SELECT DISTINCT symbol_fqname FROM entrypoints "
-                        f"WHERE symbol_fqname IN ({eph})",
-                        to_check,
+                        "WHERE symbol_fqname IN (SELECT value FROM json_each(?))",
+                        (json.dumps(to_check),),
                     )
                 )
         next_nodes: set[str] = set()
@@ -274,12 +282,12 @@ def _collect_graph_impact(
     f2m = idx.files_to_module
     mods = {f2m[fp] for fp in impacted_files if fp in f2m}
     if not mods and impacted_files:
-        ph = ", ".join("?" for _ in impacted_files)
         mods = {
             r["module"]
             for r in conn.execute(
-                f"SELECT module FROM files WHERE path IN ({ph}) AND module IS NOT NULL",
-                sorted(impacted_files),
+                "SELECT module FROM files "
+                "WHERE path IN (SELECT value FROM json_each(?)) AND module IS NOT NULL",
+                (json.dumps(sorted(impacted_files)),),
             )
         }
 
@@ -343,11 +351,12 @@ def _run_blast_radius_query(
     fqs = sorted(depths)
     sym_files: dict[str, str] = {}
     if fqs:
-        ph = ", ".join("?" for _ in fqs)
         sym_files = {
             r["fqname"]: r["file_path"]
             for r in conn.execute(
-                f"SELECT fqname, file_path FROM symbols WHERE fqname IN ({ph})", fqs
+                "SELECT fqname, file_path FROM symbols "
+                "WHERE fqname IN (SELECT value FROM json_each(?))",
+                (json.dumps(fqs),),
             )
         }
     files = sorted(seed_files | set(sym_files.values()))
