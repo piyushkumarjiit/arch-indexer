@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import subprocess
 import tempfile
@@ -13,6 +12,26 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.checks.pr_check import run_pr_check
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _neutralise_csv_cell(value: Any) -> str:
+    """Neutralise spreadsheet formula injection and RFC-4180-encode one CSV cell."""
+    text = str(value)
+    if isinstance(value, str) and text.startswith(_CSV_FORMULA_PREFIXES):
+        text = "'" + text
+    if any(ch in text for ch in (",", '"', "\n", "\r")):
+        text = '"' + text.replace('"', '""') + '"'
+    return text
+
+
+def _write_labels_csv(path: Path, header: list[str], rows: list[list[Any]]) -> None:
+    lines = [",".join(_neutralise_csv_cell(cell) for cell in header)]
+    for row in rows:
+        lines.append(",".join(_neutralise_csv_cell(cell) for cell in row))
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        fh.write("\r\n".join(lines) + "\r\n")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -122,22 +141,21 @@ def run_replay(
     (out_dir / "replay-summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
-    with (out_dir / "labels-template.csv").open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(
-            [
-                "commit",
-                "finding_id",
-                "category",
-                "severity",
-                "in_diff",
-                "file",
-                "line",
-                "label",
-                "reason",
-            ]
-        )
-        writer.writerows(csv_rows)
+    _write_labels_csv(
+        out_dir / "labels-template.csv",
+        [
+            "commit",
+            "finding_id",
+            "category",
+            "severity",
+            "in_diff",
+            "file",
+            "line",
+            "label",
+            "reason",
+        ],
+        csv_rows,
+    )
 
     md_lines = [
         f"# PR Check Replay Summary (`{repo_path.name}`)",

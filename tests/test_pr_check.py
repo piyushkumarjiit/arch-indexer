@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
 import subprocess
 import sys
@@ -412,6 +413,37 @@ def test_replay_harness_writes_outputs(tmp_path: Path) -> None:
         "line",
         "label",
         "reason",
+    ]
+
+
+def test_replay_harness_neutralises_csv_formula_injection(tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "replay-pr-check.py"
+    spec = importlib.util.spec_from_file_location("replay_pr_check", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out_csv = tmp_path / "labels-template.csv"
+    header = ["commit", "title", "plus", "minus", "at", "tab", "cr", "line"]
+    title = '=HYPERLINK("https://example.com","click")'
+    mod._write_labels_csv(
+        out_csv,
+        header,
+        [["abc1234", title, "+1+1", "-2-2", "@SUM(A1)", "\tcmd", "\rcmd", 42]],
+    )
+
+    with out_csv.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == header
+    assert rows[1] == [
+        "abc1234",
+        f"'{title}",
+        "'+1+1",
+        "'-2-2",
+        "'@SUM(A1)",
+        "'\tcmd",
+        "'\rcmd",
+        "42",
     ]
 
 
