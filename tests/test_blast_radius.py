@@ -134,11 +134,55 @@ def _seed_repo(tmp_path: Path) -> tuple[Path, Path, IndexStore, dict[str, object
 def test_blast_radius_mcp_parity(tmp_path: Path) -> None:
     repo, cache_dir, store, graph = _seed_repo(tmp_path)
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    expected = {
+        "app.repo.save": {
+            "found": True,
+            "kind": "symbol",
+            "seeds": ["app.repo.save"],
+            "symbols": ["app.repo.save", "app.svc.process", "app.api.create_order"],
+            "entrypoints": ["/orders"],
+            "modules": ["mod:api", "mod:repo", "mod:svc"],
+            "boundaries": ["ds:postgres"],
+        },
+        "src/repo.py": {
+            "found": True,
+            "kind": "file",
+            "seeds": ["app.repo.save", "app.repo.audit"],
+            "symbols": [
+                "app.repo.audit",
+                "app.repo.save",
+                "app.api.create_order",
+                "app.svc.process",
+            ],
+            "entrypoints": ["/orders"],
+            "modules": ["mod:api", "mod:repo", "mod:svc"],
+            "boundaries": ["ds:postgres"],
+        },
+        "app.missing.symbol": {
+            "found": False,
+            "kind": "unknown",
+            "seeds": None,
+            "symbols": [],
+            "entrypoints": [],
+            "modules": [],
+            "boundaries": [],
+        },
+    }
     try:
-        for target in ("app.repo.save", "src/repo.py", "app.missing.symbol"):
+        for target, exp in expected.items():
             mcp_res = handlers.dispatch("blast_radius", {"file_or_symbol": target})
             direct_res = compute_single_target_blast_radius(store.conn, graph, target)
             assert direct_res == mcp_res
+            assert mcp_res["target"] == target
+            assert mcp_res["found"] is exp["found"]
+            assert mcp_res["kind"] == exp["kind"]
+            assert mcp_res.get("seeds") == exp["seeds"]
+            assert [s["fqname"] for s in mcp_res["impacted_symbols"]] == exp["symbols"]
+            assert [e["route_or_trigger"] for e in mcp_res["impacted_entrypoints"]] == exp[
+                "entrypoints"
+            ]
+            assert mcp_res["impacted_modules"] == exp["modules"]
+            assert [b["id"] for b in mcp_res["impacted_boundaries"]] == exp["boundaries"]
     finally:
         handlers.close()
         store.close()
