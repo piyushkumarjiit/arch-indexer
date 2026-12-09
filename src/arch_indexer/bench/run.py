@@ -30,21 +30,112 @@ _EDIT_SNIPPETS: dict[str, str] = {
 }
 
 
+_TIME_BIN = "/usr/bin/time"
+_TIME_VALUE_FLAGS = frozenset({"-f", "--format", "-o", "--output"})
+_TIME_BOOL_FLAGS = frozenset({"-p", "--portability", "-v", "--verbose", "-a", "--append", "-q", "--quiet"})
+
+
+def _parse_inner_cmd(cmd: list[str]) -> tuple[str, list[str]]:
+    """Validate an inner command against the closed allowlist.
+
+    Returns ``("git", args)`` or ``("python", [module, *args])``.
+    Raises ``ValueError`` for any other executable or invocation form.
+    """
+    if not cmd:
+        raise ValueError("Command must not be empty")
+    if cmd[0] == "git":
+        return "git", cmd[1:]
+    if (
+        cmd[0] == sys.executable
+        and len(cmd) >= 3
+        and cmd[1] == "-m"
+        and (cmd[2] == "arch_indexer" or cmd[2].startswith("arch_indexer."))
+    ):
+        return "python", cmd[2:]
+    raise ValueError(f"Disallowed benchmark command: {cmd[0]!r}")
+
+
+def _parse_allowed_cmd(cmd: list[str]) -> tuple[list[str] | None, str, list[str]]:
+    """Parse and validate ``cmd`` against the closed benchmark allowlist.
+
+    Allowed forms:
+    - ``["git", ...]``
+    - ``[sys.executable, "-m", "arch_indexer" | "arch_indexer.*", ...]``
+    - ``["/usr/bin/time", <safe time flags>, <one of the above>]``
+    """
+    if not cmd:
+        raise ValueError("Command must not be empty")
+    if cmd[0] != _TIME_BIN:
+        kind, args = _parse_inner_cmd(cmd)
+        return None, kind, args
+
+    idx = 1
+    while idx < len(cmd):
+        tok = cmd[idx]
+        if tok in _TIME_VALUE_FLAGS:
+            if idx + 1 >= len(cmd):
+                raise ValueError(f"Missing value for {_TIME_BIN} option {tok!r}")
+            idx += 2
+        elif tok in _TIME_BOOL_FLAGS or tok.startswith(("--format=", "--output=")):
+            idx += 1
+        else:
+            break
+    time_args = cmd[1:idx]
+    kind, args = _parse_inner_cmd(cmd[idx:])
+    return time_args, kind, args
+
+
 def run_timed_cmd(
     cmd: list[str], timeout_sec: int, rss_file: Path | None = None
 ) -> tuple[int, float, float | None, str, str, bool]:
-    """Run cmd under wall-clock timeout and optional /usr/bin/time RSS capture."""
-    full_cmd = list(cmd)
-    time_bin = Path("/usr/bin/time")
-    use_time = rss_file is not None and time_bin.exists()
-    if use_time and rss_file is not None:
+    """Run an allowlisted cmd under wall-clock timeout and optional /usr/bin/time RSS capture."""
+    time_args, kind, inner_args = _parse_allowed_cmd(cmd)
+    time_bin = Path(_TIME_BIN)
+    use_time = time_args is not None or (rss_file is not None and time_bin.exists())
+    if time_args is not None and rss_file is not None:
+        raise ValueError("Cannot pass rss_file when cmd already invokes /usr/bin/time")
+    if rss_file is not None and time_bin.exists():
         rss_file.parent.mkdir(parents=True, exist_ok=True)
-        full_cmd = [str(time_bin), "-f", "%M", "-o", str(rss_file), *cmd]
+        time_args = ["-f", "%M", "-o", str(rss_file)]
 
     t0 = time.monotonic()
-    proc = subprocess.Popen(
-        full_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
-    )
+    if time_args is not None:
+        if kind == "git":
+            proc = subprocess.Popen(
+                [_TIME_BIN, *time_args, "git", *inner_args],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                shell=False,
+            )
+        else:
+            proc = subprocess.Popen(
+                [_TIME_BIN, *time_args, sys.executable, "-m", inner_args[0], *inner_args[1:]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                shell=False,
+            )
+    elif kind == "git":
+        proc = subprocess.Popen(
+            ["git", *inner_args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+            shell=False,
+        )
+    else:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", inner_args[0], *inner_args[1:]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+            shell=False,
+        )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_sec)
         wall = time.monotonic() - t0

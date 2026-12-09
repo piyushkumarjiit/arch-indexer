@@ -6,6 +6,9 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from arch_indexer.bench.compare import compare_runs
 from arch_indexer.bench.compare import main as compare_main
@@ -115,13 +118,64 @@ key_sha256 = ""
 
 
 def test_timeout_and_compare_gate(tmp_path: Path) -> None:
-    rc, _wall, _rss, _out, err, timed_out = run_timed_cmd(
-        [sys.executable, "-c", "import time; time.sleep(10)"],
-        timeout_sec=1,
-    )
+    with (
+        patch("arch_indexer.bench.run.subprocess.Popen") as mock_popen,
+        patch("arch_indexer.bench.run.os.killpg") as mock_killpg,
+    ):
+        proc = mock_popen.return_value
+        proc.pid = 12345
+        proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(
+                cmd=[sys.executable, "-m", "arch_indexer.cli"], timeout=1
+            ),
+            ("", ""),
+        ]
+        rc, _wall, _rss, _out, err, timed_out = run_timed_cmd(
+            [sys.executable, "-m", "arch_indexer.cli", "--help"],
+            timeout_sec=1,
+        )
     assert timed_out is True
     assert rc == -1
     assert err == "timeout"
+    mock_killpg.assert_called_once()
+
+
+def test_run_timed_cmd_allowlist_and_rejection(tmp_path: Path) -> None:
+    disallowed = [
+        [],
+        ["sh", "-c", "echo hi"],
+        ["/bin/ls"],
+        [sys.executable, "-c", "print(1)"],
+        [sys.executable, "-m", "http.server"],
+        ["/usr/bin/time"],
+        ["/usr/bin/time", "-f"],
+        ["/usr/bin/time", "sh", "-c", "echo hi"],
+        ["/usr/bin/time", "-f", "%M", sys.executable, "-c", "print(1)"],
+    ]
+    for bad_cmd in disallowed:
+        with pytest.raises(ValueError):
+            run_timed_cmd(bad_cmd, timeout_sec=5)
+
+    with pytest.raises(ValueError):
+        run_timed_cmd(
+            ["/usr/bin/time", "git", "--version"],
+            timeout_sec=5,
+            rss_file=tmp_path / "rss.txt",
+        )
+
+    rc, _wall, _rss, out, _err, timed_out = run_timed_cmd(["git", "--version"], timeout_sec=5)
+    assert timed_out is False
+    assert rc == 0
+    assert "git version" in out
+
+    with patch("arch_indexer.bench.run.subprocess.Popen") as mock_popen:
+        proc = mock_popen.return_value
+        proc.returncode = 0
+        proc.communicate.return_value = ("ok", "")
+        rc_t, *_ = run_timed_cmd(["/usr/bin/time", "-p", "git", "status"], timeout_sec=5)
+    assert rc_t == 0
+    assert mock_popen.call_args.args[0] == ["/usr/bin/time", "-p", "git", "status"]
+    assert mock_popen.call_args.kwargs["shell"] is False
 
     baseline = {
         "repos": {
