@@ -329,3 +329,72 @@ def test_rust_std_crates_excluded_from_cargo_deps(tmp_path: Path) -> None:
     assert ("cargo", "proc_macro") not in dep_pkgs
     assert ("cargo", "test") not in dep_pkgs
     assert ("cargo", "serde") in dep_pkgs
+
+
+def test_rust_inline_mod_call_resolution(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "my-crate"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "lib.rs").write_text(
+        "pub fn helper() {}\n\n"
+        "pub mod inner {\n"
+        "    pub struct Client;\n"
+        "    impl Client {\n"
+        "        pub fn new() -> Self { Client }\n"
+        "        pub fn send(&self) {}\n"
+        "    }\n"
+        "    pub fn helper() {}\n"
+        "    pub fn run() {\n"
+        "        let c = Client::new();\n"
+        "        c.send();\n"
+        "        helper();\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    code = run_index(tmp_path, offline=True, cache_dir=cache_dir)
+    assert code in (0, 2)
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = {(e["source"], e["kind"], e["target"]) for e in graph["edges"]}
+    assert ("sym:my_crate.inner.run", "calls", "sym:my_crate.inner.Client.new") in edges
+    assert ("sym:my_crate.inner.run", "calls", "sym:my_crate.inner.Client.send") in edges
+    assert ("sym:my_crate.inner.run", "calls", "sym:my_crate.inner.helper") in edges
+    assert ("sym:my_crate.inner.run", "calls", "sym:my_crate.helper") not in edges
+
+
+def test_rust_scoped_type_qualifier_preserved(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "my-crate"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "traits.rs").write_text(
+        "pub trait Runner {\n    fn run(&self);\n}\n", encoding="utf-8"
+    )
+    (tmp_path / "src" / "http.rs").write_text(
+        "pub struct Client;\nimpl Client {\n    pub fn send(&self) {}\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "other.rs").write_text("pub trait Display {}\n", encoding="utf-8")
+    (tmp_path / "src" / "lib.rs").write_text(
+        "pub mod traits;\npub mod http;\npub mod other;\n"
+        "use crate::traits;\nuse crate::http;\n\n"
+        "pub struct User;\n"
+        "impl std::fmt::Display for User {}\n"
+        "impl traits::Runner for User {\n    fn run(&self) {}\n}\n"
+        "pub fn call_http(c: http::Client) {\n    c.send();\n}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    code = run_index(tmp_path, offline=True, cache_dir=cache_dir)
+    assert code in (0, 2)
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = {(e["source"], e["kind"], e["target"]) for e in graph["edges"]}
+    assert ("sym:my_crate.User", "implements", "sym:my_crate.traits.Runner") in edges
+    assert ("sym:my_crate.User", "implements", "sym:my_crate.other.Display") not in edges
+    assert ("sym:my_crate.call_http", "calls", "sym:my_crate.http.Client.send") in edges
