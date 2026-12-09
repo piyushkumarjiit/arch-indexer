@@ -59,6 +59,7 @@ _LANGUAGE_ECOSYSTEM = {
     "javascript": "npm",
     "java": "maven",
     "go": "go",
+    "rust": "cargo",
 }
 
 

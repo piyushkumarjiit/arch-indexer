@@ -216,6 +216,11 @@ def _segments_by_file(
             while len(parts) > 1 and parts[0] in GO_SOURCE_ROOTS:
                 parts = parts[1:]
             result[path] = tuple(parts)
+        elif language == "rust":
+            parts = _split_dots(row["module"])
+            if len(parts) > 1 and parts[-1] in ("lib", "main", "mod"):
+                parts = parts[:-1]
+            result[path] = _package_segments(path, _strip_roots(parts))
         else:
             result[path] = _package_segments(path, _strip_roots(_split_dots(row["module"])))
     return result

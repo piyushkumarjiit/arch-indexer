@@ -311,6 +311,11 @@ def _path_module_key(file_path: str, language: str = "python") -> str:
         while len(parts) > 1 and parts[0] in GO_SOURCE_ROOTS:
             parts = parts[1:]
         return parts[0]
+    if language == "rust":
+        parts = [p for p in PurePosixPath(file_path).with_suffix("").parts if p != "src"]
+        if len(parts) > 1 and parts[-1] in ("lib", "main", "mod"):
+            parts = parts[:-1]
+        return module_key(".".join(parts) if parts else "crate", "rust")
     parts = list(PurePosixPath(file_path).with_suffix("").parts)
     if parts and parts[-1] in ("__init__", "index") and len(parts) > 1:
         parts = parts[:-1]
@@ -340,7 +345,11 @@ def _file_belongs_to_module(
     lang = (
         "java"
         if file_path.endswith((".java", ".kt", ".scala"))
-        else ("go" if file_path.endswith(".go") else "python")
+        else (
+            "go"
+            if file_path.endswith(".go")
+            else ("rust" if file_path.endswith(".rs") else "python")
+        )
     )
     return _path_module_key(file_path, lang) == mod
 
@@ -413,6 +422,7 @@ def _resolve_raw_module(
         "typescript",
         "java",
         "go",
+        "rust",
     ]
     key_matches: set[str] = set()
     for lang in languages:

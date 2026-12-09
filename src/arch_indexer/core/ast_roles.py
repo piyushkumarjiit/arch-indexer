@@ -10,6 +10,7 @@ from functools import cache
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
+import tree_sitter_rust as tsrust
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
@@ -57,6 +58,8 @@ def _get_language(lang_key: str) -> Language | None:
         return Language(tsjava.language())
     if lang_key == "python":
         return Language(tspython.language())
+    if lang_key == "rust":
+        return Language(tsrust.language())
     if lang_key in ("typescript", "javascript"):
         return Language(tstypescript.language_typescript())
     if lang_key == "tsx":
@@ -393,6 +396,46 @@ def classify_python_call_qualifiers(
     return results
 
 
+def _rust_imports(root: Node, source: bytes) -> frozenset[str]:
+    pkgs: set[str] = set()
+    for child in root.children:
+        if child.type == "use_declaration":
+            text = _text(child, source).removeprefix("use ").rstrip(";").strip()
+            head = text.split("::", 1)[0].strip()
+            if head:
+                pkgs.add(head)
+    return frozenset(pkgs)
+
+
+def _classify_rust(
+    node: Node, source: bytes, imported_pkgs: frozenset[str] = frozenset()
+) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"use_declaration"})):
+        return RefRole.IMPORT
+    if _has_anc(ancs, frozenset({"attribute_item", "inner_attribute_item"})):
+        return RefRole.DECORATOR
+    if _is_field(parent, "call_expression", "function", node):
+        return RefRole.METHOD_CALL
+    if _is_field(parent, "field_expression", "field", node):
+        if parent is not None and _is_field(parent.parent, "call_expression", "function", parent):
+            return RefRole.METHOD_CALL
+        return RefRole.FIELD_READ
+    if _is_field(parent, "scoped_identifier", "name", node):
+        if parent is not None and _is_field(parent.parent, "call_expression", "function", parent):
+            return RefRole.METHOD_CALL
+        return RefRole.TYPE_REF
+    if node.type == "type_identifier" or _has_anc(
+        ancs, frozenset({"type_arguments", "type_parameters", "struct_expression"})
+    ):
+        return RefRole.TYPE_REF
+    if _text(node, source) in imported_pkgs:
+        return RefRole.PACKAGE_QUALIFIER
+    if _is_lhs(node, frozenset({"assignment_expression", "compound_assignment_expr"})):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
 def collect_imported_packages(root: Node, language: str, source: bytes) -> frozenset[str]:
     """Return imported package/module names from an already-parsed Tree-sitter root."""
     lang_key = language.strip().lower()
@@ -400,6 +443,8 @@ def collect_imported_packages(root: Node, language: str, source: bytes) -> froze
         return _go_imports(root, source)
     if lang_key == "python":
         return _python_imports(root, source)
+    if lang_key == "rust":
+        return _rust_imports(root, source)
     return frozenset()
 
 
@@ -417,6 +462,8 @@ def classify_ast_node(
         return _classify_java(node)
     if lang_key == "python":
         return _classify_python(node, source, imported_pkgs)
+    if lang_key == "rust":
+        return _classify_rust(node, source, imported_pkgs)
     return _classify_ts(node)
 
 

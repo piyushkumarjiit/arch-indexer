@@ -22,6 +22,7 @@ _LANGUAGE_ECOSYSTEM = {
     "javascript": "npm",
     "java": "maven",
     "go": "go",
+    "rust": "cargo",
 }
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -212,6 +213,54 @@ def _parse_gradle_catalog(path: Path, rel_path: str) -> list[tuple[str, str, int
     return out
 
 
+def _parse_cargo_toml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+    tables: list[dict[str, Any]] = []
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        if isinstance(data.get(key), dict):
+            tables.append(data[key])
+    ws = data.get("workspace")
+    if isinstance(ws, dict) and isinstance(ws.get("dependencies"), dict):
+        tables.append(ws["dependencies"])
+    target = data.get("target")
+    if isinstance(target, dict):
+        for cfg in target.values():
+            if isinstance(cfg, dict):
+                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    if isinstance(cfg.get(key), dict):
+                        tables.append(cfg[key])
+    for tbl in tables:
+        for name, spec in tbl.items():
+            pkg_name = (
+                spec.get("package")
+                if isinstance(spec, dict) and isinstance(spec.get("package"), str)
+                else name
+            )
+            croot = canonical_root(str(pkg_name).replace("-", "_"))
+            if croot:
+                out.append(("cargo", croot, 1))
+    return out
+
+
+def _cargo_package_names(manifests: list[tuple[str, Path]]) -> frozenset[str]:
+    names: set[str] = {"crate", "self", "super", "std", "core", "alloc"}
+    for _rel, full in manifests:
+        if full.name != "Cargo.toml":
+            continue
+        try:
+            data = tomllib.loads(full.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pkg = data.get("package")
+        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+            names.add(pkg["name"].strip().lower().replace("-", "_"))
+    return frozenset(names)
+
+
 def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str, Path]]:
     """Return ``(rel_path, full_path)`` for supported package manifest files in ``rel_paths``."""
     out: list[tuple[str, Path]] = []
@@ -223,7 +272,7 @@ def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str,
             in ("package.json", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts")
             or norm_rel == "gradle/libs.versions.toml"
             or norm_rel.endswith("/gradle/libs.versions.toml")
-            or name == "go.mod"
+            or name in ("go.mod", "Cargo.toml")
             or (name.startswith("requirements") and name.endswith(".txt"))
         ):
             full = repo_path / rel
@@ -245,6 +294,8 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
             rows = _parse_pom_xml(full, rel)
         elif name == "go.mod":
             rows = _parse_go_mod(full, rel)
+        elif name == "Cargo.toml":
+            rows = _parse_cargo_toml(full, rel)
         elif name in ("build.gradle", "build.gradle.kts"):
             rows = _parse_gradle_build(full, rel)
         elif name == "libs.versions.toml":
@@ -290,6 +341,7 @@ def build_dependencies(
     eco_map = file_ecosystem or {}
     internal = internal_modules or set()
     go_internal_prefixes = _go_mod_module_paths(manifests)
+    cargo_internal_crates = _cargo_package_names(manifests)
     grouped: dict[tuple[str, str], dict[tuple[str, int], None]] = {}
 
     def record(ecosystem: str, raw_pkg: str, path: str, line: int) -> None:
@@ -301,6 +353,12 @@ def build_dependencies(
             raw_low = raw_pkg.lower()
             if any(raw_low == mod or raw_low.startswith(f"{mod}/") for mod in go_internal_prefixes):
                 return
+        if (
+            ecosystem == "cargo"
+            and raw_pkg.lower().replace("-", "_").split("::", 1)[0].split(".", 1)[0]
+            in cargo_internal_crates
+        ):
+            return
         pkg = canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
         if not pkg or pkg in internal:
             return
@@ -324,6 +382,8 @@ def build_dependencies(
                     if ext == ".java"
                     else "go"
                     if ext == ".go"
+                    else "cargo"
+                    if ext == ".rs"
                     else "unknown"
                 )
             )
