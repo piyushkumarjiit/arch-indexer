@@ -300,6 +300,7 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         "typescript": [],
         "java": [],
         "go": [],
+        "rust": [],
         "infra": [],
     }
 
@@ -333,6 +334,12 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         if (rel.endswith(".go") or basename == "go.mod") and "vendor" not in Path(rel).parts:
             matched["go"].append(rel)
 
+        # Rust: Cargo.toml, Cargo.lock, *.rs (skip target/ build artifacts)
+        if (rel.endswith(".rs") or basename in ("Cargo.toml", "Cargo.lock")) and (
+            "target" not in Path(rel).parts
+        ):
+            matched["rust"].append(rel)
+
         # Infra: unified via is_infra_file so scanner and repo detection stay in sync.
         if is_infra_file(rel, full_path=repo / rel):
             matched["infra"].append(rel)
@@ -354,7 +361,7 @@ def _has_typescript_project_file(paths: list[str]) -> bool:
 
 def _languages_from_files(matched: dict[str, list[str]]) -> list[str]:
     active: list[str] = []
-    for lang in ("python", "typescript", "java", "go"):
+    for lang in ("python", "typescript", "java", "go", "rust"):
         files = matched.get(lang)
         if not files:
             continue
@@ -1921,7 +1928,14 @@ def ensure_toolchain(
         )
     else:
         repo = None
-        detected_files = {"python": [], "typescript": [], "java": [], "go": [], "infra": []}
+        detected_files = {
+            "python": [],
+            "typescript": [],
+            "java": [],
+            "go": [],
+            "rust": [],
+            "infra": [],
+        }
         active_langs = []
         maven_repo = False
         gradle_repo = False

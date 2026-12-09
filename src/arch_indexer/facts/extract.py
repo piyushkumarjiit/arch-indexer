@@ -31,6 +31,7 @@ from typing import Any
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
+import tree_sitter_rust as tsrust
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Query
 
@@ -61,6 +62,16 @@ _GO_LITERALS = frozenset(
         "nil",
     }
 )
+_RUST_LITERALS = frozenset(
+    {
+        "string_literal",
+        "raw_string_literal",
+        "char_literal",
+        "integer_literal",
+        "float_literal",
+        "boolean_literal",
+    }
+)
 _FUNCTION_VALUES = frozenset(
     {"arrow_function", "function_expression", "function", "generator_function"}
 )
@@ -74,6 +85,7 @@ _CLASS_NODES = {
         {"class_declaration", "interface_declaration", "record_declaration", "enum_declaration"}
     ),
     "go": frozenset({"type_spec"}),
+    "rust": frozenset({"struct_item", "enum_item", "trait_item"}),
 }
 _FUNCTION_NODES = {
     "python": frozenset({"function_definition"}),
@@ -82,6 +94,7 @@ _FUNCTION_NODES = {
     ),
     "java": frozenset({"method_declaration", "constructor_declaration"}),
     "go": frozenset({"function_declaration", "method_declaration"}),
+    "rust": frozenset({"function_item"}),
 }
 _COMPARE_METHOD_OPS = {
     "startswith": "prefix",
@@ -146,6 +159,8 @@ def _language(key: str) -> Language:
         return Language(tstypescript.language_typescript())
     if key == "go":
         return Language(tsgo.language())
+    if key == "rust":
+        return Language(tsrust.language())
     return Language(tsjava.language())
 
 
@@ -158,7 +173,7 @@ def _query(key: str) -> Query:
 def _grammar_key(language: str, rel_path: str) -> str | None:
     if language == "typescript":
         return "tsx" if rel_path.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")) else "typescript"
-    return language if language in ("python", "java", "go") else None
+    return language if language in ("python", "java", "go", "rust") else None
 
 
 def _text(node: Node | None, source: bytes) -> str:
@@ -243,6 +258,54 @@ def _regex_literal_value(node: Node | None, source: bytes) -> str | None:
     return _text(node, source)
 
 
+def _rust_unwrap_type(node: Node | None, source: bytes, *, keep_scope: bool = False) -> str:
+    """Extract the base type name from a Rust type node (stripping generics/refs)."""
+    if node is None:
+        return ""
+    if node.type in ("generic_type", "reference_type", "pointer_type"):
+        inner = node.child_by_field_name("type")
+        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+    if node.type == "scoped_type_identifier":
+        if keep_scope:
+            return _strip_generics(_compact(_text(node, source))).replace("::", ".").lstrip(".")
+        name = node.child_by_field_name("name")
+        return _text(name, source) if name is not None else _text(node, source).rsplit("::", 1)[-1]
+    return _strip_generics(_compact(_text(node, source))).lstrip("&*")
+
+
+def _rust_use_paths(node: Node, source: bytes, prefix: str = "") -> list[tuple[str, str | None]]:
+    """Flatten a Rust ``use`` tree into ``(full_path, alias)`` pairs."""
+    ntype = node.type
+    if ntype == "self" and prefix:
+        return [(prefix, None)]
+    if ntype in ("identifier", "crate", "self", "super", "metavariable", "scoped_identifier"):
+        seg = _text(node, source).lstrip(":")
+        return [(f"{prefix}::{seg}" if prefix else seg, None)] if seg else []
+    if ntype == "use_as_clause":
+        path_node = node.child_by_field_name("path")
+        alias = _text(node.child_by_field_name("alias"), source) or None
+        return (
+            [(p, alias) for p, _ in _rust_use_paths(path_node, source, prefix)] if path_node else []
+        )
+    if ntype in ("scoped_use_list", "use_list"):
+        sub = (
+            _text(node.child_by_field_name("path"), source).lstrip(":")
+            if ntype == "scoped_use_list"
+            else ""
+        )
+        new_prefix = f"{prefix}::{sub}" if prefix and sub else (sub or prefix)
+        list_node = node.child_by_field_name("list") if ntype == "scoped_use_list" else node
+        if list_node is None:
+            return []
+        return [p for c in list_node.named_children for p in _rust_use_paths(c, source, new_prefix)]
+    if ntype == "use_wildcard":
+        pnode = next((c for c in node.named_children if c.type != "*"), None)
+        seg = _text(pnode, source).lstrip(":") if pnode is not None else ""
+        full = "::".join(p for p in (prefix, seg, "*") if p)
+        return [(full, None)]
+    return []
+
+
 class _Extractor:
     def __init__(
         self,
@@ -270,11 +333,21 @@ class _Extractor:
         self._internal_specifiers = internal_specifiers
 
     # ----------------------------------------------------------------- imports
+    def _rust_import_nodes(self, container: Node) -> list[Node]:
+        out: list[Node] = []
+        for child in container.children:
+            if child.type == "use_declaration":
+                out.append(child)
+            elif child.type == "mod_item" and (body := child.child_by_field_name("body")):
+                out.extend(self._rust_import_nodes(body))
+        return out
+
     def collect_imports(self, root: Node) -> None:
         """Every absolute import binding (external ones included) of the file."""
         imports: dict[str, str] = {}
         specs: list[tuple[Node, str, str | None]] = []
-        for node in root.children:
+        nodes = self._rust_import_nodes(root) if self.language == "rust" else root.children
+        for node in nodes:
             if self.language == "python":
                 self._python_import(node, imports, specs)
             elif self.language == "java" and node.type == "import_declaration":
@@ -289,6 +362,8 @@ class _Extractor:
                 self._ts_import(node, imports, specs)
             elif self.language == "go" and node.type == "import_declaration":
                 self._go_import(node, imports, specs)
+            elif self.language == "rust" and node.type == "use_declaration":
+                self._rust_import(node, imports, specs)
         imports.update(self._explicit_imports)
         self.imports = imports
         self.import_specs = specs
@@ -370,6 +445,18 @@ class _Extractor:
                     imports[local_name] = raw_path
             specs.append((spec, raw_path, alias or None))
 
+    def _rust_import(
+        self, node: Node, imports: dict[str, str], specs: list[tuple[Node, str, str | None]]
+    ) -> None:
+        arg = node.child_by_field_name("argument")
+        if arg is None:
+            return
+        for path, alias in _rust_use_paths(arg, self.source):
+            local = alias or path.rsplit("::", 1)[-1]
+            if local and local != "*":
+                imports[local] = path.replace("::", ".")
+            specs.append((node, path, alias))
+
     # -------------------------------------------------------------- resolution
     def _is_known(self, fqname: str) -> bool:
         return self.known is None or fqname in self.known
@@ -380,6 +467,7 @@ class _Extractor:
         class_fq: str | None,
         *,
         local_names: AbstractSet[str] = frozenset(),
+        mod_fq: str | None = None,
     ) -> str | None:
         """Resolve source text to an in-repo fqname (``None`` when it is not known)."""
         text = text.replace("::", ".")
@@ -390,6 +478,8 @@ class _Extractor:
             candidates.append(class_fq + suffix)
         if head in self.imports:
             candidates.append(self.imports[head] + suffix)
+        if mod_fq:
+            candidates.append(f"{mod_fq}.{text}")
         candidates.append(f"{self.module}.{text}" if self.module else text)
         if class_fq and head not in _SELF_NAMES:
             candidates.append(f"{class_fq}.{text}")
@@ -423,6 +513,14 @@ class _Extractor:
                         recv_type = _go_receiver_type(current, self.source)
                         if recv_type:
                             chain.append(("class", recv_type, current))
+            elif self.language == "rust" and current.type == "impl_item":
+                impl_type = _rust_unwrap_type(current.child_by_field_name("type"), self.source)
+                if impl_type:
+                    chain.append(("class", impl_type, current))
+            elif self.language == "rust" and current.type == "mod_item":
+                mod_name = _text(current.child_by_field_name("name"), self.source)
+                if mod_name:
+                    chain.append(("module", mod_name, current))
             current = current.parent
         chain.reverse()
         names = [name for _, name, _ in chain]
@@ -434,6 +532,22 @@ class _Extractor:
                 break
         function = next((n for kind, _, n in reversed(chain) if kind == "function"), None)
         return names, class_fq, function
+
+    def _enclosing_mod_fq(self, node: Node) -> str | None:
+        if self.language != "rust":
+            return None
+        mods: list[str] = []
+        current = node.parent
+        while current is not None:
+            if current.type == "mod_item":
+                mod_name = _text(current.child_by_field_name("name"), self.source)
+                if mod_name:
+                    mods.append(mod_name)
+            current = current.parent
+        if not mods:
+            return None
+        mods.reverse()
+        return ".".join([self.module, *mods] if self.module else mods)
 
     def _scope_kind(self, node: Node) -> str | None:
         if node.type in _CLASS_NODES[self.language]:
@@ -493,6 +607,8 @@ class _Extractor:
                         pname = _text(sub, self.source)
                         if pname:
                             out.append(pname)
+            elif self.language == "rust" and child.type == "parameter":
+                out.extend(_pattern_identifiers(child.child_by_field_name("pattern"), self.source))
         return out
 
     def _local_scope_names(self, function: Node | None) -> frozenset[str]:
@@ -557,6 +673,8 @@ class _Extractor:
                         vname = _text(child, self.source)
                         if vname and vname != "_":
                             names.add(vname)
+        elif self.language == "rust" and node.type in ("let_declaration", "for_expression"):
+            names.update(_pattern_identifiers(node.child_by_field_name("pattern"), self.source))
 
     # ----------------------------------------------------------------- aliases
     def aliases(self, scope: Node | None, root: Node) -> list[tuple[str, int, str]]:
@@ -696,6 +814,35 @@ class _Extractor:
                             pname = _text(sub, self.source)
                             if pname and pname != "_":
                                 found.append((pname, row, type_text))
+        elif self.language == "rust":
+            if node.type == "let_declaration":
+                pats = _pattern_identifiers(node.child_by_field_name("pattern"), self.source)
+                pat = pats[0] if len(pats) == 1 else ""
+                val = node.child_by_field_name("value")
+                typ = _rust_unwrap_type(
+                    node.child_by_field_name("type"), self.source, keep_scope=True
+                )
+                callee = ""
+                if val is not None and val.type == "call_expression":
+                    fn_text = _text(val.child_by_field_name("function"), self.source).replace(
+                        "::", "."
+                    )
+                    recv, dot, _method = fn_text.rpartition(".")
+                    callee = recv if dot and recv.rsplit(".", 1)[-1][:1].isupper() else fn_text
+                elif val is not None and val.type == "struct_expression":
+                    callee = _rust_unwrap_type(
+                        val.child_by_field_name("name"), self.source, keep_scope=True
+                    )
+                if pat and (typ or callee):
+                    found.append((pat, row, typ or callee))
+            elif node.type == "parameter":
+                pats = _pattern_identifiers(node.child_by_field_name("pattern"), self.source)
+                pat = pats[0] if len(pats) == 1 else ""
+                typ = _rust_unwrap_type(
+                    node.child_by_field_name("type"), self.source, keep_scope=True
+                )
+                if pat and typ:
+                    found.append((pat, row, typ))
 
     def _go_rhs_type_or_callee(self, node: Node) -> str:
         if node.type == "unary_expression":
@@ -717,6 +864,7 @@ class _Extractor:
         aliases: list[tuple[str, int, str]],
         *,
         local_names: AbstractSet[str] = frozenset(),
+        mod_fq: str | None = None,
     ) -> list[dict[str, Any]]:
         if args_node is None:
             return []
@@ -724,7 +872,9 @@ class _Extractor:
         for child in args_node.named_children:
             if child.type in ("comment", "line_comment", "block_comment"):
                 continue
-            item = self._classify(child, row, class_fq, aliases, local_names=local_names)
+            item = self._classify(
+                child, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
+            )
             item["pos"] = len(out)
             out.append(item)
         return out
@@ -737,6 +887,7 @@ class _Extractor:
         aliases: list[tuple[str, int, str]],
         *,
         local_names: AbstractSet[str] = frozenset(),
+        mod_fq: str | None = None,
     ) -> dict[str, Any]:
         name: str | None = None
         if self.language == "python" and node.type == "keyword_argument":
@@ -768,13 +919,13 @@ class _Extractor:
             item["name"] = name
         if kind == "other":
             constructed = self._constructed_class(
-                node, row, class_fq, aliases, local_names=local_names
+                node, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
             )
             if constructed:
                 item.update(kind="ref", ref_fqname=constructed, ctor=True)
         if kind == "ref":
             ref, via_alias = self._resolve_ref(
-                text, row, class_fq, aliases, local_names=local_names
+                text, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
             )
             if ref:
                 item["ref_fqname"] = ref
@@ -790,6 +941,7 @@ class _Extractor:
         aliases: list[tuple[str, int, str]],
         *,
         local_names: AbstractSet[str] = frozenset(),
+        mod_fq: str | None = None,
     ) -> str | None:
         if node.type == "call":
             callee = node.child_by_field_name("function")
@@ -810,7 +962,9 @@ class _Extractor:
         text = _strip_generics(_compact(_text(callee, self.source)))
         if not text:
             return None
-        resolved, _alias = self._resolve_ref(text, row, class_fq, aliases, local_names=local_names)
+        resolved, _alias = self._resolve_ref(
+            text, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
+        )
         return resolved
 
     def _arg_kind(self, node: Node) -> str:
@@ -846,6 +1000,16 @@ class _Extractor:
             ):
                 return "ref"
             return "other"
+        if self.language == "rust":
+            if node_type == "closure_expression":
+                return "inline_callable"
+            if node_type in _RUST_LITERALS:
+                return "literal"
+            if node_type in ("identifier", "scoped_identifier") or (
+                node_type == "field_expression" and "(" not in text and "[" not in text
+            ):
+                return "ref"
+            return "other"
         if node_type == "lambda_expression":
             return "inline_callable"
         if node_type == "method_reference":
@@ -866,15 +1030,18 @@ class _Extractor:
         aliases: list[tuple[str, int, str]],
         *,
         local_names: AbstractSet[str] = frozenset(),
+        mod_fq: str | None = None,
     ) -> tuple[str | None, bool]:
         head, _, rest = text.replace("::", ".").partition(".")
         if head not in _SELF_NAMES:
             bound = [callee for name, r, callee in aliases if name == head and r <= row]
             if bound:
                 callee = bound[-1]
-                resolved = self.resolve_internal(callee + (f".{rest}" if rest else ""), class_fq)
+                resolved = self.resolve_internal(
+                    callee + (f".{rest}" if rest else ""), class_fq, mod_fq=mod_fq
+                )
                 return resolved, resolved is not None
-        return self.resolve_internal(text, class_fq, local_names=local_names), False
+        return self.resolve_internal(text, class_fq, local_names=local_names, mod_fq=mod_fq), False
 
     # ------------------------------------------------------------------- facts
     def make_row(self, kind: str, node: Node, names: list[str], **fields: Any) -> dict[str, Any]:
@@ -1173,6 +1340,13 @@ class _Extractor:
                             val = _string_literal_value(val_nodes[idx], self.source, "go")
                             if val is not None:
                                 emit_const(spec, _text(nnode, self.source), val, class_names)
+                elif self.language == "rust" and child.type in ("const_item", "static_item"):
+                    cname = _text(child.child_by_field_name("name"), self.source)
+                    val = _string_literal_value(
+                        child.child_by_field_name("value"), self.source, "rust"
+                    )
+                    if cname and val is not None:
+                        emit_const(child, cname, val, class_names)
 
         scan_container(root, [])
         return out
@@ -1214,14 +1388,30 @@ class _Extractor:
         while stack:
             node = stack.pop()
             stack.extend(reversed(node.children))
-            if node.type not in _CLASS_NODES[self.language]:
+            is_rust_impl = node.type == "impl_item" and self.language == "rust"
+            if not is_rust_impl and node.type not in _CLASS_NODES[self.language]:
                 continue
-            cname = _text(node.child_by_field_name("name"), self.source)
-            if not cname:
-                continue
-            names, class_fq, _ = self.scope_of(node)
-            child_fq = ".".join([self.module, *names, cname] if self.module else [*names, cname])
-            bases: list[tuple[str, str]] = []
+            if is_rust_impl:
+                tname = _rust_unwrap_type(
+                    node.child_by_field_name("trait"), self.source, keep_scope=True
+                )
+                cname = _rust_unwrap_type(node.child_by_field_name("type"), self.source)
+                if not (tname and cname):
+                    continue
+                names, class_fq, _ = self.scope_of(node)
+                child_fq = ".".join(
+                    [self.module, *names, cname] if self.module else [*names, cname]
+                )
+                bases: list[tuple[str, str]] = [("implements", tname)]
+            else:
+                cname = _text(node.child_by_field_name("name"), self.source)
+                if not cname:
+                    continue
+                names, class_fq, _ = self.scope_of(node)
+                child_fq = ".".join(
+                    [self.module, *names, cname] if self.module else [*names, cname]
+                )
+                bases = []
             if self.language == "python":
                 supers = node.child_by_field_name("superclasses")
                 if supers is not None:
@@ -1292,9 +1482,12 @@ class _Extractor:
                             if btxt:
                                 bases.append(("extends", btxt))
 
+            mod_fq = self._enclosing_mod_fq(node)
             for rel_kind, btxt in bases:
                 resolved = (
-                    self.resolve_internal(btxt, class_fq) or self.resolve_external(btxt) or btxt
+                    self.resolve_internal(btxt, class_fq, mod_fq=mod_fq)
+                    or self.resolve_external(btxt)
+                    or btxt
                 )
                 out.append(
                     self.make_row(
@@ -1448,14 +1641,17 @@ class _Extractor:
         if callee_node is None:
             return []
         names, class_fq, function = self.scope_of(call)
+        mod_fq = self._enclosing_mod_fq(call)
         aliases = self.aliases(function, root)
         local_names = self._local_scope_names(function)
         row = call.start_point[0]
         callee_text, receiver, is_new = self._callee_parts(call, callee_node)
         args_node = _first(captures, "args")
-        args = self.classify_arguments(args_node, row, class_fq, aliases, local_names=local_names)
+        args = self.classify_arguments(
+            args_node, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
+        )
         name_fqname, _alias = self._resolve_ref(
-            callee_text, row, class_fq, aliases, local_names=local_names
+            callee_text, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
         )
         if name_fqname is None:
             name_fqname = self.resolve_external(callee_text)
@@ -1498,7 +1694,9 @@ class _Extractor:
         target = _first(captures, "target") or node.parent
         if target is not None and target.type == "modifiers":
             target = target.parent
-        names, class_fq, function = self.scope_of(target if target is not None else node)
+        target_node = target if target is not None else node
+        names, class_fq, function = self.scope_of(target_node)
+        mod_fq = self._enclosing_mod_fq(target_node)
         row = node.start_point[0]
         inner = _first(captures, "decorator")
         args_node: Node | None = None
@@ -1511,9 +1709,13 @@ class _Extractor:
             args_node = node.child_by_field_name("arguments")
         aliases = self.aliases(function, root)
         local_names = self._local_scope_names(function)
-        args = self.classify_arguments(args_node, row, class_fq, aliases, local_names=local_names)
+        args = self.classify_arguments(
+            args_node, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
+        )
         text = _compact(_text(name_node, self.source))
-        resolved, _ = self._resolve_ref(text, row, class_fq, aliases, local_names=local_names)
+        resolved, _ = self._resolve_ref(
+            text, row, class_fq, aliases, local_names=local_names, mod_fq=mod_fq
+        )
         target_name = _text(target.child_by_field_name("name"), self.source) if target else ""
         target_line = (target or node).start_point[0] + 1
         return self.make_row(
@@ -1536,7 +1738,13 @@ def _pattern_identifiers(node: Node | None, source: bytes) -> list[str]:
     if node.type == "identifier":
         name = _text(node, source)
         return [name] if name and name != "_" else []
-    if node.type in ("pattern_list", "tuple_pattern", "list_pattern", "expression_list"):
+    if node.type in (
+        "pattern_list",
+        "tuple_pattern",
+        "list_pattern",
+        "expression_list",
+        "mut_pattern",
+    ):
         out: list[str] = []
         for child in node.named_children:
             out.extend(_pattern_identifiers(child, source))

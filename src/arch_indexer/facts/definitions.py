@@ -70,7 +70,7 @@ def definition_extras(
     """``start_col``, ``end_col`` (code points) and ``docstring`` of one definition node."""
     if language == "python":
         docstring = _python_docstring(node, source)
-    elif language in ("typescript", "java", "go"):
+    elif language in ("typescript", "java", "go", "rust"):
         docstring = _comment_docstring(node, source)
     else:
         docstring = None

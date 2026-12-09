@@ -24,6 +24,7 @@ _TS_EXACT_MANIFESTS = frozenset(
 )
 _PY_EXACT_MANIFESTS = frozenset({"pyproject.toml", "setup.cfg"})
 _GO_EXACT_MANIFESTS = frozenset({"go.mod", "go.sum", "go.work"})
+_RUST_EXACT_MANIFESTS = frozenset({"Cargo.toml", "Cargo.lock"})
 _JAVA_MANIFEST_RELPATHS = (
     "pom.xml",
     "build.gradle",
@@ -136,6 +137,17 @@ def _collect_manifest_files(language: str, unit: IndexUnit) -> list[Path]:
                 found.add(go_mod_path)
         for directory in dirs:
             for name in _GO_EXACT_MANIFESTS:
+                candidate = directory / name
+                if candidate.is_file():
+                    found.add(candidate.resolve())
+    elif language == "rust":
+        cargo_toml_rel = unit.metadata.get("cargo_toml")
+        if cargo_toml_rel:
+            cargo_path = (root / cargo_toml_rel).resolve()
+            if cargo_path.is_file():
+                found.add(cargo_path)
+        for directory in dirs:
+            for name in _RUST_EXACT_MANIFESTS:
                 candidate = directory / name
                 if candidate.is_file():
                     found.add(candidate.resolve())

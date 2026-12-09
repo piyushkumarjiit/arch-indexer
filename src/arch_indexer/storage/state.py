@@ -19,6 +19,7 @@ from typing import Any
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
+import tree_sitter_rust as tsrust
 import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
@@ -113,6 +114,8 @@ def _parser_for_suffix(suffix: str) -> Parser | None:
         return Parser(Language(tsjava.language()))
     if suffix == ".go":
         return Parser(Language(tsgo.language()))
+    if suffix == ".rs":
+        return Parser(Language(tsrust.language()))
     return None
 
 
