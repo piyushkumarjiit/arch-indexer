@@ -199,9 +199,6 @@ class _RustRouteCollector:
         self.known_fqnames = known_fqnames
         self.known_names = known_names
         self.direct_entrypoints: list[dict[str, Any]] = []
-        self.actix_attr_routes: dict[str, list[_RawRoute]] = {}
-        self.actix_scope_mounts: list[tuple[str, str]] = []
-        self.mounted_actix_fns: set[str] = set()
         self.fn_router_routes: dict[str, list[_RawRoute]] = {}
         self.fn_router_mounts: dict[str, list[tuple[str, str]]] = {}
         self.mounted_router_fns: set[str] = set()
@@ -269,7 +266,7 @@ class _RustRouteCollector:
                 methods = [attr_name.upper()]
             ln, cl = attr_item.start_point[0] + 1, attr_item.start_point[1]
             for m in methods:
-                self.actix_attr_routes.setdefault(fn_fq, []).append(
+                self.fn_router_routes.setdefault(fn_fq, []).append(
                     (m, first_str, fn_name, fn_fq, self._rel, ln, cl)
                 )
 
@@ -400,8 +397,7 @@ class _RustRouteCollector:
                 ):
                     _, tfq = self._resolve_handler(svc, mod)
                     if tfq:
-                        self.actix_scope_mounts.append((tfq, cur_prefix))
-                        self.mounted_actix_fns.add(tfq)
+                        mounts.append((tfq, cur_prefix))
                 elif (
                     sub := self._collect_router_expr(svc, cur_prefix, mod, unconsumed)
                 ) is not None:
@@ -445,9 +441,14 @@ class _RustRouteCollector:
             if ntype == "let_declaration":
                 pat, val = node.child_by_field_name("pattern"), node.child_by_field_name("value")
                 if val is not None:
-                    if pat is not None and pat.type == "identifier" and val.type in (
-                        "call_expression",
-                        "identifier",
+                    if (
+                        pat is not None
+                        and pat.type == "identifier"
+                        and val.type
+                        in (
+                            "call_expression",
+                            "identifier",
+                        )
                     ):
                         if handle(val, _node_text(pat, self._src)):
                             return
@@ -459,9 +460,14 @@ class _RustRouteCollector:
             if ntype == "assignment_expression":
                 left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
                 if right is not None:
-                    if left is not None and left.type == "identifier" and right.type in (
-                        "call_expression",
-                        "identifier",
+                    if (
+                        left is not None
+                        and left.type == "identifier"
+                        and right.type
+                        in (
+                            "call_expression",
+                            "identifier",
+                        )
                     ):
                         if handle(right, _node_text(left, self._src)):
                             return
@@ -564,14 +570,6 @@ class _RustRouteCollector:
                         "confidence": "exact",
                     }
                 )
-
-        for target_fq, prefix in self.actix_scope_mounts:
-            for m, raw_p, hn, hfq, fp, ln, cl in self.actix_attr_routes.get(target_fq, ()):
-                add_http(m, _join_rust_route(prefix, raw_p), hn, hfq, fp, ln, cl)
-        for fn_fq, routes in self.actix_attr_routes.items():
-            if fn_fq not in self.mounted_actix_fns:
-                for m, raw_p, hn, hfq, fp, ln, cl in routes:
-                    add_http(m, _join_rust_route("", raw_p), hn, hfq, fp, ln, cl)
 
         def emit_fn_router(fn_fq: str, prefix: str, visited: set[str]) -> None:
             if fn_fq in visited:

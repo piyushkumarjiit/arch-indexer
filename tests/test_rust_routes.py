@@ -253,3 +253,41 @@ def test_axum_serve_inline_and_nested_local_chain_prefix(tmp_path: Path) -> None
         assert ("GET", "/audit") not in http_eps
     finally:
         conn.close()
+
+
+def test_actix_nested_scope_var_and_helper_fn_preserve_prefix(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "actix-nested",
+        {
+            "src/main.rs": (
+                "use actix_web::{App, HttpServer, Scope, get, web};\n"
+                '#[get("/items/{id}")]\nasync fn get_item() {}\n'
+                '#[get("/users/{id}")]\nasync fn get_user() {}\n'
+                'fn v2_scope() -> Scope { web::scope("/v2").service(get_user) }\n'
+                "#[actix_web::main]\nasync fn main() -> std::io::Result<()> {\n"
+                "    HttpServer::new(|| {\n"
+                '        let v1 = web::scope("/v1").service(get_item);\n'
+                "        App::new().service(\n"
+                '            web::scope("/api")\n'
+                "                .service(v1.wrap(auth))\n"
+                "                .service(v2_scope().wrap(auth)),\n"
+                "        )\n"
+                "    })\n"
+                '    .bind("127.0.0.1:8080")?\n'
+                "    .run()\n"
+                "    .await\n"
+                "}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert http_eps[("GET", "/api/v1/items/{id}")] == "actix_nested.get_item"
+        assert http_eps[("GET", "/api/v2/users/{id}")] == "actix_nested.get_user"
+        assert ("GET", "/v1/items/{id}") not in http_eps
+        assert ("GET", "/items/{id}") not in http_eps
+        assert ("GET", "/v2/users/{id}") not in http_eps
+        assert ("GET", "/users/{id}") not in http_eps
+    finally:
+        conn.close()
