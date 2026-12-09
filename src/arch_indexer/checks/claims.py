@@ -22,6 +22,11 @@ from arch_indexer.checks.citations import (
 )
 from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths
 from arch_indexer.core.graph_io import git_head
+from arch_indexer.core.markdown_utils import (
+    _ABBREV_RE,  # noqa: F401
+    _mask_inline_spans,  # noqa: F401
+    _split_markdown_sentences,
+)
 from arch_indexer.core.masking import mask_secrets_span, write_descriptions_js
 
 MAX_CLAIM_SPAN_LINES = 80
@@ -40,9 +45,6 @@ _SECTION_END_RE = re.compile(
 _FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
-_ABBREV_RE = re.compile(
-    r"(?:\b(?i:e\.g|i\.e|etc|vs|cf|approx|fig|sec|no|dr|mr|ms)\.|(?:\b[A-Z]\.))$"
-)
 
 
 class JudgeWriterConflictError(ValueError):
@@ -319,90 +321,6 @@ def _extract_context_hints(
     elif file_rel:
         hints["query_hints"] = [f"arch-indexer query <repo> file-symbols {file_rel}"]
     return hints
-
-
-def _mask_inline_spans(text: str) -> str:
-    """Replace inline code and markdown link targets with spaces of identical length."""
-    chars = list(text)
-
-    def _blank(match: re.Match[str]) -> str:
-        for i in range(match.start(), match.end()):
-            chars[i] = " "
-        return ""
-
-    # Mask backtick inline code spans (handling multi-backtick fences like ``code``)
-    re.sub(r"(`+)(?:(?!\1).)*?\1", _blank, text)
-    # Mask markdown link destinations [label](url)
-    re.sub(r"\]\([^)]*\)", _blank, text)
-    return "".join(chars)
-
-
-def _split_markdown_sentences(text: str) -> list[tuple[int, int, str]]:
-    """Split a joined Markdown paragraph/item into complete sentences.
-
-    Preserves inline code, markdown link URLs, decimal numbers, common
-    abbreviations, and trailing footnote markers ``[^n]`` attached to a
-    sentence. Returns ``[(start_offset, end_offset, sentence_text), ...]``.
-    """
-    stripped = text.strip()
-    if not stripped:
-        return []
-    masked = _mask_inline_spans(text)
-    n = len(text)
-    sentences: list[tuple[int, int, str]] = []
-    sent_start = 0
-    i = 0
-
-    while i < n:
-        ch = masked[i]
-        if ch in ".!?":
-            # Skip decimal/version numbers like 359.999 or v1.2
-            if ch == "." and i + 1 < n and masked[i + 1].isdigit():
-                i += 1
-                continue
-            # Skip common abbreviations like e.g., i.e., etc., vs.
-            if ch == "." and _ABBREV_RE.search(masked[max(0, i - 10) : i + 1]):
-                i += 1
-                continue
-
-            end = i + 1
-            # Consume closing quotes/parens/brackets
-            while end < n and masked[end] in ")]}\"'":
-                end += 1
-            # Consume footnote refs placed immediately after punctuation: sentence.[^1][^2]
-            while end < n and masked[end : end + 2] == "[^":
-                close = masked.find("]", end + 2)
-                if close == -1:
-                    break
-                end = close + 1
-
-            # Check if followed by end-of-string or whitespace + new sentence start
-            if end == n:
-                seg = text[sent_start:end].strip()
-                if seg:
-                    sentences.append((sent_start, end, seg))
-                sent_start = end
-                break
-
-            if text[end].isspace():
-                j = end
-                while j < n and text[j].isspace():
-                    j += 1
-                # Next char starts a sentence if uppercase, digit, backtick, quote, paren, bracket
-                if j == n or text[j].isupper() or text[j].isdigit() or text[j] in "`\"'([":
-                    seg = text[sent_start:end].strip()
-                    if seg:
-                        sentences.append((sent_start, end, seg))
-                    sent_start = j
-                    i = j
-                    continue
-        i += 1
-
-    if sent_start < n:
-        seg = text[sent_start:].strip()
-        if seg:
-            sentences.append((sent_start, n, seg))
-    return sentences
 
 
 def _is_technical_uncited_claim(text: str) -> bool:

@@ -69,6 +69,8 @@ arch-indexer check-citations /path/to/repo [--docs-dir docs] [--file <path>] [--
 arch-indexer check-mermaid /path/to/repo [--docs-dir docs] [--cache-dir <dir>] [--format text|json]
 arch-indexer check-arch /path/to/repo [--docs-dir docs] [--forbid "<src> -> <dst>"]... [--cache-dir <dir>] [--format text|json] \
   [--fail-on all|rules|sccs|none] [--advisory] [--ai-audit]
+arch-indexer check-style /path/to/repo [--docs-dir docs] [--file <path>]... [--include-descriptions] \
+  [--max-pct RULE=VAL]... [--min-units <n>] [--advisory] [--cache-dir <dir>] [--format text|json]
 
 # Bounded worker planning (offline; --by defaults to parts when the bundle holds 2+ parts)
 arch-indexer plan /path/to/repo [--by parts|modules] [--max-lines-per-worker 15000] \
@@ -135,6 +137,7 @@ arch-indexer mcp --repo /path/to/repo --docs-dir docs
   arch-indexer check-arch /path/to/repo --ai-audit --format json
   # Advisory JSON includes ai_audit.{dead_fe_routes,unresolved_fe_routes,unwired_handlers,unprotected_mutating_routes,potential_secrets,limitations,summary} (with summary.filtered_noise_violations)
   ```
+- **`check-style`**: Deterministic clear-writing linter for `docs/DESIGN.md` and `docs/USER_GUIDE.md` (or `--file` paths, plus `docs/arch/descriptions.json` with `--include-descriptions`). Enforces descriptive and procedural sentence-length targets/outliers (`STYLE-01`, `STYLE-01-outlier`, `STYLE-02`, `STYLE-02-outlier`) and paragraph sentence-count limits (`STYLE-03`) using per-rule percentage thresholds (`--max-pct`, `--min-units`) and `[style]` settings in `.arch-indexer.toml`. Exits `0` when within thresholds (or with `--advisory`), `3` when any rule exceeds `max_pct`, and `1` on invalid arguments or malformed config (see [section 8.7 of the spec](docs/SPEC.md)).
 - **`describe check`**: Validates `docs/arch/descriptions.json` against `docs/arch/overview.json` and the indexed code, then writes its viewer twin `docs/arch/descriptions.js` on success. It enforces the bounded summary/details lengths, fresh-or-stale status, a non-empty in-repo citation inside the described entity's own files, span hashes for fresh entries, the flow title/step contract, and the plain-language jargon lint (with `[describe] allow_jargon` exemptions), and rejects keys for files, endpoints and symbols. Errors fail with exit `3`; see [section 8.4 of the spec](docs/SPEC.md).
 - **`verify-claims gate`**: Gates `docs/DESIGN.md`, `docs/USER_GUIDE.md` and the descriptions against independent judge verdicts from one or more JSONL files. It refuses a judge from the writer model's family and any model name it cannot map unless `--writer-family`/`--judge-family` declares that family (every row needs an explicit `judge_model`), requires the requested number of distinct judges and a verdict for every planned claim, rejects duplicate verdicts from one judge for a claim, writes `verified_by` back into `docs/arch/descriptions.json` for judged entries, and fails with exit `3` on any claim contradicted or on a partial-plus-bad-citation rate above `--max-partial`. See [section 8.5 of the spec](docs/SPEC.md).
 
@@ -172,6 +175,11 @@ editor_url = "vscode://file/{abs_path}:{line}"   # {abs_path}, {file} and {line}
 
 [describe]
 allow_jargon = ["dto", "middleware"]   # terms exempt from the plain-language jargon lint
+
+[style]
+gate = "advisory"                      # off | advisory | error
+min_units = 20                         # minimum sentences/paragraphs for non-zero max_pct checks
+# [style.length] / [style.max_pct] / [style.glossary] / [[style.vocabulary]] (see SPEC §8.7)
 
 [arch.rules]
 forbid = ["part:ui -> ds:postgres"]    # forbidden dependency rules enforced by check-arch
