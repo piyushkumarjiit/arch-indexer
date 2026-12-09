@@ -33,7 +33,9 @@ _BULLET_ITEM_RE = re.compile(r"^\s*[-*+]\s+")
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 _MD_LINK_RE = re.compile(r"!?\[(?P<label>[^\]]*)\]\([^)]*\)")
 _BARE_URL_RE = re.compile(r"(?:https?|wss?)://\S+")
-_PATH_TOKEN_RE = re.compile(r"(?<!\w)(?:\./[\w./-]+|[\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,8})(?!\w)")
+_PATH_TOKEN_RE = re.compile(
+    r"(?<![\w/])(?:\./[\w./-]+|/?[\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,8})(?!\w)"
+)
 _PLACEHOLDER_RE = re.compile(r"\[HUMAN INTENT NEEDED\]")
 _FRONTMATTER_TARGET_RE = re.compile(r"^\s*target_doc\s*:\s*(?P<val>.+?)\s*$")
 

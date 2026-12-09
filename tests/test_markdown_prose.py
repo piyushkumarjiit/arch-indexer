@@ -3,14 +3,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from arch_indexer.checks.claims import (
-    _mask_inline_spans as claims_mask_inline_spans,
-)
-from arch_indexer.checks.claims import (
-    _split_markdown_sentences as claims_split_sentences,
-)
+from arch_indexer.checks.claims import _extract_doc_claims
 from arch_indexer.core.markdown_utils import (
     ProseUnit,
     _split_markdown_sentences,
@@ -101,6 +97,10 @@ def test_count_prose_words_reference_case_and_links() -> None:
     assert "[HUMAN INTENT NEEDED]" not in stripped
     assert "the guide" in stripped
 
+    abs_path_sentence = "Edit /etc/hosts.conf now."
+    assert count_prose_words(abs_path_sentence) == 3
+    assert strip_inline_code_and_links(abs_path_sentence) == "Edit now."
+
 
 def test_footnote_before_and_after_period_splitting() -> None:
     text = "Claim one[^1]. Claim two.[^2] Claim three."
@@ -114,9 +114,37 @@ def test_footnote_before_and_after_period_splitting() -> None:
 
 def test_verify_claims_splitter_parity() -> None:
     text = FIXTURE_PATH.read_text(encoding="utf-8")
-    assert claims_mask_inline_spans is not None
-    for unit in iter_prose_units(text, "USER_GUIDE.md"):
-        shared_sents = _split_markdown_sentences(unit.text)
-        claims_sents = claims_split_sentences(unit.text)
-        assert len(shared_sents) == len(claims_sents)
-        assert shared_sents == claims_sents
+    actual_sentences = [
+        sent
+        for unit in iter_prose_units(text, "USER_GUIDE.md")
+        for _, _, sent in _split_markdown_sentences(unit.text)
+    ]
+    expected_sentences = [
+        "The `verify_claims_gate` helper validates `docs/DESIGN.md`[^1] before assembly completes.",
+        (
+            "It wraps long lines at roughly one hundred columns so that diffs stay readable across "
+            "review passes.[^2]"
+        ),
+        "Run `arch-indexer index` to build the local index before generating documentation.",
+        "Configure `ARCH_INDEXER_CACHE` in `.env` if you use a custom cache directory.",
+        "Start the local server with `arch-indexer serve --port 8080`.",
+        "Expected result: The server listens on port `8080` and serves the index.",
+        "**Decision.** Use read-only mode when deploying to shared environments.",
+        "The `index.db` file is missing when the cache directory is empty.",
+        "Run the indexer first.",
+    ]
+    assert actual_sentences == expected_sentences
+
+    contexts_by_fn, uncited_claims = _extract_doc_claims(text)
+    assert contexts_by_fn == {
+        "1": [expected_sentences[0]],
+        "2": [expected_sentences[1]],
+    }
+    prose_uncited = [
+        re.sub(r"^(?:\d+[.)]|[-*+])\s+", "", claim_text)
+        for _, _, claim_text in uncited_claims
+        if not claim_text.lstrip().startswith((">", "|"))
+    ]
+    assert prose_uncited
+    for claim_text in prose_uncited:
+        assert claim_text in actual_sentences
