@@ -141,13 +141,14 @@ Rules:
    - arch-indexer query [<repo>] flow-trace <entrypoint-id>
    - arch-indexer query [<repo>] reach <symbol>
 6. NEVER author or edit Mermaid diagrams. Diagrams are generated deterministically by arch-indexer. Describe architectures and flows in direct explanatory text.
-7. Support every technical assertion with a footnote citation:
+7. Copy exact symbol, route, and env-var names from `packet.writing_context` instead of recalling them from memory.
+8. Support every technical assertion with a footnote citation:
    [^n]: `file_path:line` — `symbol`
    Cite the definition line reported as `symbol_line` by `entrypoints --json`, not the discovery/annotation `line`.
-8. Before completing, verify your draft citations:
+9. Before completing, verify your draft citations:
    arch-indexer check-citations <repo> --file docs/.drafts/{{packet_id}}.md
    Resolve all citation errors until this command exits 0.
-9. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
+10. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
 ```
 
 ---

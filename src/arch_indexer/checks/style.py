@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -13,13 +15,15 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from arch_indexer.checks.citations import CANONICAL_DOCS
-from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths, validate_cache_dir
 from arch_indexer.core.markdown_utils import (
+    _INLINE_CODE_RE,
     _split_markdown_sentences,
     count_prose_words,
     iter_prose_units,
 )
-from arch_indexer.core.rule_engine import StyleLengthOptions, load_rule_overrides
+from arch_indexer.core.rule_engine import StyleLengthOptions, StyleOptions, load_rule_overrides
+from arch_indexer.core.term_sheet import extract_infra_env_vars
 
 DEFAULT_STYLE_THRESHOLDS: dict[str, int | float | str] = {
     "STYLE-01": 35,
@@ -45,6 +49,57 @@ _MODE_SENT_RULES = {
     "procedural": ("STYLE-02", "STYLE-02-outlier"),
 }
 _RULE_KEY_LOOKUP = {k.lower(): k for k in DEFAULT_STYLE_THRESHOLDS}
+_CODE_IDENT_RES = (
+    re.compile(r"[a-z]+[A-Z][A-Za-z0-9]*"),
+    re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+"),
+    re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+"),
+    re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"),
+)
+
+
+def _is_code_identifier(tok: str) -> bool:
+    if not tok or any(c.isspace() for c in tok) or tok.startswith("-"):
+        return False
+    if tok.startswith(("http://", "https://", "ws://", "wss://")):
+        return False
+    if len(tok) < 4 and tok.islower():
+        return False
+    core = tok[:-2] if tok.endswith("()") else tok
+    if any(rx.fullmatch(core) for rx in _CODE_IDENT_RES):
+        return True
+    return (
+        any(ch in core for ch in (".", "/", ":"))
+        and any(ch.isalpha() for ch in core)
+        and not core.endswith(".")
+    )
+
+
+def _build_fact_allow_set(conn: sqlite3.Connection, so: StyleOptions) -> tuple[set[str], set[str]]:
+    """Build exact and lowercased allow-sets for ``FACT-01`` from ``index.db`` and config."""
+    exact: set[str] = set(so.glossary.keys())
+    lower: set[str] = {k.lower() for k in so.glossary} | {t.lower() for t in so.allow_terms}
+
+    for name, fqname in conn.execute("SELECT name, fqname FROM symbols"):
+        for val in (name, fqname):
+            if val:
+                exact.add(val)
+                for sep in (".", "::", ":"):
+                    if sep in val:
+                        exact.add(val.rsplit(sep, 1)[-1])
+    for (fpath,) in conn.execute("SELECT path FROM files"):
+        if fpath:
+            p = Path(fpath)
+            exact.update((fpath, p.name, p.stem))
+    for ename, route in conn.execute("SELECT name, route_or_trigger FROM entrypoints"):
+        if ename:
+            exact.add(ename)
+        if route:
+            exact.add(route)
+    for (rval,) in conn.execute("SELECT value FROM resources"):
+        if rval:
+            exact.add(rval)
+    exact.update(extract_infra_env_vars(conn))
+    return exact, lower
 
 
 @dataclass(frozen=True)
@@ -178,6 +233,7 @@ def _eval_doc_units(
     lo: StyleLengthOptions,
     thresholds: Mapping[str, int | float | str],
     min_units: int,
+    fact_allow: tuple[set[str], set[str]] | None = None,
 ) -> tuple[list[StyleFinding], list[RuleRate], int]:
     findings: list[StyleFinding] = []
     counts: dict[tuple[str, str], int] = defaultdict(int)
@@ -213,9 +269,31 @@ def _eval_doc_units(
                 hits_map[(mode, out_id)].add(sent_idx)
                 msg = f"{lbl} sentence has {w} words (outlier ceiling: {out_lim})."
                 findings.append(StyleFinding(out_id, doc_rel, line, mode, msg, snippet=snip))
+            if fact_allow is not None and kind != "description":
+                exact_allow, lower_allow = fact_allow
+                for m in _INLINE_CODE_RE.finditer(sent):
+                    raw = m.group(0)
+                    ticks = m.group(1)
+                    tok = raw[len(ticks) : -len(ticks)]
+                    if not _is_code_identifier(tok):
+                        continue
+                    lookup = tok[:-2] if tok.endswith("()") else tok
+                    if lookup not in exact_allow and lookup.lower() not in lower_allow:
+                        hits_map[(mode, "FACT-01")].add(sent_idx)
+                        msg = f"Backticked identifier '{tok}' not found in index.db."
+                        findings.append(
+                            StyleFinding(
+                                "FACT-01", doc_rel, line, mode, msg, token=tok, snippet=snip
+                            )
+                        )
     rates: list[RuleRate] = []
     for mode in ("descriptive", "procedural"):
-        for uk, rids in (("sentence", _MODE_SENT_RULES[mode]), ("paragraph", ("STYLE-03",))):
+        sent_rules: tuple[str, ...] = (
+            (*_MODE_SENT_RULES[mode], "FACT-01")
+            if fact_allow is not None
+            else _MODE_SENT_RULES[mode]
+        )
+        for uk, rids in (("sentence", sent_rules), ("paragraph", ("STYLE-03",))):
             if (total := counts.get((mode, uk), 0)) <= 0:
                 continue
             for r_id in rids:
@@ -270,6 +348,17 @@ def check_style(
     t_docs = docs_root if docs_root.is_absolute() else repo_path / docs_root
 
     notes: list[str] = []
+    fact_allow: tuple[set[str], set[str]] | None = None
+    index_db_path = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
+    if index_db_path.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{index_db_path}?mode=ro", uri=True)
+            try:
+                fact_allow = _build_fact_allow_set(conn, so)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            fact_allow = None
     findings: list[StyleFinding] = []
     rates: list[RuleRate] = []
     docs_checked = sents_checked = 0
@@ -285,13 +374,18 @@ def check_style(
                 f"Note: {dr} not found, skipping."
             )
 
+    if fact_allow is None and targets:
+        notes.append("Note: index.db not found; skipping FACT-01.")
+
     for dp, dr in targets:
         docs_checked += 1
         units = (
             (u.line, u.mode, u.kind, u.text)
             for u in iter_prose_units(dp.read_text(encoding="utf-8"), doc_name=dr)
         )
-        df, drates, ds = _eval_doc_units(dr, units, so.length, thresholds, eff_min)
+        df, drates, ds = _eval_doc_units(
+            dr, units, so.length, thresholds, eff_min, fact_allow=fact_allow
+        )
         findings.extend(df)
         rates.extend(drates)
         sents_checked += ds

@@ -247,6 +247,7 @@ class StyleOptions:
     max_pct: dict[str, int | float | str] = field(default_factory=dict)
     glossary: dict[str, str] = field(default_factory=dict)
     vocabulary: tuple[StyleVocabOverride, ...] = ()
+    term_sheet_max_symbols: int = 40
 
 
 @dataclass(frozen=True)
@@ -724,6 +725,7 @@ _STYLE_KEYS = frozenset(
         "max_pct",
         "glossary",
         "vocabulary",
+        "term_sheet_max_symbols",
     }
 )
 _STYLE_LENGTH_KEYS = frozenset(
@@ -823,6 +825,10 @@ def _parse_style_options(raw_style: Any, allow_jargon: list[str]) -> StyleOption
                 raise ValueError(f"{REPO_CONFIG_NAME}: style.vocabulary[{idx}].scope invalid")
             vocab.append(StyleVocabOverride(preferred=pref.strip(), banned=banned, scope=scope))
 
+    term_sheet_max_symbols = _parse_pos_int(
+        st.get("term_sheet_max_symbols", 40), "style.term_sheet_max_symbols"
+    )
+
     return StyleOptions(
         gate=gate,
         min_units=min_units,
@@ -832,6 +838,7 @@ def _parse_style_options(raw_style: Any, allow_jargon: list[str]) -> StyleOption
         max_pct=max_pct,
         glossary=glossary,
         vocabulary=tuple(vocab),
+        term_sheet_max_symbols=term_sheet_max_symbols,
     )
 
 

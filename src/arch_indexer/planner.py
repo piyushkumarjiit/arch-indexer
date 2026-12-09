@@ -6,6 +6,7 @@ work-plan.json containing bounded, deterministic work packets.
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,11 @@ from arch_indexer.config import (
 )
 from arch_indexer.core.entrypoints import count_entrypoints_by_file
 from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
+from arch_indexer.core.term_sheet import (
+    build_writing_context,
+    extract_infra_env_vars,
+    mine_readme_acronyms,
+)
 from arch_indexer.graph import (
     _REVERSE_DOMAIN_TLDS,
     _SOURCE_ROOTS,
@@ -103,6 +109,7 @@ class Packet:
     structural: bool = False
     assigned_parts: list[str] = field(default_factory=list)
     verified_descriptions: dict[str, Any] = field(default_factory=dict)
+    writing_context: dict[str, Any] = field(default_factory=dict)
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -120,6 +127,8 @@ class Packet:
             payload["assigned_parts"] = sorted(self.assigned_parts)
         if self.verified_descriptions:
             payload["verified_descriptions"] = dict(sorted(self.verified_descriptions.items()))
+        if self.writing_context:
+            payload["writing_context"] = self.writing_context
         if self.over_budget:
             # An indivisible module (one package/file group) larger than a worker budget.
             payload["over_budget"] = True
@@ -849,7 +858,9 @@ def run_plan(
 
     # pack/document only the files that shaped graph.json and master-index.json (gap S5)
     include_tests = bool(graph.get("include_tests", False))
-    scope_options = load_rule_overrides(target_repo).scope_options
+    rule_overrides = load_rule_overrides(target_repo)
+    scope_options = rule_overrides.scope_options
+    style_options = rule_overrides.style_options
 
     # Read delta and state if present
     delta = read_json(cache_paths.index_delta_json) or {}
@@ -1334,6 +1345,29 @@ def run_plan(
 
     # Sort packets deterministically
     packets.sort(key=lambda p: (p.target_doc, p.packet_id))
+
+    if packets:
+        db_conn: sqlite3.Connection | None = None
+        if cache_paths.index_db.is_file():
+            try:
+                db_conn = sqlite3.connect(f"file:{cache_paths.index_db}?mode=ro", uri=True)
+            except sqlite3.Error:
+                db_conn = None
+        try:
+            env_vars = sorted(extract_infra_env_vars(db_conn)) if db_conn is not None else []
+            readme_acronyms = mine_readme_acronyms(target_repo)
+            for pkt in packets:
+                pkt.writing_context = build_writing_context(
+                    db_conn,
+                    pkt.assigned_modules,
+                    glossary=style_options.glossary,
+                    acronyms=readme_acronyms,
+                    env_vars=env_vars,
+                    max_symbols=style_options.term_sheet_max_symbols,
+                )
+        finally:
+            if db_conn is not None:
+                db_conn.close()
 
     work_plan = {
         "axis": effective_by,
