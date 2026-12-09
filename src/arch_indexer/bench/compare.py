@@ -1,0 +1,113 @@
+"""Compare candidate benchmark result JSON against a committed baseline."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _metric_drop_pp(base_val: float, cand_val: float) -> float:
+    """Return drop in percentage points (supports 0-1 or 0-100 scales)."""
+    scale = 100.0 if (base_val <= 1.0 and cand_val <= 1.0) else 1.0
+    return (base_val - cand_val) * scale
+
+
+def compare_runs(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    *,
+    max_drop_pp: float = 2.0,
+) -> tuple[bool, str]:
+    """Compare candidate against baseline; return (passed, markdown_report).
+
+    Ignores cross-host wall-time and RSS deltas. Fails if any repo transitions
+    PASS -> FAIL, any negative_control regresses, any category recall/precision
+    drops > max_drop_pp, or any reach chain regresses.
+    """
+    base_repos: dict[str, Any] = baseline.get("repos", {})
+    cand_repos: dict[str, Any] = candidate.get("repos", {})
+    all_slugs = sorted(set(base_repos) | set(cand_repos))
+
+    lines = [
+        "| Repo | Baseline | Candidate | Wall (s) | RSS (MB) | Notes |",
+        "|---|---|---|---:|---:|---|",
+    ]
+    regressions: list[str] = []
+
+    for slug in all_slugs:
+        b = base_repos.get(slug)
+        c = cand_repos.get(slug)
+        b_status = b.get("status", "N/A") if b else "NEW"
+        c_status = c.get("status", "N/A") if c else "MISSING"
+
+        cold = (c or {}).get("cold_index", {})
+        wall = cold.get("wall_time_sec")
+        rss = cold.get("peak_rss_mb")
+        wall_s = f"{wall:.2f}" if isinstance(wall, (int, float)) else "-"
+        rss_s = f"{rss:.1f}" if isinstance(rss, (int, float)) else "-"
+
+        notes: list[str] = []
+        if b_status == "PASS" and c_status != "PASS":
+            msg = f"{slug}: PASS -> {c_status}"
+            regressions.append(msg)
+            notes.append("REGRESSION: status")
+
+        if b and c:
+            b_neg = b.get("negative_controls", {})
+            c_neg = c.get("negative_controls", {})
+            if b_neg.get("failed", 0) < c_neg.get("failed", 0):
+                regressions.append(f"{slug}: negative_control regression")
+                notes.append("REGRESSION: neg_ctrl")
+
+            b_reach = b.get("reach", {})
+            c_reach = c.get("reach", {})
+            if b_reach.get("passed") is True and c_reach.get("passed") is False:
+                regressions.append(f"{slug}: reach chain regression")
+                notes.append("REGRESSION: reach")
+
+            b_scores = b.get("scores", {})
+            c_scores = c.get("scores", {})
+            for cat, b_cat in b_scores.items():
+                c_cat = c_scores.get(cat, {})
+                for metric in ("recall", "precision"):
+                    bv = b_cat.get(metric)
+                    cv = c_cat.get(metric)
+                    if isinstance(bv, (int, float)) and isinstance(cv, (int, float)):
+                        drop = _metric_drop_pp(float(bv), float(cv))
+                        if drop > max_drop_pp:
+                            regressions.append(f"{slug}: {cat}.{metric} dropped {drop:.2f} pp")
+                            notes.append(f"{cat}.{metric} -{drop:.1f}pp")
+
+        if not notes and c and c_status != "PASS":
+            notes.append(str(c.get("failure_reason", "")))
+
+        note_str = ", ".join(notes) or "ok"
+        lines.append(f"| {slug} | {b_status} | {c_status} | {wall_s} | {rss_s} | {note_str} |")
+
+    passed = len(regressions) == 0
+    if regressions:
+        lines.append("")
+        lines.append("Regressions:")
+        lines.extend(f"- {r}" for r in regressions)
+
+    return passed, "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Compare benchmark JSON against baseline.")
+    parser.add_argument("--baseline", required=True, type=Path, help="Baseline JSON path")
+    parser.add_argument("--candidate", required=True, type=Path, help="Candidate JSON path")
+    args = parser.parse_args(argv)
+
+    baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
+    passed, report = compare_runs(baseline, candidate)
+    print(report)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

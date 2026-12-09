@@ -1,0 +1,150 @@
+"""Tests for PR-H1 benchmark manifest, fetcher, runner, and compare CLI."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from arch_indexer.bench.compare import compare_runs
+from arch_indexer.bench.compare import main as compare_main
+from arch_indexer.bench.fetch import CorpusEntry, fetch_repo, load_corpus
+from arch_indexer.bench.run import run_benchmark, run_timed_cmd
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _create_bare_repo(tmp_path: Path) -> tuple[Path, str]:
+    work = tmp_path / "seed_work"
+    bare = tmp_path / "seed.git"
+    work.mkdir()
+    _git(work, "init")
+    _git(work, "config", "user.email", "bench@example.com")
+    _git(work, "config", "user.name", "Bench")
+    (work / "app.py").write_text(
+        "def greet(name: str) -> str:\n    return f'hi {name}'\n",
+        encoding="utf-8",
+    )
+    _git(work, "add", "app.py")
+    _git(work, "commit", "-m", "initial")
+    sha = _git(work, "rev-parse", "HEAD")
+    subprocess.run(
+        ["git", "clone", "--bare", str(work), str(bare)], check=True, capture_output=True
+    )
+    return bare, sha
+
+
+def test_manifest_validation() -> None:
+    entries = load_corpus(REPO_ROOT / "benchmarks" / "corpus.toml")
+    assert len(entries) == 17
+    tracks = {e.track for e in entries}
+    assert tracks == {"core", "rust", "holdout"}
+    assert sum(1 for e in entries if e.track == "core") == 10
+    assert sum(1 for e in entries if e.track == "rust") == 2
+    assert sum(1 for e in entries if e.track == "holdout") == 5
+    for entry in entries:
+        assert len(entry.sha) == 40
+        assert entry.size_class in {"small", "medium", "large"}
+        assert entry.license
+
+
+def test_fetch_idempotency(tmp_path: Path) -> None:
+    bare, sha = _create_bare_repo(tmp_path)
+    entry = CorpusEntry(
+        slug="mini-py",
+        repo=str(bare),
+        sha=sha,
+        track="core",
+        size_class="small",
+        languages=("python",),
+        framework_versions={},
+        license="MIT",
+        key_path="benchmarks/keys/mini-py.json",
+        key_sha256="",
+    )
+    scratch = tmp_path / "scratch"
+    dest1, fetched1 = fetch_repo(entry, scratch)
+    assert fetched1 is True
+    assert _git(dest1, "rev-parse", "HEAD") == sha
+
+    dest2, fetched2 = fetch_repo(entry, scratch)
+    assert fetched2 is False
+    assert dest2 == dest1
+
+
+def test_runner_noop_and_edit_equivalence(tmp_path: Path) -> None:
+    bare, sha = _create_bare_repo(tmp_path)
+    corpus = tmp_path / "corpus.toml"
+    corpus.write_text(
+        f'''schema_version = "2.1"
+[[repos]]
+slug = "mini-py"
+repo = "{bare}"
+sha = "{sha}"
+track = "core"
+size_class = "small"
+languages = ["python"]
+framework_versions = {{}}
+license = "MIT"
+key_path = "benchmarks/keys/mini-py.json"
+key_sha256 = ""
+''',
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "out.json"
+    payload = run_benchmark(corpus, tmp_path / "scratch", out_json, timeout_sec=60)
+    assert payload["schema_version"] == "2.1"
+    assert payload["tier"] == "2-only"
+    assert payload["summary"] == {"total": 1, "passed": 1, "failed": 0}
+    repo_res = payload["repos"]["mini-py"]
+    assert repo_res["status"] == "PASS"
+    assert repo_res["incremental_noop"]["passed"] is True
+    assert all(v == 0 for v in repo_res["incremental_noop"]["counts"].values())
+    assert repo_res["edit_equivalence"]["passed"] is True
+
+
+def test_timeout_and_compare_gate(tmp_path: Path) -> None:
+    rc, _wall, _rss, _out, err, timed_out = run_timed_cmd(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        timeout_sec=1,
+    )
+    assert timed_out is True
+    assert rc == -1
+    assert err == "timeout"
+
+    baseline = {
+        "repos": {
+            "mini-py": {
+                "status": "PASS",
+                "cold_index": {"wall_time_sec": 1.0, "peak_rss_mb": 50.0},
+            }
+        }
+    }
+    faster_or_slower_ok = {
+        "repos": {
+            "mini-py": {
+                "status": "PASS",
+                "cold_index": {"wall_time_sec": 99.0, "peak_rss_mb": 500.0},
+            }
+        }
+    }
+    ok, _ = compare_runs(baseline, faster_or_slower_ok)
+    assert ok is True
+
+    degraded = {"repos": {"mini-py": {"status": "FAIL", "failure_reason": "FAIL (timeout)"}}}
+    base_p = tmp_path / "base.json"
+    cand_p = tmp_path / "cand.json"
+    base_p.write_text(json.dumps(baseline), encoding="utf-8")
+    cand_p.write_text(json.dumps(degraded), encoding="utf-8")
+    assert compare_main(["--baseline", str(base_p), "--candidate", str(cand_p)]) == 1

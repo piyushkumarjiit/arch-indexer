@@ -59,3 +59,7 @@ viewer-app/node_modules/
 .vscode/
 *.swp
 *~
+
+# Benchmark scratch and results (baselines are committed in git)
+benchmarks/.scratch/
+benchmarks/results/
