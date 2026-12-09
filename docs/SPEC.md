@@ -88,6 +88,7 @@ arch-indexer/
 │   │   │   └── viewer_logic.js
 │   │   └── dist/                    # Pre-built v2 viewer app assets (checked in, rebuilt by `make viewer`)
 │   ├── callgraph.py                 # Shared forward/reverse call-graph builder & dispatch expansion
+│   ├── blast_radius.py              # Shared multi-seed and single-target backward blast-radius computation
 │   ├── query.py                     # Fast local query commands over index.db
 │   ├── mcp/                         # Read-only local stdio MCP server & query handlers (core + flow_trace + audit + server.py) over index.db & graph.json
 │   ├── reach.py                     # Reverse reachability from a target symbol back to entrypoints (query reach)
