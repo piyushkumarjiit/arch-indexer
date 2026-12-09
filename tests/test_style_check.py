@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from arch_indexer.checks.style import DEFAULT_STYLE_THRESHOLDS
+import pytest
+
+from arch_indexer.checks.style import DEFAULT_STYLE_THRESHOLDS, check_style
 from arch_indexer.cli import EXIT_ERROR, EXIT_OK, EXIT_VALIDATION_FAILED, main
 
 
@@ -97,3 +99,35 @@ def test_descriptions_and_error_cases(tmp_path: Path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["summary"]["documents_checked"] == 1
     assert main(["check-style", str(tmp_path / "missing")]) == EXIT_ERROR
     assert main(["check-style", str(tmp_path), "--max-pct", "BAD"]) == EXIT_ERROR
+
+
+def test_exact_boundary_percentage_passes(tmp_path: Path, capsys) -> None:
+    _write(tmp_path / "docs" / "DESIGN.md", [_sent(30)] * 7 + [_sent(10)] * 43)  # 7/50 == 14%
+    assert (
+        main(["check-style", str(tmp_path), "--max-pct", "STYLE-01=14", "--format", "json"])
+        == EXIT_OK
+    )
+    rates = json.loads(capsys.readouterr().out)["rates"]
+    r01 = next(r for r in rates if r["rule_id"] == "STYLE-01")
+    assert r01["status"] == "pass"
+
+
+def test_invalid_cache_dir_and_mapping_overrides(tmp_path: Path) -> None:
+    _write(tmp_path / "docs" / "DESIGN.md", [_sent(10)] * 5)
+    bad_cache = tmp_path / "cache_file"
+    bad_cache.write_text("not a dir", encoding="utf-8")
+    assert main(["check-style", str(tmp_path), "--cache-dir", str(bad_cache)]) == EXIT_ERROR
+    with pytest.raises(ValueError, match="not a directory"):
+        check_style(tmp_path, cache_dir=bad_cache)
+
+    rep = check_style(tmp_path, max_pct_overrides={"style-01": "report"})
+    assert rep.valid is True
+    for bad_map in (
+        {"UNKNOWN-99": 10},
+        {"STYLE-01": True},
+        {"STYLE-01": -1},
+        {"STYLE-01": 101},
+        {"STYLE-01": "invalid"},
+    ):
+        with pytest.raises(ValueError):
+            check_style(tmp_path, max_pct_overrides=bad_map)

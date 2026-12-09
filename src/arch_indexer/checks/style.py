@@ -8,11 +8,12 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, TextIO
 
 from arch_indexer.checks.citations import CANONICAL_DOCS
-from arch_indexer.core.config import DEFAULT_DOCS_DIR
+from arch_indexer.core.config import DEFAULT_DOCS_DIR, validate_cache_dir
 from arch_indexer.core.markdown_utils import (
     _split_markdown_sentences,
     count_prose_words,
@@ -141,6 +142,25 @@ def parse_max_pct_overrides(raw_overrides: Sequence[str] | None) -> dict[str, in
     return parsed
 
 
+def _validate_max_pct_mapping(overrides: Mapping[Any, Any]) -> dict[str, int | float | str]:
+    validated: dict[str, int | float | str] = {}
+    for raw_rule, val in overrides.items():
+        if not isinstance(raw_rule, str):
+            raise ValueError(f"Unknown style rule in --max-pct: {raw_rule!r}")
+        rule_id = _RULE_KEY_LOOKUP.get(raw_rule.strip().lower())
+        if rule_id is None:
+            raise ValueError(f"Unknown style rule in --max-pct: '{raw_rule.strip()}'")
+        if val == "report":
+            validated[rule_id] = "report"
+        elif isinstance(val, bool) or not isinstance(val, (int, float)) or not (0 <= val <= 100):
+            raise ValueError(
+                f"Invalid --max-pct value '{val}' for {rule_id}: must be 0..100 or 'report'"
+            )
+        else:
+            validated[rule_id] = val
+    return validated
+
+
 def _eval_status(hits: int, units: int, max_pct: int | float | str, min_units: int) -> str:
     if max_pct == "report":
         return "report"
@@ -149,7 +169,7 @@ def _eval_status(hits: int, units: int, max_pct: int | float | str, min_units: i
         return "fail" if hits > 0 else "pass"
     if units < min_units:
         return "skipped_min_units"
-    return "fail" if ((hits / units) * 100.0) > float(max_pct) else "pass"
+    return "fail" if (Decimal(hits) * 100) > (Decimal(str(max_pct)) * units) else "pass"
 
 
 def _eval_doc_units(
@@ -234,14 +254,14 @@ def check_style(
     cache_dir: str | Path | None = None,
 ) -> StyleCheckReport:
     """Run deterministic clear-writing style checks across docs in ``repo``."""
-    del cache_dir
+    validate_cache_dir(cache_dir)
     repo_path = Path(repo).resolve()
     so = load_rule_overrides(repo_path).style_options
     eff_min = so.min_units if min_units is None else min_units
     if isinstance(eff_min, bool) or eff_min < 1:
         raise ValueError("--min-units must be an integer >= 1")
     cli_mp = (
-        dict(max_pct_overrides)
+        _validate_max_pct_mapping(max_pct_overrides)
         if isinstance(max_pct_overrides, Mapping)
         else parse_max_pct_overrides(max_pct_overrides)
     )
