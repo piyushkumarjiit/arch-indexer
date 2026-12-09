@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from arch_indexer.checks.pr_check_render import MAX_MARKDOWN_CHARS, format_pr_check_markdown
+from arch_indexer.checks.pr_check_render import (
+    MAX_MARKDOWN_CHARS,
+    _enforce_char_cap,
+    format_pr_check_markdown,
+)
 from arch_indexer.cli import main
 
 
@@ -417,3 +421,42 @@ def test_markdown_truncation_cap_60k() -> None:
     footer_idx = md_mixed.find("/arch-fp")
     assert last_close != -1
     assert last_close < notice_idx < footer_idx
+
+
+def test_markdown_message_html_is_escaped_but_code_spans_stay_literal() -> None:
+    # GFM passes raw HTML tags through in plain text, so `<int:id>` would be
+    # dropped and `<!--` would hide the rest of the comment unless escaped.
+    route_f = _finding(
+        "333333333333",
+        message="Backend handler POST /items/<int:id> has no frontend caller",
+    )
+    comment_f = _finding("444444444444", message="rule <!-- hides & more")
+    ep = {
+        "kind": "http",
+        "method": "POST",
+        "route_or_trigger": "/items/<int:id>",
+        "file_path": "api.py",
+        "line": 10,
+        "min_depth": 1,
+    }
+    md = format_pr_check_markdown(_sample_report([route_f, comment_f], entrypoints=[ep]))
+    assert "Backend handler POST /items/&lt;int:id&gt; has no frontend caller" in md
+    assert "rule &lt;!-- hides &amp; more" in md
+    assert md.count("<!--") == 2
+    assert "`/items/<int:id>`" in md
+
+
+def test_char_cap_reserves_room_when_shorter_cut_drops_a_closer() -> None:
+    footer = "FOOTER /arch-miss <category> <description>."
+    prefix_len = len("H\n")
+    notice_len = len(
+        "\n\n*Output truncated to stay within GitHub comment size limits. "
+        "See `pr-check-report.v1.json` artifact for full details.*"
+    )
+    budget = MAX_MARKDOWN_CHARS - prefix_len - notice_len - 2 - len(footer)
+    filler = budget - len("<details><details></details>") - 3
+    body = "<details>" + "a" * filler + "<details></details>" + "c" * 200 + "</details>"
+    md = _enforce_char_cap(["H"], body, footer)
+    assert len(md) <= MAX_MARKDOWN_CHARS
+    assert md.endswith(footer)
+    assert md.count("<details>") == md.count("</details>")

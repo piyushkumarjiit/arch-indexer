@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -15,10 +16,20 @@ _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 _STICKY_MARKER = "<!-- arch-indexer:pr-check:v1 -->"
 
 
-def _cell(value: Any) -> str:
+def _table_safe(value: Any) -> str:
     """Escape pipes and newlines for single-line Markdown table cells."""
     text = str(value if value is not None else "")
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+
+
+def _cell(value: Any) -> str:
+    """Render a plain-text table cell with raw HTML neutralised."""
+    return _table_safe(html.escape(str(value if value is not None else ""), quote=False))
+
+
+def _code(value: Any) -> str:
+    """Render a table-safe inline code span (HTML is literal inside code spans)."""
+    return f"`{_table_safe(value)}`"
 
 
 def _sort_findings(findings: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -42,17 +53,17 @@ def _format_findings_table(findings: Sequence[Mapping[str, Any]], cap: int) -> l
         file_path = str(f.get("file", ""))
         line_no = int(f.get("line") or 0)
         loc = f"`{file_path}:{line_no}`" if line_no > 0 else f"`{file_path}`"
-        sym = f"`{_cell(f['symbol'])}`" if f.get("symbol") else "-"
+        sym = _code(f["symbol"]) if f.get("symbol") else "-"
         lines.append(
             "| "
             + " | ".join(
                 [
                     _cell(f.get("severity", "")),
-                    f"`{_cell(f.get('category', ''))}`",
+                    _code(f.get("category", "")),
                     loc.replace("|", "\\|"),
                     sym,
                     _cell(f.get("message", "")),
-                    f"`{_cell(f.get('finding_id', ''))}`",
+                    _code(f.get("finding_id", "")),
                 ]
             )
             + " |"
@@ -92,7 +103,7 @@ def _format_blast_radius(blast: Mapping[str, Any]) -> list[str]:
                     [
                         _cell(ep.get("kind", "")),
                         _cell(ep.get("method") or "-"),
-                        f"`{_cell(ep.get('route_or_trigger', ''))}`",
+                        _code(ep.get("route_or_trigger", "")),
                         loc.replace("|", "\\|"),
                         _cell(ep.get("min_depth", "")),
                     ]
@@ -105,11 +116,11 @@ def _format_blast_radius(blast: Mapping[str, Any]) -> list[str]:
                 "See `pr-check-report.v1.json` artifact for full blast radius.*"
             )
     if modules:
-        mod_preview = ", ".join(f"`{_cell(m)}`" for m in modules[:15])
+        mod_preview = ", ".join(_code(m) for m in modules[:15])
         suffix = f" (+{len(modules) - 15} more)" if len(modules) > 15 else ""
         lines.append(f"\n**Impacted modules ({len(modules)}):** {mod_preview}{suffix}")
     if boundaries:
-        bnd_preview = ", ".join(f"`{_cell(b)}`" for b in boundaries[:15])
+        bnd_preview = ", ".join(_code(b) for b in boundaries[:15])
         suffix = f" (+{len(boundaries) - 15} more)" if len(boundaries) > 15 else ""
         lines.append(f"\n**Impacted boundaries ({len(boundaries)}):** {bnd_preview}{suffix}")
     if blast.get("truncated"):
@@ -132,15 +143,15 @@ def _enforce_char_cap(header_lines: list[str], body_text: str, footer: str) -> s
         "See `pr-check-report.v1.json` artifact for full details.*"
     )
     budget = MAX_MARKDOWN_CHARS - len(prefix) - len(notice) - len("\n\n") - len(footer)
-    trimmed_body = body_text[: max(0, budget)].rstrip()
-    open_details = max(0, trimmed_body.count("<details>") - trimmed_body.count("</details>"))
-    if open_details > 0:
-        closing = "\n\n" + "\n".join(["</details>"] * open_details)
-        trimmed_body = body_text[: max(0, budget - len(closing))].rstrip()
+    reserved = ""
+    while True:
+        trimmed_body = body_text[: max(0, budget - len(reserved))].rstrip()
         open_details = max(0, trimmed_body.count("<details>") - trimmed_body.count("</details>"))
-        if open_details > 0:
-            closing = "\n\n" + "\n".join(["</details>"] * open_details)
-            trimmed_body = f"{trimmed_body}{closing}"
+        closing = "\n\n" + "\n".join(["</details>"] * open_details) if open_details else ""
+        if len(closing) <= len(reserved):
+            break
+        reserved = closing
+    trimmed_body = f"{trimmed_body}{closing}"
     return f"{prefix}{trimmed_body}{notice}\n\n{footer}"[:MAX_MARKDOWN_CHARS]
 
 
