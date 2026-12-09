@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 _SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "harvest-pr-telemetry.py"
 _SPEC = importlib.util.spec_from_file_location("harvest_pr_telemetry", _SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
@@ -169,3 +171,27 @@ def test_report_grouped_by_tool_version_and_in_diff(tmp_path: Path, capsys: Any)
     assert "| true | 2 | 2 | 0 | 100.0% | 0 (0.0%) |" in out
     assert "| false | 1 | 0 | 1 | 0.0% | 0 (0.0%) |" in out
     assert "| owner/baymap | NEW_POTENTIAL_SECRET | backend/api/... | 1 |" in out
+
+
+@pytest.mark.parametrize(
+    "bad_endpoint",
+    [
+        "--method DELETE",
+        "/users/octocat",
+        "/repos/owner/repo/",
+        "/repos/owner/repo/pulls/1;whoami",
+        "/repos/owner/repo/pulls/1\n",
+        "/repos/../other/pulls/1",
+        "https://example.com/repos/owner/repo/pulls/1",
+    ],
+)
+def test_gh_cli_client_rejects_invalid_endpoint(bad_endpoint: str) -> None:
+    client = telemetry.GhCliClient()
+    with pytest.raises(ValueError, match="Invalid GitHub API endpoint"):
+        client._gh_api_json(bad_endpoint)
+
+
+def test_gh_cli_client_rejects_invalid_repo_in_download() -> None:
+    client = telemetry.GhCliClient()
+    with pytest.raises(ValueError, match="Invalid GitHub API endpoint"):
+        client.download_artifact_report("../evil", 1)

@@ -21,6 +21,14 @@ STICKY_MARKER = "<!-- arch-indexer:pr-check:v1 -->"
 
 _LABEL_RE = re.compile(r"^\s*/arch-(tp|fp)\s+([0-9a-fA-F]{6,64})(?:\s+(.*))?$")
 _MISS_RE = re.compile(r"^\s*/arch-miss\s+(\S+)(?:\s+(.*))?$")
+_GH_ENDPOINT_RE = re.compile(r"^/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9/_?=&.-]+\Z")
+
+
+def _validate_gh_endpoint(endpoint: str) -> str:
+    """Validate that a GitHub API endpoint targets a repository subpath safely."""
+    if ".." in endpoint or not _GH_ENDPOINT_RE.match(endpoint):
+        raise ValueError(f"Invalid GitHub API endpoint: {endpoint!r}")
+    return endpoint
 
 
 class GitHubClient(Protocol):
@@ -36,8 +44,23 @@ class GhCliClient:
     """GitHub client backed by the `gh` CLI."""
 
     def _gh_api_json(self, endpoint: str, paginate: bool = False) -> Any:
-        cmd = ["gh", "api", *(["--paginate", "--slurp"] if paginate else []), endpoint]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        endpoint = _validate_gh_endpoint(endpoint)
+        if paginate:
+            proc = subprocess.run(
+                ["gh", "api", "--paginate", "--slurp", endpoint],
+                capture_output=True,
+                text=True,
+                shell=False,
+                check=False,
+            )
+        else:
+            proc = subprocess.run(
+                ["gh", "api", endpoint],
+                capture_output=True,
+                text=True,
+                shell=False,
+                check=False,
+            )
         if proc.returncode != 0:
             raise RuntimeError(f"gh api {endpoint} failed: {proc.stderr.strip()}")
         return json.loads(proc.stdout or "null")
@@ -49,9 +72,11 @@ class GhCliClient:
         return [a for p in pages if isinstance(p, dict) for a in p.get("artifacts", [])]
 
     def download_artifact_report(self, repo: str, artifact_id: int) -> dict[str, Any] | None:
+        endpoint = _validate_gh_endpoint(f"/repos/{repo}/actions/artifacts/{artifact_id}/zip")
         proc = subprocess.run(
-            ["gh", "api", f"/repos/{repo}/actions/artifacts/{artifact_id}/zip"],
+            ["gh", "api", endpoint],
             capture_output=True,
+            shell=False,
             check=False,
         )
         if proc.returncode != 0:
