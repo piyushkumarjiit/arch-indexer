@@ -39,22 +39,24 @@ def _init_repo(tmp_path: Path) -> Path:
     return repo
 
 
+def _commit(repo: Path, files: dict[str, str], message: str) -> None:
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", message)
+
+
 def _sample_report(
     findings: list[dict[str, Any]],
     *,
     fail_on: str = "none",
+    passed: bool = True,
     status: str = "ok",
     entrypoints: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     active_in_diff = [f for f in findings if not f.get("suppressed") and f.get("in_diff")]
-    if fail_on == "none":
-        passed = True
-    elif fail_on == "high":
-        passed = not any(f["severity"] == "high" for f in active_in_diff)
-    elif fail_on == "medium":
-        passed = not any(f["severity"] in ("high", "medium") for f in active_in_diff)
-    else:
-        passed = not active_in_diff
     return {
         "schema_version": "1.0",
         "run_id": "20261209T061500Z-owner-repo-pr42-def5678",
@@ -151,35 +153,138 @@ def test_cli_report_only_default_exit_0(
 
 
 @pytest.mark.parametrize(
-    ("fail_on", "advisory", "findings", "expected_rc"),
+    ("scenario", "fail_on", "advisory", "expected_rc"),
     [
-        ("high", False, [_finding("f1", severity="high", in_diff=False)], 0),
-        ("high", False, [_finding("f2", severity="medium", in_diff=True)], 0),
-        ("high", False, [_finding("f3", severity="high", in_diff=True)], 3),
-        ("high", False, [_finding("f4", severity="high", in_diff=True, suppressed=True)], 0),
-        ("medium", False, [_finding("f5", severity="medium", in_diff=True)], 3),
-        ("medium", False, [_finding("f6", severity="low", in_diff=True)], 0),
-        ("all", False, [_finding("f7", severity="low", in_diff=True)], 3),
-        ("all", False, [_finding("f8", severity="high", in_diff=False)], 0),
-        ("high", True, [_finding("f9", severity="high", in_diff=True)], 0),
+        ("untouched_high", "high", False, 0),
+        ("medium_in_diff", "high", False, 0),
+        ("high_in_diff", "high", False, 3),
+        ("suppressed_high", "high", False, 0),
+        ("medium_in_diff", "medium", False, 3),
+        ("low_in_diff", "medium", False, 0),
+        ("low_in_diff", "all", False, 3),
+        ("untouched_high", "all", False, 0),
+        ("high_in_diff", "high", True, 0),
     ],
 )
 def test_cli_fail_on_thresholds_and_untouched_exclusion(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
     fail_on: str,
     advisory: bool,
-    findings: list[dict[str, Any]],
     expected_rc: int,
 ) -> None:
-    monkeypatch.setattr(
-        "arch_indexer.cli.run_pr_check",
-        lambda *a, **kw: _sample_report(findings, fail_on=kw["fail_on"]),
-    )
-    argv = ["pr-check", str(tmp_path), "--base", "HEAD^1", "--fail-on", fail_on]
+    repo = _init_repo(tmp_path)
+    if scenario == "high_in_diff":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.post('/api/unsafe')\n"
+                    "def unsafe():\n    pass\n"
+                )
+            },
+            "add unprotected post",
+        )
+    elif scenario == "medium_in_diff":
+        _commit(
+            repo,
+            {
+                "dead_mod/__init__.py": "",
+                "dead_mod/unused.py": "def never_called():\n    return 42\n",
+            },
+            "add dead module",
+        )
+    elif scenario == "low_in_diff":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.get('/api/orphan')\n"
+                    "def orphan():\n    pass\n"
+                )
+            },
+            "add orphan get route",
+        )
+    elif scenario == "untouched_high":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.post('/api/one')\n"
+                    "def one():\n    return 1\n"
+                    "@app.post('/api/two')\n"
+                    "def two():\n    return 2\n"
+                )
+            },
+            "two unprotected posts",
+        )
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.post('/api/one', dependencies=[Security(auth)])\n"
+                    "def one():\n    return 1\n"
+                    "@app.post('/api/two')\n"
+                    "def two():\n    return 2\n"
+                )
+            },
+            "protect route one only",
+        )
+    elif scenario == "suppressed_high":
+        _commit(
+            repo,
+            {".arch-indexer.toml": '[pr_check]\nignore_paths = ["ignored/**"]\n'},
+            "add suppression config",
+        )
+        _commit(
+            repo,
+            {
+                "ignored/routes.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.post('/api/unsafe')\n"
+                    "def unsafe():\n    pass\n"
+                )
+            },
+            "add suppressed route",
+        )
+
+    argv = ["pr-check", str(repo), "--base", "HEAD^1", "--offline", "--fail-on", fail_on]
     if advisory:
         argv.append("--advisory")
     assert main(argv) == expected_rc
+
+
+def test_cli_output_write_and_internal_errors_exit_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "arch_indexer.cli.run_pr_check",
+        lambda *a, **kw: _sample_report([]),
+    )
+    bad_out = tmp_path / "existing_dir"
+    bad_out.mkdir()
+    rc_out_err = main(["pr-check", str(tmp_path), "--base", "HEAD^1", "--json-out", str(bad_out)])
+    assert rc_out_err == 1
+    assert "Error running pr-check" in capsys.readouterr().err
+
+    def _boom(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise KeyError("unexpected internal error")
+
+    monkeypatch.setattr("arch_indexer.cli.run_pr_check", _boom)
+    rc_boom = main(["pr-check", str(tmp_path), "--base", "HEAD^1"])
+    assert rc_boom == 1
+    assert "Error running pr-check" in capsys.readouterr().err
 
 
 def test_cli_invalid_base_and_mismatched_head_exit_1(
@@ -252,3 +357,18 @@ def test_markdown_truncation_cap_60k() -> None:
     assert len(md_huge) <= MAX_MARKDOWN_CHARS
     assert "Output truncated to stay within GitHub comment size limits" in md_huge
     assert "/arch-fp" in md_huge
+
+    mixed_findings = [
+        _finding(f"{i:012x}", severity="high", in_diff=True, message="Z" * 3200) for i in range(18)
+    ] + [
+        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 500)
+        for i in range(5)
+    ]
+    md_mixed = format_pr_check_markdown(_sample_report(mixed_findings))
+    assert len(md_mixed) <= MAX_MARKDOWN_CHARS
+    assert md_mixed.count("<details>") == md_mixed.count("</details>")
+    last_close = md_mixed.rfind("</details>")
+    notice_idx = md_mixed.find("Output truncated to stay within GitHub comment size limits")
+    footer_idx = md_mixed.find("/arch-fp")
+    assert last_close != -1
+    assert last_close < notice_idx < footer_idx

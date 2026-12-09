@@ -133,6 +133,14 @@ def _enforce_char_cap(header_lines: list[str], body_text: str, footer: str) -> s
     )
     budget = MAX_MARKDOWN_CHARS - len(prefix) - len(notice) - len("\n\n") - len(footer)
     trimmed_body = body_text[: max(0, budget)].rstrip()
+    open_details = max(0, trimmed_body.count("<details>") - trimmed_body.count("</details>"))
+    if open_details > 0:
+        closing = "\n\n" + "\n".join(["</details>"] * open_details)
+        trimmed_body = body_text[: max(0, budget - len(closing))].rstrip()
+        open_details = max(0, trimmed_body.count("<details>") - trimmed_body.count("</details>"))
+        if open_details > 0:
+            closing = "\n\n" + "\n".join(["</details>"] * open_details)
+            trimmed_body = f"{trimmed_body}{closing}"
     return f"{prefix}{trimmed_body}{notice}\n\n{footer}"[:MAX_MARKDOWN_CHARS]
 
 

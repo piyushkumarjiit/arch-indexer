@@ -125,21 +125,20 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
             include_tests=args.include_tests,
             fail_on=effective_fail_on,
         )
-    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        json_text = json.dumps(report, indent=2)
+        md_text = format_pr_check_markdown(report)
+
+        if args.json_out:
+            out_p = Path(args.json_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json_text + "\n", encoding="utf-8")
+        if args.md_out:
+            out_p = Path(args.md_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(md_text + "\n", encoding="utf-8")
+    except Exception as e:
         sys.stderr.write(f"Error running pr-check: {e}\n")
         return EXIT_ERROR
-
-    json_text = json.dumps(report, indent=2)
-    md_text = format_pr_check_markdown(report)
-
-    if args.json_out:
-        out_p = Path(args.json_out)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json_text + "\n", encoding="utf-8")
-    if args.md_out:
-        out_p = Path(args.md_out)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(md_text + "\n", encoding="utf-8")
 
     if args.format == "json":
         print(json_text)
