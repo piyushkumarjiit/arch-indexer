@@ -706,6 +706,23 @@ def assemble(
         )
         return 1
 
+    if style_gate is not None:
+        if style_gate not in {"off", "advisory", "error"}:
+            stderr.write("Error: --style-gate must be one of off, advisory, error\n")
+            return 1
+        effective_gate = style_gate
+    else:
+        effective_gate = None
+
+    if effective_gate != "off":
+        try:
+            loaded_gate = load_rule_overrides(repo_path).style_options.gate
+        except ValueError as exc:
+            stderr.write(f"Error: {exc}\n")
+            return 1
+        if effective_gate is None:
+            effective_gate = loaded_gate
+
     created_drafts_dir = False
     if not resolved_drafts_dir.is_dir() and not requested_removals:
         try:
@@ -850,18 +867,6 @@ def assemble(
         (target_docs_dir / doc_name).write_text(doc_text, encoding="utf-8")
         stdout.write(f"Updated {docs_dir}/{doc_name}\n")
 
-    if style_gate is not None:
-        if style_gate not in {"off", "advisory", "error"}:
-            stderr.write("Error: --style-gate must be one of off, advisory, error\n")
-            return 1
-        effective_gate = style_gate
-    else:
-        try:
-            effective_gate = load_rule_overrides(repo_path).style_options.gate
-        except ValueError as exc:
-            stderr.write(f"Error: {exc}\n")
-            return 1
-
     # Run mandatory validation gates; assemble reports missing canonical documents once.
     _report_missing_canonical_docs(stdout, target_docs_dir, docs_dir)
     cite_exit = run_check_citations(
@@ -890,6 +895,10 @@ def assemble(
             err=stderr,
             report_missing_docs=False,
         )
+
+    for code in (cite_exit, mermaid_exit, style_exit):
+        if code not in (0, 3):
+            return code
 
     if cite_exit != 0 or mermaid_exit != 0 or (effective_gate == "error" and style_exit != 0):
         failed = [

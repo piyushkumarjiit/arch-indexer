@@ -1810,3 +1810,68 @@ def test_assemble_cli_style_gate_overrides_toml(tmp_path):
 
     assert code == 0
     assert not (drafts / "d.md").exists()
+
+
+def test_assemble_style_gate_runtime_error_retains_drafts_and_exits_1(tmp_path):
+    """Runtime/config errors (exit 1) from run_check_style retain drafts and exit 1."""
+    bad_cache = tmp_path / "not_a_dir"
+    bad_cache.write_text("file", encoding="utf-8")
+
+    for gate in ("advisory", "error"):
+        sub = tmp_path / gate
+        repo, drafts = _repo_with_app(sub)
+        _write_design_draft(
+            drafts,
+            "d.md",
+            "d",
+            ["design-sec2"],
+            "This module runs cleanly[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+        )
+        out = io.StringIO()
+        err = io.StringIO()
+
+        code = assemble(
+            repo=repo,
+            drafts_dir="docs/.drafts",
+            cache_dir=bad_cache,
+            style_gate=gate,
+            out=out,
+            err=err,
+        )
+
+        assert code == 1, out.getvalue() + err.getvalue()
+        assert (drafts / "d.md").is_file()
+
+
+def test_assemble_invalid_style_config_fails_before_writing_docs(tmp_path):
+    """Invalid style_gate or malformed .arch-indexer.toml exits 1 without writing canonical docs."""
+    repo1, drafts1 = _repo_with_app(tmp_path / "bad_arg")
+    _write_design_draft(
+        drafts1,
+        "d.md",
+        "d",
+        ["design-sec2"],
+        "This module runs cleanly[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+    )
+    err1 = io.StringIO()
+    code1 = assemble(repo=repo1, drafts_dir="docs/.drafts", style_gate="bogus", err=err1)
+    assert code1 == 1
+    assert not (repo1 / "docs" / "DESIGN.md").exists()
+    assert (drafts1 / "d.md").is_file()
+
+    for gate in (None, "advisory"):
+        sub = tmp_path / f"bad_toml_{gate}"
+        repo2, drafts2 = _repo_with_app(sub)
+        (repo2 / ".arch-indexer.toml").write_text("not = [valid toml", encoding="utf-8")
+        _write_design_draft(
+            drafts2,
+            "d.md",
+            "d",
+            ["design-sec2"],
+            "This module runs cleanly[^1].\n\n[^1]: `src/app.py:1` — `alpha`\n",
+        )
+        err2 = io.StringIO()
+        code2 = assemble(repo=repo2, drafts_dir="docs/.drafts", style_gate=gate, err=err2)
+        assert code2 == 1
+        assert not (repo2 / "docs" / "DESIGN.md").exists()
+        assert (drafts2 / "d.md").is_file()
