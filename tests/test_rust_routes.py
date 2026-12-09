@@ -224,11 +224,18 @@ def test_axum_serve_inline_and_nested_local_chain_prefix(tmp_path: Path) -> None
                 "use axum::{Router, routing::get};\n"
                 "async fn list_users() {}\n"
                 "async fn ping() {}\n"
+                "async fn metrics() {}\n"
+                "async fn audit() {}\n"
+                'fn ops_router() -> Router { Router::new().route("/metrics", get(metrics)) }\n'
+                'fn admin_router() -> Router { Router::new().route("/audit", get(audit)) }\n'
                 "#[tokio::main]\nasync fn main() {\n"
                 '    let users = Router::new().route("/users/:id", get(list_users));\n'
+                "    let admin = admin_router();\n"
                 "    axum::serve(\n"
                 "        listener,\n"
                 '        Router::new().nest("/api", users.with_state(state))'
+                '.nest("/ops", ops_router().with_state(state))'
+                '.nest("/admin", admin.layer(auth))'
                 '.route("/ping", get(ping)),\n'
                 "    ).await.unwrap();\n"
                 "}\n"
@@ -238,7 +245,11 @@ def test_axum_serve_inline_and_nested_local_chain_prefix(tmp_path: Path) -> None
     try:
         http_eps = _http_eps(conn)
         assert http_eps[("GET", "/api/users/{id}")] == "axum_nested.list_users"
+        assert http_eps[("GET", "/ops/metrics")] == "axum_nested.metrics"
+        assert http_eps[("GET", "/admin/audit")] == "axum_nested.audit"
         assert http_eps[("GET", "/ping")] == "axum_nested.ping"
         assert ("GET", "/users/{id}") not in http_eps
+        assert ("GET", "/metrics") not in http_eps
+        assert ("GET", "/audit") not in http_eps
     finally:
         conn.close()

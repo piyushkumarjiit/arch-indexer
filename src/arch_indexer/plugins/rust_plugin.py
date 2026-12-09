@@ -208,9 +208,8 @@ class _RustRouteCollector:
         self._src: bytes = b""
         self._rel: str = ""
         self._imp: dict[str, str] = {}
-        self._locals: dict[str, list[_RawRoute]] = {}
+        self._locals: dict[str, tuple[list[_RawRoute], list[tuple[str, str]]]] = {}
         self._mounted_locals: set[str] = set()
-        self._fn_mounts: list[tuple[str, str]] = []
 
     def _resolve_handler(self, expr: Node, mod: str) -> tuple[str, str | None]:
         raw = _node_text(expr, self._src).strip()
@@ -274,16 +273,22 @@ class _RustRouteCollector:
                     (m, first_str, fn_name, fn_fq, self._rel, ln, cl)
                 )
 
-    def _collect_router_expr(self, expr: Node, prefix: str, mod: str) -> list[_RawRoute] | None:
+    def _collect_router_expr(
+        self, expr: Node, prefix: str, mod: str, unconsumed: list[Node]
+    ) -> tuple[list[_RawRoute], list[tuple[str, str]]] | None:
         if expr.type == "identifier":
             var = _node_text(expr, self._src)
             if var not in self._locals:
                 return None
             self._mounted_locals.add(var)
-            return [
-                (m, _join_rust_route(prefix, p), hn, hfq, fp, ln, cl)
-                for m, p, hn, hfq, fp, ln, cl in self._locals[var]
-            ]
+            rts, mnts = self._locals[var]
+            return (
+                [
+                    (m, _join_rust_route(prefix, p), hn, hfq, fp, ln, cl)
+                    for m, p, hn, hfq, fp, ln, cl in rts
+                ],
+                [(tfq, _join_rust_route(prefix, mp)) for tfq, mp in mnts],
+            )
         chain = _unwrap_call_chain(expr, self._src)
         if not chain:
             return None
@@ -303,28 +308,34 @@ class _RustRouteCollector:
             ):
                 base_var = v
         cur_prefix = prefix
+        base_fn_fq: str | None = None
         if (is_actix_scope or is_actix_res) and base_args:
             if p := _unquote_rust_str(base_args[0], self._src):
                 cur_prefix = _join_rust_route(prefix, p)
         elif not (is_axum_new or is_actix_app or base_var):
             if (
-                len(chain) == 1
-                and fn_0 is not None
+                fn_0 is not None
                 and fn_0.type in ("identifier", "scoped_identifier")
                 and base_fn.rsplit("::", 1)[-1] not in _HTTP_METHODS
             ):
                 _, tfq = self._resolve_handler(fn_0, mod)
-                if tfq:
-                    self._fn_mounts.append((tfq, prefix))
-                    self.mounted_router_fns.add(tfq)
-            return None
+                if tfq and tfq in self.known_fqnames:
+                    base_fn_fq = tfq
+            if base_fn_fq is None:
+                return None
+            unconsumed.extend(base_args)
         routes: list[_RawRoute] = []
+        mounts: list[tuple[str, str]] = []
         if base_var:
+            rts, mnts = self._locals[base_var]
             routes.extend(
                 (m, _join_rust_route(cur_prefix, p), hn, hfq, fp, ln, cl)
-                for m, p, hn, hfq, fp, ln, cl in self._locals[base_var]
+                for m, p, hn, hfq, fp, ln, cl in rts
             )
+            mounts.extend((tfq, _join_rust_route(cur_prefix, mp)) for tfq, mp in mnts)
             self._mounted_locals.add(base_var)
+        elif base_fn_fq:
+            mounts.append((base_fn_fq, cur_prefix))
         for _call, mname, args in chain if base_var else chain[1:]:
             if mname == "route":
                 route_str, spec = (
@@ -375,11 +386,13 @@ class _RustRouteCollector:
                     and sub_expr is not None
                     and (
                         sub := self._collect_router_expr(
-                            sub_expr, _join_rust_route(cur_prefix, sub_p), mod
+                            sub_expr, _join_rust_route(cur_prefix, sub_p), mod, unconsumed
                         )
                     )
+                    is not None
                 ):
-                    routes.extend(sub)
+                    routes.extend(sub[0])
+                    mounts.extend(sub[1])
             elif mname == "service" and args:
                 svc = args[0]
                 if svc.type in ("identifier", "scoped_identifier") and not (
@@ -389,23 +402,33 @@ class _RustRouteCollector:
                     if tfq:
                         self.actix_scope_mounts.append((tfq, cur_prefix))
                         self.mounted_actix_fns.add(tfq)
-                elif sub := self._collect_router_expr(svc, cur_prefix, mod):
-                    routes.extend(sub)
-        return routes
+                elif (
+                    sub := self._collect_router_expr(svc, cur_prefix, mod, unconsumed)
+                ) is not None:
+                    routes.extend(sub[0])
+                    mounts.extend(sub[1])
+            else:
+                unconsumed.extend(args)
+        return routes, mounts
 
     def _scan_block(self, block: Node, fn_fq: str, mod: str) -> None:
-        self._locals, self._mounted_locals, self._fn_mounts = {}, set(), []
+        self._locals, self._mounted_locals = {}, set()
         direct_routes: list[_RawRoute] = []
+        fn_mounts: list[tuple[str, str]] = []
 
         def handle(expr: Node, target_var: str | None = None) -> bool:
-            res = self._collect_router_expr(expr, "", mod)
+            unconsumed: list[Node] = []
+            res = self._collect_router_expr(expr, "", mod, unconsumed)
             if res is None:
                 return False
             if target_var is not None:
                 self._locals[target_var] = res
                 self._mounted_locals.discard(target_var)
             else:
-                direct_routes.extend(res)
+                direct_routes.extend(res[0])
+                fn_mounts.extend(res[1])
+            for node in unconsumed:
+                visit(node)
             return True
 
         def visit(node: Node) -> None:
@@ -454,13 +477,15 @@ class _RustRouteCollector:
 
         for stmt in block.named_children:
             visit(stmt)
-        for var, rts in self._locals.items():
+        for var, (rts, mnts) in self._locals.items():
             if var not in self._mounted_locals:
                 direct_routes.extend(rts)
+                fn_mounts.extend(mnts)
         if direct_routes:
             self.fn_router_routes.setdefault(fn_fq, []).extend(direct_routes)
-        if self._fn_mounts:
-            self.fn_router_mounts.setdefault(fn_fq, []).extend(self._fn_mounts)
+        if fn_mounts:
+            self.fn_router_mounts.setdefault(fn_fq, []).extend(fn_mounts)
+            self.mounted_router_fns.update(tfq for tfq, _ in fn_mounts if tfq != fn_fq)
 
     def collect_file(
         self, container: Node, mod: str, rel_path: str, source_bytes: bytes, imports: dict[str, str]
