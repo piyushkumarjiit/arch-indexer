@@ -407,8 +407,7 @@ def test_markdown_truncation_cap_60k() -> None:
     mixed_findings = [
         _finding(f"{i:012x}", severity="high", in_diff=True, message="Z" * 3000) for i in range(18)
     ] + [
-        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 800)
-        for i in range(8)
+        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 800) for i in range(8)
     ]
     md_mixed = format_pr_check_markdown(_sample_report(mixed_findings))
     assert len(md_mixed) <= MAX_MARKDOWN_CHARS
