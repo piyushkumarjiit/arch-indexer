@@ -248,7 +248,9 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
 
     footer = (
         f"Zero-LLM static check (arch-indexer {tool_short}, {base_short}..{head_short}). "
-        "Maintainers/reviewers can label findings via /arch-fp <id> [reason], "
-        "/arch-tp <id>, or /arch-miss <category> <description>."
+        # Placeholders are HTML-escaped so GitHub shows them instead of
+        # stripping them as unknown tags.
+        "Maintainers/reviewers can label findings via /arch-fp &lt;id&gt; [reason], "
+        "/arch-tp &lt;id&gt;, or /arch-miss &lt;category&gt; &lt;description&gt;."
     )
     return _enforce_char_cap(header_lines, "\n".join(body_lines), footer)

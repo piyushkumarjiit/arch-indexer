@@ -460,3 +460,61 @@ def test_char_cap_reserves_room_when_shorter_cut_drops_a_closer() -> None:
     assert len(md) <= MAX_MARKDOWN_CHARS
     assert md.endswith(footer)
     assert md.count("<details>") == md.count("</details>")
+
+
+@pytest.mark.parametrize("fmt", ["json", "markdown"])
+def test_cli_stdout_contains_only_rendered_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fmt: str
+) -> None:
+    """Indexer progress must go to stderr so stdout is a pipeable report.
+
+    Oracle: SPEC §8.8 says ``--format`` selects what is written to stdout, so
+    ``--format json`` stdout must parse as one JSON document and ``markdown``
+    stdout must start with the sticky marker. A leaked ``Indexed N files``
+    progress line (the pre-fix behaviour) breaks both.
+    """
+    repo = _init_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.post('/api/unsafe')\n"
+                "def unsafe():\n    return 2\n"
+            )
+        },
+        "add route",
+    )
+    capsys.readouterr()
+    rc = main(["pr-check", str(repo), "--base", "HEAD^1", "--offline", "--format", fmt])
+    assert rc == 0
+    captured = capsys.readouterr()
+    if fmt == "json":
+        report = json.loads(captured.out)
+        assert report["schema_version"] == "1.0"
+    else:
+        assert captured.out.startswith("<!-- arch-indexer:pr-check:v1 -->\n")
+    assert "Indexed " not in captured.out
+    assert "Indexed " in captured.err
+
+
+def test_markdown_footer_feedback_placeholders_survive_rendering() -> None:
+    """The feedback footer must show its ``<id>``-style placeholders to readers.
+
+    Oracle: the ai-pr-check spec v2 footer text is
+    ``... via /arch-fp <id> [reason], /arch-tp <id>, or /arch-miss <category>
+    <description>.`` as *displayed* text. GitHub Markdown treats a bare
+    ``<id>`` as an HTML tag and drops it, so the emitted comment must carry no
+    raw ``<``/``>`` in the footer and must decode (HTML entities) to the
+    spec text. The pre-fix renderer emitted bare tags and fails this.
+    """
+    import html as _html
+
+    md = format_pr_check_markdown(_sample_report([_finding("aaa111222333")]))
+    footer = md.rstrip("\n").splitlines()[-1]
+    assert "<" not in footer and ">" not in footer
+    assert _html.unescape(footer).endswith(
+        "Maintainers/reviewers can label findings via /arch-fp <id> [reason], "
+        "/arch-tp <id>, or /arch-miss <category> <description>."
+    )

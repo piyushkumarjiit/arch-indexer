@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -111,20 +112,22 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
     """Run ``arch-indexer pr-check``, write optional outputs, and map exit code."""
     effective_fail_on = "none" if args.advisory else args.fail_on
     try:
-        report = run_pr_check(
-            args.repo,
-            base=args.base,
-            head=args.head,
-            docs_dir=args.docs_dir,
-            extra_forbid=args.forbid,
-            offline=args.offline,
-            max_depth=args.max_depth,
-            tool_version=args.tool_version,
-            pr_number=args.pr_number,
-            repo_slug=args.repo_slug,
-            include_tests=args.include_tests,
-            fail_on=effective_fail_on,
-        )
+        # Indexer progress output must not pollute the rendered stdout formats.
+        with contextlib.redirect_stdout(sys.stderr):
+            report = run_pr_check(
+                args.repo,
+                base=args.base,
+                head=args.head,
+                docs_dir=args.docs_dir,
+                extra_forbid=args.forbid,
+                offline=args.offline,
+                max_depth=args.max_depth,
+                tool_version=args.tool_version,
+                pr_number=args.pr_number,
+                repo_slug=args.repo_slug,
+                include_tests=args.include_tests,
+                fail_on=effective_fail_on,
+            )
         json_text = json.dumps(report, indent=2)
         md_text = format_pr_check_markdown(report)
 
