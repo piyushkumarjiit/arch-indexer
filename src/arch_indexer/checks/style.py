@@ -17,6 +17,7 @@ from typing import Any, TextIO
 from arch_indexer.checks.citations import CANONICAL_DOCS
 from arch_indexer.core.config import DEFAULT_DOCS_DIR, RepoCachePaths, validate_cache_dir
 from arch_indexer.core.markdown_utils import (
+    _INLINE_CODE_RE,
     FENCE_OPEN_RE,
     _split_markdown_sentences,
     count_prose_words,
@@ -25,6 +26,7 @@ from arch_indexer.core.markdown_utils import (
     strip_inline_code_and_links,
 )
 from arch_indexer.core.rule_engine import StyleLengthOptions, StyleOptions, load_rule_overrides
+from arch_indexer.core.term_sheet import extract_infra_env_vars
 from arch_indexer.core.vocabulary import load_builtin_vocabulary
 from arch_indexer.humanize import _FRAMEWORK_JARGON, _GENERIC_JARGON
 
@@ -65,6 +67,73 @@ _DESC_SENT_RULES = ("STYLE-01", "STYLE-01-outlier", *_LEXICAL_SENT_RULES)
 _PROC_SENT_RULES = ("STYLE-02", "STYLE-02-outlier", *_LEXICAL_SENT_RULES)
 _PROC_STEP_RULES = ("STYLE-04", "STYLE-06")
 _RULE_KEY_LOOKUP = {k.lower(): k for k in DEFAULT_STYLE_THRESHOLDS}
+_CODE_IDENT_RES = (
+    re.compile(r"[a-z]+[A-Z][A-Za-z0-9]*"),
+    re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+"),
+    re.compile(r"[A-Z]{2,}[a-z][A-Za-z0-9]*"),
+    re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+_*"),
+    re.compile(r"_+[a-z][a-z0-9]*(?:_[a-z0-9]+)*_*"),
+    re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+_*"),
+    re.compile(r"_+[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_*"),
+)
+
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_LINE_SUFFIX_RE = re.compile(r":\d+$")
+
+
+def _is_code_identifier(tok: str) -> bool:
+    if not tok or any(c.isspace() for c in tok) or tok.startswith("-"):
+        return False
+    scheme, sep, _ = tok.partition("://")
+    if sep and _URL_SCHEME_RE.fullmatch(scheme):
+        return False
+    if len(tok) < 4 and tok.islower():
+        return False
+    core = tok[:-2] if tok.endswith("()") else tok
+    if any(rx.fullmatch(core) for rx in _CODE_IDENT_RES):
+        return True
+    return (
+        any(ch in core for ch in (".", "/", ":"))
+        and any(ch.isalpha() for ch in core)
+        and not core.endswith(".")
+    )
+
+
+def _query_rows(conn: sqlite3.Connection, sql: str) -> list[tuple[Any, ...]]:
+    try:
+        return conn.execute(sql).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _build_fact_allow_set(conn: sqlite3.Connection, so: StyleOptions) -> tuple[set[str], set[str]]:
+    """Build exact and lowercased allow-sets for ``FACT-01`` from ``index.db`` and config."""
+    exact: set[str] = set(so.glossary.keys())
+    lower: set[str] = {k.lower() for k in so.glossary} | {t.lower() for t in so.allow_terms}
+
+    for name, fqname in _query_rows(conn, "SELECT name, fqname FROM symbols"):
+        for val in (name, fqname):
+            if val:
+                exact.add(val)
+                for sep in (".", "::", ":"):
+                    parts = val.split(sep)
+                    exact.update(sep.join(parts[i:]) for i in range(1, len(parts)))
+    for (fpath,) in _query_rows(conn, "SELECT path FROM files"):
+        if fpath:
+            parts = fpath.split("/")
+            exact.update("/".join(parts[i:]) for i in range(len(parts)))
+            exact.add(Path(fpath).stem)
+    for ename, route in _query_rows(conn, "SELECT name, route_or_trigger FROM entrypoints"):
+        if ename:
+            exact.add(ename)
+        if route:
+            exact.add(route)
+    for (rval,) in _query_rows(conn, "SELECT value FROM resources"):
+        if rval:
+            exact.add(rval)
+    exact.update(extract_infra_env_vars(conn))
+    return exact, lower
+
 
 _SUPPRESS_DIRECTIVE_RE = re.compile(
     r"<!--\s*style-ignore-(?P<kind>next-line|start)\s*:\s*(?P<body>.*?)\s*-->"
@@ -439,6 +508,7 @@ def _eval_doc_units(
     thresholds: Mapping[str, int | float | str],
     min_units: int,
     *,
+    fact_allow: tuple[set[str], set[str]] | None = None,
     suppressed: Mapping[int, set[str]] | None = None,
     vocab_matchers: Sequence[tuple[str, str, str, re.Pattern[str]]] = (),
     exempt_acronyms: frozenset[str] = frozenset(),
@@ -535,6 +605,22 @@ def _eval_doc_units(
             if w > out_lim:
                 _hit(out_id, f"{lbl} sentence has {w} words (outlier ceiling: {out_lim}).")
 
+            if fact_allow is not None and kind != "description":
+                exact_allow, lower_allow = fact_allow
+                for m in _INLINE_CODE_RE.finditer(sent):
+                    raw = m.group(0)
+                    ticks = m.group(1)
+                    tok = raw[len(ticks) : -len(ticks)]
+                    if not _is_code_identifier(tok):
+                        continue
+                    lookup = _LINE_SUFFIX_RE.sub("", tok[:-2] if tok.endswith("()") else tok)
+                    if lookup not in exact_allow and lookup.lower() not in lower_allow:
+                        _hit(
+                            "FACT-01",
+                            f"Backticked identifier '{tok}' not found in index.db.",
+                            tok,
+                        )
+
             cleaned = strip_inline_code_and_links(sent)
             for m_pas in _PASSIVE_RE.finditer(cleaned):
                 if m_pas.group("part").lower() not in _STATIVE_BY:
@@ -605,10 +691,16 @@ def _eval_doc_units(
                     break
 
     rates: list[RuleRate] = []
+    desc_sent_rules: tuple[str, ...] = (
+        (*_DESC_SENT_RULES, "FACT-01") if fact_allow is not None else _DESC_SENT_RULES
+    )
+    proc_sent_rules: tuple[str, ...] = (
+        (*_PROC_SENT_RULES, "FACT-01") if fact_allow is not None else _PROC_SENT_RULES
+    )
     unit_groups = (
-        ("descriptive", "sentence", _DESC_SENT_RULES),
+        ("descriptive", "sentence", desc_sent_rules),
         ("descriptive", "paragraph", ("STYLE-03",)),
-        ("procedural", "sentence", _PROC_SENT_RULES),
+        ("procedural", "sentence", proc_sent_rules),
         ("procedural", "paragraph", ("STYLE-03",)),
         ("procedural", "step", _PROC_STEP_RULES),
     )
@@ -668,6 +760,22 @@ def check_style(
     t_docs = docs_root if docs_root.is_absolute() else repo_path / docs_root
 
     notes: list[str] = []
+    fact_allow: tuple[set[str], set[str]] | None = None
+    index_db_note: str | None = None
+    index_db_path = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir).index_db
+    if not index_db_path.is_file():
+        index_db_note = "Note: index.db not found; skipping FACT-01."
+    else:
+        try:
+            conn = sqlite3.connect(f"file:{index_db_path}?mode=ro", uri=True)
+            try:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+                fact_allow = _build_fact_allow_set(conn, so)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            fact_allow = None
+            index_db_note = "Note: index.db unreadable; skipping FACT-01."
     findings: list[StyleFinding] = []
     rates: list[RuleRate] = []
     docs_checked = sents_checked = suppressed_inline = 0
@@ -685,6 +793,9 @@ def check_style(
                 targets.append((dp, dr))
             elif report_missing_docs:
                 notes.append(f"Note: {dr} not found, skipping.")
+
+    if fact_allow is None and targets and index_db_note:
+        notes.append(index_db_note)
 
     for dp, dr in targets:
         docs_checked += 1
@@ -704,6 +815,7 @@ def check_style(
             so.length,
             thresholds,
             eff_min,
+            fact_allow=fact_allow,
             suppressed=suppressed,
             vocab_matchers=vocab_matchers,
             exempt_acronyms=exempt_acronyms,

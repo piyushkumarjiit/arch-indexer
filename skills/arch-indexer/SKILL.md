@@ -143,15 +143,16 @@ Rules:
    - arch-indexer query [<repo>] flow-trace <entrypoint-id>
    - arch-indexer query [<repo>] reach <symbol>
 6. NEVER author or edit Mermaid diagrams. Diagrams are generated deterministically by arch-indexer. Describe architectures and flows in direct explanatory text.
-7. Support every technical assertion with a footnote citation:
+7. Copy exact symbol, route, and env-var names from `packet.writing_context` instead of recalling them from memory.
+8. Support every technical assertion with a footnote citation:
    [^n]: `file_path:line` — `symbol`
    Cite the definition line reported as `symbol_line` by `entrypoints --json`, not the discovery/annotation `line`.
-8. Clear writing: one architectural claim per sentence; active voice; concrete subjects; condition before action in procedures (`If X fails, run Y`). When splitting sentences, keep every `[^n]` footnote attached to the exact clause it supports.
-9. Before completing, verify your draft citations and style:
+9. Clear writing: one architectural claim per sentence; active voice; concrete subjects; condition before action in procedures (`If X fails, run Y`). When splitting sentences, keep every `[^n]` footnote attached to the exact clause it supports.
+10. Before completing, verify your draft citations and style:
    arch-indexer check-citations <repo> --file docs/.drafts/{{packet_id}}.md
    arch-indexer check-style <repo> --file docs/.drafts/{{packet_id}}.md
    Resolve all citation errors until check-citations exits 0. For style, fix absolute failures (STYLE-06/11/14, outliers, FACT-01) and stop after one rewrite pass on percentage rules.
-10. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
+11. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
 ```
 
 ---
