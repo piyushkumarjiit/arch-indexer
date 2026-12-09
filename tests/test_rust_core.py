@@ -230,9 +230,7 @@ def test_rust_mod_rs_module_identity() -> None:
 
 def test_rust_pub_use_ast_roles() -> None:
     src = (
-        b"pub use serde::Deserialize;\n"
-        b"pub(crate) use ::sqlx::PgPool;\n"
-        b"fn f() { sqlx::query(); }\n"
+        b"pub use serde::Deserialize;\npub(crate) use ::sqlx::PgPool;\nfn f() { sqlx::query(); }\n"
     )
     tree = Parser(Language(tsrust.language())).parse(src)
     pkgs = collect_imported_packages(tree.root_node, "rust", src)
