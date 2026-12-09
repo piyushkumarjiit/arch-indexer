@@ -1357,9 +1357,18 @@ def run_plan(
             env_vars = sorted(extract_infra_env_vars(db_conn)) if db_conn is not None else []
             readme_acronyms = mine_readme_acronyms(target_repo)
             for pkt in packets:
+                pkt_files = sorted(
+                    {
+                        f
+                        for mod in pkt.assigned_modules
+                        for f in module_files.get(mod.removeprefix("mod:"), ())
+                        if in_scope(f, include_tests, scope_options=scope_options)
+                    }
+                )
                 pkt.writing_context = build_writing_context(
                     db_conn,
                     pkt.assigned_modules,
+                    file_paths=pkt_files,
                     glossary=style_options.glossary,
                     acronyms=readme_acronyms,
                     env_vars=env_vars,

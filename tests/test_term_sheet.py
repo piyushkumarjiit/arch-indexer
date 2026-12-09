@@ -156,3 +156,102 @@ def test_plan_work_writing_context_deterministic(tmp_path: Path) -> None:
     assert len(wc["symbols"]) == 5
     assert wc["acronyms"] == {"RIB": "Rapid Index Builder"}
     assert wc["glossary"] == {"billing": "Invoice engine."}
+
+
+def test_plan_work_writing_context_resolves_canonical_module_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_root = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_root)
+    paths.repo_cache_dir.mkdir(parents=True)
+
+    IndexStore(paths.index_db).close()
+    conn = sqlite3.connect(paths.index_db)
+    conn.execute(
+        "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("src/billing/core.py", "python", "abc", 100, "com.example.billing.core", "tier1"),
+    )
+    conn.execute(
+        "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("tests/test_billing.py", "python", "def", 40, "billing", "tier1"),
+    )
+    conn.execute(
+        "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("com.example.billing.core.charge", "charge", "function", "src/billing/core.py", 1, 10, "s1"),
+    )
+    conn.execute(
+        "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("tests.test_billing.test_charge", "test_charge", "function", "tests/test_billing.py", 1, 10, "s2"),
+    )
+    conn.execute(
+        "INSERT INTO entrypoints (kind, name, method, route_or_trigger, file_path, line) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("http", "post_charge", "POST", "/v1/charges", "src/billing/core.py", 1),
+    )
+    conn.execute(
+        "INSERT INTO entrypoints (kind, name, method, route_or_trigger, file_path, line) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("http", "test_ep", "GET", "/v1/test", "tests/test_billing.py", 1),
+    )
+    conn.commit()
+    conn.close()
+
+    (paths.repo_cache_dir / "master-index.json").write_text(
+        json.dumps(
+            {
+                "repo_name": "repo",
+                "modules": [
+                    {
+                        "name": "billing",
+                        "files": ["src/billing/core.py", "tests/test_billing.py"],
+                        "lines": 100,
+                        "symbols": 1,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (paths.repo_cache_dir / "impacted-sections.json").write_text(
+        json.dumps(
+            {
+                "docs_dir": "docs",
+                "sections": [
+                    {
+                        "target_doc": "DESIGN.md",
+                        "section_id": "design-sec1",
+                        "heading": "Billing",
+                        "modules": ["billing"],
+                        "diagram_ids": [],
+                        "cited_files": ["src/billing/core.py"],
+                        "lines": 100,
+                        "symbols": 1,
+                        "reasons": ["first_run"],
+                    }
+                ],
+                "missing_sections": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / "docs").mkdir()
+    (repo / "docs" / "graph.json").write_text(
+        json.dumps(
+            {
+                "modules": [{"id": "mod:billing", "name": "billing"}],
+                "edges": [],
+                "include_tests": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert run_plan(repo, cache_dir=cache_root) == 0
+    plan = json.loads(paths.work_plan_json.read_text(encoding="utf-8"))
+    wc = plan["packets"][0]["writing_context"]
+    assert wc["symbols"] == ["com.example.billing.core.charge"]
+    assert wc["entrypoints"] == [["POST", "/v1/charges", "post_charge"]]
