@@ -16,7 +16,7 @@ DEFAULT_MAX_ENV_VARS = 20
 DEFAULT_MAX_ACRONYMS = 30
 
 _README_ACRONYM_RE = re.compile(
-    r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,5})\s+\(([A-Z][A-Z0-9]{2,7})\)"
+    r"\b([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,7})[ \t]+\(([A-Z][A-Z0-9]{2,7})\)"
 )
 
 
@@ -66,8 +66,10 @@ def mine_readme_acronyms(
         return {}
     pairs: dict[str, str] = {}
     for match in _README_ACRONYM_RE.finditer(text):
-        full_name, acr = match.group(1).strip(), match.group(2).strip()
-        pairs.setdefault(acr, full_name)
+        words, acr = match.group(1).split(), match.group(2)
+        tail = words[-len(acr) :]
+        if len(tail) == len(acr) and "".join(w[0] for w in tail) == acr:
+            pairs.setdefault(acr, " ".join(tail))
     return dict(sorted(pairs.items())[:max_acronyms])
 
 

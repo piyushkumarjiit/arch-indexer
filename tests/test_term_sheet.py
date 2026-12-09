@@ -328,3 +328,16 @@ def test_plan_work_omits_empty_writing_context(tmp_path: Path) -> None:
     plan = json.loads(paths.work_plan_json.read_text(encoding="utf-8"))
     assert len(plan["packets"]) == 1
     assert "writing_context" not in plan["packets"][0]
+
+
+def test_readme_acronyms_require_matching_initials(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "The Model Context Protocol (MCP) server.\n"
+        "Uses Amazon Web Services (AWS) and Hypertext Transfer Protocol (HTTP).\n"
+        "Line One\nBroken Across (LBA) lines.\n",
+        encoding="utf-8",
+    )
+    assert mine_readme_acronyms(tmp_path) == {
+        "AWS": "Amazon Web Services",
+        "MCP": "Model Context Protocol",
+    }

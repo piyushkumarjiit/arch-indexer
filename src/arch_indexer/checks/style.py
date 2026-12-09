@@ -78,6 +78,7 @@ _CODE_IDENT_RES = (
 )
 
 _URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_LINE_SUFFIX_RE = re.compile(r":\d+$")
 
 
 def _is_code_identifier(tok: str) -> bool:
@@ -115,12 +116,13 @@ def _build_fact_allow_set(conn: sqlite3.Connection, so: StyleOptions) -> tuple[s
             if val:
                 exact.add(val)
                 for sep in (".", "::", ":"):
-                    if sep in val:
-                        exact.add(val.rsplit(sep, 1)[-1])
+                    parts = val.split(sep)
+                    exact.update(sep.join(parts[i:]) for i in range(1, len(parts)))
     for (fpath,) in _query_rows(conn, "SELECT path FROM files"):
         if fpath:
-            p = Path(fpath)
-            exact.update((fpath, p.name, p.stem))
+            parts = fpath.split("/")
+            exact.update("/".join(parts[i:]) for i in range(len(parts)))
+            exact.add(Path(fpath).stem)
     for ename, route in _query_rows(conn, "SELECT name, route_or_trigger FROM entrypoints"):
         if ename:
             exact.add(ename)
@@ -611,7 +613,7 @@ def _eval_doc_units(
                     tok = raw[len(ticks) : -len(ticks)]
                     if not _is_code_identifier(tok):
                         continue
-                    lookup = tok[:-2] if tok.endswith("()") else tok
+                    lookup = _LINE_SUFFIX_RE.sub("", tok[:-2] if tok.endswith("()") else tok)
                     if lookup not in exact_allow and lookup.lower() not in lower_allow:
                         _hit(
                             "FACT-01",

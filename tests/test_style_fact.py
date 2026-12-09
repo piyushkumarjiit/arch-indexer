@@ -151,3 +151,18 @@ def test_fact01_reports_unreadable_index_db(tmp_path: Path) -> None:
     assert "Note: index.db unreadable; skipping FACT-01." in report.notes
     assert "Note: index.db not found; skipping FACT-01." not in report.notes
     assert [f for f in report.findings if f.rule_id == "FACT-01"] == []
+
+
+def test_fact01_allows_partially_qualified_refs_and_line_citations(tmp_path: Path) -> None:
+    cache_dir = _seed_index_db(tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "DESIGN.md").write_text(
+        "The `handlers.RealHandler` class lives in `src/handlers.py:10`.\n"
+        "See `handlers.py` and `handlers.GhostHandler` next.\n",
+        encoding="utf-8",
+    )
+
+    report = check_style(tmp_path, cache_dir=cache_dir)
+    tokens = {f.token for f in report.findings if f.rule_id == "FACT-01"}
+    assert tokens == {"handlers.GhostHandler"}
