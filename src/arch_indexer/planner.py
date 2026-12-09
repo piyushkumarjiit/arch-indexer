@@ -1367,7 +1367,6 @@ def run_plan(
                 )
                 ctx = build_writing_context(
                     db_conn,
-                    pkt.assigned_modules,
                     file_paths=pkt_files,
                     glossary=style_options.glossary,
                     acronyms=readme_acronyms,

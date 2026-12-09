@@ -73,55 +73,25 @@ def mine_readme_acronyms(
     return dict(sorted(pairs.items())[:max_acronyms])
 
 
-def _normalize_modules(assigned_modules: Sequence[str]) -> list[str]:
-    seen: list[str] = []
-    for mod in assigned_modules:
-        bare = mod.removeprefix("mod:")
-        if bare and bare not in seen:
-            seen.append(bare)
-    return seen
-
-
 def _query_top_symbols(
     conn: sqlite3.Connection,
-    modules: Sequence[str],
+    file_paths: Sequence[str],
     max_symbols: int,
-    *,
-    file_paths: Sequence[str] | None = None,
 ) -> list[str]:
-    if max_symbols <= 0:
+    paths = list(dict.fromkeys(p for p in file_paths if p))
+    if max_symbols <= 0 or not paths:
         return []
-    if file_paths is not None:
-        paths = list(dict.fromkeys(p for p in file_paths if p))
-        if not paths:
-            return []
-        sql = (
-            "SELECT s.fqname, COUNT(r.id) AS ref_count "
-            "FROM symbols s "
-            'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
-            "WHERE s.file_path IN (SELECT value FROM json_each(?)) "
-            "GROUP BY s.fqname "
-            "ORDER BY ref_count DESC, s.fqname ASC "
-            "LIMIT ?"
-        )
-        params: list[Any] = [json.dumps(paths), max_symbols]
-    else:
-        if not modules:
-            return []
-        placeholders = ",".join("?" for _ in modules)
-        sql = (
-            f"SELECT s.fqname, COUNT(r.id) AS ref_count "
-            f"FROM symbols s "
-            f"JOIN files f ON f.path = s.file_path "
-            f'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
-            f"WHERE f.module IN ({placeholders}) "
-            f"GROUP BY s.fqname "
-            f"ORDER BY ref_count DESC, s.fqname ASC "
-            f"LIMIT ?"
-        )
-        params = [*modules, max_symbols]
+    sql = (
+        "SELECT s.fqname, COUNT(r.id) AS ref_count "
+        "FROM symbols s "
+        'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
+        "WHERE s.file_path IN (SELECT value FROM json_each(?)) "
+        "GROUP BY s.fqname "
+        "ORDER BY ref_count DESC, s.fqname ASC "
+        "LIMIT ?"
+    )
     try:
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, [json.dumps(paths), max_symbols]).fetchall()
     except sqlite3.Error:
         return []
     return [str(r[0]) for r in rows if r[0]]
@@ -129,40 +99,21 @@ def _query_top_symbols(
 
 def _query_entrypoints(
     conn: sqlite3.Connection,
-    modules: Sequence[str],
+    file_paths: Sequence[str],
     max_entrypoints: int,
-    *,
-    file_paths: Sequence[str] | None = None,
 ) -> list[list[str]]:
-    if max_entrypoints <= 0:
+    paths = list(dict.fromkeys(p for p in file_paths if p))
+    if max_entrypoints <= 0 or not paths:
         return []
-    if file_paths is not None:
-        paths = list(dict.fromkeys(p for p in file_paths if p))
-        if not paths:
-            return []
-        sql = (
-            "SELECT DISTINCT COALESCE(e.method, ''), e.route_or_trigger, e.name "
-            "FROM entrypoints e "
-            "WHERE e.file_path IN (SELECT value FROM json_each(?)) "
-            "ORDER BY COALESCE(e.method, '') ASC, e.route_or_trigger ASC, e.name ASC "
-            "LIMIT ?"
-        )
-        params: list[Any] = [json.dumps(paths), max_entrypoints]
-    else:
-        if not modules:
-            return []
-        placeholders = ",".join("?" for _ in modules)
-        sql = (
-            f"SELECT DISTINCT COALESCE(e.method, ''), e.route_or_trigger, e.name "
-            f"FROM entrypoints e "
-            f"JOIN files f ON f.path = e.file_path "
-            f"WHERE f.module IN ({placeholders}) "
-            f"ORDER BY COALESCE(e.method, '') ASC, e.route_or_trigger ASC, e.name ASC "
-            f"LIMIT ?"
-        )
-        params = [*modules, max_entrypoints]
+    sql = (
+        "SELECT DISTINCT COALESCE(e.method, ''), e.route_or_trigger, e.name "
+        "FROM entrypoints e "
+        "WHERE e.file_path IN (SELECT value FROM json_each(?)) "
+        "ORDER BY COALESCE(e.method, '') ASC, e.route_or_trigger ASC, e.name ASC "
+        "LIMIT ?"
+    )
     try:
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, [json.dumps(paths), max_entrypoints]).fetchall()
     except sqlite3.Error:
         return []
     return [[str(r[0]), str(r[1]), str(r[2])] for r in rows]
@@ -170,35 +121,20 @@ def _query_entrypoints(
 
 def build_writing_context(
     conn: sqlite3.Connection | None,
-    assigned_modules: Sequence[str],
     *,
-    file_paths: Sequence[str] | None = None,
+    file_paths: Sequence[str],
+    env_vars: Sequence[str],
     glossary: Mapping[str, str] | None = None,
     acronyms: Mapping[str, str] | None = None,
-    env_vars: Sequence[str] | None = None,
     max_symbols: int = DEFAULT_MAX_SYMBOLS,
     max_entrypoints: int = DEFAULT_MAX_ENTRYPOINTS,
     max_env_vars: int = DEFAULT_MAX_ENV_VARS,
     max_acronyms: int = DEFAULT_MAX_ACRONYMS,
 ) -> dict[str, Any]:
     """Build a deterministic, capped ``writing_context`` term sheet for one packet."""
-    modules = _normalize_modules(assigned_modules)
-    symbols = (
-        _query_top_symbols(conn, modules, max_symbols, file_paths=file_paths)
-        if conn is not None
-        else []
-    )
-    entrypoints = (
-        _query_entrypoints(conn, modules, max_entrypoints, file_paths=file_paths)
-        if conn is not None
-        else []
-    )
-    if env_vars is not None:
-        resolved_env = sorted(set(env_vars))[:max_env_vars]
-    elif conn is not None:
-        resolved_env = sorted(extract_infra_env_vars(conn))[:max_env_vars]
-    else:
-        resolved_env = []
+    symbols = _query_top_symbols(conn, file_paths, max_symbols) if conn is not None else []
+    entrypoints = _query_entrypoints(conn, file_paths, max_entrypoints) if conn is not None else []
+    resolved_env = sorted(set(env_vars))[:max_env_vars]
     resolved_glossary = dict(sorted((glossary or {}).items()))
     resolved_acronyms = dict(sorted((acronyms or {}).items())[:max_acronyms])
     return {

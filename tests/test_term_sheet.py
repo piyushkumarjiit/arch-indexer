@@ -9,7 +9,11 @@ from pathlib import Path
 
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
-from arch_indexer.core.term_sheet import build_writing_context, mine_readme_acronyms
+from arch_indexer.core.term_sheet import (
+    build_writing_context,
+    extract_infra_env_vars,
+    mine_readme_acronyms,
+)
 from arch_indexer.planner import run_plan
 
 
@@ -66,7 +70,8 @@ def test_term_sheet_caps_and_ranking(tmp_path: Path) -> None:
     try:
         ctx = build_writing_context(
             conn,
-            ["mod:billing"],
+            file_paths=["src/billing/core.py"],
+            env_vars=sorted(extract_infra_env_vars(conn)),
             glossary={"work packet": "Bounded unit."},
             acronyms=acronyms,
         )
