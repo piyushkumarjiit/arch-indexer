@@ -1365,7 +1365,7 @@ def run_plan(
                         if in_scope(f, include_tests, scope_options=scope_options)
                     }
                 )
-                pkt.writing_context = build_writing_context(
+                ctx = build_writing_context(
                     db_conn,
                     pkt.assigned_modules,
                     file_paths=pkt_files,
@@ -1374,6 +1374,8 @@ def run_plan(
                     env_vars=env_vars,
                     max_symbols=style_options.term_sheet_max_symbols,
                 )
+                if any(ctx.values()):
+                    pkt.writing_context = ctx
         finally:
             if db_conn is not None:
                 db_conn.close()

@@ -271,3 +271,60 @@ def test_plan_work_writing_context_resolves_canonical_module_files(tmp_path: Pat
     wc = plan["packets"][0]["writing_context"]
     assert wc["symbols"] == ["com.example.billing.core.charge"]
     assert wc["entrypoints"] == [["POST", "/v1/charges", "post_charge"]]
+
+
+def test_plan_work_omits_empty_writing_context(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_root = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_root)
+    paths.repo_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    (paths.repo_cache_dir / "master-index.json").write_text(
+        json.dumps(
+            {
+                "repo_name": "repo",
+                "modules": [
+                    {
+                        "name": "billing",
+                        "files": ["src/billing/core.py"],
+                        "lines": 10,
+                        "symbols": 0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (paths.repo_cache_dir / "impacted-sections.json").write_text(
+        json.dumps(
+            {
+                "docs_dir": "docs",
+                "sections": [
+                    {
+                        "target_doc": "DESIGN.md",
+                        "section_id": "design-sec1",
+                        "heading": "Billing",
+                        "modules": ["billing"],
+                        "diagram_ids": [],
+                        "cited_files": ["src/billing/core.py"],
+                        "lines": 10,
+                        "symbols": 0,
+                        "reasons": ["first_run"],
+                    }
+                ],
+                "missing_sections": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / "docs").mkdir()
+    (repo / "docs" / "graph.json").write_text(
+        json.dumps({"modules": [{"id": "mod:billing", "name": "billing"}], "edges": []}),
+        encoding="utf-8",
+    )
+
+    assert run_plan(repo, cache_dir=cache_root) == 0
+    plan = json.loads(paths.work_plan_json.read_text(encoding="utf-8"))
+    assert len(plan["packets"]) == 1
+    assert "writing_context" not in plan["packets"][0]
