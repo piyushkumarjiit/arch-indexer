@@ -90,9 +90,10 @@ def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
     ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
     if not ks or not es:
         return True
-    if "." in ks:
-        return es == ks or es.endswith("." + ks)
-    return es.rsplit(".", 1)[-1] == ks
+    e_leaf = es.rsplit(".", 1)[-1]
+    if "." not in ks or ks == "main.main":
+        return e_leaf == ks.rsplit(".", 1)[-1]
+    return es == ks or es.endswith("." + ks) or ("." in es and ks.endswith("." + es))
 
 
 def _norm_file(path: str | None) -> str:

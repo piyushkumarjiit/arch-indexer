@@ -447,3 +447,35 @@ def test_boundary_records_scored_from_evidence(tmp_path: Path) -> None:
     for cat in ("data_stores", "external_sinks"):
         s = scores[cat]
         assert (s["tp"], s["fp"], s["fn"], s["precision"]) == (1, 0, 0, 1.0)
+
+
+def test_go_import_path_keys_match_shorter_emitted_symbols(tmp_path: Path) -> None:
+    from arch_indexer.bench.reach_bench import _chain_matches_query
+    from arch_indexer.bench.score import _score_http_routes, _symbols_match
+
+    key_routes = [
+        {
+            "method": "POST",
+            "path": "/api/v1/transcribe",
+            "handler_symbol": "github.com/usememos/memos/server/api.APIService.Transcribe",
+        }
+    ]
+    emitted = [
+        {
+            "method": "POST",
+            "route_or_trigger": "/api/v1/transcribe",
+            "symbol_fqname": "server.api.APIService.Transcribe",
+            "file_path": "server/api/transcribe.go",
+        }
+    ]
+    r = _score_http_routes(key_routes, emitted)
+    assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)
+
+    chain = {"edges": [{}], "entrypoint": {"symbol_fqname": "cmd.memos.main"}}
+    assert _chain_matches_query(chain, "main.main", 1)
+
+    assert not _symbols_match("rg::main", "other::main")
+    assert not _symbols_match(
+        "github.com/usememos/memos/server/api.APIService.Transcribe", "Transcribe"
+    )
+    assert not _symbols_match("rg::main", "main")
