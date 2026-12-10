@@ -115,8 +115,17 @@ def _visibility_for_rust_node(node: Node, source_bytes: bytes) -> str:
     return "internal"
 
 
-def _cargo_dependencies(data: dict[str, Any]) -> dict[str, list[str]]:
-    """Map each declared dependency's crate identifier (``-`` -> ``_``) to its features."""
+def _cargo_dependencies(
+    data: dict[str, Any], workspace_data: dict[str, Any]
+) -> dict[str, list[str]]:
+    """Map each declared dependency's crate identifier (``-`` -> ``_``) to its features.
+
+    A ``{ workspace = true }`` dependency also gets the features its entry declares under
+    the workspace root's ``[workspace.dependencies]``.
+    """
+    ws = workspace_data.get("workspace")
+    ws_deps = ws.get("dependencies") if isinstance(ws, dict) else None
+    ws_deps = ws_deps if isinstance(ws_deps, dict) else {}
     tables: list[Any] = []
     sections = ("dependencies", "dev-dependencies", "build-dependencies")
     tables.extend(data.get(sec) for sec in sections)
@@ -131,8 +140,12 @@ def _cargo_dependencies(data: dict[str, Any]) -> dict[str, list[str]]:
             continue
         for name, spec in table.items():
             features = deps.setdefault(str(name).strip().replace("-", "_"), set())
-            if isinstance(spec, dict) and isinstance(spec.get("features"), list):
-                features.update(f for f in spec["features"] if isinstance(f, str))
+            specs = [spec]
+            if isinstance(spec, dict) and spec.get("workspace") is True:
+                specs.append(ws_deps.get(name))
+            for sp in specs:
+                if isinstance(sp, dict) and isinstance(sp.get("features"), list):
+                    features.update(f for f in sp["features"] if isinstance(f, str))
     return {name: sorted(features) for name, features in sorted(deps.items())}
 
 
@@ -150,8 +163,8 @@ def _external_call_symbol(sym: str, external_crates: set[str], sqlx_backend: str
     return sym
 
 
-def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, list[str]]]:
-    """Return ``(crate_ident, workspace_members, dependencies)`` from a ``Cargo.toml``."""
+def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, Any]]:
+    """Return ``(crate_ident, workspace_members, manifest_data)`` from a ``Cargo.toml``."""
     try:
         data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
     except Exception:
@@ -168,7 +181,7 @@ def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, l
         if isinstance(ws, dict) and isinstance(ws.get("members"), list)
         else []
     )
-    return crate_name, members, _cargo_dependencies(data)
+    return crate_name, members, data
 
 
 def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> str:
@@ -684,6 +697,21 @@ class RustPlugin(LanguagePlugin):
     def has_tier1_indexer(self) -> bool:
         return False
 
+    @staticmethod
+    def _workspace_root_data(
+        cargo_toml: Path,
+        repo_path: Path,
+        manifests: dict[Path, tuple[str, list[str], dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """Return the manifest data of the nearest enclosing ``[workspace]`` root, if any."""
+        for directory in (cargo_toml.parent, *cargo_toml.parent.parents):
+            data = manifests.get(directory / "Cargo.toml", ("", [], {}))[2]
+            if isinstance(data.get("workspace"), dict):
+                return data
+            if directory == repo_path:
+                break
+        return {}
+
     def detect(
         self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES, *, include_tests: bool = False
     ) -> list[IndexUnit]:
@@ -707,10 +735,10 @@ class RustPlugin(LanguagePlugin):
             and "target" not in Path(rel).parts
             and not any(ex in Path(rel).parts for ex in EXCLUDED_DIR_NAMES)
         ]
-        manifests: dict[Path, tuple[str, list[str], dict[str, list[str]]]] = {
+        manifests: dict[Path, tuple[str, list[str], dict[str, Any]]] = {
             ct: _parse_cargo_manifest(ct) for ct in cargo_tomls
         }
-        for ct, (_cname, members, _deps) in list(manifests.items()):
+        for ct, (_cname, members, _data) in list(manifests.items()):
             for pat in members:
                 if not pat or Path(pat).is_absolute():
                     continue
@@ -747,7 +775,9 @@ class RustPlugin(LanguagePlugin):
                 "unit_dir": rel_dir,
                 "crate_name": crate_ident,
                 "workspace_crates": ws_crates,
-                "cargo_dependencies": manifests[ct][2],
+                "cargo_dependencies": _cargo_dependencies(
+                    manifests[ct][2], self._workspace_root_data(ct, repo_path, manifests)
+                ),
             }
             units.append(
                 IndexUnit(

@@ -249,3 +249,30 @@ def test_sqlx_explicit_backend_type_wins_over_feature(tmp_path: Path) -> None:
     dep = 'sqlx = { version = "0.7", features = ["postgres", "sqlite"] }'
     body = "pub async fn s(url: &str) {\n    let _ = sqlx::SqlitePool::connect(url).await;\n}\n"
     assert _sqlx_targets(tmp_path, dep, body) == {"ds:sqlite"}
+
+
+@pytest.mark.parametrize(
+    ("member_dep", "expected"),
+    [
+        ("sqlx = { workspace = true }", "ds:postgres"),
+        ('sqlx = "0.7"', "ds:sql"),
+    ],
+)
+def test_sqlx_workspace_inherited_backend_feature(
+    tmp_path: Path, member_dep: str, expected: str
+) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\n'
+        'sqlx = { version = "0.7", features = ["runtime-tokio", "postgres"] }\n',
+        encoding="utf-8",
+    )
+    app = tmp_path / "app"
+    (app / "src").mkdir(parents=True)
+    (app / "Cargo.toml").write_text(
+        f'[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n{member_dep}\n',
+        encoding="utf-8",
+    )
+    (app / "src" / "lib.rs").write_text(_QUERY_ONLY, encoding="utf-8")
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    assert {t for _s, t in _boundary_edges(graph)} == {expected}
