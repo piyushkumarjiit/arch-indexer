@@ -417,3 +417,53 @@ def test_rust_workspace_member_dot_includes_root_package(tmp_path: Path) -> None
 
     units = RustPlugin().detect(tmp_path)
     assert {u.name for u in units} == {"rg_root", "grep_core"}
+
+
+def test_rust_bin_target_custom_path_fqname_and_crate_use(tmp_path: Path) -> None:
+    """[[bin]] with a custom path (e.g. ripgrep's crates/core/main.rs) roots its module tree."""
+    from arch_indexer.reach import query_reach
+
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "ripgrep-demo"\nversion = "0.1.0"\n\n'
+        '[[bin]]\nname = "rg"\npath = "crates/core/main.rs"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    flags_dir = tmp_path / "crates" / "core" / "flags"
+    flags_dir.mkdir(parents=True)
+    (tmp_path / "crates" / "core" / "main.rs").write_text(
+        "mod flags;\n\nfn main() {\n    flags::parse::parse();\n}\n",
+        encoding="utf-8",
+    )
+    (flags_dir / "mod.rs").write_text(
+        "pub mod config;\npub mod parse;\n",
+        encoding="utf-8",
+    )
+    (flags_dir / "parse.rs").write_text(
+        "use crate::flags::config::args;\n\npub fn parse() {\n    let _ = args();\n}\n",
+        encoding="utf-8",
+    )
+    (flags_dir / "config.rs").write_text(
+        "pub fn args() -> Vec<String> {\n    Vec::new()\n}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    code = run_index(tmp_path, offline=True, cache_dir=cache_dir)
+    assert code in (0, 2)
+
+    db_path = next((cache_dir / "repos").glob("*/index.db"))
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        sym_fqnames = {row[0] for row in conn.execute("SELECT fqname FROM symbols")}
+        assert "rg.main" in sym_fqnames
+        assert "rg.flags.config.args" in sym_fqnames
+        assert "ripgrep_demo.build.main" in sym_fqnames
+        assert "ripgrep_demo.crates.core.main" not in sym_fqnames
+
+        reach = query_reach(conn, "rg::flags::config::args", repo=tmp_path)
+        assert reach["target"] == "rg.flags.config.args"
+        assert any(
+            (c.get("entrypoint") or {}).get("symbol_fqname") == "rg.main"
+            for c in reach.get("chains", [])
+        )
