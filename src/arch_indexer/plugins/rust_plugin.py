@@ -195,6 +195,44 @@ def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, A
     return crate_name, members, data
 
 
+def _custom_target_roots(
+    crate_dir: Path, crate_ident: str, manifest_data: dict[str, Any]
+) -> list[tuple[Path, str]]:
+    """Return ``(target_root_dir, target_crate_ident)`` for custom ``[lib]``/``[[bin]]`` paths."""
+    targets: list[tuple[dict[str, Any], str]] = []
+    lib_cfg = manifest_data.get("lib")
+    if isinstance(lib_cfg, dict):
+        targets.append((lib_cfg, "lib.rs"))
+    bin_cfgs = manifest_data.get("bin")
+    if isinstance(bin_cfgs, list):
+        targets.extend((b, "main.rs") for b in bin_cfgs if isinstance(b, dict))
+
+    roots: list[tuple[Path, str]] = []
+    seen_dirs: set[Path] = set()
+    for cfg, expected_file in targets:
+        raw_path = cfg.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        target_file = (crate_dir / raw_path.strip()).resolve()
+        target_root = target_file.parent
+        if (
+            target_file.name != expected_file
+            or not target_root.is_relative_to(crate_dir)
+            or target_root in (crate_dir, crate_dir / "src")
+            or target_root in seen_dirs
+        ):
+            continue
+        raw_name = cfg.get("name")
+        target_ident = (
+            raw_name.strip().replace("-", "_")
+            if isinstance(raw_name, str) and raw_name.strip()
+            else crate_ident
+        )
+        seen_dirs.add(target_root)
+        roots.append((target_root, target_ident))
+    return sorted(roots, key=lambda item: (-len(item[0].parts), item[0].as_posix()))
+
+
 def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> str:
     """Derive dotted Rust module path for ``rel_path`` inside a crate."""
     p = PurePosixPath(rel_path)
@@ -762,37 +800,52 @@ class RustPlugin(LanguagePlugin):
             [ct for ct, (cname, _, _) in manifests.items() if cname],
             key=lambda p: (-len(p.parts), p.as_posix()),
         )
+        custom_roots_by_toml = {
+            ct: _custom_target_roots(ct.parent, manifests[ct][0], manifests[ct][2])
+            for ct in pkg_tomls
+        }
         ws_crates = {manifests[ct][0]: manifests[ct][0] for ct in pkg_tomls if manifests[ct][0]}
+        for roots in custom_roots_by_toml.values():
+            for _, target_ident in roots:
+                ws_crates[target_ident] = target_ident
         assigned: set[Path] = set()
         units: list[IndexUnit] = []
         for ct in pkg_tomls:
             crate_dir = ct.parent
-            rel_dir = crate_dir.relative_to(repo_path).as_posix()
-            unit_key = rel_dir if rel_dir != "." else "root"
             crate_ident = manifests[ct][0]
-            unit_files = [f for f in all_rs if f not in assigned and f.is_relative_to(crate_dir)]
-            if not unit_files:
-                continue
-            assigned.update(unit_files)
-            meta = {
-                "cargo_toml": ct.relative_to(repo_path).as_posix(),
-                "unit_dir": rel_dir,
-                "crate_name": crate_ident,
-                "workspace_crates": ws_crates,
-                "cargo_dependencies": _cargo_dependencies(
-                    manifests[ct][2], self._workspace_root_data(ct, repo_path, manifests)
-                ),
-            }
-            units.append(
-                IndexUnit(
-                    unit_id=f"rust:{unit_key}",
-                    name=crate_ident,
-                    language="rust",
-                    root_dir=repo_path,
-                    files=sorted(unit_files),
-                    metadata=meta,
-                )
+            cargo_rel = ct.relative_to(repo_path).as_posix()
+            cargo_deps = _cargo_dependencies(
+                manifests[ct][2], self._workspace_root_data(ct, repo_path, manifests)
             )
+            for target_dir, target_ident in [
+                *custom_roots_by_toml[ct],
+                (crate_dir, crate_ident),
+            ]:
+                unit_files = [
+                    f for f in all_rs if f not in assigned and f.is_relative_to(target_dir)
+                ]
+                if not unit_files:
+                    continue
+                assigned.update(unit_files)
+                rel_dir = target_dir.relative_to(repo_path).as_posix()
+                unit_key = rel_dir if rel_dir != "." else "root"
+                meta = {
+                    "cargo_toml": cargo_rel,
+                    "unit_dir": rel_dir,
+                    "crate_name": target_ident,
+                    "workspace_crates": ws_crates,
+                    "cargo_dependencies": cargo_deps,
+                }
+                units.append(
+                    IndexUnit(
+                        unit_id=f"rust:{unit_key}",
+                        name=target_ident,
+                        language="rust",
+                        root_dir=repo_path,
+                        files=sorted(unit_files),
+                        metadata=meta,
+                    )
+                )
         remaining = [f for f in all_rs if f not in assigned]
         if remaining:
             meta = {
