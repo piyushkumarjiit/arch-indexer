@@ -197,8 +197,9 @@ def _collect_boundaries(
         ref_kind: str | None,
         ref_role: str | None = None,
         allow_edge: bool,
+        classify_as: str | None = None,
     ) -> None:
-        classified = classify(token, ecos.get(file_path))
+        classified = classify(classify_as or token, ecos.get(file_path))
         if classified is None:
             return
         boundary, kind, canonical, _label, rule_id = classified
@@ -252,6 +253,7 @@ def _collect_boundaries(
             ref_kind=row.get("ref_kind"),
             ref_role=row.get("ref_role"),
             allow_edge=True,
+            classify_as=row.get("boundary_symbol"),
         )
     return boundaries, candidates
 
@@ -426,7 +428,7 @@ _DECL_REF_KINDS = ("type", "read")
 # scip-java gives every method/constructor occurrence a ``().`` descriptor, so a Java
 # reference that is not ``call`` (field/param/return type, annotation, qualifier,
 # instanceof) never issues a boundary request and emits evidence only.
-_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go")
+_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go", ".rs")
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",

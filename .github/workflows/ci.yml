@@ -204,3 +204,19 @@ jobs:
         with:
           name: benchmark-nightly-core
           path: benchmarks/results/nightly.json
+
+      - name: Run rust benchmark suite
+        if: success() || failure()
+        run: |
+          args=(--corpus benchmarks/corpus.toml --track rust --scratch /tmp/arch-indexer-bench-rust --out benchmarks/results/nightly-rust.json)
+          if [ -f benchmarks/baselines/rust.json ]; then
+            args+=(--compare benchmarks/baselines/rust.json)
+          fi
+          python -m arch_indexer.bench.run "${args[@]}"
+
+      - name: Upload nightly rust benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-nightly-rust
+          path: benchmarks/results/nightly-rust.json

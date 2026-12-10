@@ -184,7 +184,15 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
     "unresolved_refs": TableSpec(
         name="unresolved_refs",
         file_column="file_path",
-        columns=("file_path", "line", "raw_symbol", "language", "ref_kind", "ref_role"),
+        columns=(
+            "file_path",
+            "line",
+            "raw_symbol",
+            "language",
+            "ref_kind",
+            "ref_role",
+            "boundary_symbol",
+        ),
         required_columns=frozenset({"file_path", "line", "raw_symbol", "language"}),
         upsert_mode="insert",
         sort_key=lambda u: (
@@ -424,7 +432,8 @@ CREATE TABLE IF NOT EXISTS unresolved_refs (
     raw_symbol TEXT NOT NULL,
     language TEXT NOT NULL,
     ref_kind TEXT,
-    ref_role TEXT
+    ref_role TEXT,
+    boundary_symbol TEXT
 );
 
 CREATE TABLE IF NOT EXISTS symbol_relations (
@@ -650,7 +659,11 @@ class IndexStore:
         additions = {
             "files": [("ecosystem", "TEXT")],
             "references": [("ref_role", "TEXT")],
-            "unresolved_refs": [("ref_kind", "TEXT"), ("ref_role", "TEXT")],
+            "unresolved_refs": [
+                ("ref_kind", "TEXT"),
+                ("ref_role", "TEXT"),
+                ("boundary_symbol", "TEXT"),
+            ],
         }
         for table, cols in additions.items():
             present = {
