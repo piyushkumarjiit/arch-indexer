@@ -333,3 +333,30 @@ def test_exhaustive_boundaries_count_unmatched_emissions_as_fp(tmp_path: Path) -
     assert ds["precision"] == pytest.approx(0.2)
     ext = res["scores"]["external_sinks"]
     assert (ext["tp"], ext["fp"], ext["precision"]) == (1, 0, None)
+
+
+def test_exhaustive_boundaries_ignore_fileless_graph_records(tmp_path: Path) -> None:
+    key_data = {
+        "exhaustive": {"data_stores": True, "external_sinks": True},
+        "data_stores": [{"id": "DS-1", "canonical": "redis", "file": "app/api.py"}],
+        "external_sinks": [{"id": "EXT-1", "canonical": "stripe", "file": "app/api.py"}],
+    }
+    graph = {
+        "files": [{"path": "app/api.py", "module_id": "mod:app/api"}],
+        "nodes": [],
+        "edges": [
+            {"source": "fn:a", "target": "ds:redis", "file": "app/api.py"},
+            {"source": "fn:a", "target": "ext:stripe", "file": "app/api.py"},
+        ],
+        "data_stores": [{"id": "ds:redis", "kind": "cache", "label": "redis", "evidence": []}],
+        "external_sinks": [
+            {"id": "ext:stripe", "kind": "payments", "label": "stripe", "evidence": []}
+        ],
+        "unlinked_external_sinks": [
+            {"id": "ext:twilio", "kind": "sms", "label": "twilio", "evidence": []}
+        ],
+    }
+    res = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")
+    for cat in ("data_stores", "external_sinks"):
+        s = res["scores"][cat]
+        assert (s["tp"], s["fp"], s["fn"], s["precision"]) == (1, 0, 0, 1.0)

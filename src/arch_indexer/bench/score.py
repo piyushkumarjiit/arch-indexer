@@ -212,9 +212,7 @@ def _score_entrypoints(
     return _pr(len(me), len(emitted_eps) - len(me), len(filtered) - len(me))
 
 
-def _extract_boundaries(
-    graph: dict[str, Any], prefix: str, graph_keys: tuple[str, ...]
-) -> list[tuple[str, str, str]]:
+def _extract_boundaries(graph: dict[str, Any], prefix: str) -> list[tuple[str, str, str]]:
     f2m = {
         _norm_file(f.get("path")): _norm_mod(f.get("module_id"))
         for f in graph.get("files", ())
@@ -233,14 +231,6 @@ def _extract_boundaries(
             nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
             fp = _norm_file(edge.get("file")) or nfile
             out.append((canon, fp, f2m.get(fp, "") or nmod))
-    for gk in graph_keys:
-        for rec in graph.get(gk, ()):
-            if isinstance(rec, dict):
-                canon = str(rec.get("canonical") or rec.get("id") or "").lower()
-                if canon.startswith(prefix) and not canon.startswith("ext:host:"):
-                    canon = canon[len(prefix) :]
-                fp = _norm_file(rec.get("file"))
-                out.append((canon, fp, f2m.get(fp, "")))
     return out
 
 
@@ -381,13 +371,13 @@ def score_repo(
             "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
             "data_stores": _score_boundaries(
                 key_data.get("data_stores", []),
-                _extract_boundaries(graph, "ds:", ("data_stores",)),
+                _extract_boundaries(graph, "ds:"),
                 f2m=f2m,
                 exhaustive=bool(ex.get("data_stores", False)),
             ),
             "external_sinks": _score_boundaries(
                 key_data.get("external_sinks", []),
-                _extract_boundaries(graph, "ext:", ("external_sinks", "unlinked_external_sinks")),
+                _extract_boundaries(graph, "ext:"),
                 f2m=f2m,
                 exhaustive=bool(ex.get("external_sinks", False)),
             ),
