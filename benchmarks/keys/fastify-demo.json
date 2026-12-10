@@ -1,0 +1,60 @@
+{
+  "schema_version": "2.1",
+  "slug": "fastify-demo",
+  "repo": "fastify/demo",
+  "sha": "895908e4e706b896aa3991f3f6507617edddb1dd",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {"id": "RT-01", "method": "GET", "path": "/", "handler_symbol": "routes.home.plugin", "file": "src/routes/home.ts", "line": 7, "auth_expected": false, "note": "Anonymous handler inside default-export plugin; mounted by @fastify/autoload of src/routes (src/app.ts:27) with no directory prefix."},
+    {"id": "RT-02", "method": "GET", "path": "/api", "handler_symbol": "routes.api.index.default", "file": "src/routes/api/index.ts", "line": 4, "auth_expected": true, "note": "Registered as '/' inside autoload dir 'api' => '/api/'; trailing slash stripped by matching rules. Session required by src/routes/api/autohooks.ts:9."},
+    {"id": "RT-03", "method": "POST", "path": "/api/auth/login", "handler_symbol": "routes.api.auth.index.plugin", "file": "src/routes/api/auth/index.ts", "line": 9, "auth_expected": false, "note": "Explicitly exempted from the session hook at src/routes/api/autohooks.ts:5."},
+    {"id": "RT-04", "method": "GET", "path": "/api/tasks", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 19, "auth_expected": true},
+    {"id": "RT-05", "method": "GET", "path": "/api/tasks/:id", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 35, "auth_expected": true},
+    {"id": "RT-06", "method": "POST", "path": "/api/tasks", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 61, "auth_expected": true},
+    {"id": "RT-07", "method": "PATCH", "path": "/api/tasks/:id", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 89, "auth_expected": true},
+    {"id": "RT-08", "method": "DELETE", "path": "/api/tasks/:id", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 116, "auth_expected": true, "note": "Also admin-only via preHandler request.isAdmin (line 129)."},
+    {"id": "RT-09", "method": "POST", "path": "/api/tasks/:id/assign", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 141, "auth_expected": true, "note": "Also moderator-only via preHandler request.isModerator (line 157)."},
+    {"id": "RT-10", "method": "POST", "path": "/api/tasks/:id/upload", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 176, "auth_expected": true},
+    {"id": "RT-11", "method": "GET", "path": "/api/tasks/:filename/image", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 241, "auth_expected": true},
+    {"id": "RT-12", "method": "DELETE", "path": "/api/tasks/:filename/image", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 273, "auth_expected": true},
+    {"id": "RT-13", "method": "GET", "path": "/api/tasks/download/csv", "handler_symbol": "routes.api.tasks.index.plugin", "file": "src/routes/api/tasks/index.ts", "line": 307, "auth_expected": true},
+    {"id": "RT-14", "method": "PUT", "path": "/api/users/update-password", "handler_symbol": "routes.api.users.index.plugin", "file": "src/routes/api/users/index.ts", "line": 9, "auth_expected": true}
+  ],
+  "data_stores": [
+    {"id": "DS-01", "canonical": "mysql", "boundary_kind": "sql", "file": "src/plugins/external/knex.ts", "line": 13, "note": "knex client 'mysql2'; corpus.md says Postgres/Redis but the pinned code uses MySQL only and has no Redis."},
+    {"id": "DS-02", "canonical": "mysql", "boundary_kind": "sql", "file": "src/plugins/app/tasks/tasks-repository.ts", "line": 79},
+    {"id": "DS-03", "canonical": "mysql", "boundary_kind": "sql", "file": "src/plugins/app/users/users-repository.ts", "line": 26},
+    {"id": "DS-04", "canonical": "mysql", "boundary_kind": "sql", "file": "scripts/migrate.ts", "line": 12},
+    {"id": "DS-05", "canonical": "filesystem", "boundary_kind": "file", "file": "src/plugins/app/file-manager.ts", "line": 26, "note": "Uploaded task images written to local disk via fs.createWriteStream."}
+  ],
+  "external_sinks": [],
+  "entrypoints": [
+    {"id": "EP-01", "kind": "main", "symbol": "server.init", "file": "src/server.ts", "line": 49},
+    {"id": "EP-02", "kind": "cli", "symbol": "scripts.create-database.createDatabase", "file": "scripts/create-database.ts", "line": 7, "note": "npm script db:create"},
+    {"id": "EP-03", "kind": "cli", "symbol": "scripts.drop-database.dropDatabase", "file": "scripts/drop-database.ts", "line": 7, "note": "npm script db:drop"},
+    {"id": "EP-04", "kind": "cli", "symbol": "scripts.migrate.doMigration", "file": "scripts/migrate.ts", "line": 11, "note": "npm script db:migrate"},
+    {"id": "EP-05", "kind": "cli", "symbol": "scripts.seed-database.seed", "file": "scripts/seed-database.ts", "line": 8, "note": "npm script db:seed"}
+  ],
+  "negative_controls": [
+    {"id": "NC-01", "kind": "not_unprotected_route", "method": "POST", "path": "/api/auth/login", "reason": "Intentional public login endpoint (src/routes/api/autohooks.ts:5 exemption)."},
+    {"id": "NC-02", "kind": "not_dead_module", "target": "mod:src.plugins.app.authorization", "reason": "Autoloaded from plugins/app (src/app.ts:20); decorators used at src/routes/api/tasks/index.ts:129,157."},
+    {"id": "NC-03", "kind": "not_dead_module", "target": "mod:src.routes.api.autohooks", "reason": "Loaded by @fastify/autoload autoHooks: true (src/app.ts:29)."},
+    {"id": "NC-04", "kind": "not_dead_module", "target": "mod:src.plugins.external.knex", "reason": "Autoloaded from plugins/external (src/app.ts:12); fastify.knex used by repositories."},
+    {"id": "NC-05", "kind": "not_dead_module", "target": "mod:src.plugins.app.tasks.tasks-file-manager", "reason": "Autoloaded from plugins/app; tasksFileManager used at src/routes/api/tasks/index.ts:219,227,298."}
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {"id": "RC-01", "target_symbol": "createRepository.create", "expected_entrypoint_path": "/api/tasks", "min_hops": 1, "note": "POST /api/tasks -> tasksRepository.create (src/plugins/app/tasks/tasks-repository.ts:78) -> knex insert."},
+    {"id": "RC-02", "target_symbol": "createUsersRepository.updatePassword", "expected_entrypoint_path": "/api/users/update-password", "min_hops": 1, "note": "src/routes/api/users/index.ts:59 -> users-repository.ts:25."},
+    {"id": "RC-03", "target_symbol": "createUsersRepository.findByEmail", "expected_entrypoint_path": "/api/auth/login", "min_hops": 1, "note": "src/routes/api/auth/index.ts:30 -> users-repository.ts:16."},
+    {"id": "RC-04", "target_symbol": "createFileManager.upload", "expected_entrypoint_path": "/api/tasks/:id/upload", "min_hops": 2, "note": "tasks/index.ts:227 -> tasks-file-manager.ts:32 upload -> file-manager.ts:25 upload (fs write)."},
+    {"id": "RC-05", "target_symbol": "createRepository.createStream", "expected_entrypoint_path": "/api/tasks/download/csv", "min_hops": 1, "note": "tasks/index.ts:319 -> tasks-repository.ts:109."}
+  ]
+}

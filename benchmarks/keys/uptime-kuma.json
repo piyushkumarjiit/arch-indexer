@@ -1,0 +1,1132 @@
+{
+  "schema_version": "2.1",
+  "slug": "uptime-kuma",
+  "repo": "louislam/uptime-kuma",
+  "sha": "d8e08ffb17a8ce7bfffaf362e303fb4f60be2048",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/",
+      "handler_symbol": "server.anonymous@server.js:259",
+      "file": "server/server.js",
+      "line": 259,
+      "auth_expected": false,
+      "note": "Entry page redirect (/dashboard or status page). Public."
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/setup-database-info",
+      "handler_symbol": "server.anonymous@server.js:283",
+      "file": "server/server.js",
+      "line": 283,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-03",
+      "method": "OPTIONS",
+      "path": "/*",
+      "handler_symbol": "server.anonymous@server.js:292",
+      "file": "server/server.js",
+      "line": 292,
+      "auth_expected": false,
+      "note": "Registered only when isDevEnv() (server.js:291)."
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/test-webhook",
+      "handler_symbol": "server.anonymous@server.js:298",
+      "file": "server/server.js",
+      "line": 298,
+      "auth_expected": false,
+      "note": "Dev-only echo endpoint, registered only when isDevEnv() (server.js:291)."
+    },
+    {
+      "id": "RT-05",
+      "method": "POST",
+      "path": "/test-x-www-form-urlencoded",
+      "handler_symbol": "server.anonymous@server.js:304",
+      "file": "server/server.js",
+      "line": 304,
+      "auth_expected": false,
+      "note": "Dev-only echo endpoint, registered only when isDevEnv()."
+    },
+    {
+      "id": "RT-06",
+      "method": "GET",
+      "path": "/robots.txt",
+      "handler_symbol": "server.anonymous@server.js:317",
+      "file": "server/server.js",
+      "line": 317,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-07",
+      "method": "GET",
+      "path": "/metrics",
+      "handler_symbol": "server.getPrometheusAPIMiddleware",
+      "file": "server/server.js",
+      "line": 329,
+      "auth_expected": true,
+      "note": "apiAuth middleware (server.js:341); 404 unless prometheusApiEnabled."
+    },
+    {
+      "id": "RT-08",
+      "method": "GET",
+      "path": "/.well-known/change-password",
+      "handler_symbol": "server.anonymous@server.js:356",
+      "file": "server/server.js",
+      "line": 356,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-09",
+      "method": "GET",
+      "path": "/*",
+      "handler_symbol": "server.anonymous@server.js:377",
+      "file": "server/server.js",
+      "line": 377,
+      "auth_expected": false,
+      "note": "SPA catch-all app.get(\"*\"); registered last. Path literal is \"*\"."
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/api/info",
+      "handler_symbol": "api-router.get_info",
+      "file": "server/routers/api-router.js",
+      "line": 204,
+      "auth_expected": true,
+      "note": "openAPIRouter + requireApiKey; handler built from operation.resolve via createRouteHandler (api-router.js:36,94)."
+    },
+    {
+      "id": "RT-11",
+      "method": "GET",
+      "path": "/api/monitors",
+      "handler_symbol": "api-router.get_monitors",
+      "file": "server/routers/api-router.js",
+      "line": 222,
+      "auth_expected": true,
+      "note": "openAPIRouter + requireApiKey."
+    },
+    {
+      "id": "RT-12",
+      "method": "GET",
+      "path": "/api/openapi.json",
+      "handler_symbol": "api-router.anonymous@api-router.js:347",
+      "file": "server/routers/api-router.js",
+      "line": 347,
+      "auth_expected": true,
+      "note": "requireApiAccess: session or API key (api-router.js:301)."
+    },
+    {
+      "id": "RT-13",
+      "method": "GET",
+      "path": "/api/docs",
+      "handler_symbol": "api-router.apiReference",
+      "file": "server/routers/api-router.js",
+      "line": 351,
+      "auth_expected": true,
+      "note": "requireDocsAccess (api-router.js:329) + @scalar apiReference."
+    },
+    {
+      "id": "RT-14",
+      "method": "GET",
+      "path": "/api/entry-page",
+      "handler_symbol": "api-router.anonymous@api-router.js:353",
+      "file": "server/routers/api-router.js",
+      "line": 353,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-15",
+      "method": "ALL",
+      "path": "/api/push/:pushToken",
+      "handler_symbol": "api-router.anonymous@api-router.js:372",
+      "file": "server/routers/api-router.js",
+      "line": 372,
+      "auth_expected": false,
+      "note": "Express router.all(): matches every HTTP method; recorded as method \"ALL\". Push monitor heartbeat; authenticated only by secret pushToken in path (intentional)."
+    },
+    {
+      "id": "RT-16",
+      "method": "GET",
+      "path": "/api/badge/:id/status",
+      "handler_symbol": "api-router.anonymous@api-router.js:514",
+      "file": "server/routers/api-router.js",
+      "line": 514,
+      "auth_expected": false,
+      "note": "Public badge; only for monitors on a public status page."
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/api/badge/:id/uptime/:duration?",
+      "handler_symbol": "api-router.anonymous@api-router.js:587",
+      "file": "server/routers/api-router.js",
+      "line": 587,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-18",
+      "method": "GET",
+      "path": "/api/badge/:id/ping/:duration?",
+      "handler_symbol": "api-router.anonymous@api-router.js:652",
+      "file": "server/routers/api-router.js",
+      "line": 652,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-19",
+      "method": "GET",
+      "path": "/api/badge/:id/avg-response/:duration?",
+      "handler_symbol": "api-router.anonymous@api-router.js:716",
+      "file": "server/routers/api-router.js",
+      "line": 716,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-20",
+      "method": "GET",
+      "path": "/api/badge/:id/cert-exp",
+      "handler_symbol": "api-router.anonymous@api-router.js:781",
+      "file": "server/routers/api-router.js",
+      "line": 781,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-21",
+      "method": "GET",
+      "path": "/api/badge/:id/response",
+      "handler_symbol": "api-router.anonymous@api-router.js:864",
+      "file": "server/routers/api-router.js",
+      "line": 864,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-22",
+      "method": "ALL",
+      "path": "/mcp",
+      "handler_symbol": "mcp-router.anonymous@mcp-router.ts:74",
+      "file": "server/routers/mcp-router.ts",
+      "line": 74,
+      "auth_expected": true,
+      "note": "Express router.all(): matches every HTTP method; recorded as method \"ALL\". requireApiKey middleware."
+    },
+    {
+      "id": "RT-23",
+      "method": "GET",
+      "path": "/status/:slug",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:16",
+      "file": "server/routers/status-page-router.js",
+      "line": 16,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-24",
+      "method": "GET",
+      "path": "/status/:slug/rss",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:22",
+      "file": "server/routers/status-page-router.js",
+      "line": 22,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-25",
+      "method": "GET",
+      "path": "/status",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:28",
+      "file": "server/routers/status-page-router.js",
+      "line": 28,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-26",
+      "method": "GET",
+      "path": "/status-page",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:33",
+      "file": "server/routers/status-page-router.js",
+      "line": 33,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-27",
+      "method": "GET",
+      "path": "/api/status-page/:slug",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:39",
+      "file": "server/routers/status-page-router.js",
+      "line": 39,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-28",
+      "method": "GET",
+      "path": "/api/status-page/heartbeat/:slug",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:64",
+      "file": "server/routers/status-page-router.js",
+      "line": 64,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-29",
+      "method": "GET",
+      "path": "/api/status-page/:slug/manifest.json",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:114",
+      "file": "server/routers/status-page-router.js",
+      "line": 114,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-30",
+      "method": "GET",
+      "path": "/api/status-page/:slug/incident-history",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:146",
+      "file": "server/routers/status-page-router.js",
+      "line": 146,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-31",
+      "method": "GET",
+      "path": "/api/status-page/:slug/badge",
+      "handler_symbol": "status-page-router.anonymous@status-page-router.js:171",
+      "file": "server/routers/status-page-router.js",
+      "line": 171,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-32",
+      "method": "ALL",
+      "path": "/api/auth/*",
+      "handler_symbol": "better-auth-router.createBetterAuthRouter",
+      "file": "server/routers/better-auth-router.ts",
+      "line": 24,
+      "auth_expected": false,
+      "note": "Express router.all(): matches every HTTP method; recorded as method \"ALL\". Delegates to better-auth toNodeHandler (sign-in, sign-out, session, 2FA...). Intentionally public auth endpoints."
+    },
+    {
+      "id": "RT-33",
+      "method": "POST",
+      "path": "/api/setup",
+      "handler_symbol": "better-auth-router.createBetterAuthRouter",
+      "file": "server/routers/better-auth-router.ts",
+      "line": 41,
+      "auth_expected": false,
+      "note": "First-run admin creation; refuses once a user exists (needSetup, line 57). Intentionally unauthenticated."
+    },
+    {
+      "id": "RT-34",
+      "method": "POST",
+      "path": "/setup-database",
+      "handler_symbol": "setup-database.anonymous@setup-database.js:170",
+      "file": "server/setup-database.js",
+      "line": 170,
+      "auth_expected": false,
+      "note": "Served by a temporary express app only while the DB is unconfigured (setup-database.js:138). Its GET /, /api/entry-page, /setup-database-info, static and GET * duplicate main-app paths and are not listed separately."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "server/database.js",
+      "line": 335,
+      "note": "knex client better-sqlite3 (default)."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "mysql",
+      "boundary_kind": "sql",
+      "file": "server/database.js",
+      "line": 381,
+      "note": "knex client mysql2 for external/embedded MariaDB."
+    },
+    {
+      "id": "DS-03",
+      "canonical": "redbean-node",
+      "boundary_kind": "sql",
+      "file": "server/database.js",
+      "line": 428,
+      "note": "R.setup(knexInstance): redbean ORM over the knex connection; used everywhere as R.*."
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "server/server.js",
+      "line": 473,
+      "note": "R.store(bean) in socket \"add\" handler."
+    },
+    {
+      "id": "DS-05",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "server/routers/better-auth-router.ts",
+      "line": 92,
+      "note": "R.knex(\"better_auth_user\") count."
+    },
+    {
+      "id": "DS-06",
+      "canonical": "filesystem",
+      "boundary_kind": "file",
+      "file": "server/server.js",
+      "line": 354,
+      "note": "express.static(Database.uploadDir) serving ./data/upload."
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "http",
+      "file": "server/notification-providers/webhook.js",
+      "line": 63,
+      "note": "axios.post to user webhook URL. 114 notification provider files; sampled."
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "ext:host:slack",
+      "file": "server/notification-providers/slack.js",
+      "line": 214
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "ext:host:discord",
+      "file": "server/notification-providers/discord.js",
+      "line": 91
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "ext:host:api.telegram.org",
+      "file": "server/notification-providers/telegram.js",
+      "line": 104
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "smtp",
+      "file": "server/notification-providers/smtp.js",
+      "line": 92,
+      "note": "nodemailer.createTransport/sendMail (line 93)."
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "subprocess",
+      "file": "server/notification-providers/apprise.js",
+      "line": 19,
+      "note": "execFileAsync(\"apprise\")."
+    },
+    {
+      "id": "EXT-07",
+      "canonical": "webpush",
+      "file": "server/notification-providers/Webpush.js",
+      "line": 25
+    },
+    {
+      "id": "EXT-08",
+      "canonical": "ext:host:uptime.kuma.pet",
+      "file": "server/check-version.js",
+      "line": 24,
+      "note": "axios.get(https://uptime.kuma.pet/version), URL at line 11."
+    },
+    {
+      "id": "EXT-09",
+      "canonical": "mqtt",
+      "file": "server/monitor-types/mqtt.js",
+      "line": 165
+    },
+    {
+      "id": "EXT-10",
+      "canonical": "docker",
+      "file": "server/docker.js",
+      "line": 87,
+      "note": "axios.request to Docker host socket/TCP."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "server/server.js:<async IIFE>",
+      "file": "server/server.js",
+      "line": 214,
+      "note": "npm start-server: node server/server.js (package.json:24). Anonymous async IIFE."
+    },
+    {
+      "id": "EP-02",
+      "kind": "websocket",
+      "symbol": "socket.io:connection",
+      "file": "server/server.js",
+      "line": 386,
+      "note": "io.on(\"connection\"); registers all socket event handlers below."
+    },
+    {
+      "id": "EP-03",
+      "kind": "websocket",
+      "symbol": "socket.io:add",
+      "file": "server/server.js",
+      "line": 422
+    },
+    {
+      "id": "EP-04",
+      "kind": "websocket",
+      "symbol": "socket.io:editMonitor",
+      "file": "server/server.js",
+      "line": 507
+    },
+    {
+      "id": "EP-05",
+      "kind": "websocket",
+      "symbol": "socket.io:getMonitorList",
+      "file": "server/server.js",
+      "line": 689
+    },
+    {
+      "id": "EP-06",
+      "kind": "websocket",
+      "symbol": "socket.io:getMonitor",
+      "file": "server/server.js",
+      "line": 705
+    },
+    {
+      "id": "EP-07",
+      "kind": "websocket",
+      "symbol": "socket.io:checkDomain",
+      "file": "server/server.js",
+      "line": 727
+    },
+    {
+      "id": "EP-08",
+      "kind": "websocket",
+      "symbol": "socket.io:getHeartbeatHistory",
+      "file": "server/server.js",
+      "line": 747
+    },
+    {
+      "id": "EP-09",
+      "kind": "websocket",
+      "symbol": "socket.io:getMonitorBeats",
+      "file": "server/server.js",
+      "line": 765
+    },
+    {
+      "id": "EP-10",
+      "kind": "websocket",
+      "symbol": "socket.io:resumeMonitor",
+      "file": "server/server.js",
+      "line": 801
+    },
+    {
+      "id": "EP-11",
+      "kind": "websocket",
+      "symbol": "socket.io:pauseMonitor",
+      "file": "server/server.js",
+      "line": 820
+    },
+    {
+      "id": "EP-12",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteMonitor",
+      "file": "server/server.js",
+      "line": 839
+    },
+    {
+      "id": "EP-13",
+      "kind": "websocket",
+      "symbol": "socket.io:getTags",
+      "file": "server/server.js",
+      "line": 929
+    },
+    {
+      "id": "EP-14",
+      "kind": "websocket",
+      "symbol": "socket.io:addTag",
+      "file": "server/server.js",
+      "line": 947
+    },
+    {
+      "id": "EP-15",
+      "kind": "websocket",
+      "symbol": "socket.io:editTag",
+      "file": "server/server.js",
+      "line": 968
+    },
+    {
+      "id": "EP-16",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteTag",
+      "file": "server/server.js",
+      "line": 999
+    },
+    {
+      "id": "EP-17",
+      "kind": "websocket",
+      "symbol": "socket.io:addMonitorTag",
+      "file": "server/server.js",
+      "line": 1018
+    },
+    {
+      "id": "EP-18",
+      "kind": "websocket",
+      "symbol": "socket.io:editMonitorTag",
+      "file": "server/server.js",
+      "line": 1043
+    },
+    {
+      "id": "EP-19",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteMonitorTag",
+      "file": "server/server.js",
+      "line": 1068
+    },
+    {
+      "id": "EP-20",
+      "kind": "websocket",
+      "symbol": "socket.io:monitorImportantHeartbeatListCount",
+      "file": "server/server.js",
+      "line": 1093
+    },
+    {
+      "id": "EP-21",
+      "kind": "websocket",
+      "symbol": "socket.io:monitorImportantHeartbeatListPaged",
+      "file": "server/server.js",
+      "line": 1116
+    },
+    {
+      "id": "EP-22",
+      "kind": "websocket",
+      "symbol": "socket.io:getSettings",
+      "file": "server/server.js",
+      "line": 1158
+    },
+    {
+      "id": "EP-23",
+      "kind": "websocket",
+      "symbol": "socket.io:setSettings",
+      "file": "server/server.js",
+      "line": 1179
+    },
+    {
+      "id": "EP-24",
+      "kind": "websocket",
+      "symbol": "socket.io:addNotification",
+      "file": "server/server.js",
+      "line": 1252
+    },
+    {
+      "id": "EP-25",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteNotification",
+      "file": "server/server.js",
+      "line": 1273
+    },
+    {
+      "id": "EP-26",
+      "kind": "websocket",
+      "symbol": "socket.io:testNotification",
+      "file": "server/server.js",
+      "line": 1293
+    },
+    {
+      "id": "EP-27",
+      "kind": "websocket",
+      "symbol": "socket.io:checkApprise",
+      "file": "server/server.js",
+      "line": 1313
+    },
+    {
+      "id": "EP-28",
+      "kind": "websocket",
+      "symbol": "socket.io:getWebpushVapidPublicKey",
+      "file": "server/server.js",
+      "line": 1322
+    },
+    {
+      "id": "EP-29",
+      "kind": "websocket",
+      "symbol": "socket.io:clearEvents",
+      "file": "server/server.js",
+      "line": 1348
+    },
+    {
+      "id": "EP-30",
+      "kind": "websocket",
+      "symbol": "socket.io:clearHeartbeats",
+      "file": "server/server.js",
+      "line": 1367
+    },
+    {
+      "id": "EP-31",
+      "kind": "websocket",
+      "symbol": "socket.io:clearStatistics",
+      "file": "server/server.js",
+      "line": 1395
+    },
+    {
+      "id": "EP-32",
+      "kind": "websocket",
+      "symbol": "socket.io:addAPIKey",
+      "file": "server/socket-handlers/api-key-socket-handler.js",
+      "line": 18
+    },
+    {
+      "id": "EP-33",
+      "kind": "websocket",
+      "symbol": "socket.io:getAPIKeyList",
+      "file": "server/socket-handlers/api-key-socket-handler.js",
+      "line": 63
+    },
+    {
+      "id": "EP-34",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteAPIKey",
+      "file": "server/socket-handlers/api-key-socket-handler.js",
+      "line": 95
+    },
+    {
+      "id": "EP-35",
+      "kind": "websocket",
+      "symbol": "socket.io:needSetup",
+      "file": "server/socket-handlers/better-auth-socket-handler.ts",
+      "line": 9
+    },
+    {
+      "id": "EP-36",
+      "kind": "websocket",
+      "symbol": "socket.io:getMonitorChartData",
+      "file": "server/socket-handlers/chart-socket-handler.js",
+      "line": 6
+    },
+    {
+      "id": "EP-37",
+      "kind": "websocket",
+      "symbol": "socket.io:cloudflared_join",
+      "file": "server/socket-handlers/cloudflared-socket-handler.js",
+      "line": 37
+    },
+    {
+      "id": "EP-38",
+      "kind": "websocket",
+      "symbol": "socket.io:cloudflared_leave",
+      "file": "server/socket-handlers/cloudflared-socket-handler.js",
+      "line": 49
+    },
+    {
+      "id": "EP-39",
+      "kind": "websocket",
+      "symbol": "socket.io:cloudflared_start",
+      "file": "server/socket-handlers/cloudflared-socket-handler.js",
+      "line": 58
+    },
+    {
+      "id": "EP-40",
+      "kind": "websocket",
+      "symbol": "socket.io:cloudflared_stop",
+      "file": "server/socket-handlers/cloudflared-socket-handler.js",
+      "line": 73
+    },
+    {
+      "id": "EP-41",
+      "kind": "websocket",
+      "symbol": "socket.io:cloudflared_removeToken",
+      "file": "server/socket-handlers/cloudflared-socket-handler.js",
+      "line": 89
+    },
+    {
+      "id": "EP-42",
+      "kind": "websocket",
+      "symbol": "socket.io:getDatabaseSize",
+      "file": "server/socket-handlers/database-socket-handler.js",
+      "line": 11
+    },
+    {
+      "id": "EP-43",
+      "kind": "websocket",
+      "symbol": "socket.io:shrinkDatabase",
+      "file": "server/socket-handlers/database-socket-handler.js",
+      "line": 26
+    },
+    {
+      "id": "EP-44",
+      "kind": "websocket",
+      "symbol": "socket.io:addDockerHost",
+      "file": "server/socket-handlers/docker-socket-handler.js",
+      "line": 12
+    },
+    {
+      "id": "EP-45",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteDockerHost",
+      "file": "server/socket-handlers/docker-socket-handler.js",
+      "line": 33
+    },
+    {
+      "id": "EP-46",
+      "kind": "websocket",
+      "symbol": "socket.io:testDockerHost",
+      "file": "server/socket-handlers/docker-socket-handler.js",
+      "line": 53
+    },
+    {
+      "id": "EP-47",
+      "kind": "websocket",
+      "symbol": "socket.io:initServerTimezone",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 45
+    },
+    {
+      "id": "EP-48",
+      "kind": "websocket",
+      "symbol": "socket.io:getGameList",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 57
+    },
+    {
+      "id": "EP-49",
+      "kind": "websocket",
+      "symbol": "socket.io:getPM2ProcessList",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 72
+    },
+    {
+      "id": "EP-50",
+      "kind": "websocket",
+      "symbol": "socket.io:testChrome",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 87
+    },
+    {
+      "id": "EP-51",
+      "kind": "websocket",
+      "symbol": "socket.io:getPushExample",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 116
+    },
+    {
+      "id": "EP-52",
+      "kind": "websocket",
+      "symbol": "socket.io:disconnectOtherSocketClients",
+      "file": "server/socket-handlers/general-socket-handler.js",
+      "line": 152
+    },
+    {
+      "id": "EP-53",
+      "kind": "websocket",
+      "symbol": "socket.io:addMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 16
+    },
+    {
+      "id": "EP-54",
+      "kind": "websocket",
+      "symbol": "socket.io:editMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 46
+    },
+    {
+      "id": "EP-55",
+      "kind": "websocket",
+      "symbol": "socket.io:addMonitorMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 73
+    },
+    {
+      "id": "EP-56",
+      "kind": "websocket",
+      "symbol": "socket.io:addMaintenanceStatusPage",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 105
+    },
+    {
+      "id": "EP-57",
+      "kind": "websocket",
+      "symbol": "socket.io:getMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 136
+    },
+    {
+      "id": "EP-58",
+      "kind": "websocket",
+      "symbol": "socket.io:getMaintenanceList",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 156
+    },
+    {
+      "id": "EP-59",
+      "kind": "websocket",
+      "symbol": "socket.io:getMonitorMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 172
+    },
+    {
+      "id": "EP-60",
+      "kind": "websocket",
+      "symbol": "socket.io:getMaintenanceStatusPage",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 196
+    },
+    {
+      "id": "EP-61",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 220
+    },
+    {
+      "id": "EP-62",
+      "kind": "websocket",
+      "symbol": "socket.io:pauseMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 250
+    },
+    {
+      "id": "EP-63",
+      "kind": "websocket",
+      "symbol": "socket.io:resumeMaintenance",
+      "file": "server/socket-handlers/maintenance-socket-handler.js",
+      "line": 283
+    },
+    {
+      "id": "EP-64",
+      "kind": "websocket",
+      "symbol": "socket.io:addProxy",
+      "file": "server/socket-handlers/proxy-socket-handler.js",
+      "line": 13
+    },
+    {
+      "id": "EP-65",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteProxy",
+      "file": "server/socket-handlers/proxy-socket-handler.js",
+      "line": 39
+    },
+    {
+      "id": "EP-66",
+      "kind": "websocket",
+      "symbol": "socket.io:addRemoteBrowser",
+      "file": "server/socket-handlers/remote-browser-socket-handler.js",
+      "line": 14
+    },
+    {
+      "id": "EP-67",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteRemoteBrowser",
+      "file": "server/socket-handlers/remote-browser-socket-handler.js",
+      "line": 35
+    },
+    {
+      "id": "EP-68",
+      "kind": "websocket",
+      "symbol": "socket.io:testRemoteBrowser",
+      "file": "server/socket-handlers/remote-browser-socket-handler.js",
+      "line": 55
+    },
+    {
+      "id": "EP-69",
+      "kind": "websocket",
+      "symbol": "socket.io:postIncident",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 34
+    },
+    {
+      "id": "EP-70",
+      "kind": "websocket",
+      "symbol": "socket.io:unpinIncident",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 84
+    },
+    {
+      "id": "EP-71",
+      "kind": "websocket",
+      "symbol": "socket.io:getIncidentHistory",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 103
+    },
+    {
+      "id": "EP-72",
+      "kind": "websocket",
+      "symbol": "socket.io:editIncident",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 124
+    },
+    {
+      "id": "EP-73",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteIncident",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 187
+    },
+    {
+      "id": "EP-74",
+      "kind": "websocket",
+      "symbol": "socket.io:resolveIncident",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 227
+    },
+    {
+      "id": "EP-75",
+      "kind": "websocket",
+      "symbol": "socket.io:getStatusPage",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 268
+    },
+    {
+      "id": "EP-76",
+      "kind": "websocket",
+      "symbol": "socket.io:saveStatusPage",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 292
+    },
+    {
+      "id": "EP-77",
+      "kind": "websocket",
+      "symbol": "socket.io:addStatusPage",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 437
+    },
+    {
+      "id": "EP-78",
+      "kind": "websocket",
+      "symbol": "socket.io:deleteStatusPage",
+      "file": "server/socket-handlers/status-page-socket-handler.js",
+      "line": 483
+    },
+    {
+      "id": "EP-79",
+      "kind": "cron",
+      "symbol": "server.jobs.clear-old-data.clearOldData",
+      "file": "server/jobs/clear-old-data.js",
+      "line": 13,
+      "note": "croner job \"clear-old-data\" 14 03 * * * (server/jobs.js:8-10)."
+    },
+    {
+      "id": "EP-80",
+      "kind": "cron",
+      "symbol": "server.jobs.incremental-vacuum.incrementalVacuum",
+      "file": "server/jobs/incremental-vacuum.js",
+      "line": 10,
+      "note": "croner job \"incremental-vacuum\" */5 * * * * (server/jobs.js:14-16)."
+    },
+    {
+      "id": "EP-81",
+      "kind": "cli",
+      "symbol": "extra.reset-password.main",
+      "file": "extra/reset-password.mts",
+      "line": 19,
+      "note": "npm run reset-password (package.json)."
+    },
+    {
+      "id": "EP-82",
+      "kind": "cli",
+      "symbol": "extra.remove-2fa.main",
+      "file": "extra/remove-2fa.mts",
+      "line": 16,
+      "note": "npm run remove-2fa."
+    },
+    {
+      "id": "EP-83",
+      "kind": "cli",
+      "symbol": "extra.reset-migrate-aggregate-table-state.main",
+      "file": "extra/reset-migrate-aggregate-table-state.js",
+      "line": 6,
+      "note": "npm run reset-migrate-aggregate-table-state."
+    },
+    {
+      "id": "EP-84",
+      "kind": "main",
+      "symbol": "main.main",
+      "file": "extra/healthcheck.go",
+      "line": 18,
+      "note": "Go healthcheck binary built into Docker image (docker/builder-go.dockerfile:9-14)."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "ALL",
+      "path": "/api/push/:pushToken",
+      "reason": "Intentional public push-monitor endpoint authenticated by secret token in path (api-router.js:372-384)."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/setup",
+      "reason": "Intentional first-run setup; rejects once any user exists (better-auth-router.ts:57)."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "ALL",
+      "path": "/api/auth/*",
+      "reason": "better-auth login/session endpoints are public by design."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:server/socket-handlers/maintenance-socket-handler",
+      "reason": "Registered on every socket connection (server.js:1430)."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:server/routers/status-page-router",
+      "reason": "require()d and mounted at server.js:369-370."
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:server/notification-providers/smtp",
+      "reason": "Loaded into Notification.providerList and dispatched by type (notification.js:269-270)."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "server.model.monitor.Monitor.sendNotification",
+      "expected_entrypoint_path": "/api/push/:pushToken",
+      "min_hops": 1,
+      "note": "api-router.js push handler -> Monitor.sendNotification (relative line 90 of handler)."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "server.notification.Notification.send",
+      "expected_entrypoint_path": "socket.io:testNotification",
+      "min_hops": 1,
+      "note": "server.js:1297."
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "server.notification-providers.smtp.SMTP.send",
+      "expected_entrypoint_path": "socket.io:testNotification",
+      "min_hops": 2,
+      "note": "Notification.send -> providerList[type].send (dynamic dispatch)."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "server.check-version.startInterval",
+      "expected_entrypoint_path": "server/server.js:<async IIFE>",
+      "min_hops": 1,
+      "note": "IIFE -> httpServer.listen callback (server.js:1460) -> checkVersion.startInterval (server.js:1479); listen-callback hop is anonymous."
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "server.jobs.clear-old-data.clearOldData",
+      "expected_entrypoint_path": "server/server.js:<async IIFE>",
+      "min_hops": 2,
+      "note": "IIFE -> listen callback -> initBackgroundJobs (server.js:1477, jobs.js:25) -> new Cron(jobFunc); callback-registered, may need callback-edge support."
+    }
+  ]
+}

@@ -1,0 +1,4431 @@
+{
+  "schema_version": "2.1",
+  "slug": "navidrome",
+  "repo": "navidrome/navidrome",
+  "sha": "9e466197febe7e0789b07f1a2a2bdbd43e09cee5",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-001",
+      "method": "GET",
+      "path": "/ping",
+      "handler_symbol": "chi.middleware.Heartbeat",
+      "file": "server/server.go",
+      "line": 180,
+      "auth_expected": false,
+      "note": "chi Heartbeat middleware in defaultMiddlewares; answers GET/HEAD /ping before routing"
+    },
+    {
+      "id": "RT-002",
+      "method": "POST",
+      "path": "/auth/login",
+      "handler_symbol": "server.login",
+      "file": "server/server.go",
+      "line": 216,
+      "auth_expected": false,
+      "note": "Also registered without rate limiter at line 220 when AuthRequestLimit==0"
+    },
+    {
+      "id": "RT-003",
+      "method": "POST",
+      "path": "/auth/createAdmin",
+      "handler_symbol": "server.createAdmin",
+      "file": "server/server.go",
+      "line": 222,
+      "auth_expected": false,
+      "note": "First-admin setup; refuses once an admin exists (server/auth.go:127)"
+    },
+    {
+      "id": "RT-004",
+      "method": "GET",
+      "path": "/*",
+      "handler_symbol": "server.Server.mountRootRedirector",
+      "file": "server/server.go",
+      "line": 230,
+      "auth_expected": false,
+      "note": "Catch-all redirect to /app/"
+    },
+    {
+      "id": "RT-005",
+      "method": "GET",
+      "path": "/app",
+      "handler_symbol": "server.Server.mountRootRedirector",
+      "file": "server/server.go",
+      "line": 233,
+      "auth_expected": false,
+      "note": "Redirect to /app/"
+    },
+    {
+      "id": "RT-006",
+      "method": "ANY",
+      "path": "/app",
+      "handler_symbol": "server.Index",
+      "file": "server/server.go",
+      "line": 241,
+      "auth_expected": false,
+      "note": "frontendAssetsHandler mounted at /app in Server.Run (server.go:64); path is /app/ before trailing-slash normalization; chi Handle = all methods"
+    },
+    {
+      "id": "RT-007",
+      "method": "ANY",
+      "path": "/app/*",
+      "handler_symbol": "http.FileServer",
+      "file": "server/server.go",
+      "line": 242,
+      "auth_expected": false,
+      "note": "Embedded UI static assets"
+    },
+    {
+      "id": "RT-008",
+      "method": "ANY",
+      "path": "/api/events",
+      "handler_symbol": "events.broker",
+      "file": "server/server.go",
+      "line": 195,
+      "auth_expected": true,
+      "note": "SSE event stream; registered only when DevActivityPanel (default true, conf/configuration.go:1221)"
+    },
+    {
+      "id": "RT-009",
+      "method": "GET",
+      "path": "/api/translation",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 64,
+      "auth_expected": false,
+      "note": "Public translations; rx helper at native_api.go:107"
+    },
+    {
+      "id": "RT-010",
+      "method": "GET",
+      "path": "/api/translation/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 64,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-011",
+      "method": "GET",
+      "path": "/api/user",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 71,
+      "auth_expected": true,
+      "note": "rx(r, \"/user\", users.Repository(), true)"
+    },
+    {
+      "id": "RT-012",
+      "method": "POST",
+      "path": "/api/user",
+      "handler_symbol": "nativeapi.rx(rest.Post)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 71,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-013",
+      "method": "GET",
+      "path": "/api/user/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 71,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-014",
+      "method": "PUT",
+      "path": "/api/user/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 71,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-015",
+      "method": "DELETE",
+      "path": "/api/user/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 71,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-016",
+      "method": "GET",
+      "path": "/api/song",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 72,
+      "auth_expected": true,
+      "note": "rx(r, \"/song\", ds.MediaFile(), false)"
+    },
+    {
+      "id": "RT-017",
+      "method": "GET",
+      "path": "/api/song/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 72,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-018",
+      "method": "GET",
+      "path": "/api/album",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 73,
+      "auth_expected": true,
+      "note": "rx(r, \"/album\", ds.Album(), false)"
+    },
+    {
+      "id": "RT-019",
+      "method": "GET",
+      "path": "/api/album/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 73,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-020",
+      "method": "GET",
+      "path": "/api/artist",
+      "handler_symbol": "nativeapi.addArtistRoute(rest.GetAll)",
+      "file": "server/nativeapi/artists.go",
+      "line": 20,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-021",
+      "method": "GET",
+      "path": "/api/artist/{id}",
+      "handler_symbol": "nativeapi.addArtistRoute(rest.Get)",
+      "file": "server/nativeapi/artists.go",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-022",
+      "method": "POST",
+      "path": "/api/artist/{id}/image",
+      "handler_symbol": "nativeapi.Router.uploadArtistImage",
+      "file": "server/nativeapi/artists.go",
+      "line": 24,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-023",
+      "method": "DELETE",
+      "path": "/api/artist/{id}/image",
+      "handler_symbol": "nativeapi.Router.deleteArtistImage",
+      "file": "server/nativeapi/artists.go",
+      "line": 25,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-024",
+      "method": "GET",
+      "path": "/api/genre",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 75,
+      "auth_expected": true,
+      "note": "rx(r, \"/genre\", ds.Genre(), false)"
+    },
+    {
+      "id": "RT-025",
+      "method": "GET",
+      "path": "/api/genre/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 75,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-026",
+      "method": "GET",
+      "path": "/api/player",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 76,
+      "auth_expected": true,
+      "note": "rx(r, \"/player\", ds.Player(), true)"
+    },
+    {
+      "id": "RT-027",
+      "method": "POST",
+      "path": "/api/player",
+      "handler_symbol": "nativeapi.rx(rest.Post)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-028",
+      "method": "GET",
+      "path": "/api/player/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-029",
+      "method": "PUT",
+      "path": "/api/player/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-030",
+      "method": "DELETE",
+      "path": "/api/player/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-031",
+      "method": "GET",
+      "path": "/api/transcoding",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 77,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-032",
+      "method": "GET",
+      "path": "/api/transcoding/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 77,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-033",
+      "method": "POST",
+      "path": "/api/transcoding",
+      "handler_symbol": "nativeapi.rx(rest.Post)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 77,
+      "auth_expected": true,
+      "note": "Registered only when EnableTranscodingConfig (default false, conf/configuration.go:1086)"
+    },
+    {
+      "id": "RT-034",
+      "method": "PUT",
+      "path": "/api/transcoding/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 77,
+      "auth_expected": true,
+      "note": "Registered only when EnableTranscodingConfig (default false, conf/configuration.go:1086)"
+    },
+    {
+      "id": "RT-035",
+      "method": "DELETE",
+      "path": "/api/transcoding/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 77,
+      "auth_expected": true,
+      "note": "Registered only when EnableTranscodingConfig (default false, conf/configuration.go:1086)"
+    },
+    {
+      "id": "RT-036",
+      "method": "GET",
+      "path": "/api/radio",
+      "handler_symbol": "nativeapi.addRadioRoute(rest.GetAll)",
+      "file": "server/nativeapi/radios.go",
+      "line": 19,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-037",
+      "method": "POST",
+      "path": "/api/radio",
+      "handler_symbol": "nativeapi.addRadioRoute(rest.Post)",
+      "file": "server/nativeapi/radios.go",
+      "line": 20,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-038",
+      "method": "GET",
+      "path": "/api/radio/{id}",
+      "handler_symbol": "nativeapi.addRadioRoute(rest.Get)",
+      "file": "server/nativeapi/radios.go",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-039",
+      "method": "PUT",
+      "path": "/api/radio/{id}",
+      "handler_symbol": "nativeapi.addRadioRoute(rest.Put)",
+      "file": "server/nativeapi/radios.go",
+      "line": 24,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-040",
+      "method": "DELETE",
+      "path": "/api/radio/{id}",
+      "handler_symbol": "nativeapi.addRadioRoute(rest.Delete)",
+      "file": "server/nativeapi/radios.go",
+      "line": 25,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-041",
+      "method": "POST",
+      "path": "/api/radio/{id}/image",
+      "handler_symbol": "nativeapi.Router.uploadRadioImage",
+      "file": "server/nativeapi/radios.go",
+      "line": 28,
+      "auth_expected": true,
+      "note": "adminOnlyMiddleware"
+    },
+    {
+      "id": "RT-042",
+      "method": "DELETE",
+      "path": "/api/radio/{id}/image",
+      "handler_symbol": "nativeapi.Router.deleteRadioImage",
+      "file": "server/nativeapi/radios.go",
+      "line": 29,
+      "auth_expected": true,
+      "note": "adminOnlyMiddleware"
+    },
+    {
+      "id": "RT-043",
+      "method": "GET",
+      "path": "/api/tag",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 79,
+      "auth_expected": true,
+      "note": "rx(r, \"/tag\", ds.Tag(), false)"
+    },
+    {
+      "id": "RT-044",
+      "method": "GET",
+      "path": "/api/tag/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 79,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-045",
+      "method": "GET",
+      "path": "/api/scrobble",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 80,
+      "auth_expected": true,
+      "note": "rx(r, \"/scrobble\", ds.Scrobble(), false)"
+    },
+    {
+      "id": "RT-046",
+      "method": "GET",
+      "path": "/api/scrobble/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 80,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-047",
+      "method": "GET",
+      "path": "/api/share",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 82,
+      "auth_expected": true,
+      "note": "Registered only when EnableSharing (default true, conf/configuration.go:1137)"
+    },
+    {
+      "id": "RT-048",
+      "method": "POST",
+      "path": "/api/share",
+      "handler_symbol": "nativeapi.rx(rest.Post)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 82,
+      "auth_expected": true,
+      "note": "Registered only when EnableSharing (default true, conf/configuration.go:1137)"
+    },
+    {
+      "id": "RT-049",
+      "method": "GET",
+      "path": "/api/share/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 82,
+      "auth_expected": true,
+      "note": "Registered only when EnableSharing (default true, conf/configuration.go:1137)"
+    },
+    {
+      "id": "RT-050",
+      "method": "PUT",
+      "path": "/api/share/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 82,
+      "auth_expected": true,
+      "note": "Registered only when EnableSharing (default true, conf/configuration.go:1137)"
+    },
+    {
+      "id": "RT-051",
+      "method": "DELETE",
+      "path": "/api/share/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 82,
+      "auth_expected": true,
+      "note": "Registered only when EnableSharing (default true, conf/configuration.go:1137)"
+    },
+    {
+      "id": "RT-052",
+      "method": "GET",
+      "path": "/api/playlist",
+      "handler_symbol": "nativeapi.addPlaylistRoute(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 128,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-053",
+      "method": "POST",
+      "path": "/api/playlist",
+      "handler_symbol": "nativeapi.createPlaylistFromM3U",
+      "file": "server/nativeapi/native_api.go",
+      "line": 130,
+      "auth_expected": true,
+      "note": "JSON body -> rest.Post, otherwise M3U import"
+    },
+    {
+      "id": "RT-054",
+      "method": "GET",
+      "path": "/api/playlist/{id}",
+      "handler_symbol": "nativeapi.addPlaylistRoute(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 140,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-055",
+      "method": "PUT",
+      "path": "/api/playlist/{id}",
+      "handler_symbol": "nativeapi.addPlaylistRoute(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 141,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-056",
+      "method": "DELETE",
+      "path": "/api/playlist/{id}",
+      "handler_symbol": "nativeapi.addPlaylistRoute(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 142,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-057",
+      "method": "POST",
+      "path": "/api/playlist/{id}/image",
+      "handler_symbol": "nativeapi.uploadPlaylistImage",
+      "file": "server/nativeapi/native_api.go",
+      "line": 143,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-058",
+      "method": "DELETE",
+      "path": "/api/playlist/{id}/image",
+      "handler_symbol": "nativeapi.deletePlaylistImage",
+      "file": "server/nativeapi/native_api.go",
+      "line": 144,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-059",
+      "method": "GET",
+      "path": "/api/playlist/{playlistId}/tracks",
+      "handler_symbol": "nativeapi.getPlaylist",
+      "file": "server/nativeapi/native_api.go",
+      "line": 151,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-060",
+      "method": "DELETE",
+      "path": "/api/playlist/{playlistId}/tracks",
+      "handler_symbol": "nativeapi.deleteFromPlaylist",
+      "file": "server/nativeapi/native_api.go",
+      "line": 155,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-061",
+      "method": "POST",
+      "path": "/api/playlist/{playlistId}/tracks",
+      "handler_symbol": "nativeapi.addToPlaylist",
+      "file": "server/nativeapi/native_api.go",
+      "line": 158,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-062",
+      "method": "GET",
+      "path": "/api/playlist/{playlistId}/tracks/{id}",
+      "handler_symbol": "nativeapi.getPlaylistTrack",
+      "file": "server/nativeapi/native_api.go",
+      "line": 164,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-063",
+      "method": "PUT",
+      "path": "/api/playlist/{playlistId}/tracks/{id}",
+      "handler_symbol": "nativeapi.reorderItem",
+      "file": "server/nativeapi/native_api.go",
+      "line": 167,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-064",
+      "method": "DELETE",
+      "path": "/api/playlist/{playlistId}/tracks/{id}",
+      "handler_symbol": "nativeapi.deleteFromPlaylist",
+      "file": "server/nativeapi/native_api.go",
+      "line": 170,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-065",
+      "method": "GET",
+      "path": "/api/song/{id}/playlists",
+      "handler_symbol": "nativeapi.getSongPlaylists",
+      "file": "server/nativeapi/native_api.go",
+      "line": 178,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-066",
+      "method": "GET",
+      "path": "/api/queue",
+      "handler_symbol": "nativeapi.getQueue",
+      "file": "server/nativeapi/native_api.go",
+      "line": 185,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-067",
+      "method": "POST",
+      "path": "/api/queue",
+      "handler_symbol": "nativeapi.saveQueue",
+      "file": "server/nativeapi/native_api.go",
+      "line": 186,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-068",
+      "method": "PUT",
+      "path": "/api/queue",
+      "handler_symbol": "nativeapi.updateQueue",
+      "file": "server/nativeapi/native_api.go",
+      "line": 187,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-069",
+      "method": "DELETE",
+      "path": "/api/queue",
+      "handler_symbol": "nativeapi.clearQueue",
+      "file": "server/nativeapi/native_api.go",
+      "line": 188,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-070",
+      "method": "GET",
+      "path": "/api/missing",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 194,
+      "auth_expected": true,
+      "note": "rx(r, \"/\", ...) nested inside Route(\"/missing\")"
+    },
+    {
+      "id": "RT-071",
+      "method": "GET",
+      "path": "/api/missing/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 194,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-072",
+      "method": "DELETE",
+      "path": "/api/missing",
+      "handler_symbol": "nativeapi.deleteMissingFiles",
+      "file": "server/nativeapi/native_api.go",
+      "line": 195,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-073",
+      "method": "GET",
+      "path": "/api/keepalive/*",
+      "handler_symbol": "nativeapi.Router.addKeepAliveRoute",
+      "file": "server/nativeapi/native_api.go",
+      "line": 236,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-074",
+      "method": "GET",
+      "path": "/api/insights/*",
+      "handler_symbol": "nativeapi.Router.addInsightsRoute",
+      "file": "server/nativeapi/native_api.go",
+      "line": 242,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-075",
+      "method": "GET",
+      "path": "/api/quickconnect",
+      "handler_symbol": "nativeapi.lookupQuickConnect",
+      "file": "server/nativeapi/quickconnect.go",
+      "line": 32,
+      "auth_expected": true,
+      "note": "Registered only when quickconnect.Enabled() (quickconnect.go:24; jellyfin.quickconnect default true)"
+    },
+    {
+      "id": "RT-076",
+      "method": "POST",
+      "path": "/api/quickconnect/authorize",
+      "handler_symbol": "nativeapi.authorizeQuickConnect",
+      "file": "server/nativeapi/quickconnect.go",
+      "line": 33,
+      "auth_expected": true,
+      "note": "Registered only when quickconnect.Enabled() (quickconnect.go:24; jellyfin.quickconnect default true)"
+    },
+    {
+      "id": "RT-077",
+      "method": "GET",
+      "path": "/api/inspect",
+      "handler_symbol": "nativeapi.inspect",
+      "file": "server/nativeapi/native_api.go",
+      "line": 224,
+      "auth_expected": true,
+      "note": "adminOnly; registered when Inspect.Enabled (default true)"
+    },
+    {
+      "id": "RT-078",
+      "method": "GET",
+      "path": "/api/config/*",
+      "handler_symbol": "nativeapi.getConfig",
+      "file": "server/nativeapi/native_api.go",
+      "line": 231,
+      "auth_expected": true,
+      "note": "adminOnly; registered when DevUIShowConfig (default true)"
+    },
+    {
+      "id": "RT-079",
+      "method": "GET",
+      "path": "/api/user/{id}/library",
+      "handler_symbol": "nativeapi.getUserLibraries",
+      "file": "server/nativeapi/library.go",
+      "line": 20,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-080",
+      "method": "PUT",
+      "path": "/api/user/{id}/library",
+      "handler_symbol": "nativeapi.setUserLibraries",
+      "file": "server/nativeapi/library.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-081",
+      "method": "GET",
+      "path": "/api/plugin",
+      "handler_symbol": "nativeapi.addPluginRoute(rest.GetAll)",
+      "file": "server/nativeapi/plugin.go",
+      "line": 22,
+      "auth_expected": true,
+      "note": "adminOnly + pluginsEnabledMiddleware"
+    },
+    {
+      "id": "RT-082",
+      "method": "POST",
+      "path": "/api/plugin/rescan",
+      "handler_symbol": "nativeapi.Router.rescanPlugins",
+      "file": "server/nativeapi/plugin.go",
+      "line": 23,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-083",
+      "method": "GET",
+      "path": "/api/plugin/{id}",
+      "handler_symbol": "nativeapi.addPluginRoute(rest.Get)",
+      "file": "server/nativeapi/plugin.go",
+      "line": 26,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-084",
+      "method": "PUT",
+      "path": "/api/plugin/{id}",
+      "handler_symbol": "nativeapi.Router.updatePlugin",
+      "file": "server/nativeapi/plugin.go",
+      "line": 27,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-085",
+      "method": "POST",
+      "path": "/api/metadata/{kind}/{id}/refresh",
+      "handler_symbol": "nativeapi.Router.refreshMetadata",
+      "file": "server/nativeapi/metadata.go",
+      "line": 17,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-086",
+      "method": "GET",
+      "path": "/api/library",
+      "handler_symbol": "nativeapi.rx(rest.GetAll)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 100,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-087",
+      "method": "POST",
+      "path": "/api/library",
+      "handler_symbol": "nativeapi.rx(rest.Post)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 100,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-088",
+      "method": "GET",
+      "path": "/api/library/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Get)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 100,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-089",
+      "method": "PUT",
+      "path": "/api/library/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Put)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 100,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-090",
+      "method": "DELETE",
+      "path": "/api/library/{id}",
+      "handler_symbol": "nativeapi.rx(rest.Delete)",
+      "file": "server/nativeapi/native_api.go",
+      "line": 100,
+      "auth_expected": true,
+      "note": "adminOnly"
+    },
+    {
+      "id": "RT-091",
+      "method": "GET",
+      "path": "/api/lastfm/link",
+      "handler_symbol": "lastfm.Router.getLinkStatus",
+      "file": "adapters/lastfm/auth_router.go",
+      "line": 57,
+      "auth_expected": true,
+      "note": "Mounted when LastFM.Enabled (default true)"
+    },
+    {
+      "id": "RT-092",
+      "method": "DELETE",
+      "path": "/api/lastfm/link",
+      "handler_symbol": "lastfm.Router.unlink",
+      "file": "adapters/lastfm/auth_router.go",
+      "line": 58,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-093",
+      "method": "GET",
+      "path": "/api/lastfm/link/callback",
+      "handler_symbol": "lastfm.Router.callback",
+      "file": "adapters/lastfm/auth_router.go",
+      "line": 61,
+      "auth_expected": false,
+      "note": "OAuth callback from Last.fm, outside Authenticator group; identifies user via signed 'uid' state param. Mutates (stores session key). Uncertain auth classification."
+    },
+    {
+      "id": "RT-094",
+      "method": "GET",
+      "path": "/api/listenbrainz/link",
+      "handler_symbol": "listenbrainz.Router.getLinkStatus",
+      "file": "adapters/listenbrainz/auth_router.go",
+      "line": 53,
+      "auth_expected": true,
+      "note": "Mounted when ListenBrainz.Enabled (default true)"
+    },
+    {
+      "id": "RT-095",
+      "method": "PUT",
+      "path": "/api/listenbrainz/link",
+      "handler_symbol": "listenbrainz.Router.link",
+      "file": "adapters/listenbrainz/auth_router.go",
+      "line": 54,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-096",
+      "method": "DELETE",
+      "path": "/api/listenbrainz/link",
+      "handler_symbol": "listenbrainz.Router.unlink",
+      "file": "adapters/listenbrainz/auth_router.go",
+      "line": 55,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-097",
+      "method": "ANY",
+      "path": "/rest/getOpenSubsonicExtensions",
+      "handler_symbol": "subsonic.Router.GetOpenSubsonicExtensions",
+      "file": "server/subsonic/api.go",
+      "line": 97,
+      "auth_expected": false,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-098",
+      "method": "ANY",
+      "path": "/rest/getOpenSubsonicExtensions.view",
+      "handler_symbol": "subsonic.Router.GetOpenSubsonicExtensions",
+      "file": "server/subsonic/api.go",
+      "line": 97,
+      "auth_expected": false,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-099",
+      "method": "ANY",
+      "path": "/rest/ping",
+      "handler_symbol": "subsonic.Router.Ping",
+      "file": "server/subsonic/api.go",
+      "line": 108,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-100",
+      "method": "ANY",
+      "path": "/rest/ping.view",
+      "handler_symbol": "subsonic.Router.Ping",
+      "file": "server/subsonic/api.go",
+      "line": 108,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-101",
+      "method": "ANY",
+      "path": "/rest/getLicense",
+      "handler_symbol": "subsonic.Router.GetLicense",
+      "file": "server/subsonic/api.go",
+      "line": 109,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-102",
+      "method": "ANY",
+      "path": "/rest/getLicense.view",
+      "handler_symbol": "subsonic.Router.GetLicense",
+      "file": "server/subsonic/api.go",
+      "line": 109,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-103",
+      "method": "ANY",
+      "path": "/rest/tokenInfo",
+      "handler_symbol": "subsonic.Router.TokenInfo",
+      "file": "server/subsonic/api.go",
+      "line": 110,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-104",
+      "method": "ANY",
+      "path": "/rest/tokenInfo.view",
+      "handler_symbol": "subsonic.Router.TokenInfo",
+      "file": "server/subsonic/api.go",
+      "line": 110,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-105",
+      "method": "ANY",
+      "path": "/rest/getMusicFolders",
+      "handler_symbol": "subsonic.Router.GetMusicFolders",
+      "file": "server/subsonic/api.go",
+      "line": 114,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-106",
+      "method": "ANY",
+      "path": "/rest/getMusicFolders.view",
+      "handler_symbol": "subsonic.Router.GetMusicFolders",
+      "file": "server/subsonic/api.go",
+      "line": 114,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-107",
+      "method": "ANY",
+      "path": "/rest/getIndexes",
+      "handler_symbol": "subsonic.Router.GetIndexes",
+      "file": "server/subsonic/api.go",
+      "line": 115,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-108",
+      "method": "ANY",
+      "path": "/rest/getIndexes.view",
+      "handler_symbol": "subsonic.Router.GetIndexes",
+      "file": "server/subsonic/api.go",
+      "line": 115,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-109",
+      "method": "ANY",
+      "path": "/rest/getArtists",
+      "handler_symbol": "subsonic.Router.GetArtists",
+      "file": "server/subsonic/api.go",
+      "line": 116,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-110",
+      "method": "ANY",
+      "path": "/rest/getArtists.view",
+      "handler_symbol": "subsonic.Router.GetArtists",
+      "file": "server/subsonic/api.go",
+      "line": 116,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-111",
+      "method": "ANY",
+      "path": "/rest/getGenres",
+      "handler_symbol": "subsonic.Router.GetGenres",
+      "file": "server/subsonic/api.go",
+      "line": 117,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-112",
+      "method": "ANY",
+      "path": "/rest/getGenres.view",
+      "handler_symbol": "subsonic.Router.GetGenres",
+      "file": "server/subsonic/api.go",
+      "line": 117,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-113",
+      "method": "ANY",
+      "path": "/rest/getMusicDirectory",
+      "handler_symbol": "subsonic.Router.GetMusicDirectory",
+      "file": "server/subsonic/api.go",
+      "line": 118,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-114",
+      "method": "ANY",
+      "path": "/rest/getMusicDirectory.view",
+      "handler_symbol": "subsonic.Router.GetMusicDirectory",
+      "file": "server/subsonic/api.go",
+      "line": 118,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-115",
+      "method": "ANY",
+      "path": "/rest/getArtist",
+      "handler_symbol": "subsonic.Router.GetArtist",
+      "file": "server/subsonic/api.go",
+      "line": 119,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-116",
+      "method": "ANY",
+      "path": "/rest/getArtist.view",
+      "handler_symbol": "subsonic.Router.GetArtist",
+      "file": "server/subsonic/api.go",
+      "line": 119,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-117",
+      "method": "ANY",
+      "path": "/rest/getAlbum",
+      "handler_symbol": "subsonic.Router.GetAlbum",
+      "file": "server/subsonic/api.go",
+      "line": 120,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-118",
+      "method": "ANY",
+      "path": "/rest/getAlbum.view",
+      "handler_symbol": "subsonic.Router.GetAlbum",
+      "file": "server/subsonic/api.go",
+      "line": 120,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-119",
+      "method": "ANY",
+      "path": "/rest/getSong",
+      "handler_symbol": "subsonic.Router.GetSong",
+      "file": "server/subsonic/api.go",
+      "line": 121,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-120",
+      "method": "ANY",
+      "path": "/rest/getSong.view",
+      "handler_symbol": "subsonic.Router.GetSong",
+      "file": "server/subsonic/api.go",
+      "line": 121,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-121",
+      "method": "ANY",
+      "path": "/rest/getAlbumInfo",
+      "handler_symbol": "subsonic.Router.GetAlbumInfo",
+      "file": "server/subsonic/api.go",
+      "line": 122,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-122",
+      "method": "ANY",
+      "path": "/rest/getAlbumInfo.view",
+      "handler_symbol": "subsonic.Router.GetAlbumInfo",
+      "file": "server/subsonic/api.go",
+      "line": 122,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-123",
+      "method": "ANY",
+      "path": "/rest/getAlbumInfo2",
+      "handler_symbol": "subsonic.Router.GetAlbumInfo",
+      "file": "server/subsonic/api.go",
+      "line": 123,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-124",
+      "method": "ANY",
+      "path": "/rest/getAlbumInfo2.view",
+      "handler_symbol": "subsonic.Router.GetAlbumInfo",
+      "file": "server/subsonic/api.go",
+      "line": 123,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-125",
+      "method": "ANY",
+      "path": "/rest/getArtistInfo",
+      "handler_symbol": "subsonic.Router.GetArtistInfo",
+      "file": "server/subsonic/api.go",
+      "line": 124,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-126",
+      "method": "ANY",
+      "path": "/rest/getArtistInfo.view",
+      "handler_symbol": "subsonic.Router.GetArtistInfo",
+      "file": "server/subsonic/api.go",
+      "line": 124,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-127",
+      "method": "ANY",
+      "path": "/rest/getArtistInfo2",
+      "handler_symbol": "subsonic.Router.GetArtistInfo2",
+      "file": "server/subsonic/api.go",
+      "line": 125,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-128",
+      "method": "ANY",
+      "path": "/rest/getArtistInfo2.view",
+      "handler_symbol": "subsonic.Router.GetArtistInfo2",
+      "file": "server/subsonic/api.go",
+      "line": 125,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-129",
+      "method": "ANY",
+      "path": "/rest/getTopSongs",
+      "handler_symbol": "subsonic.Router.GetTopSongs",
+      "file": "server/subsonic/api.go",
+      "line": 126,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-130",
+      "method": "ANY",
+      "path": "/rest/getTopSongs.view",
+      "handler_symbol": "subsonic.Router.GetTopSongs",
+      "file": "server/subsonic/api.go",
+      "line": 126,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-131",
+      "method": "ANY",
+      "path": "/rest/getSimilarSongs",
+      "handler_symbol": "subsonic.Router.GetSimilarSongs",
+      "file": "server/subsonic/api.go",
+      "line": 127,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-132",
+      "method": "ANY",
+      "path": "/rest/getSimilarSongs.view",
+      "handler_symbol": "subsonic.Router.GetSimilarSongs",
+      "file": "server/subsonic/api.go",
+      "line": 127,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-133",
+      "method": "ANY",
+      "path": "/rest/getSimilarSongs2",
+      "handler_symbol": "subsonic.Router.GetSimilarSongs2",
+      "file": "server/subsonic/api.go",
+      "line": 128,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-134",
+      "method": "ANY",
+      "path": "/rest/getSimilarSongs2.view",
+      "handler_symbol": "subsonic.Router.GetSimilarSongs2",
+      "file": "server/subsonic/api.go",
+      "line": 128,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-135",
+      "method": "ANY",
+      "path": "/rest/getSonicSimilarTracks",
+      "handler_symbol": "subsonic.Router.GetSonicSimilarTracks",
+      "file": "server/subsonic/api.go",
+      "line": 129,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-136",
+      "method": "ANY",
+      "path": "/rest/getSonicSimilarTracks.view",
+      "handler_symbol": "subsonic.Router.GetSonicSimilarTracks",
+      "file": "server/subsonic/api.go",
+      "line": 129,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-137",
+      "method": "ANY",
+      "path": "/rest/findSonicPath",
+      "handler_symbol": "subsonic.Router.FindSonicPath",
+      "file": "server/subsonic/api.go",
+      "line": 130,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-138",
+      "method": "ANY",
+      "path": "/rest/findSonicPath.view",
+      "handler_symbol": "subsonic.Router.FindSonicPath",
+      "file": "server/subsonic/api.go",
+      "line": 130,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-139",
+      "method": "ANY",
+      "path": "/rest/getAlbumList",
+      "handler_symbol": "subsonic.Router.GetAlbumList",
+      "file": "server/subsonic/api.go",
+      "line": 134,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-140",
+      "method": "ANY",
+      "path": "/rest/getAlbumList.view",
+      "handler_symbol": "subsonic.Router.GetAlbumList",
+      "file": "server/subsonic/api.go",
+      "line": 134,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-141",
+      "method": "ANY",
+      "path": "/rest/getAlbumList2",
+      "handler_symbol": "subsonic.Router.GetAlbumList2",
+      "file": "server/subsonic/api.go",
+      "line": 135,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-142",
+      "method": "ANY",
+      "path": "/rest/getAlbumList2.view",
+      "handler_symbol": "subsonic.Router.GetAlbumList2",
+      "file": "server/subsonic/api.go",
+      "line": 135,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-143",
+      "method": "ANY",
+      "path": "/rest/getStarred",
+      "handler_symbol": "subsonic.Router.GetStarred",
+      "file": "server/subsonic/api.go",
+      "line": 136,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-144",
+      "method": "ANY",
+      "path": "/rest/getStarred.view",
+      "handler_symbol": "subsonic.Router.GetStarred",
+      "file": "server/subsonic/api.go",
+      "line": 136,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-145",
+      "method": "ANY",
+      "path": "/rest/getStarred2",
+      "handler_symbol": "subsonic.Router.GetStarred2",
+      "file": "server/subsonic/api.go",
+      "line": 137,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-146",
+      "method": "ANY",
+      "path": "/rest/getStarred2.view",
+      "handler_symbol": "subsonic.Router.GetStarred2",
+      "file": "server/subsonic/api.go",
+      "line": 137,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-147",
+      "method": "ANY",
+      "path": "/rest/getNowPlaying",
+      "handler_symbol": "subsonic.Router.GetNowPlaying",
+      "file": "server/subsonic/api.go",
+      "line": 138,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-148",
+      "method": "ANY",
+      "path": "/rest/getNowPlaying.view",
+      "handler_symbol": "subsonic.Router.GetNowPlaying",
+      "file": "server/subsonic/api.go",
+      "line": 138,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-149",
+      "method": "ANY",
+      "path": "/rest/getRandomSongs",
+      "handler_symbol": "subsonic.Router.GetRandomSongs",
+      "file": "server/subsonic/api.go",
+      "line": 139,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-150",
+      "method": "ANY",
+      "path": "/rest/getRandomSongs.view",
+      "handler_symbol": "subsonic.Router.GetRandomSongs",
+      "file": "server/subsonic/api.go",
+      "line": 139,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-151",
+      "method": "ANY",
+      "path": "/rest/getSongsByGenre",
+      "handler_symbol": "subsonic.Router.GetSongsByGenre",
+      "file": "server/subsonic/api.go",
+      "line": 140,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-152",
+      "method": "ANY",
+      "path": "/rest/getSongsByGenre.view",
+      "handler_symbol": "subsonic.Router.GetSongsByGenre",
+      "file": "server/subsonic/api.go",
+      "line": 140,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-153",
+      "method": "ANY",
+      "path": "/rest/setRating",
+      "handler_symbol": "subsonic.Router.SetRating",
+      "file": "server/subsonic/api.go",
+      "line": 144,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-154",
+      "method": "ANY",
+      "path": "/rest/setRating.view",
+      "handler_symbol": "subsonic.Router.SetRating",
+      "file": "server/subsonic/api.go",
+      "line": 144,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-155",
+      "method": "ANY",
+      "path": "/rest/star",
+      "handler_symbol": "subsonic.Router.Star",
+      "file": "server/subsonic/api.go",
+      "line": 145,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-156",
+      "method": "ANY",
+      "path": "/rest/star.view",
+      "handler_symbol": "subsonic.Router.Star",
+      "file": "server/subsonic/api.go",
+      "line": 145,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-157",
+      "method": "ANY",
+      "path": "/rest/unstar",
+      "handler_symbol": "subsonic.Router.Unstar",
+      "file": "server/subsonic/api.go",
+      "line": 146,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-158",
+      "method": "ANY",
+      "path": "/rest/unstar.view",
+      "handler_symbol": "subsonic.Router.Unstar",
+      "file": "server/subsonic/api.go",
+      "line": 146,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-159",
+      "method": "ANY",
+      "path": "/rest/scrobble",
+      "handler_symbol": "subsonic.Router.Scrobble",
+      "file": "server/subsonic/api.go",
+      "line": 147,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-160",
+      "method": "ANY",
+      "path": "/rest/scrobble.view",
+      "handler_symbol": "subsonic.Router.Scrobble",
+      "file": "server/subsonic/api.go",
+      "line": 147,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-161",
+      "method": "ANY",
+      "path": "/rest/reportPlayback",
+      "handler_symbol": "subsonic.Router.ReportPlayback",
+      "file": "server/subsonic/api.go",
+      "line": 148,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-162",
+      "method": "ANY",
+      "path": "/rest/reportPlayback.view",
+      "handler_symbol": "subsonic.Router.ReportPlayback",
+      "file": "server/subsonic/api.go",
+      "line": 148,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-163",
+      "method": "ANY",
+      "path": "/rest/getPlaylists",
+      "handler_symbol": "subsonic.Router.GetPlaylists",
+      "file": "server/subsonic/api.go",
+      "line": 152,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-164",
+      "method": "ANY",
+      "path": "/rest/getPlaylists.view",
+      "handler_symbol": "subsonic.Router.GetPlaylists",
+      "file": "server/subsonic/api.go",
+      "line": 152,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-165",
+      "method": "ANY",
+      "path": "/rest/getPlaylist",
+      "handler_symbol": "subsonic.Router.GetPlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 153,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-166",
+      "method": "ANY",
+      "path": "/rest/getPlaylist.view",
+      "handler_symbol": "subsonic.Router.GetPlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 153,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-167",
+      "method": "ANY",
+      "path": "/rest/createPlaylist",
+      "handler_symbol": "subsonic.Router.CreatePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 154,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-168",
+      "method": "ANY",
+      "path": "/rest/createPlaylist.view",
+      "handler_symbol": "subsonic.Router.CreatePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 154,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-169",
+      "method": "ANY",
+      "path": "/rest/deletePlaylist",
+      "handler_symbol": "subsonic.Router.DeletePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 155,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-170",
+      "method": "ANY",
+      "path": "/rest/deletePlaylist.view",
+      "handler_symbol": "subsonic.Router.DeletePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 155,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-171",
+      "method": "ANY",
+      "path": "/rest/updatePlaylist",
+      "handler_symbol": "subsonic.Router.UpdatePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 156,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-172",
+      "method": "ANY",
+      "path": "/rest/updatePlaylist.view",
+      "handler_symbol": "subsonic.Router.UpdatePlaylist",
+      "file": "server/subsonic/api.go",
+      "line": 156,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-173",
+      "method": "ANY",
+      "path": "/rest/getBookmarks",
+      "handler_symbol": "subsonic.Router.GetBookmarks",
+      "file": "server/subsonic/api.go",
+      "line": 160,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-174",
+      "method": "ANY",
+      "path": "/rest/getBookmarks.view",
+      "handler_symbol": "subsonic.Router.GetBookmarks",
+      "file": "server/subsonic/api.go",
+      "line": 160,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-175",
+      "method": "ANY",
+      "path": "/rest/createBookmark",
+      "handler_symbol": "subsonic.Router.CreateBookmark",
+      "file": "server/subsonic/api.go",
+      "line": 161,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-176",
+      "method": "ANY",
+      "path": "/rest/createBookmark.view",
+      "handler_symbol": "subsonic.Router.CreateBookmark",
+      "file": "server/subsonic/api.go",
+      "line": 161,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-177",
+      "method": "ANY",
+      "path": "/rest/deleteBookmark",
+      "handler_symbol": "subsonic.Router.DeleteBookmark",
+      "file": "server/subsonic/api.go",
+      "line": 162,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-178",
+      "method": "ANY",
+      "path": "/rest/deleteBookmark.view",
+      "handler_symbol": "subsonic.Router.DeleteBookmark",
+      "file": "server/subsonic/api.go",
+      "line": 162,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-179",
+      "method": "ANY",
+      "path": "/rest/getPlayQueue",
+      "handler_symbol": "subsonic.Router.GetPlayQueue",
+      "file": "server/subsonic/api.go",
+      "line": 163,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-180",
+      "method": "ANY",
+      "path": "/rest/getPlayQueue.view",
+      "handler_symbol": "subsonic.Router.GetPlayQueue",
+      "file": "server/subsonic/api.go",
+      "line": 163,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-181",
+      "method": "ANY",
+      "path": "/rest/getPlayQueueByIndex",
+      "handler_symbol": "subsonic.Router.GetPlayQueueByIndex",
+      "file": "server/subsonic/api.go",
+      "line": 164,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-182",
+      "method": "ANY",
+      "path": "/rest/getPlayQueueByIndex.view",
+      "handler_symbol": "subsonic.Router.GetPlayQueueByIndex",
+      "file": "server/subsonic/api.go",
+      "line": 164,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-183",
+      "method": "ANY",
+      "path": "/rest/savePlayQueue",
+      "handler_symbol": "subsonic.Router.SavePlayQueue",
+      "file": "server/subsonic/api.go",
+      "line": 165,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-184",
+      "method": "ANY",
+      "path": "/rest/savePlayQueue.view",
+      "handler_symbol": "subsonic.Router.SavePlayQueue",
+      "file": "server/subsonic/api.go",
+      "line": 165,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-185",
+      "method": "ANY",
+      "path": "/rest/savePlayQueueByIndex",
+      "handler_symbol": "subsonic.Router.SavePlayQueueByIndex",
+      "file": "server/subsonic/api.go",
+      "line": 166,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-186",
+      "method": "ANY",
+      "path": "/rest/savePlayQueueByIndex.view",
+      "handler_symbol": "subsonic.Router.SavePlayQueueByIndex",
+      "file": "server/subsonic/api.go",
+      "line": 166,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-187",
+      "method": "ANY",
+      "path": "/rest/search2",
+      "handler_symbol": "subsonic.Router.Search2",
+      "file": "server/subsonic/api.go",
+      "line": 170,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-188",
+      "method": "ANY",
+      "path": "/rest/search2.view",
+      "handler_symbol": "subsonic.Router.Search2",
+      "file": "server/subsonic/api.go",
+      "line": 170,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-189",
+      "method": "ANY",
+      "path": "/rest/search3",
+      "handler_symbol": "subsonic.Router.Search3",
+      "file": "server/subsonic/api.go",
+      "line": 171,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-190",
+      "method": "ANY",
+      "path": "/rest/search3.view",
+      "handler_symbol": "subsonic.Router.Search3",
+      "file": "server/subsonic/api.go",
+      "line": 171,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-191",
+      "method": "ANY",
+      "path": "/rest/getUser",
+      "handler_symbol": "subsonic.Router.GetUser",
+      "file": "server/subsonic/api.go",
+      "line": 175,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-192",
+      "method": "ANY",
+      "path": "/rest/getUser.view",
+      "handler_symbol": "subsonic.Router.GetUser",
+      "file": "server/subsonic/api.go",
+      "line": 175,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-193",
+      "method": "ANY",
+      "path": "/rest/getUsers",
+      "handler_symbol": "subsonic.Router.GetUsers",
+      "file": "server/subsonic/api.go",
+      "line": 176,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-194",
+      "method": "ANY",
+      "path": "/rest/getUsers.view",
+      "handler_symbol": "subsonic.Router.GetUsers",
+      "file": "server/subsonic/api.go",
+      "line": 176,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-195",
+      "method": "ANY",
+      "path": "/rest/getScanStatus",
+      "handler_symbol": "subsonic.Router.GetScanStatus",
+      "file": "server/subsonic/api.go",
+      "line": 180,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-196",
+      "method": "ANY",
+      "path": "/rest/getScanStatus.view",
+      "handler_symbol": "subsonic.Router.GetScanStatus",
+      "file": "server/subsonic/api.go",
+      "line": 180,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-197",
+      "method": "ANY",
+      "path": "/rest/startScan",
+      "handler_symbol": "subsonic.Router.StartScan",
+      "file": "server/subsonic/api.go",
+      "line": 181,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-198",
+      "method": "ANY",
+      "path": "/rest/startScan.view",
+      "handler_symbol": "subsonic.Router.StartScan",
+      "file": "server/subsonic/api.go",
+      "line": 181,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-199",
+      "method": "ANY",
+      "path": "/rest/getAvatar",
+      "handler_symbol": "subsonic.Router.GetAvatar",
+      "file": "server/subsonic/api.go",
+      "line": 185,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-200",
+      "method": "ANY",
+      "path": "/rest/getAvatar.view",
+      "handler_symbol": "subsonic.Router.GetAvatar",
+      "file": "server/subsonic/api.go",
+      "line": 185,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-201",
+      "method": "ANY",
+      "path": "/rest/getLyrics",
+      "handler_symbol": "subsonic.Router.GetLyrics",
+      "file": "server/subsonic/api.go",
+      "line": 186,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-202",
+      "method": "ANY",
+      "path": "/rest/getLyrics.view",
+      "handler_symbol": "subsonic.Router.GetLyrics",
+      "file": "server/subsonic/api.go",
+      "line": 186,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-203",
+      "method": "ANY",
+      "path": "/rest/getLyricsBySongId",
+      "handler_symbol": "subsonic.Router.GetLyricsBySongId",
+      "file": "server/subsonic/api.go",
+      "line": 187,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-204",
+      "method": "ANY",
+      "path": "/rest/getLyricsBySongId.view",
+      "handler_symbol": "subsonic.Router.GetLyricsBySongId",
+      "file": "server/subsonic/api.go",
+      "line": 187,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-205",
+      "method": "ANY",
+      "path": "/rest/stream",
+      "handler_symbol": "subsonic.Router.Stream",
+      "file": "server/subsonic/api.go",
+      "line": 188,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-206",
+      "method": "ANY",
+      "path": "/rest/stream.view",
+      "handler_symbol": "subsonic.Router.Stream",
+      "file": "server/subsonic/api.go",
+      "line": 188,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-207",
+      "method": "ANY",
+      "path": "/rest/download",
+      "handler_symbol": "subsonic.Router.Download",
+      "file": "server/subsonic/api.go",
+      "line": 189,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-208",
+      "method": "ANY",
+      "path": "/rest/download.view",
+      "handler_symbol": "subsonic.Router.Download",
+      "file": "server/subsonic/api.go",
+      "line": 189,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-209",
+      "method": "ANY",
+      "path": "/rest/getTranscodeDecision",
+      "handler_symbol": "subsonic.Router.GetTranscodeDecision",
+      "file": "server/subsonic/api.go",
+      "line": 190,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-210",
+      "method": "ANY",
+      "path": "/rest/getTranscodeDecision.view",
+      "handler_symbol": "subsonic.Router.GetTranscodeDecision",
+      "file": "server/subsonic/api.go",
+      "line": 190,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-211",
+      "method": "ANY",
+      "path": "/rest/getTranscodeStream",
+      "handler_symbol": "subsonic.Router.GetTranscodeStream",
+      "file": "server/subsonic/api.go",
+      "line": 191,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-212",
+      "method": "ANY",
+      "path": "/rest/getTranscodeStream.view",
+      "handler_symbol": "subsonic.Router.GetTranscodeStream",
+      "file": "server/subsonic/api.go",
+      "line": 191,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-213",
+      "method": "ANY",
+      "path": "/rest/getCoverArt",
+      "handler_symbol": "subsonic.Router.GetCoverArt",
+      "file": "server/subsonic/api.go",
+      "line": 196,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-214",
+      "method": "ANY",
+      "path": "/rest/getCoverArt.view",
+      "handler_symbol": "subsonic.Router.GetCoverArt",
+      "file": "server/subsonic/api.go",
+      "line": 196,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-215",
+      "method": "ANY",
+      "path": "/rest/getInternetRadioStations",
+      "handler_symbol": "subsonic.Router.GetInternetRadios",
+      "file": "server/subsonic/api.go",
+      "line": 200,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-216",
+      "method": "ANY",
+      "path": "/rest/getInternetRadioStations.view",
+      "handler_symbol": "subsonic.Router.GetInternetRadios",
+      "file": "server/subsonic/api.go",
+      "line": 200,
+      "auth_expected": true,
+      "note": "addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-217",
+      "method": "ANY",
+      "path": "/rest/createInternetRadioStation",
+      "handler_symbol": "subsonic.Router.CreateInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 203,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-218",
+      "method": "ANY",
+      "path": "/rest/createInternetRadioStation.view",
+      "handler_symbol": "subsonic.Router.CreateInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 203,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-219",
+      "method": "ANY",
+      "path": "/rest/deleteInternetRadioStation",
+      "handler_symbol": "subsonic.Router.DeleteInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 204,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-220",
+      "method": "ANY",
+      "path": "/rest/deleteInternetRadioStation.view",
+      "handler_symbol": "subsonic.Router.DeleteInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 204,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-221",
+      "method": "ANY",
+      "path": "/rest/updateInternetRadioStation",
+      "handler_symbol": "subsonic.Router.UpdateInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 205,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-222",
+      "method": "ANY",
+      "path": "/rest/updateInternetRadioStation.view",
+      "handler_symbol": "subsonic.Router.UpdateInternetRadio",
+      "file": "server/subsonic/api.go",
+      "line": 205,
+      "auth_expected": true,
+      "note": "adminOnly; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-223",
+      "method": "ANY",
+      "path": "/rest/getShares",
+      "handler_symbol": "subsonic.Router.GetShares",
+      "file": "server/subsonic/api.go",
+      "line": 211,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-224",
+      "method": "ANY",
+      "path": "/rest/getShares.view",
+      "handler_symbol": "subsonic.Router.GetShares",
+      "file": "server/subsonic/api.go",
+      "line": 211,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-225",
+      "method": "ANY",
+      "path": "/rest/createShare",
+      "handler_symbol": "subsonic.Router.CreateShare",
+      "file": "server/subsonic/api.go",
+      "line": 212,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-226",
+      "method": "ANY",
+      "path": "/rest/createShare.view",
+      "handler_symbol": "subsonic.Router.CreateShare",
+      "file": "server/subsonic/api.go",
+      "line": 212,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-227",
+      "method": "ANY",
+      "path": "/rest/updateShare",
+      "handler_symbol": "subsonic.Router.UpdateShare",
+      "file": "server/subsonic/api.go",
+      "line": 213,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-228",
+      "method": "ANY",
+      "path": "/rest/updateShare.view",
+      "handler_symbol": "subsonic.Router.UpdateShare",
+      "file": "server/subsonic/api.go",
+      "line": 213,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-229",
+      "method": "ANY",
+      "path": "/rest/deleteShare",
+      "handler_symbol": "subsonic.Router.DeleteShare",
+      "file": "server/subsonic/api.go",
+      "line": 214,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-230",
+      "method": "ANY",
+      "path": "/rest/deleteShare.view",
+      "handler_symbol": "subsonic.Router.DeleteShare",
+      "file": "server/subsonic/api.go",
+      "line": 214,
+      "auth_expected": true,
+      "note": "Real handler when EnableSharing (default true); h501 stub otherwise (line 217); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-231",
+      "method": "ANY",
+      "path": "/rest/jukeboxControl",
+      "handler_symbol": "subsonic.Router.JukeboxControl",
+      "file": "server/subsonic/api.go",
+      "line": 223,
+      "auth_expected": true,
+      "note": "Real handler only when Jukebox.Enabled (default false); h501 stub otherwise (line 226); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-232",
+      "method": "ANY",
+      "path": "/rest/jukeboxControl.view",
+      "handler_symbol": "subsonic.Router.JukeboxControl",
+      "file": "server/subsonic/api.go",
+      "line": 223,
+      "auth_expected": true,
+      "note": "Real handler only when Jukebox.Enabled (default false); h501 stub otherwise (line 226); addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-233",
+      "method": "ANY",
+      "path": "/rest/getPodcasts",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-234",
+      "method": "ANY",
+      "path": "/rest/getPodcasts.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-235",
+      "method": "ANY",
+      "path": "/rest/getNewestPodcasts",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-236",
+      "method": "ANY",
+      "path": "/rest/getNewestPodcasts.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-237",
+      "method": "ANY",
+      "path": "/rest/refreshPodcasts",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-238",
+      "method": "ANY",
+      "path": "/rest/refreshPodcasts.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-239",
+      "method": "ANY",
+      "path": "/rest/createPodcastChannel",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-240",
+      "method": "ANY",
+      "path": "/rest/createPodcastChannel.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-241",
+      "method": "ANY",
+      "path": "/rest/deletePodcastChannel",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-242",
+      "method": "ANY",
+      "path": "/rest/deletePodcastChannel.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-243",
+      "method": "ANY",
+      "path": "/rest/deletePodcastEpisode",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-244",
+      "method": "ANY",
+      "path": "/rest/deletePodcastEpisode.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-245",
+      "method": "ANY",
+      "path": "/rest/downloadPodcastEpisode",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-246",
+      "method": "ANY",
+      "path": "/rest/downloadPodcastEpisode.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 230,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-247",
+      "method": "ANY",
+      "path": "/rest/createUser",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-248",
+      "method": "ANY",
+      "path": "/rest/createUser.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-249",
+      "method": "ANY",
+      "path": "/rest/updateUser",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-250",
+      "method": "ANY",
+      "path": "/rest/updateUser.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-251",
+      "method": "ANY",
+      "path": "/rest/deleteUser",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-252",
+      "method": "ANY",
+      "path": "/rest/deleteUser.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-253",
+      "method": "ANY",
+      "path": "/rest/changePassword",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-254",
+      "method": "ANY",
+      "path": "/rest/changePassword.view",
+      "handler_symbol": "subsonic.h501",
+      "file": "server/subsonic/api.go",
+      "line": 232,
+      "auth_expected": true,
+      "note": "Stub: HTTP 501 not implemented; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-255",
+      "method": "ANY",
+      "path": "/rest/search",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 235,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-256",
+      "method": "ANY",
+      "path": "/rest/search.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 235,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-257",
+      "method": "ANY",
+      "path": "/rest/getChatMessages",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 236,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-258",
+      "method": "ANY",
+      "path": "/rest/getChatMessages.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 236,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-259",
+      "method": "ANY",
+      "path": "/rest/addChatMessage",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 236,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-260",
+      "method": "ANY",
+      "path": "/rest/addChatMessage.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 236,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-261",
+      "method": "ANY",
+      "path": "/rest/getVideos",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-262",
+      "method": "ANY",
+      "path": "/rest/getVideos.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-263",
+      "method": "ANY",
+      "path": "/rest/getVideoInfo",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-264",
+      "method": "ANY",
+      "path": "/rest/getVideoInfo.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-265",
+      "method": "ANY",
+      "path": "/rest/getCaptions",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-266",
+      "method": "ANY",
+      "path": "/rest/getCaptions.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-267",
+      "method": "ANY",
+      "path": "/rest/hls",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-268",
+      "method": "ANY",
+      "path": "/rest/hls.view",
+      "handler_symbol": "subsonic.h410",
+      "file": "server/subsonic/api.go",
+      "line": 237,
+      "auth_expected": true,
+      "note": "Stub: HTTP 410 gone; addHandler registers r.HandleFunc for /name and /name.view (api.go:294-296), all methods"
+    },
+    {
+      "id": "RT-269",
+      "method": "ANY",
+      "path": "/share/img/{id}",
+      "handler_symbol": "public.Router.handleImages",
+      "file": "server/public/public.go",
+      "line": 46,
+      "auth_expected": false,
+      "note": "Public artwork by signed token id"
+    },
+    {
+      "id": "RT-270",
+      "method": "ANY",
+      "path": "/share/s/{id}",
+      "handler_symbol": "public.Router.handleStream",
+      "file": "server/public/public.go",
+      "line": 49,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true)"
+    },
+    {
+      "id": "RT-271",
+      "method": "ANY",
+      "path": "/share/d/{id}",
+      "handler_symbol": "public.Router.handleDownloads",
+      "file": "server/public/public.go",
+      "line": 51,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true) and EnableDownloads (default true)"
+    },
+    {
+      "id": "RT-272",
+      "method": "ANY",
+      "path": "/share/{id}/m3u",
+      "handler_symbol": "public.Router.handleM3U",
+      "file": "server/public/public.go",
+      "line": 53,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true)"
+    },
+    {
+      "id": "RT-273",
+      "method": "ANY",
+      "path": "/share/{id}",
+      "handler_symbol": "public.Router.handleShares",
+      "file": "server/public/public.go",
+      "line": 54,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true)"
+    },
+    {
+      "id": "RT-274",
+      "method": "ANY",
+      "path": "/share",
+      "handler_symbol": "public.Router.handleShares",
+      "file": "server/public/public.go",
+      "line": 55,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true); registered as /share/"
+    },
+    {
+      "id": "RT-275",
+      "method": "ANY",
+      "path": "/share/*",
+      "handler_symbol": "public.Router.assetsHandler",
+      "file": "server/public/public.go",
+      "line": 56,
+      "auth_expected": false,
+      "note": "Public share endpoints; registered when EnableSharing (default true)"
+    },
+    {
+      "id": "RT-276",
+      "method": "GET",
+      "path": "/jellyfin/system/info/public",
+      "handler_symbol": "jellyfin.Router.getPublicSystemInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 68,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-277",
+      "method": "GET",
+      "path": "/jellyfin/system/ping",
+      "handler_symbol": "jellyfin.Router.ping",
+      "file": "server/jellyfin/api.go",
+      "line": 69,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-278",
+      "method": "POST",
+      "path": "/jellyfin/system/ping",
+      "handler_symbol": "jellyfin.Router.ping",
+      "file": "server/jellyfin/api.go",
+      "line": 70,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-279",
+      "method": "GET",
+      "path": "/jellyfin/quickconnect/enabled",
+      "handler_symbol": "jellyfin.Router.quickConnectEnabled",
+      "file": "server/jellyfin/api.go",
+      "line": 71,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-280",
+      "method": "POST",
+      "path": "/jellyfin/users/authenticatebyname",
+      "handler_symbol": "jellyfin.Router.authenticateByName",
+      "file": "server/jellyfin/api.go",
+      "line": 78,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-281",
+      "method": "POST",
+      "path": "/jellyfin/quickconnect/initiate",
+      "handler_symbol": "jellyfin.Router.quickConnectInitiate",
+      "file": "server/jellyfin/api.go",
+      "line": 80,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-282",
+      "method": "POST",
+      "path": "/jellyfin/users/authenticatewithquickconnect",
+      "handler_symbol": "jellyfin.Router.authenticateWithQuickConnect",
+      "file": "server/jellyfin/api.go",
+      "line": 81,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-283",
+      "method": "GET",
+      "path": "/jellyfin/quickconnect/connect",
+      "handler_symbol": "jellyfin.Router.quickConnectConnect",
+      "file": "server/jellyfin/api.go",
+      "line": 83,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-284",
+      "method": "GET",
+      "path": "/jellyfin/users/public",
+      "handler_symbol": "jellyfin.Router.getPublicUsers",
+      "file": "server/jellyfin/api.go",
+      "line": 84,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-285",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/images/{type}",
+      "handler_symbol": "jellyfin.Router.getItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 92,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively; artwork intentionally public (api.go:85)"
+    },
+    {
+      "id": "RT-286",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/images/{type}/{index}",
+      "handler_symbol": "jellyfin.Router.getItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 93,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively; artwork intentionally public (api.go:85)"
+    },
+    {
+      "id": "RT-287",
+      "method": "HEAD",
+      "path": "/jellyfin/items/{itemId}/images/{type}",
+      "handler_symbol": "jellyfin.Router.getItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 94,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively; artwork intentionally public (api.go:85)"
+    },
+    {
+      "id": "RT-288",
+      "method": "HEAD",
+      "path": "/jellyfin/items/{itemId}/images/{type}/{index}",
+      "handler_symbol": "jellyfin.Router.getItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 95,
+      "auth_expected": false,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively; artwork intentionally public (api.go:85)"
+    },
+    {
+      "id": "RT-289",
+      "method": "GET",
+      "path": "/jellyfin/system/info",
+      "handler_symbol": "jellyfin.Router.getSystemInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 104,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-290",
+      "method": "GET",
+      "path": "/jellyfin/system/endpoint",
+      "handler_symbol": "jellyfin.Router.getEndpointInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 105,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-291",
+      "method": "GET",
+      "path": "/jellyfin/userviews",
+      "handler_symbol": "jellyfin.Router.getUserViews",
+      "file": "server/jellyfin/api.go",
+      "line": 106,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-292",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}/views",
+      "handler_symbol": "jellyfin.Router.getUserViews",
+      "file": "server/jellyfin/api.go",
+      "line": 107,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-293",
+      "method": "GET",
+      "path": "/jellyfin/users/me",
+      "handler_symbol": "jellyfin.Router.getCurrentUser",
+      "file": "server/jellyfin/api.go",
+      "line": 108,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-294",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}",
+      "handler_symbol": "jellyfin.Router.getCurrentUser",
+      "file": "server/jellyfin/api.go",
+      "line": 109,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-295",
+      "method": "POST",
+      "path": "/jellyfin/quickconnect/authorize",
+      "handler_symbol": "jellyfin.Router.quickConnectAuthorize",
+      "file": "server/jellyfin/api.go",
+      "line": 115,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-296",
+      "method": "GET",
+      "path": "/jellyfin/items",
+      "handler_symbol": "jellyfin.Router.getItems",
+      "file": "server/jellyfin/api.go",
+      "line": 123,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-297",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}/items",
+      "handler_symbol": "jellyfin.Router.getItems",
+      "file": "server/jellyfin/api.go",
+      "line": 124,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-298",
+      "method": "GET",
+      "path": "/jellyfin/items/latest",
+      "handler_symbol": "jellyfin.Router.getLatest",
+      "file": "server/jellyfin/api.go",
+      "line": 125,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-299",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}/items/latest",
+      "handler_symbol": "jellyfin.Router.getLatest",
+      "file": "server/jellyfin/api.go",
+      "line": 126,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-300",
+      "method": "GET",
+      "path": "/jellyfin/artists",
+      "handler_symbol": "jellyfin.Router.getArtists",
+      "file": "server/jellyfin/api.go",
+      "line": 127,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-301",
+      "method": "GET",
+      "path": "/jellyfin/artists/albumartists",
+      "handler_symbol": "jellyfin.Router.getAlbumArtists",
+      "file": "server/jellyfin/api.go",
+      "line": 128,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-302",
+      "method": "GET",
+      "path": "/jellyfin/playlists/{playlistId}/items",
+      "handler_symbol": "jellyfin.Router.getPlaylistItems",
+      "file": "server/jellyfin/api.go",
+      "line": 129,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-303",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}",
+      "handler_symbol": "jellyfin.Router.getItem",
+      "file": "server/jellyfin/api.go",
+      "line": 132,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-304",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}/items/{itemId}",
+      "handler_symbol": "jellyfin.Router.getItem",
+      "file": "server/jellyfin/api.go",
+      "line": 133,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-305",
+      "method": "DELETE",
+      "path": "/jellyfin/items/{itemId}",
+      "handler_symbol": "jellyfin.Router.deleteItem",
+      "file": "server/jellyfin/api.go",
+      "line": 134,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-306",
+      "method": "POST",
+      "path": "/jellyfin/userfavoriteitems/{itemId}",
+      "handler_symbol": "jellyfin.Router.markFavorite",
+      "file": "server/jellyfin/api.go",
+      "line": 138,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-307",
+      "method": "DELETE",
+      "path": "/jellyfin/userfavoriteitems/{itemId}",
+      "handler_symbol": "jellyfin.Router.unmarkFavorite",
+      "file": "server/jellyfin/api.go",
+      "line": 139,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-308",
+      "method": "POST",
+      "path": "/jellyfin/users/{userId}/favoriteitems/{itemId}",
+      "handler_symbol": "jellyfin.Router.markFavorite",
+      "file": "server/jellyfin/api.go",
+      "line": 140,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-309",
+      "method": "DELETE",
+      "path": "/jellyfin/users/{userId}/favoriteitems/{itemId}",
+      "handler_symbol": "jellyfin.Router.unmarkFavorite",
+      "file": "server/jellyfin/api.go",
+      "line": 141,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-310",
+      "method": "POST",
+      "path": "/jellyfin/useritems/{itemId}/rating",
+      "handler_symbol": "jellyfin.Router.setRating",
+      "file": "server/jellyfin/api.go",
+      "line": 142,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-311",
+      "method": "DELETE",
+      "path": "/jellyfin/useritems/{itemId}/rating",
+      "handler_symbol": "jellyfin.Router.removeRating",
+      "file": "server/jellyfin/api.go",
+      "line": 143,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-312",
+      "method": "POST",
+      "path": "/jellyfin/users/{userId}/items/{itemId}/rating",
+      "handler_symbol": "jellyfin.Router.setRating",
+      "file": "server/jellyfin/api.go",
+      "line": 144,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-313",
+      "method": "DELETE",
+      "path": "/jellyfin/users/{userId}/items/{itemId}/rating",
+      "handler_symbol": "jellyfin.Router.removeRating",
+      "file": "server/jellyfin/api.go",
+      "line": 145,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-314",
+      "method": "GET",
+      "path": "/jellyfin/useritems/{itemId}/userdata",
+      "handler_symbol": "jellyfin.Router.getUserItemData",
+      "file": "server/jellyfin/api.go",
+      "line": 149,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-315",
+      "method": "GET",
+      "path": "/jellyfin/users/{userId}/items/{itemId}/userdata",
+      "handler_symbol": "jellyfin.Router.getUserItemData",
+      "file": "server/jellyfin/api.go",
+      "line": 150,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-316",
+      "method": "POST",
+      "path": "/jellyfin/useritems/{itemId}/userdata",
+      "handler_symbol": "jellyfin.Router.updateUserItemData",
+      "file": "server/jellyfin/api.go",
+      "line": 151,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-317",
+      "method": "POST",
+      "path": "/jellyfin/users/{userId}/items/{itemId}/userdata",
+      "handler_symbol": "jellyfin.Router.updateUserItemData",
+      "file": "server/jellyfin/api.go",
+      "line": 152,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-318",
+      "method": "GET",
+      "path": "/jellyfin/artists/{itemId}/similar",
+      "handler_symbol": "jellyfin.Router.getSimilarArtists",
+      "file": "server/jellyfin/api.go",
+      "line": 154,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-319",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/similar",
+      "handler_symbol": "jellyfin.Router.getSimilarItems",
+      "file": "server/jellyfin/api.go",
+      "line": 155,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-320",
+      "method": "GET",
+      "path": "/jellyfin/albums/{itemId}/similar",
+      "handler_symbol": "jellyfin.Router.getSimilarAlbums",
+      "file": "server/jellyfin/api.go",
+      "line": 156,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-321",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMix",
+      "file": "server/jellyfin/api.go",
+      "line": 157,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-322",
+      "method": "GET",
+      "path": "/jellyfin/songs/{itemId}/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMix",
+      "file": "server/jellyfin/api.go",
+      "line": 158,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-323",
+      "method": "GET",
+      "path": "/jellyfin/albums/{itemId}/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMix",
+      "file": "server/jellyfin/api.go",
+      "line": 159,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-324",
+      "method": "GET",
+      "path": "/jellyfin/artists/{itemId}/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMix",
+      "file": "server/jellyfin/api.go",
+      "line": 160,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-325",
+      "method": "GET",
+      "path": "/jellyfin/playlists/{itemId}/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMix",
+      "file": "server/jellyfin/api.go",
+      "line": 161,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-326",
+      "method": "GET",
+      "path": "/jellyfin/artists/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMixByQuery",
+      "file": "server/jellyfin/api.go",
+      "line": 162,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-327",
+      "method": "GET",
+      "path": "/jellyfin/musicgenres/instantmix",
+      "handler_symbol": "jellyfin.Router.getInstantMixByQuery",
+      "file": "server/jellyfin/api.go",
+      "line": 163,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-328",
+      "method": "GET",
+      "path": "/jellyfin/genres",
+      "handler_symbol": "jellyfin.Router.getGenres",
+      "file": "server/jellyfin/api.go",
+      "line": 164,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-329",
+      "method": "GET",
+      "path": "/jellyfin/musicgenres",
+      "handler_symbol": "jellyfin.Router.getGenres",
+      "file": "server/jellyfin/api.go",
+      "line": 165,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-330",
+      "method": "GET",
+      "path": "/jellyfin/studios",
+      "handler_symbol": "jellyfin.Router.getStudios",
+      "file": "server/jellyfin/api.go",
+      "line": 166,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-331",
+      "method": "GET",
+      "path": "/jellyfin/items/filters",
+      "handler_symbol": "jellyfin.Router.getQueryFiltersLegacy",
+      "file": "server/jellyfin/api.go",
+      "line": 167,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-332",
+      "method": "POST",
+      "path": "/jellyfin/playlists",
+      "handler_symbol": "jellyfin.Router.createPlaylist",
+      "file": "server/jellyfin/api.go",
+      "line": 169,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-333",
+      "method": "GET",
+      "path": "/jellyfin/playlists/{playlistId}",
+      "handler_symbol": "jellyfin.Router.getPlaylist",
+      "file": "server/jellyfin/api.go",
+      "line": 170,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-334",
+      "method": "POST",
+      "path": "/jellyfin/playlists/{playlistId}",
+      "handler_symbol": "jellyfin.Router.updatePlaylist",
+      "file": "server/jellyfin/api.go",
+      "line": 171,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-335",
+      "method": "POST",
+      "path": "/jellyfin/playlists/{playlistId}/items",
+      "handler_symbol": "jellyfin.Router.addToPlaylist",
+      "file": "server/jellyfin/api.go",
+      "line": 172,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-336",
+      "method": "DELETE",
+      "path": "/jellyfin/playlists/{playlistId}/items",
+      "handler_symbol": "jellyfin.Router.removeFromPlaylist",
+      "file": "server/jellyfin/api.go",
+      "line": 173,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-337",
+      "method": "POST",
+      "path": "/jellyfin/playlists/{playlistId}/items/{entryId}/move/{newIndex}",
+      "handler_symbol": "jellyfin.Router.movePlaylistItem",
+      "file": "server/jellyfin/api.go",
+      "line": 174,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-338",
+      "method": "GET",
+      "path": "/jellyfin/playlists/{playlistId}/users",
+      "handler_symbol": "jellyfin.Router.getPlaylistUsers",
+      "file": "server/jellyfin/api.go",
+      "line": 175,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-339",
+      "method": "GET",
+      "path": "/jellyfin/playlists/{playlistId}/users/{userId}",
+      "handler_symbol": "jellyfin.Router.getPlaylistUser",
+      "file": "server/jellyfin/api.go",
+      "line": 176,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-340",
+      "method": "POST",
+      "path": "/jellyfin/items/{itemId}/images/{type}",
+      "handler_symbol": "jellyfin.Router.postItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 180,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-341",
+      "method": "DELETE",
+      "path": "/jellyfin/items/{itemId}/images/{type}",
+      "handler_symbol": "jellyfin.Router.deleteItemImage",
+      "file": "server/jellyfin/api.go",
+      "line": 181,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-342",
+      "method": "GET",
+      "path": "/jellyfin/audio/{itemId}/stream",
+      "handler_symbol": "jellyfin.Router.streamAudio",
+      "file": "server/jellyfin/api.go",
+      "line": 183,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-343",
+      "method": "GET",
+      "path": "/jellyfin/audio/{itemId}/stream.{container}",
+      "handler_symbol": "jellyfin.Router.streamAudio",
+      "file": "server/jellyfin/api.go",
+      "line": 184,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-344",
+      "method": "GET",
+      "path": "/jellyfin/audio/{itemId}/universal",
+      "handler_symbol": "jellyfin.Router.streamUniversal",
+      "file": "server/jellyfin/api.go",
+      "line": 185,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-345",
+      "method": "HEAD",
+      "path": "/jellyfin/audio/{itemId}/stream",
+      "handler_symbol": "jellyfin.Router.streamAudio",
+      "file": "server/jellyfin/api.go",
+      "line": 187,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-346",
+      "method": "HEAD",
+      "path": "/jellyfin/audio/{itemId}/stream.{container}",
+      "handler_symbol": "jellyfin.Router.streamAudio",
+      "file": "server/jellyfin/api.go",
+      "line": 188,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-347",
+      "method": "HEAD",
+      "path": "/jellyfin/audio/{itemId}/universal",
+      "handler_symbol": "jellyfin.Router.streamUniversal",
+      "file": "server/jellyfin/api.go",
+      "line": 189,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-348",
+      "method": "GET",
+      "path": "/jellyfin/audio/{itemId}/main.m3u8",
+      "handler_symbol": "jellyfin.Router.streamHls",
+      "file": "server/jellyfin/api.go",
+      "line": 190,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-349",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/playbackinfo",
+      "handler_symbol": "jellyfin.Router.getPlaybackInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 191,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-350",
+      "method": "POST",
+      "path": "/jellyfin/items/{itemId}/playbackinfo",
+      "handler_symbol": "jellyfin.Router.getPlaybackInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 192,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-351",
+      "method": "GET",
+      "path": "/jellyfin/livetv/channels",
+      "handler_symbol": "jellyfin.Router.getLiveTvChannels",
+      "file": "server/jellyfin/api.go",
+      "line": 193,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-352",
+      "method": "GET",
+      "path": "/jellyfin/audio/{itemId}/lyrics",
+      "handler_symbol": "jellyfin.Router.getLyrics",
+      "file": "server/jellyfin/api.go",
+      "line": 194,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-353",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/file",
+      "handler_symbol": "jellyfin.Router.streamFile",
+      "file": "server/jellyfin/api.go",
+      "line": 196,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-354",
+      "method": "GET",
+      "path": "/jellyfin/items/{itemId}/download",
+      "handler_symbol": "jellyfin.Router.downloadFile",
+      "file": "server/jellyfin/api.go",
+      "line": 197,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-355",
+      "method": "HEAD",
+      "path": "/jellyfin/items/{itemId}/file",
+      "handler_symbol": "jellyfin.Router.streamFile",
+      "file": "server/jellyfin/api.go",
+      "line": 198,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-356",
+      "method": "HEAD",
+      "path": "/jellyfin/items/{itemId}/download",
+      "handler_symbol": "jellyfin.Router.downloadFile",
+      "file": "server/jellyfin/api.go",
+      "line": 199,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-357",
+      "method": "POST",
+      "path": "/jellyfin/sessions/playing",
+      "handler_symbol": "jellyfin.Router.reportPlaybackStart",
+      "file": "server/jellyfin/api.go",
+      "line": 201,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-358",
+      "method": "POST",
+      "path": "/jellyfin/sessions/playing/progress",
+      "handler_symbol": "jellyfin.Router.reportPlaybackProgress",
+      "file": "server/jellyfin/api.go",
+      "line": 202,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-359",
+      "method": "POST",
+      "path": "/jellyfin/sessions/playing/stopped",
+      "handler_symbol": "jellyfin.Router.reportPlaybackStopped",
+      "file": "server/jellyfin/api.go",
+      "line": 203,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-360",
+      "method": "POST",
+      "path": "/jellyfin/sessions/playing/ping",
+      "handler_symbol": "jellyfin.Router.acknowledge",
+      "file": "server/jellyfin/api.go",
+      "line": 204,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-361",
+      "method": "POST",
+      "path": "/jellyfin/sessions/capabilities",
+      "handler_symbol": "jellyfin.Router.acknowledge",
+      "file": "server/jellyfin/api.go",
+      "line": 205,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-362",
+      "method": "POST",
+      "path": "/jellyfin/sessions/capabilities/full",
+      "handler_symbol": "jellyfin.Router.acknowledge",
+      "file": "server/jellyfin/api.go",
+      "line": 206,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-363",
+      "method": "GET",
+      "path": "/jellyfin/socket",
+      "handler_symbol": "jellyfin.Router.handleSocket",
+      "file": "server/jellyfin/api.go",
+      "line": 209,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively; WebSocket"
+    },
+    {
+      "id": "RT-364",
+      "method": "GET",
+      "path": "/jellyfin/audiomuseai/info",
+      "handler_symbol": "jellyfin.Router.audioMuseInfo",
+      "file": "server/jellyfin/api.go",
+      "line": 211,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-365",
+      "method": "GET",
+      "path": "/jellyfin/audiomuseai/health",
+      "handler_symbol": "jellyfin.Router.audioMuseHealth",
+      "file": "server/jellyfin/api.go",
+      "line": 212,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-366",
+      "method": "GET",
+      "path": "/jellyfin/audiomuseai/similar_tracks",
+      "handler_symbol": "jellyfin.Router.audioMuseSimilarTracks",
+      "file": "server/jellyfin/api.go",
+      "line": 213,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-367",
+      "method": "GET",
+      "path": "/jellyfin/audiomuseai/find_path",
+      "handler_symbol": "jellyfin.Router.audioMuseFindPath",
+      "file": "server/jellyfin/api.go",
+      "line": 214,
+      "auth_expected": true,
+      "note": "Mounted only when Jellyfin.Enabled (default false, conf/configuration.go:1194); paths matched case-insensitively"
+    },
+    {
+      "id": "RT-368",
+      "method": "GET",
+      "path": "/api/v1/openapi.json",
+      "handler_symbol": "apiv1.specHandler",
+      "file": "server/apiv1/api.go",
+      "line": 64,
+      "auth_expected": false,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-369",
+      "method": "GET",
+      "path": "/api/v1/openapi.yaml",
+      "handler_symbol": "apiv1.specHandler",
+      "file": "server/apiv1/api.go",
+      "line": 65,
+      "auth_expected": false,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-370",
+      "method": "GET",
+      "path": "/api/v1/auth/grants",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.ListGrants",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1161,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-371",
+      "method": "DELETE",
+      "path": "/api/v1/auth/grants/{id}",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.RevokeGrant",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1164,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-372",
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.Login",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1167,
+      "auth_expected": false,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-373",
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.Logout",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1170,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-374",
+      "method": "POST",
+      "path": "/api/v1/auth/password",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.ChangePassword",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1173,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-375",
+      "method": "POST",
+      "path": "/api/v1/auth/setup",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.SetupFirstAdmin",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1176,
+      "auth_expected": false,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-376",
+      "method": "GET",
+      "path": "/api/v1/capabilities",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.GetCapabilities",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1179,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-377",
+      "method": "GET",
+      "path": "/api/v1/server",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.GetServerInfo",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1182,
+      "auth_expected": false,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-378",
+      "method": "GET",
+      "path": "/api/v1/tracks",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.ListTracks",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1185,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-379",
+      "method": "GET",
+      "path": "/api/v1/tracks/{id}",
+      "handler_symbol": "apiv1.ServerInterfaceWrapper.GetTrack",
+      "file": "server/apiv1/api_gen.go",
+      "line": 1188,
+      "auth_expected": true,
+      "note": "Mounted only when DevAPIv1 (default false, conf/configuration.go:1227). Routes generated by oapi-codegen but registered at runtime via HandlerWithOptions (api.go:77); auth from OpenAPI security enforced by gate (api.go:48)"
+    },
+    {
+      "id": "RT-380",
+      "method": "ANY",
+      "path": "/metrics",
+      "handler_symbol": "metrics.metrics.GetHandler",
+      "file": "core/metrics/prometheus.go",
+      "line": 102,
+      "auth_expected": false,
+      "note": "Mounted at Prometheus.MetricsPath (default /metrics) only when Prometheus.Enabled (default false); BasicAuth only if Prometheus.Password set"
+    },
+    {
+      "id": "RT-381",
+      "method": "ANY",
+      "path": "/debug/*",
+      "handler_symbol": "chi.middleware.Profiler",
+      "file": "cmd/root.go",
+      "line": 150,
+      "auth_expected": false,
+      "note": "pprof routes from chi middleware.Profiler; only when DevEnableProfiler (default false)"
+    },
+    {
+      "id": "RT-382",
+      "method": "ANY",
+      "path": "/backgrounds",
+      "handler_symbol": "backgrounds.Handler.ServeHTTP",
+      "file": "cmd/root.go",
+      "line": 153,
+      "auth_expected": false,
+      "note": "Mounted at UILoginBackgroundURL when it starts with '/' (default /backgrounds, consts/consts.go:74)"
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "db/db.go",
+      "line": 89,
+      "note": "mattn/go-sqlite3 custom driver"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "persistence/playqueue_repository.go",
+      "line": 36
+    },
+    {
+      "id": "DS-03",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "persistence/user_repository.go",
+      "line": 178
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "persistence/artist_repository.go",
+      "line": 224
+    },
+    {
+      "id": "DS-05",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "persistence/mediafile_repository.go",
+      "line": 173
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "ext:host:ws.audioscrobbler.com",
+      "file": "adapters/lastfm/client.go",
+      "line": 23,
+      "note": "Last.fm API"
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "ext:host:api.listenbrainz.org",
+      "file": "adapters/listenbrainz/client.go",
+      "line": 21
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "ext:host:labs.api.listenbrainz.org",
+      "file": "adapters/listenbrainz/client.go",
+      "line": 22
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "ext:host:api.deezer.com",
+      "file": "adapters/deezer/client.go",
+      "line": 20
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "ext:host:auth.deezer.com",
+      "file": "adapters/deezer/client.go",
+      "line": 21
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "ext:host:pipe.deezer.com",
+      "file": "adapters/deezer/client.go",
+      "line": 199
+    },
+    {
+      "id": "EXT-07",
+      "canonical": "subprocess",
+      "file": "core/ffmpeg/ffmpeg.go",
+      "line": 160,
+      "note": "ffmpeg transcoding subprocess"
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "main.main",
+      "file": "main.go",
+      "line": 11
+    },
+    {
+      "id": "EP-02",
+      "kind": "cli",
+      "symbol": "cmd.rootCmd",
+      "file": "cmd/root.go",
+      "line": 38,
+      "note": "Default action runs the server (runNavidrome)"
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "cmd.backupRoot",
+      "file": "cmd/backup.go",
+      "line": 41,
+      "note": "navidrome backup"
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "cmd.backupCmd",
+      "file": "cmd/backup.go",
+      "line": 48,
+      "note": "navidrome backup create"
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "cmd.pruneCmd",
+      "file": "cmd/backup.go",
+      "line": 57,
+      "note": "navidrome backup prune"
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "cmd.restoreCommand",
+      "file": "cmd/backup.go",
+      "line": 66,
+      "note": "navidrome backup restore"
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "cmd.doctorCmd",
+      "file": "cmd/doctor.go",
+      "line": 18,
+      "note": "navidrome doctor"
+    },
+    {
+      "id": "EP-08",
+      "kind": "cli",
+      "symbol": "cmd.inspectCmd",
+      "file": "cmd/inspect.go",
+      "line": 29,
+      "note": "navidrome inspect"
+    },
+    {
+      "id": "EP-09",
+      "kind": "cli",
+      "symbol": "cmd.missingCmd",
+      "file": "cmd/missing.go",
+      "line": 33,
+      "note": "navidrome missing"
+    },
+    {
+      "id": "EP-10",
+      "kind": "cli",
+      "symbol": "cmd.missingListCmd",
+      "file": "cmd/missing.go",
+      "line": 39,
+      "note": "navidrome missing list"
+    },
+    {
+      "id": "EP-11",
+      "kind": "cli",
+      "symbol": "cmd.missingFixCmd",
+      "file": "cmd/missing.go",
+      "line": 47,
+      "note": "navidrome missing fix"
+    },
+    {
+      "id": "EP-12",
+      "kind": "cli",
+      "symbol": "cmd.artworkCmd",
+      "file": "cmd/artwork.go",
+      "line": 69,
+      "note": "navidrome artwork"
+    },
+    {
+      "id": "EP-13",
+      "kind": "cli",
+      "symbol": "cmd.artworkExplainCmd",
+      "file": "cmd/artwork.go",
+      "line": 74,
+      "note": "navidrome artwork explain"
+    },
+    {
+      "id": "EP-14",
+      "kind": "cli",
+      "symbol": "cmd.artworkRefreshCmd",
+      "file": "cmd/artwork.go",
+      "line": 87,
+      "note": "navidrome artwork refresh"
+    },
+    {
+      "id": "EP-15",
+      "kind": "cli",
+      "symbol": "cmd.artworkReprocessCmd",
+      "file": "cmd/artwork.go",
+      "line": 99,
+      "note": "navidrome artwork reprocess"
+    },
+    {
+      "id": "EP-16",
+      "kind": "cli",
+      "symbol": "cmd.artworkCancelCmd",
+      "file": "cmd/artwork.go",
+      "line": 108,
+      "note": "navidrome artwork cancel"
+    },
+    {
+      "id": "EP-17",
+      "kind": "cli",
+      "symbol": "cmd.artworkStatusCmd",
+      "file": "cmd/artwork.go",
+      "line": 124,
+      "note": "navidrome artwork status"
+    },
+    {
+      "id": "EP-18",
+      "kind": "cli",
+      "symbol": "cmd.pluginRoot",
+      "file": "cmd/plugin.go",
+      "line": 78,
+      "note": "navidrome plugin"
+    },
+    {
+      "id": "EP-19",
+      "kind": "cli",
+      "symbol": "cmd.pluginListCmd",
+      "file": "cmd/plugin.go",
+      "line": 84,
+      "note": "navidrome plugin list"
+    },
+    {
+      "id": "EP-20",
+      "kind": "cli",
+      "symbol": "cmd.pluginEnableCmd",
+      "file": "cmd/plugin.go",
+      "line": 92,
+      "note": "navidrome plugin enable"
+    },
+    {
+      "id": "EP-21",
+      "kind": "cli",
+      "symbol": "cmd.pluginDisableCmd",
+      "file": "cmd/plugin.go",
+      "line": 106,
+      "note": "navidrome plugin disable"
+    },
+    {
+      "id": "EP-22",
+      "kind": "cli",
+      "symbol": "cmd.pluginInfoCmd",
+      "file": "cmd/plugin.go",
+      "line": 122,
+      "note": "navidrome plugin info"
+    },
+    {
+      "id": "EP-23",
+      "kind": "cli",
+      "symbol": "cmd.pluginValidateCmd",
+      "file": "cmd/plugin.go",
+      "line": 131,
+      "note": "navidrome plugin validate"
+    },
+    {
+      "id": "EP-24",
+      "kind": "cli",
+      "symbol": "cmd.pluginEditCmd",
+      "file": "cmd/plugin.go",
+      "line": 369,
+      "note": "navidrome plugin edit"
+    },
+    {
+      "id": "EP-25",
+      "kind": "cli",
+      "symbol": "cmd.pluginRescanCmd",
+      "file": "cmd/plugin.go",
+      "line": 543,
+      "note": "navidrome plugin rescan"
+    },
+    {
+      "id": "EP-26",
+      "kind": "cli",
+      "symbol": "cmd.plsCmd",
+      "file": "cmd/pls.go",
+      "line": 66,
+      "note": "navidrome pls"
+    },
+    {
+      "id": "EP-27",
+      "kind": "cli",
+      "symbol": "cmd.listCommand",
+      "file": "cmd/pls.go",
+      "line": 75,
+      "note": "navidrome pls list"
+    },
+    {
+      "id": "EP-28",
+      "kind": "cli",
+      "symbol": "cmd.exportCommand",
+      "file": "cmd/pls.go",
+      "line": 83,
+      "note": "navidrome pls export"
+    },
+    {
+      "id": "EP-29",
+      "kind": "cli",
+      "symbol": "cmd.importCommand",
+      "file": "cmd/pls.go",
+      "line": 92,
+      "note": "navidrome pls import"
+    },
+    {
+      "id": "EP-30",
+      "kind": "cli",
+      "symbol": "cmd.searchRoot",
+      "file": "cmd/search.go",
+      "line": 22,
+      "note": "navidrome search"
+    },
+    {
+      "id": "EP-31",
+      "kind": "cli",
+      "symbol": "cmd.searchRebuildCmd",
+      "file": "cmd/search.go",
+      "line": 27,
+      "note": "navidrome search rebuild"
+    },
+    {
+      "id": "EP-32",
+      "kind": "cli",
+      "symbol": "cmd.userRoot",
+      "file": "cmd/user.go",
+      "line": 79,
+      "note": "navidrome user"
+    },
+    {
+      "id": "EP-33",
+      "kind": "cli",
+      "symbol": "cmd.userCreateCommand",
+      "file": "cmd/user.go",
+      "line": 85,
+      "note": "navidrome user create"
+    },
+    {
+      "id": "EP-34",
+      "kind": "cli",
+      "symbol": "cmd.userDeleteCommand",
+      "file": "cmd/user.go",
+      "line": 94,
+      "note": "navidrome user delete"
+    },
+    {
+      "id": "EP-35",
+      "kind": "cli",
+      "symbol": "cmd.userEditCommand",
+      "file": "cmd/user.go",
+      "line": 103,
+      "note": "navidrome user edit"
+    },
+    {
+      "id": "EP-36",
+      "kind": "cli",
+      "symbol": "cmd.userListCommand",
+      "file": "cmd/user.go",
+      "line": 113,
+      "note": "navidrome user list"
+    },
+    {
+      "id": "EP-37",
+      "kind": "cli",
+      "symbol": "cmd.svcCmd",
+      "file": "cmd/svc.go",
+      "line": 38,
+      "note": "navidrome service"
+    },
+    {
+      "id": "EP-38",
+      "kind": "cli",
+      "symbol": "cmd.scanCmd",
+      "file": "cmd/scan.go",
+      "line": 38,
+      "note": "navidrome scan"
+    },
+    {
+      "id": "EP-39",
+      "kind": "cli",
+      "symbol": "cmd.buildInstallCmd",
+      "file": "cmd/svc.go",
+      "line": 133,
+      "note": "navidrome service install"
+    },
+    {
+      "id": "EP-40",
+      "kind": "cli",
+      "symbol": "cmd.buildUninstallCmd",
+      "file": "cmd/svc.go",
+      "line": 172,
+      "note": "navidrome service uninstall"
+    },
+    {
+      "id": "EP-41",
+      "kind": "cli",
+      "symbol": "cmd.buildStartCmd",
+      "file": "cmd/svc.go",
+      "line": 186,
+      "note": "navidrome service start"
+    },
+    {
+      "id": "EP-42",
+      "kind": "cli",
+      "symbol": "cmd.buildStopCmd",
+      "file": "cmd/svc.go",
+      "line": 200,
+      "note": "navidrome service stop"
+    },
+    {
+      "id": "EP-43",
+      "kind": "cli",
+      "symbol": "cmd.buildStatusCmd",
+      "file": "cmd/svc.go",
+      "line": 214,
+      "note": "navidrome service status"
+    },
+    {
+      "id": "EP-44",
+      "kind": "cli",
+      "symbol": "cmd.buildExecuteCmd",
+      "file": "cmd/svc.go",
+      "line": 228,
+      "note": "navidrome service execute"
+    },
+    {
+      "id": "EP-45",
+      "kind": "worker",
+      "symbol": "cmd.startServer",
+      "file": "cmd/root.go",
+      "line": 125,
+      "note": "HTTP server goroutine (g.Go at root.go:87)"
+    },
+    {
+      "id": "EP-46",
+      "kind": "worker",
+      "symbol": "cmd.startSignaller",
+      "file": "cmd/signaller_unix.go",
+      "line": 17,
+      "note": "Signal handler goroutine; defined in signaller_unix.go / signaller_nounix.go"
+    },
+    {
+      "id": "EP-47",
+      "kind": "worker",
+      "symbol": "cmd.startScheduler",
+      "file": "cmd/root.go",
+      "line": 330,
+      "note": "Starts robfig/cron scheduler (scheduler/scheduler.go)"
+    },
+    {
+      "id": "EP-48",
+      "kind": "worker",
+      "symbol": "cmd.startPlaybackServer",
+      "file": "cmd/root.go",
+      "line": 372,
+      "note": "Jukebox playback server"
+    },
+    {
+      "id": "EP-49",
+      "kind": "worker",
+      "symbol": "cmd.startJellyfinDiscovery",
+      "file": "cmd/root.go",
+      "line": 359,
+      "note": "Jellyfin UDP discovery responder"
+    },
+    {
+      "id": "EP-50",
+      "kind": "cron",
+      "symbol": "cmd.schedulePeriodicBackup",
+      "file": "cmd/root.go",
+      "line": 271,
+      "note": "Backup.Schedule cron job (root.go:282)"
+    },
+    {
+      "id": "EP-51",
+      "kind": "worker",
+      "symbol": "cmd.startInsightsCollector",
+      "file": "cmd/root.go",
+      "line": 340,
+      "note": "Anonymous usage insights collector"
+    },
+    {
+      "id": "EP-52",
+      "kind": "cron",
+      "symbol": "cmd.scheduleDBAnalyzer",
+      "file": "cmd/root.go",
+      "line": 306,
+      "note": "DB ANALYZE cron job (root.go:314)"
+    },
+    {
+      "id": "EP-53",
+      "kind": "worker",
+      "symbol": "cmd.startPluginManager",
+      "file": "cmd/root.go",
+      "line": 439,
+      "note": "Plugin manager startup"
+    },
+    {
+      "id": "EP-54",
+      "kind": "worker",
+      "symbol": "cmd.startArtworkWorker",
+      "file": "cmd/root.go",
+      "line": 386,
+      "note": "Artwork background worker queue consumer"
+    },
+    {
+      "id": "EP-55",
+      "kind": "cron",
+      "symbol": "cmd.scheduleArtworkHousekeeping",
+      "file": "cmd/root.go",
+      "line": 411,
+      "note": "Artwork enqueue-missing and prune cron jobs (root.go:415,421)"
+    },
+    {
+      "id": "EP-56",
+      "kind": "worker",
+      "symbol": "cmd.runInitialScan",
+      "file": "cmd/root.go",
+      "line": 210,
+      "note": "One-shot startup scan"
+    },
+    {
+      "id": "EP-57",
+      "kind": "worker",
+      "symbol": "cmd.startScanWatcher",
+      "file": "cmd/root.go",
+      "line": 256,
+      "note": "Filesystem watcher triggering scans; only when Scanner.Enabled"
+    },
+    {
+      "id": "EP-58",
+      "kind": "cron",
+      "symbol": "cmd.schedulePeriodicScan",
+      "file": "cmd/root.go",
+      "line": 168,
+      "note": "Scanner.Schedule cron job (root.go:180); only when Scanner.Enabled"
+    },
+    {
+      "id": "EP-59",
+      "kind": "websocket",
+      "symbol": "jellyfin.Router.handleSocket",
+      "file": "server/jellyfin/socket.go",
+      "line": 32,
+      "note": "GET /jellyfin/socket; only when Jellyfin.Enabled"
+    },
+    {
+      "id": "EP-60",
+      "kind": "sse",
+      "symbol": "events.broker",
+      "file": "server/server.go",
+      "line": 195,
+      "note": "Server-Sent Events stream at /api/events (also listed as HTTP route). Kind 'sse' is not in the protocol's example list."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/auth/login",
+      "reason": "Intentional public login, rate-limited (server/server.go:216)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/auth/createAdmin",
+      "reason": "Intentional first-run admin setup; refuses after setup (server/auth.go:126-129)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "reason": "Intentional public login (OpenAPI security: [] at api/openapi/paths/auth.yaml:90)"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:server/subsonic",
+      "reason": "Mounted at /rest via CreateSubsonicAPIRouter in cmd/root.go:129 (wire-generated constructor in cmd/wire_gen.go)"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:adapters/lastfm",
+      "reason": "Auth router mounted at cmd/root.go:132; agent registered for external metadata"
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:scheduler",
+      "reason": "Used by cmd/root.go schedulePeriodicScan/schedulePeriodicBackup via scheduler.GetInstance()"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
+      "expected_entrypoint_path": "/auth/login",
+      "min_hops": 3,
+      "note": "login -> doLogin (server/auth.go:48) -> validateLogin -> userRepo.FindByUsernameWithPassword (auth.go:140), interface dispatch"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "persistence.playQueueRepository.Store",
+      "expected_entrypoint_path": "/api/queue",
+      "min_hops": 1,
+      "note": "POST /api/queue: saveQueue -> ds.PlayQueue().Store (server/nativeapi/queue.go:159)"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "persistence.artistRepository.Put",
+      "expected_entrypoint_path": "/api/artist/{id}/image",
+      "min_hops": 1,
+      "note": "uploadArtistImage closure -> api.ds.Artist().Put (server/nativeapi/artists.go:47)"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "subsonic.Router.setStar",
+      "expected_entrypoint_path": "/rest/star",
+      "min_hops": 1,
+      "note": "Star -> api.setStar (server/subsonic/media_annotation.go:92)"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
+      "expected_entrypoint_path": "/auth/createAdmin",
+      "min_hops": 3,
+      "note": "createAdmin -> doLogin (auth.go:135) -> validateLogin -> FindByUsernameWithPassword"
+    }
+  ]
+}

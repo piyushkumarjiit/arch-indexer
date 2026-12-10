@@ -1,0 +1,376 @@
+{
+  "schema_version": "2.1",
+  "slug": "fastapi-template",
+  "repo": "fastapi/full-stack-fastapi-template",
+  "sha": "a79cf1cd4c4b3884b24a9361844726736ae423fb",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "POST",
+      "path": "/api/v1/login/access-token",
+      "handler_symbol": "app.api.routes.login.login_access_token",
+      "file": "backend/app/api/routes/login.py",
+      "line": 24,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-02",
+      "method": "POST",
+      "path": "/api/v1/login/test-token",
+      "handler_symbol": "app.api.routes.login.test_token",
+      "file": "backend/app/api/routes/login.py",
+      "line": 46,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-03",
+      "method": "POST",
+      "path": "/api/v1/password-recovery/{email}",
+      "handler_symbol": "app.api.routes.login.recover_password",
+      "file": "backend/app/api/routes/login.py",
+      "line": 54,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/api/v1/reset-password/",
+      "handler_symbol": "app.api.routes.login.reset_password",
+      "file": "backend/app/api/routes/login.py",
+      "line": 78,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-05",
+      "method": "POST",
+      "path": "/api/v1/password-recovery-html-content/{email}",
+      "handler_symbol": "app.api.routes.login.recover_password_html_content",
+      "file": "backend/app/api/routes/login.py",
+      "line": 105,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-06",
+      "method": "GET",
+      "path": "/api/v1/users/",
+      "handler_symbol": "app.api.routes.users.read_users",
+      "file": "backend/app/api/routes/users.py",
+      "line": 37,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "POST",
+      "path": "/api/v1/users/",
+      "handler_symbol": "app.api.routes.users.create_user",
+      "file": "backend/app/api/routes/users.py",
+      "line": 57,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "PATCH",
+      "path": "/api/v1/users/me",
+      "handler_symbol": "app.api.routes.users.update_user_me",
+      "file": "backend/app/api/routes/users.py",
+      "line": 82,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "PATCH",
+      "path": "/api/v1/users/me/password",
+      "handler_symbol": "app.api.routes.users.update_password_me",
+      "file": "backend/app/api/routes/users.py",
+      "line": 104,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/api/v1/users/me",
+      "handler_symbol": "app.api.routes.users.read_user_me",
+      "file": "backend/app/api/routes/users.py",
+      "line": 125,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-11",
+      "method": "DELETE",
+      "path": "/api/v1/users/me",
+      "handler_symbol": "app.api.routes.users.delete_user_me",
+      "file": "backend/app/api/routes/users.py",
+      "line": 133,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-12",
+      "method": "POST",
+      "path": "/api/v1/users/signup",
+      "handler_symbol": "app.api.routes.users.register_user",
+      "file": "backend/app/api/routes/users.py",
+      "line": 147,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-13",
+      "method": "GET",
+      "path": "/api/v1/users/{user_id}",
+      "handler_symbol": "app.api.routes.users.read_user_by_id",
+      "file": "backend/app/api/routes/users.py",
+      "line": 163,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "PATCH",
+      "path": "/api/v1/users/{user_id}",
+      "handler_symbol": "app.api.routes.users.update_user",
+      "file": "backend/app/api/routes/users.py",
+      "line": 187,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-15",
+      "method": "DELETE",
+      "path": "/api/v1/users/{user_id}",
+      "handler_symbol": "app.api.routes.users.delete_user",
+      "file": "backend/app/api/routes/users.py",
+      "line": 215,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-16",
+      "method": "POST",
+      "path": "/api/v1/utils/test-email/",
+      "handler_symbol": "app.api.routes.utils.test_email",
+      "file": "backend/app/api/routes/utils.py",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/api/v1/utils/health-check/",
+      "handler_symbol": "app.api.routes.utils.health_check",
+      "file": "backend/app/api/routes/utils.py",
+      "line": 30,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-18",
+      "method": "GET",
+      "path": "/api/v1/items/",
+      "handler_symbol": "app.api.routes.items.read_items",
+      "file": "backend/app/api/routes/items.py",
+      "line": 14,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "GET",
+      "path": "/api/v1/items/{id}",
+      "handler_symbol": "app.api.routes.items.read_item",
+      "file": "backend/app/api/routes/items.py",
+      "line": 49,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-20",
+      "method": "POST",
+      "path": "/api/v1/items/",
+      "handler_symbol": "app.api.routes.items.create_item",
+      "file": "backend/app/api/routes/items.py",
+      "line": 62,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-21",
+      "method": "PUT",
+      "path": "/api/v1/items/{id}",
+      "handler_symbol": "app.api.routes.items.update_item",
+      "file": "backend/app/api/routes/items.py",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-22",
+      "method": "DELETE",
+      "path": "/api/v1/items/{id}",
+      "handler_symbol": "app.api.routes.items.delete_item",
+      "file": "backend/app/api/routes/items.py",
+      "line": 100,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-23",
+      "method": "POST",
+      "path": "/api/v1/private/users/",
+      "handler_symbol": "app.api.routes.private.create_user",
+      "file": "backend/app/api/routes/private.py",
+      "line": 24,
+      "auth_expected": false,
+      "note": "Conditionally mounted: backend/app/api/main.py:49-50 includes private.router only when settings.FASTAPI_ENV == 'development'. No auth dependency (private.py:23-24). Counted as registered because the code path exists in the default local dev setup."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "backend/app/core/db.py",
+      "line": 7,
+      "note": "create_engine(settings.DATABASE_URL); DATABASE_URL is PostgresDsn (core/config.py:31)"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "backend/app/crud.py",
+      "line": 15
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "backend/app/api/routes/items.py",
+      "line": 70
+    },
+    {
+      "id": "DS-04",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "backend/app/api/routes/users.py",
+      "line": 142
+    },
+    {
+      "id": "DS-05",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "backend/app/api/deps.py",
+      "line": 22
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "smtp",
+      "file": "backend/app/utils.py",
+      "line": 56,
+      "note": "emails.message.Message.send(to=..., smtp=smtp_options)"
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "sentry",
+      "file": "backend/app/main.py",
+      "line": 19,
+      "note": "sentry_sdk.init, only when SENTRY_DSN set and not development"
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "cli",
+      "symbol": "app.initial_data.main",
+      "file": "backend/app/initial_data.py",
+      "line": 16,
+      "note": "__main__ guard at line 22; invoked by backend/scripts/prestart.sh"
+    },
+    {
+      "id": "EP-02",
+      "kind": "migration",
+      "symbol": "app.alembic.env.run_migrations_online",
+      "file": "backend/app/alembic/env.py",
+      "line": 58,
+      "note": "Alembic env script, executed at module level (env.py:83-86) by `alembic upgrade head` in prestart.sh. Offline variant run_migrations_offline at env.py:37 is the same entrypoint module."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:backend.app.api.routes.items",
+      "reason": "Mounted via api_router.include_router(items.router) at backend/app/api/main.py:46"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:backend.app.crud",
+      "reason": "Used by login/users routes and core/db.init_db (db.py:33)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/login/access-token",
+      "reason": "Intentional public OAuth2 password login (login.py:23)"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/users/signup",
+      "reason": "Intentional public self-registration (users.py:146)"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/reset-password/",
+      "reason": "Intentional public password reset; token verified via verify_password_reset_token (login.py:77-85)"
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/password-recovery/{email}",
+      "reason": "Intentional public password-recovery email trigger (login.py:53)"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "app.crud.authenticate",
+      "expected_entrypoint_path": "/api/v1/login/access-token",
+      "min_hops": 1,
+      "note": "login.py:30 calls crud.authenticate (crud.py:45)"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "app.utils.send_email",
+      "expected_entrypoint_path": "/api/v1/password-recovery/{email}",
+      "min_hops": 1,
+      "note": "login.py:67 -> utils.send_email (utils.py:34) -> SMTP at utils.py:56"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "app.crud.create_user",
+      "expected_entrypoint_path": "/api/v1/users/signup",
+      "min_hops": 1,
+      "note": "users.py:158"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "app.crud.update_user",
+      "expected_entrypoint_path": "/api/v1/reset-password/",
+      "min_hops": 1,
+      "note": "login.py:92"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "app.crud.create_user",
+      "expected_entrypoint_symbol": "app.initial_data.main",
+      "min_hops": 2,
+      "note": "initial_data.main (16) -> init (11) -> core.db.init_db (db.py:15) -> crud.create_user (db.py:33); conservative min_hops 2"
+    }
+  ]
+}

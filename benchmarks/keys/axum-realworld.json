@@ -1,0 +1,334 @@
+{
+  "schema_version": "2.1",
+  "slug": "axum-realworld",
+  "repo": "launchbadge/realworld-axum-sqlx",
+  "sha": "f1b25654773228297e35c292f357d33b7121a101",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "POST",
+      "path": "/api/users",
+      "handler_symbol": "realworld_axum_sqlx::http::users::create_user",
+      "file": "src/http/users.rs",
+      "line": 60,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-02",
+      "method": "POST",
+      "path": "/api/users/login",
+      "handler_symbol": "realworld_axum_sqlx::http::users::login_user",
+      "file": "src/http/users.rs",
+      "line": 99,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-03",
+      "method": "GET",
+      "path": "/api/user",
+      "handler_symbol": "realworld_axum_sqlx::http::users::get_current_user",
+      "file": "src/http/users.rs",
+      "line": 131,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-04",
+      "method": "PUT",
+      "path": "/api/user",
+      "handler_symbol": "realworld_axum_sqlx::http::users::update_user",
+      "file": "src/http/users.rs",
+      "line": 161,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/api/profiles/:username",
+      "handler_symbol": "realworld_axum_sqlx::http::profiles::get_user_profile",
+      "file": "src/http/profiles.rs",
+      "line": 37,
+      "auth_expected": false,
+      "note": "MaybeAuthUser: optional auth (profiles.rs:42); public read"
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/api/profiles/:username/follow",
+      "handler_symbol": "realworld_axum_sqlx::http::profiles::follow_user",
+      "file": "src/http/profiles.rs",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "DELETE",
+      "path": "/api/profiles/:username/follow",
+      "handler_symbol": "realworld_axum_sqlx::http::profiles::unfollow_user",
+      "file": "src/http/profiles.rs",
+      "line": 137,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "POST",
+      "path": "/api/articles",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::create_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 137,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "GET",
+      "path": "/api/articles",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::listing::list_articles",
+      "file": "src/http/articles/listing.rs",
+      "line": 79,
+      "auth_expected": false,
+      "note": "MaybeAuthUser: optional auth (listing.rs:81); registered in articles/mod.rs:23"
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/api/articles/feed",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::listing::feed_articles",
+      "file": "src/http/articles/listing.rs",
+      "line": 158,
+      "auth_expected": true,
+      "note": "registered in articles/mod.rs:26"
+    },
+    {
+      "id": "RT-11",
+      "method": "GET",
+      "path": "/api/articles/:slug",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::get_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 349,
+      "auth_expected": false,
+      "note": "MaybeAuthUser: optional auth (mod.rs:352)"
+    },
+    {
+      "id": "RT-12",
+      "method": "PUT",
+      "path": "/api/articles/:slug",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::update_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 204,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-13",
+      "method": "DELETE",
+      "path": "/api/articles/:slug",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::delete_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 300,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "POST",
+      "path": "/api/articles/:slug/favorite",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::favorite_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 395,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-15",
+      "method": "DELETE",
+      "path": "/api/articles/:slug/favorite",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::unfavorite_article",
+      "file": "src/http/articles/mod.rs",
+      "line": 435,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-16",
+      "method": "GET",
+      "path": "/api/tags",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::get_tags",
+      "file": "src/http/articles/mod.rs",
+      "line": 470,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/api/articles/:slug/comments",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::comments::get_article_comments",
+      "file": "src/http/articles/comments.rs",
+      "line": 81,
+      "auth_expected": false,
+      "note": "MaybeAuthUser: optional auth (comments.rs:82)"
+    },
+    {
+      "id": "RT-18",
+      "method": "POST",
+      "path": "/api/articles/:slug/comments",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::comments::add_comment",
+      "file": "src/http/articles/comments.rs",
+      "line": 121,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "DELETE",
+      "path": "/api/articles/:slug/comments/:comment_id",
+      "handler_symbol": "realworld_axum_sqlx::http::articles::comments::delete_comment",
+      "file": "src/http/articles/comments.rs",
+      "line": 164,
+      "auth_expected": true
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/main.rs",
+      "line": 31,
+      "note": "sqlx PgPoolOptions pool creation; shared PgPool passed into ApiContext (src/http/mod.rs:77-80)"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/main.rs",
+      "line": 45,
+      "note": "sqlx::migrate!() embedded migrations from migrations/*.sql"
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/http/users.rs",
+      "line": 71
+    },
+    {
+      "id": "DS-04",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/http/profiles.rs",
+      "line": 51
+    },
+    {
+      "id": "DS-05",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/http/articles/mod.rs",
+      "line": 153
+    },
+    {
+      "id": "DS-06",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/http/articles/listing.rs",
+      "line": 85
+    },
+    {
+      "id": "DS-07",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/http/articles/comments.rs",
+      "line": 87
+    }
+  ],
+  "external_sinks": [],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "realworld_axum_sqlx::main",
+      "file": "src/main.rs",
+      "line": 17,
+      "note": "#[tokio::main] async fn main; only binary (src/main.rs). HTTP server started via http::serve (src/http/mod.rs:61,89)"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/users",
+      "reason": "Intentional public signup (users.rs:60 create_user takes no AuthUser)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/users/login",
+      "reason": "Intentional public login (users.rs:99 login_user takes no AuthUser)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:src.http.articles.listing",
+      "reason": "list_articles/feed_articles registered in articles::router (articles/mod.rs:23,26)"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:src.http.articles.comments",
+      "reason": "comments::router merged at articles/mod.rs:38"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:src.http.extractor",
+      "reason": "AuthUser/MaybeAuthUser extractors used by every authenticated handler; to_jwt used by users.rs:90"
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:src.config",
+      "reason": "Config::parse() called at src/main.rs:27"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "realworld_axum_sqlx::http::articles::article_by_id",
+      "expected_entrypoint_path": "/api/articles/:slug/favorite",
+      "min_hops": 1,
+      "note": "favorite_article (mod.rs:395) calls article_by_id at mod.rs:430; article_by_id runs sqlx::query_as! at mod.rs:506"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "realworld_axum_sqlx::http::users::hash_password",
+      "expected_entrypoint_path": "/api/users",
+      "min_hops": 1,
+      "note": "create_user calls hash_password at users.rs:64"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "realworld_axum_sqlx::http::users::verify_password",
+      "expected_entrypoint_path": "/api/users/login",
+      "min_hops": 1,
+      "note": "login_user calls verify_password at users.rs:114"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "realworld_axum_sqlx::http::extractor::AuthUser::to_jwt",
+      "expected_entrypoint_path": "/api/users/login",
+      "min_hops": 1,
+      "note": "login_user calls .to_jwt at users.rs:122; to_jwt signs HMAC-SHA384 JWT (extractor.rs:45-53)"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "realworld_axum_sqlx::http::serve",
+      "expected_entrypoint_path": "realworld_axum_sqlx::main",
+      "min_hops": 1,
+      "note": "entrypoint-symbol query: main calls http::serve at src/main.rs:48; serve binds HTTP server (mod.rs:89)"
+    }
+  ]
+}

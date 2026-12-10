@@ -1,0 +1,2305 @@
+{
+  "schema_version": "2.1",
+  "slug": "memos",
+  "repo": "usememos/memos",
+  "sha": "a8689b759acd4518bc74044b66a682223a49d539",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "POST",
+      "path": "/api/ai:transcribe",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.Transcribe",
+      "file": "server/api/ai_service.go",
+      "line": 49,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/ai_service.proto:17 (/api/ai:transcribe); registered via apipb.RegisterAIServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-02",
+      "method": "POST",
+      "path": "/api/ai:suggestTags",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SuggestTags",
+      "file": "server/api/ai_service_tags.go",
+      "line": 18,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/ai_service.proto:25 (/api/ai:suggestTags); registered via apipb.RegisterAIServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-03",
+      "method": "GET",
+      "path": "/api/ai/providerTypes",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAIProviderTypes",
+      "file": "server/api/ai_service_providers.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/ai_service.proto:35 (/api/ai/providerTypes); registered via apipb.RegisterAIServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-04",
+      "method": "GET",
+      "path": "/api/ai/providers/{provider_id}/models",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAIProviderModels",
+      "file": "server/api/ai_service_providers.go",
+      "line": 37,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/ai_service.proto:40 (/api/ai/providers/{provider_id}/models); registered via apipb.RegisterAIServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/api/ai/embeddingIndexStatus",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetEmbeddingIndexStatus",
+      "file": "server/api/ai_service_embedding.go",
+      "line": 16,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/ai_service.proto:46 (/api/ai/embeddingIndexStatus); registered via apipb.RegisterAIServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-06",
+      "method": "GET",
+      "path": "/api/attachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAttachments",
+      "file": "server/api/attachment_service.go",
+      "line": 285,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:18 (/api/attachments); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-07",
+      "method": "GET",
+      "path": "/api/attachments/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 349,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:24 (/api/{name=attachments/*}); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-08",
+      "method": "POST",
+      "path": "/api/attachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 163,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:30 (/api/attachments); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-09",
+      "method": "PATCH",
+      "path": "/api/attachments/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 370,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:40 (/api/{attachment.name=attachments/*}); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-10",
+      "method": "DELETE",
+      "path": "/api/attachments/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 445,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:49 (/api/{name=attachments/*}); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-11",
+      "method": "POST",
+      "path": "/api/attachments:batchDelete",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchDeleteAttachments",
+      "file": "server/api/attachment_service.go",
+      "line": 474,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:56 (/api/attachments:batchDelete); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-12",
+      "method": "POST",
+      "path": "/api/attachments:upload",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UploadAttachment",
+      "file": "server/api/attachment_upload.go",
+      "line": 49,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:66 (/api/attachments:upload); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-13",
+      "method": "POST",
+      "path": "/api/auth/signin",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SignIn",
+      "file": "server/api/auth_service.go",
+      "line": 53,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:19 (/api/auth/signin); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-14",
+      "method": "POST",
+      "path": "/api/auth/refresh",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.RefreshToken",
+      "file": "server/api/auth_service_session.go",
+      "line": 115,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:30 (/api/auth/refresh); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-15",
+      "method": "GET",
+      "path": "/api/auth/me",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetCurrentUser",
+      "file": "server/api/auth_service.go",
+      "line": 26,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:40 (/api/auth/me); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-16",
+      "method": "POST",
+      "path": "/api/auth/signout",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SignOut",
+      "file": "server/api/auth_service_session.go",
+      "line": 72,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:46 (/api/auth/signout); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/api/identity-providers",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListIdentityProviders",
+      "file": "server/api/idp_service.go",
+      "line": 54,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/idp_service.proto:18 (/api/identity-providers); registered via apipb.RegisterIdentityProviderServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-18",
+      "method": "GET",
+      "path": "/api/identity-providers/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 69,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/idp_service.proto:24 (/api/{name=identity-providers/*}); registered via apipb.RegisterIdentityProviderServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-19",
+      "method": "POST",
+      "path": "/api/identity-providers",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 19,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/idp_service.proto:32 (/api/identity-providers); registered via apipb.RegisterIdentityProviderServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-20",
+      "method": "PATCH",
+      "path": "/api/identity-providers/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 87,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/idp_service.proto:42 (/api/{identity_provider.name=identity-providers/*}); registered via apipb.RegisterIdentityProviderServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-21",
+      "method": "DELETE",
+      "path": "/api/identity-providers/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 171,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/idp_service.proto:53 (/api/{name=identity-providers/*}); registered via apipb.RegisterIdentityProviderServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-22",
+      "method": "GET",
+      "path": "/api/instance/profile",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceProfile",
+      "file": "server/api/instance_service.go",
+      "line": 43,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:20 (/api/instance/profile); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-23",
+      "method": "GET",
+      "path": "/api/instance/settings/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceSetting",
+      "file": "server/api/instance_service.go",
+      "line": 86,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:26 (/api/{name=instance/settings/*}); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-24",
+      "method": "POST",
+      "path": "/api/instance/settings:batchGet",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetInstanceSettings",
+      "file": "server/api/instance_service.go",
+      "line": 91,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:33 (/api/instance/settings:batchGet); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-25",
+      "method": "PATCH",
+      "path": "/api/instance/settings/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateInstanceSetting",
+      "file": "server/api/instance_service.go",
+      "line": 179,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:49 (/api/{instance_setting.name=instance/settings/*}); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-26",
+      "method": "POST",
+      "path": "/api/instance/settings/notification:testEmail",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.TestInstanceEmailSetting",
+      "file": "server/api/instance_service.go",
+      "line": 327,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:58 (/api/instance/settings/notification:testEmail); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-27",
+      "method": "GET",
+      "path": "/api/instance/stats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceStats",
+      "file": "server/api/instance_stats.go",
+      "line": 47,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:66 (/api/instance/stats); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-28",
+      "method": "GET",
+      "path": "/api/instance/configuration",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetConfigurationStatus",
+      "file": "server/api/instance_service_configuration.go",
+      "line": 23,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:72 (/api/instance/configuration); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-29",
+      "method": "GET",
+      "path": "/api/memos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemos",
+      "file": "server/api/memo_service.go",
+      "line": 114,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:23 (/api/memos); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-30",
+      "method": "GET",
+      "path": "/api/memos/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetMemo",
+      "file": "server/api/memo_service.go",
+      "line": 284,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:29 (/api/{name=memos/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-31",
+      "method": "POST",
+      "path": "/api/memos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemo",
+      "file": "server/api/memo_service.go",
+      "line": 25,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:38 (/api/memos); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-32",
+      "method": "PATCH",
+      "path": "/api/memos/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateMemo",
+      "file": "server/api/memo_service.go",
+      "line": 332,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:48 (/api/{memo.name=memos/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-33",
+      "method": "DELETE",
+      "path": "/api/memos/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemo",
+      "file": "server/api/memo_service.go",
+      "line": 535,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:59 (/api/{name=memos/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-34",
+      "method": "GET",
+      "path": "/api/memos:semanticSearch",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SemanticSearchMemos",
+      "file": "server/api/memo_service_semantic_search.go",
+      "line": 23,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:68 (/api/memos:semanticSearch); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-35",
+      "method": "GET",
+      "path": "/api/memos/{parent}/attachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoAttachments",
+      "file": "server/api/memo_attachment_service.go",
+      "line": 489,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:75 (/api/{parent=memos/*}/attachments); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-36",
+      "method": "PATCH",
+      "path": "/api/memos/{name}/attachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SetMemoAttachments",
+      "file": "server/api/memo_attachment_service.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:84 (/api/{name=memos/*}/attachments); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-37",
+      "method": "GET",
+      "path": "/api/memos/{parent}/relations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoRelations",
+      "file": "server/api/memo_relation_service.go",
+      "line": 98,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:94 (/api/{parent=memos/*}/relations); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-38",
+      "method": "PATCH",
+      "path": "/api/memos/{name}/relations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SetMemoRelations",
+      "file": "server/api/memo_relation_service.go",
+      "line": 16,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:102 (/api/{name=memos/*}/relations); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-39",
+      "method": "GET",
+      "path": "/api/memos/{parent}/reactions",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoReactions",
+      "file": "server/api/reaction_service.go",
+      "line": 18,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:112 (/api/{parent=memos/*}/reactions); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-40",
+      "method": "DELETE",
+      "path": "/api/memos/{name}/reactions/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoReaction",
+      "file": "server/api/reaction_service.go",
+      "line": 105,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:119 (/api/{name=memos/*/reactions/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-41",
+      "method": "POST",
+      "path": "/api/memos/{parent}/reactions",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpsertMemoReaction",
+      "file": "server/api/reaction_service.go",
+      "line": 53,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:126 (/api/{parent=memos/*}/reactions); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-42",
+      "method": "GET",
+      "path": "/api/memos/{parent}/shares",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoShares",
+      "file": "server/api/memo_share_service.go",
+      "line": 85,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:136 (/api/{parent=memos/*}/shares); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-43",
+      "method": "POST",
+      "path": "/api/memos/{parent}/shares",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemoShare",
+      "file": "server/api/memo_share_service.go",
+      "line": 25,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:144 (/api/{parent=memos/*}/shares); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-44",
+      "method": "DELETE",
+      "path": "/api/memos/{name}/shares/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoShare",
+      "file": "server/api/memo_share_service.go",
+      "line": 126,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:154 (/api/{name=memos/*/shares/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-45",
+      "method": "GET",
+      "path": "/api/shares/{share_token}/memo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSharedMemo",
+      "file": "server/api/memo_share_service.go",
+      "line": 172,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:161 (/api/shares/{share_token}/memo); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-46",
+      "method": "GET",
+      "path": "/api/memos/-/linkMetadata",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetLinkMetadata",
+      "file": "server/api/memo_service_link_metadata.go",
+      "line": 20,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:166 (/api/memos/-/linkMetadata); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-47",
+      "method": "POST",
+      "path": "/api/memos/-/linkMetadata:batchGet",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetLinkMetadata",
+      "file": "server/api/memo_service_link_metadata.go",
+      "line": 35,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:171 (/api/memos/-/linkMetadata:batchGet); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-48",
+      "method": "GET",
+      "path": "/api/spaces",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaces",
+      "file": "server/api/space_service.go",
+      "line": 121,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:17 (/api/spaces); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-49",
+      "method": "GET",
+      "path": "/api/spaces/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpace",
+      "file": "server/api/space_service.go",
+      "line": 167,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:24 (/api/{name=spaces/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-50",
+      "method": "POST",
+      "path": "/api/spaces",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateSpace",
+      "file": "server/api/space_service.go",
+      "line": 87,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:31 (/api/spaces); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-51",
+      "method": "PATCH",
+      "path": "/api/spaces/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateSpace",
+      "file": "server/api/space_service.go",
+      "line": 180,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:41 (/api/{space.name=spaces/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-52",
+      "method": "DELETE",
+      "path": "/api/spaces/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpace",
+      "file": "server/api/space_service.go",
+      "line": 238,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:52 (/api/{name=spaces/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-53",
+      "method": "GET",
+      "path": "/api/spaces/{parent}/members",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaceMembers",
+      "file": "server/api/space_service.go",
+      "line": 573,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:59 (/api/{parent=spaces/*}/members); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-54",
+      "method": "GET",
+      "path": "/api/spaces/{name}/members/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 666,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:66 (/api/{name=spaces/*/members/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-55",
+      "method": "PATCH",
+      "path": "/api/spaces/{name}/members/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 679,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:73 (/api/{space_member.name=spaces/*/members/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-56",
+      "method": "DELETE",
+      "path": "/api/spaces/{name}/members/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 741,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:84 (/api/{name=spaces/*/members/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-57",
+      "method": "GET",
+      "path": "/api/spaces/{parent}/invitations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaceInvitations",
+      "file": "server/api/space_service.go",
+      "line": 315,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:91 (/api/{parent=spaces/*}/invitations); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-58",
+      "method": "GET",
+      "path": "/api/users/{parent}/spaceInvitations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserSpaceInvitations",
+      "file": "server/api/space_service.go",
+      "line": 380,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:98 (/api/{parent=users/*}/spaceInvitations); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-59",
+      "method": "GET",
+      "path": "/api/spaces/{name}/invitations/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 489,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:105 (/api/{name=spaces/*/invitations/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-60",
+      "method": "POST",
+      "path": "/api/spaces/{parent}/invitations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 263,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:113 (/api/{parent=spaces/*}/invitations); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-61",
+      "method": "DELETE",
+      "path": "/api/spaces/{name}/invitations/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 503,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:123 (/api/{name=spaces/*/invitations/*}); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-62",
+      "method": "POST",
+      "path": "/api/spaces/{name}/invitations/{name2}:accept",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.AcceptSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 528,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:130 (/api/{name=spaces/*/invitations/*}:accept); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-63",
+      "method": "POST",
+      "path": "/api/spaces/{name}/invitations/{name2}:decline",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeclineSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 551,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/space_service.proto:140 (/api/{name=spaces/*/invitations/*}:decline); registered via apipb.RegisterSpaceServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-64",
+      "method": "GET",
+      "path": "/api/users",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUsers",
+      "file": "server/api/user_service.go",
+      "line": 60,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:23 (/api/users); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-65",
+      "method": "GET",
+      "path": "/api/users/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUser",
+      "file": "server/api/user_service.go",
+      "line": 190,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:28 (/api/{name=users/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-66",
+      "method": "POST",
+      "path": "/api/users:batchGet",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetUsers",
+      "file": "server/api/user_service.go",
+      "line": 146,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:35 (/api/users:batchGet); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-67",
+      "method": "POST",
+      "path": "/api/users",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateUser",
+      "file": "server/api/user_service.go",
+      "line": 202,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:45 (/api/users); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-68",
+      "method": "PATCH",
+      "path": "/api/users/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUser",
+      "file": "server/api/user_service.go",
+      "line": 339,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:55 (/api/{user.name=users/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-69",
+      "method": "DELETE",
+      "path": "/api/users/{name}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUser",
+      "file": "server/api/user_service.go",
+      "line": 485,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:65 (/api/{name=users/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-70",
+      "method": "GET",
+      "path": "/api/users/{parent}/settings",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserSettings",
+      "file": "server/api/user_service_settings.go",
+      "line": 202,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:73 (/api/{parent=users/*}/settings); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-71",
+      "method": "GET",
+      "path": "/api/users/{name}/settings/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserSetting",
+      "file": "server/api/user_service_settings.go",
+      "line": 15,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:79 (/api/{name=users/*/settings/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-72",
+      "method": "PATCH",
+      "path": "/api/users/{name}/settings/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserSetting",
+      "file": "server/api/user_service_settings.go",
+      "line": 53,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:86 (/api/{user_setting.name=users/*/settings/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-73",
+      "method": "GET",
+      "path": "/api/users/{parent}/stats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserStats",
+      "file": "server/api/user_service_stats.go",
+      "line": 56,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:97 (/api/{parent=users/*}/stats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-74",
+      "method": "GET",
+      "path": "/api/users/{name}:getStats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserStats",
+      "file": "server/api/user_service_stats.go",
+      "line": 195,
+      "auth_expected": false,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:104 (/api/{name=users/*}:getStats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-75",
+      "method": "GET",
+      "path": "/api/users/{name}/usage",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserUsage",
+      "file": "server/api/user_service_usage.go",
+      "line": 17,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:111 (/api/{name=users/*/usage}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-76",
+      "method": "GET",
+      "path": "/api/users/{parent}/views",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoViews",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 77,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:119 (/api/{parent=users/*}/views); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-77",
+      "method": "GET",
+      "path": "/api/users/{name}/views/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 105,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:125 (/api/{name=users/*/views/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-78",
+      "method": "POST",
+      "path": "/api/users/{parent}/views",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 128,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:131 (/api/{parent=users/*}/views); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-79",
+      "method": "PATCH",
+      "path": "/api/users/{name}/views/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 170,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:140 (/api/{memo_view.name=users/*/views/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-80",
+      "method": "DELETE",
+      "path": "/api/users/{name}/views/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 221,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:149 (/api/{name=users/*/views/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-81",
+      "method": "POST",
+      "path": "/api/users/{parent}/views:reorder",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ReorderMemoViews",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 242,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:156 (/api/{parent=users/*}/views:reorder); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-82",
+      "method": "GET",
+      "path": "/api/users/{parent}/notifications",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserNotifications",
+      "file": "server/api/user_service_notifications.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:167 (/api/{parent=users/*}/notifications); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-83",
+      "method": "PATCH",
+      "path": "/api/users/{name}/notifications/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserNotification",
+      "file": "server/api/user_service_notifications.go",
+      "line": 93,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:174 (/api/{notification.name=users/*/notifications/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-84",
+      "method": "DELETE",
+      "path": "/api/users/{name}/notifications/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUserNotification",
+      "file": "server/api/user_service_notifications.go",
+      "line": 189,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:184 (/api/{name=users/*/notifications/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-85",
+      "method": "GET",
+      "path": "/api/users/{parent}/webhooks",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserWebhooks",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:190 (/api/{parent=users/*}/webhooks); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-86",
+      "method": "POST",
+      "path": "/api/users/{parent}/webhooks",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 54,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:197 (/api/{parent=users/*}/webhooks); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-87",
+      "method": "PATCH",
+      "path": "/api/users/{name}/webhooks/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 114,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:206 (/api/{webhook.name=users/*/webhooks/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-88",
+      "method": "DELETE",
+      "path": "/api/users/{name}/webhooks/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 213,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:215 (/api/{name=users/*/webhooks/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-89",
+      "method": "GET",
+      "path": "/api/users/{name}/webhooks/{name2}:getSigningSecret",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserWebhookSigningSecret",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 261,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:223 (/api/{name=users/*/webhooks/*}:getSigningSecret); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-90",
+      "method": "GET",
+      "path": "/api/users/{parent}/linkedIdentities",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListLinkedIdentities",
+      "file": "server/api/user_service_identities.go",
+      "line": 14,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:230 (/api/{parent=users/*}/linkedIdentities); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-91",
+      "method": "GET",
+      "path": "/api/users/{name}/linkedIdentities/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 84,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:237 (/api/{name=users/*/linkedIdentities/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-92",
+      "method": "POST",
+      "path": "/api/users/{parent}/linkedIdentities",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 39,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:244 (/api/{parent=users/*}/linkedIdentities); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-93",
+      "method": "DELETE",
+      "path": "/api/users/{name}/linkedIdentities/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 109,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:254 (/api/{name=users/*/linkedIdentities/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-94",
+      "method": "GET",
+      "path": "/api/users/{parent}/personalAccessTokens",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListPersonalAccessTokens",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 20,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:263 (/api/{parent=users/*}/personalAccessTokens); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-95",
+      "method": "POST",
+      "path": "/api/users/{parent}/personalAccessTokens",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreatePersonalAccessToken",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 71,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:271 (/api/{parent=users/*}/personalAccessTokens); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-96",
+      "method": "DELETE",
+      "path": "/api/users/{name}/personalAccessTokens/{name2}",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeletePersonalAccessToken",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 129,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:280 (/api/{name=users/*/personalAccessTokens/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-97",
+      "method": "POST",
+      "path": "/api/users/{name}:importMemos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ImportMemos",
+      "file": "server/api/user_service_memo_transfer.go",
+      "line": 50,
+      "auth_expected": true,
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:292 (/api/{name=users/*}:importMemos); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go)."
+    },
+    {
+      "id": "RT-98",
+      "method": "GET",
+      "path": "/healthz",
+      "handler_symbol": "github.com/usememos/memos/server.NewServer.func1",
+      "file": "server/server.go",
+      "line": 86,
+      "auth_expected": false,
+      "note": "Inline closure; DB ping health check."
+    },
+    {
+      "id": "RT-99",
+      "method": "GET",
+      "path": "/robots.txt",
+      "handler_symbol": "github.com/usememos/memos/server/frontend.FrontendService.getRobotsTXT",
+      "file": "server/frontend/frontend.go",
+      "line": 184,
+      "auth_expected": false,
+      "note": "Registered frontend.go:53."
+    },
+    {
+      "id": "RT-100",
+      "method": "GET",
+      "path": "/sitemap.xml",
+      "handler_symbol": "github.com/usememos/memos/server/frontend.FrontendService.getSitemapXML",
+      "file": "server/frontend/frontend.go",
+      "line": 202,
+      "auth_expected": false,
+      "note": "Registered frontend.go:54."
+    },
+    {
+      "id": "RT-101",
+      "method": "GET",
+      "path": "/",
+      "handler_symbol": "github.com/usememos/memos/server/frontend.FrontendService.Handler",
+      "file": "server/frontend/frontend.go",
+      "line": 59,
+      "auth_expected": false,
+      "note": "mux.Handle(\"/\") (frontend.go:55): SPA/static catch-all for all methods; API namespaces forwarded to apiHandler fallback."
+    },
+    {
+      "id": "RT-102",
+      "method": "GET",
+      "path": "/file/attachments/{uid}",
+      "handler_symbol": "github.com/usememos/memos/server/fileserver.FileServerService.serveAttachmentFile",
+      "file": "server/fileserver/fileserver.go",
+      "line": 155,
+      "auth_expected": false,
+      "note": "Registered fileserver.go:142. Per-attachment permission check (checkAttachmentPermission) - public memos readable anonymously."
+    },
+    {
+      "id": "RT-103",
+      "method": "GET",
+      "path": "/file/attachments/{uid}/{filename}",
+      "handler_symbol": "github.com/usememos/memos/server/fileserver.FileServerService.serveAttachmentFile",
+      "file": "server/fileserver/fileserver.go",
+      "line": 155,
+      "auth_expected": false,
+      "note": "Registered fileserver.go:143."
+    },
+    {
+      "id": "RT-104",
+      "method": "GET",
+      "path": "/file/users/{identifier}/avatar",
+      "handler_symbol": "github.com/usememos/memos/server/fileserver.FileServerService.serveUserAvatar",
+      "file": "server/fileserver/fileserver.go",
+      "line": 210,
+      "auth_expected": false,
+      "note": "Registered fileserver.go:144."
+    },
+    {
+      "id": "RT-105",
+      "method": "GET",
+      "path": "/file/users/{identifier}/export",
+      "handler_symbol": "github.com/usememos/memos/server/fileserver.FileServerService.serveMemoExport",
+      "file": "server/fileserver/memo_export.go",
+      "line": 35,
+      "auth_expected": true,
+      "note": "mux pattern \"GET /file/users/{identifier}/export\" (fileserver.go:147, memo_export.go:22); returns 401 when unauthenticated."
+    },
+    {
+      "id": "RT-106",
+      "method": "GET",
+      "path": "/api/sse",
+      "handler_symbol": "github.com/usememos/memos/server/api.handleSSE",
+      "file": "server/api/sse_handler.go",
+      "line": 24,
+      "auth_expected": true,
+      "note": "Dispatched before gateway in APIService.NewHandler (api.go switch: requestPath == \"/api/sse\" && GET). Bearer auth required."
+    },
+    {
+      "id": "RT-107",
+      "method": "ALL",
+      "path": "/mcp",
+      "handler_symbol": "github.com/usememos/memos/server/mcp.MCPService.RegisterRoutes",
+      "file": "server/mcp/service.go",
+      "line": 153,
+      "auth_expected": true,
+      "note": "mux.HandleFunc(\"/mcp\") all methods; forwards Authorization to the API per tool call, so anonymous callers only reach PublicMethods. Registered server.go:126."
+    },
+    {
+      "id": "RT-108",
+      "method": "POST",
+      "path": "/memos.api.AIService/Transcribe",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.Transcribe",
+      "file": "server/api/ai_service.go",
+      "line": 49,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAIServiceHandler (server/api/connect_handler.go). rpc at proto/api/ai_service.proto:17."
+    },
+    {
+      "id": "RT-109",
+      "method": "POST",
+      "path": "/memos.api.AIService/SuggestTags",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SuggestTags",
+      "file": "server/api/ai_service_tags.go",
+      "line": 18,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAIServiceHandler (server/api/connect_handler.go). rpc at proto/api/ai_service.proto:25."
+    },
+    {
+      "id": "RT-110",
+      "method": "POST",
+      "path": "/memos.api.AIService/ListAIProviderTypes",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAIProviderTypes",
+      "file": "server/api/ai_service_providers.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAIServiceHandler (server/api/connect_handler.go). rpc at proto/api/ai_service.proto:35."
+    },
+    {
+      "id": "RT-111",
+      "method": "POST",
+      "path": "/memos.api.AIService/ListAIProviderModels",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAIProviderModels",
+      "file": "server/api/ai_service_providers.go",
+      "line": 37,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAIServiceHandler (server/api/connect_handler.go). rpc at proto/api/ai_service.proto:40."
+    },
+    {
+      "id": "RT-112",
+      "method": "POST",
+      "path": "/memos.api.AIService/GetEmbeddingIndexStatus",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetEmbeddingIndexStatus",
+      "file": "server/api/ai_service_embedding.go",
+      "line": 16,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAIServiceHandler (server/api/connect_handler.go). rpc at proto/api/ai_service.proto:46."
+    },
+    {
+      "id": "RT-113",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/ListAttachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListAttachments",
+      "file": "server/api/attachment_service.go",
+      "line": 285,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:18."
+    },
+    {
+      "id": "RT-114",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/GetAttachment",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 349,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:24. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-115",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/CreateAttachment",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 163,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:30."
+    },
+    {
+      "id": "RT-116",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/UpdateAttachment",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 370,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:40."
+    },
+    {
+      "id": "RT-117",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/DeleteAttachment",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteAttachment",
+      "file": "server/api/attachment_service.go",
+      "line": 445,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:49."
+    },
+    {
+      "id": "RT-118",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/BatchDeleteAttachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchDeleteAttachments",
+      "file": "server/api/attachment_service.go",
+      "line": 474,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:56."
+    },
+    {
+      "id": "RT-119",
+      "method": "POST",
+      "path": "/memos.api.AttachmentService/UploadAttachment",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UploadAttachment",
+      "file": "server/api/attachment_upload.go",
+      "line": 49,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:66."
+    },
+    {
+      "id": "RT-120",
+      "method": "POST",
+      "path": "/memos.api.AuthService/SignIn",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SignIn",
+      "file": "server/api/auth_service.go",
+      "line": 53,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:19. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-121",
+      "method": "POST",
+      "path": "/memos.api.AuthService/RefreshToken",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.RefreshToken",
+      "file": "server/api/auth_service_session.go",
+      "line": 115,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:30. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-122",
+      "method": "POST",
+      "path": "/memos.api.AuthService/GetCurrentUser",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetCurrentUser",
+      "file": "server/api/auth_service.go",
+      "line": 26,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:40."
+    },
+    {
+      "id": "RT-123",
+      "method": "POST",
+      "path": "/memos.api.AuthService/SignOut",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SignOut",
+      "file": "server/api/auth_service_session.go",
+      "line": 72,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:46."
+    },
+    {
+      "id": "RT-124",
+      "method": "POST",
+      "path": "/memos.api.IdentityProviderService/ListIdentityProviders",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListIdentityProviders",
+      "file": "server/api/idp_service.go",
+      "line": 54,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewIdentityProviderServiceHandler (server/api/connect_handler.go). rpc at proto/api/idp_service.proto:18. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-125",
+      "method": "POST",
+      "path": "/memos.api.IdentityProviderService/GetIdentityProvider",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 69,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewIdentityProviderServiceHandler (server/api/connect_handler.go). rpc at proto/api/idp_service.proto:24."
+    },
+    {
+      "id": "RT-126",
+      "method": "POST",
+      "path": "/memos.api.IdentityProviderService/CreateIdentityProvider",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 19,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewIdentityProviderServiceHandler (server/api/connect_handler.go). rpc at proto/api/idp_service.proto:32."
+    },
+    {
+      "id": "RT-127",
+      "method": "POST",
+      "path": "/memos.api.IdentityProviderService/UpdateIdentityProvider",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 87,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewIdentityProviderServiceHandler (server/api/connect_handler.go). rpc at proto/api/idp_service.proto:42."
+    },
+    {
+      "id": "RT-128",
+      "method": "POST",
+      "path": "/memos.api.IdentityProviderService/DeleteIdentityProvider",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteIdentityProvider",
+      "file": "server/api/idp_service.go",
+      "line": 171,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewIdentityProviderServiceHandler (server/api/connect_handler.go). rpc at proto/api/idp_service.proto:53."
+    },
+    {
+      "id": "RT-129",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/GetInstanceProfile",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceProfile",
+      "file": "server/api/instance_service.go",
+      "line": 43,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:20. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-130",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/GetInstanceSetting",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceSetting",
+      "file": "server/api/instance_service.go",
+      "line": 86,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:26. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-131",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/BatchGetInstanceSettings",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetInstanceSettings",
+      "file": "server/api/instance_service.go",
+      "line": 91,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:33. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-132",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/UpdateInstanceSetting",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateInstanceSetting",
+      "file": "server/api/instance_service.go",
+      "line": 179,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:49."
+    },
+    {
+      "id": "RT-133",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/TestInstanceEmailSetting",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.TestInstanceEmailSetting",
+      "file": "server/api/instance_service.go",
+      "line": 327,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:58."
+    },
+    {
+      "id": "RT-134",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/GetInstanceStats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetInstanceStats",
+      "file": "server/api/instance_stats.go",
+      "line": 47,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:66."
+    },
+    {
+      "id": "RT-135",
+      "method": "POST",
+      "path": "/memos.api.InstanceService/GetConfigurationStatus",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetConfigurationStatus",
+      "file": "server/api/instance_service_configuration.go",
+      "line": 23,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:72."
+    },
+    {
+      "id": "RT-136",
+      "method": "POST",
+      "path": "/memos.api.MemoService/ListMemos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemos",
+      "file": "server/api/memo_service.go",
+      "line": 114,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:23. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-137",
+      "method": "POST",
+      "path": "/memos.api.MemoService/GetMemo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetMemo",
+      "file": "server/api/memo_service.go",
+      "line": 284,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:29. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-138",
+      "method": "POST",
+      "path": "/memos.api.MemoService/CreateMemo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemo",
+      "file": "server/api/memo_service.go",
+      "line": 25,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:38."
+    },
+    {
+      "id": "RT-139",
+      "method": "POST",
+      "path": "/memos.api.MemoService/UpdateMemo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateMemo",
+      "file": "server/api/memo_service.go",
+      "line": 332,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:48."
+    },
+    {
+      "id": "RT-140",
+      "method": "POST",
+      "path": "/memos.api.MemoService/DeleteMemo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemo",
+      "file": "server/api/memo_service.go",
+      "line": 535,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:59."
+    },
+    {
+      "id": "RT-141",
+      "method": "POST",
+      "path": "/memos.api.MemoService/SemanticSearchMemos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SemanticSearchMemos",
+      "file": "server/api/memo_service_semantic_search.go",
+      "line": 23,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:68."
+    },
+    {
+      "id": "RT-142",
+      "method": "POST",
+      "path": "/memos.api.MemoService/ListMemoAttachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoAttachments",
+      "file": "server/api/memo_attachment_service.go",
+      "line": 489,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:75. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-143",
+      "method": "POST",
+      "path": "/memos.api.MemoService/SetMemoAttachments",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SetMemoAttachments",
+      "file": "server/api/memo_attachment_service.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:84."
+    },
+    {
+      "id": "RT-144",
+      "method": "POST",
+      "path": "/memos.api.MemoService/ListMemoRelations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoRelations",
+      "file": "server/api/memo_relation_service.go",
+      "line": 98,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:94. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-145",
+      "method": "POST",
+      "path": "/memos.api.MemoService/SetMemoRelations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.SetMemoRelations",
+      "file": "server/api/memo_relation_service.go",
+      "line": 16,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:102."
+    },
+    {
+      "id": "RT-146",
+      "method": "POST",
+      "path": "/memos.api.MemoService/ListMemoReactions",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoReactions",
+      "file": "server/api/reaction_service.go",
+      "line": 18,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:112. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-147",
+      "method": "POST",
+      "path": "/memos.api.MemoService/DeleteMemoReaction",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoReaction",
+      "file": "server/api/reaction_service.go",
+      "line": 105,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:119."
+    },
+    {
+      "id": "RT-148",
+      "method": "POST",
+      "path": "/memos.api.MemoService/UpsertMemoReaction",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpsertMemoReaction",
+      "file": "server/api/reaction_service.go",
+      "line": 53,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:126."
+    },
+    {
+      "id": "RT-149",
+      "method": "POST",
+      "path": "/memos.api.MemoService/ListMemoShares",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoShares",
+      "file": "server/api/memo_share_service.go",
+      "line": 85,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:136."
+    },
+    {
+      "id": "RT-150",
+      "method": "POST",
+      "path": "/memos.api.MemoService/CreateMemoShare",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemoShare",
+      "file": "server/api/memo_share_service.go",
+      "line": 25,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:144."
+    },
+    {
+      "id": "RT-151",
+      "method": "POST",
+      "path": "/memos.api.MemoService/DeleteMemoShare",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoShare",
+      "file": "server/api/memo_share_service.go",
+      "line": 126,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:154."
+    },
+    {
+      "id": "RT-152",
+      "method": "POST",
+      "path": "/memos.api.MemoService/GetSharedMemo",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSharedMemo",
+      "file": "server/api/memo_share_service.go",
+      "line": 172,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:161. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-153",
+      "method": "POST",
+      "path": "/memos.api.MemoService/GetLinkMetadata",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetLinkMetadata",
+      "file": "server/api/memo_service_link_metadata.go",
+      "line": 20,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:166. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-154",
+      "method": "POST",
+      "path": "/memos.api.MemoService/BatchGetLinkMetadata",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetLinkMetadata",
+      "file": "server/api/memo_service_link_metadata.go",
+      "line": 35,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:171. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-155",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/ListSpaces",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaces",
+      "file": "server/api/space_service.go",
+      "line": 121,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:17."
+    },
+    {
+      "id": "RT-156",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/GetSpace",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpace",
+      "file": "server/api/space_service.go",
+      "line": 167,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:24."
+    },
+    {
+      "id": "RT-157",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/CreateSpace",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateSpace",
+      "file": "server/api/space_service.go",
+      "line": 87,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:31."
+    },
+    {
+      "id": "RT-158",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/UpdateSpace",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateSpace",
+      "file": "server/api/space_service.go",
+      "line": 180,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:41."
+    },
+    {
+      "id": "RT-159",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/DeleteSpace",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpace",
+      "file": "server/api/space_service.go",
+      "line": 238,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:52."
+    },
+    {
+      "id": "RT-160",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/ListSpaceMembers",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaceMembers",
+      "file": "server/api/space_service.go",
+      "line": 573,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:59."
+    },
+    {
+      "id": "RT-161",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/GetSpaceMember",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 666,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:66."
+    },
+    {
+      "id": "RT-162",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/UpdateSpaceMember",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 679,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:73."
+    },
+    {
+      "id": "RT-163",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/DeleteSpaceMember",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpaceMember",
+      "file": "server/api/space_service.go",
+      "line": 741,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:84."
+    },
+    {
+      "id": "RT-164",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/ListSpaceInvitations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListSpaceInvitations",
+      "file": "server/api/space_service.go",
+      "line": 315,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:91."
+    },
+    {
+      "id": "RT-165",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/ListUserSpaceInvitations",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserSpaceInvitations",
+      "file": "server/api/space_service.go",
+      "line": 380,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:98."
+    },
+    {
+      "id": "RT-166",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/GetSpaceInvitation",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 489,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:105."
+    },
+    {
+      "id": "RT-167",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/CreateSpaceInvitation",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 263,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:113."
+    },
+    {
+      "id": "RT-168",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/DeleteSpaceInvitation",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 503,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:123."
+    },
+    {
+      "id": "RT-169",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/AcceptSpaceInvitation",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.AcceptSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 528,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:130."
+    },
+    {
+      "id": "RT-170",
+      "method": "POST",
+      "path": "/memos.api.SpaceService/DeclineSpaceInvitation",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeclineSpaceInvitation",
+      "file": "server/api/space_service.go",
+      "line": 551,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewSpaceServiceHandler (server/api/connect_handler.go). rpc at proto/api/space_service.proto:140."
+    },
+    {
+      "id": "RT-171",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListUsers",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUsers",
+      "file": "server/api/user_service.go",
+      "line": 60,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:23."
+    },
+    {
+      "id": "RT-172",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetUser",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUser",
+      "file": "server/api/user_service.go",
+      "line": 190,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:28. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-173",
+      "method": "POST",
+      "path": "/memos.api.UserService/BatchGetUsers",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.BatchGetUsers",
+      "file": "server/api/user_service.go",
+      "line": 146,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:35. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-174",
+      "method": "POST",
+      "path": "/memos.api.UserService/CreateUser",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateUser",
+      "file": "server/api/user_service.go",
+      "line": 202,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:45. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-175",
+      "method": "POST",
+      "path": "/memos.api.UserService/UpdateUser",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUser",
+      "file": "server/api/user_service.go",
+      "line": 339,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:55."
+    },
+    {
+      "id": "RT-176",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeleteUser",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUser",
+      "file": "server/api/user_service.go",
+      "line": 485,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:65."
+    },
+    {
+      "id": "RT-177",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListUserSettings",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserSettings",
+      "file": "server/api/user_service_settings.go",
+      "line": 202,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:73."
+    },
+    {
+      "id": "RT-178",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetUserSetting",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserSetting",
+      "file": "server/api/user_service_settings.go",
+      "line": 15,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:79."
+    },
+    {
+      "id": "RT-179",
+      "method": "POST",
+      "path": "/memos.api.UserService/UpdateUserSetting",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserSetting",
+      "file": "server/api/user_service_settings.go",
+      "line": 53,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:86."
+    },
+    {
+      "id": "RT-180",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListUserStats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserStats",
+      "file": "server/api/user_service_stats.go",
+      "line": 56,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:97. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-181",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetUserStats",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserStats",
+      "file": "server/api/user_service_stats.go",
+      "line": 195,
+      "auth_expected": false,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:104. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+    },
+    {
+      "id": "RT-182",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetUserUsage",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserUsage",
+      "file": "server/api/user_service_usage.go",
+      "line": 17,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:111."
+    },
+    {
+      "id": "RT-183",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListMemoViews",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListMemoViews",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 77,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:119."
+    },
+    {
+      "id": "RT-184",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetMemoView",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 105,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:125."
+    },
+    {
+      "id": "RT-185",
+      "method": "POST",
+      "path": "/memos.api.UserService/CreateMemoView",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 128,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:131."
+    },
+    {
+      "id": "RT-186",
+      "method": "POST",
+      "path": "/memos.api.UserService/UpdateMemoView",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 170,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:140."
+    },
+    {
+      "id": "RT-187",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeleteMemoView",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteMemoView",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 221,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:149."
+    },
+    {
+      "id": "RT-188",
+      "method": "POST",
+      "path": "/memos.api.UserService/ReorderMemoViews",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ReorderMemoViews",
+      "file": "server/api/user_service_memo_views.go",
+      "line": 242,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:156."
+    },
+    {
+      "id": "RT-189",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListUserNotifications",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserNotifications",
+      "file": "server/api/user_service_notifications.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:167."
+    },
+    {
+      "id": "RT-190",
+      "method": "POST",
+      "path": "/memos.api.UserService/UpdateUserNotification",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserNotification",
+      "file": "server/api/user_service_notifications.go",
+      "line": 93,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:174."
+    },
+    {
+      "id": "RT-191",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeleteUserNotification",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUserNotification",
+      "file": "server/api/user_service_notifications.go",
+      "line": 189,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:184."
+    },
+    {
+      "id": "RT-192",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListUserWebhooks",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListUserWebhooks",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 21,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:190."
+    },
+    {
+      "id": "RT-193",
+      "method": "POST",
+      "path": "/memos.api.UserService/CreateUserWebhook",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 54,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:197."
+    },
+    {
+      "id": "RT-194",
+      "method": "POST",
+      "path": "/memos.api.UserService/UpdateUserWebhook",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.UpdateUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 114,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:206."
+    },
+    {
+      "id": "RT-195",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeleteUserWebhook",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteUserWebhook",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 213,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:215."
+    },
+    {
+      "id": "RT-196",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetUserWebhookSigningSecret",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetUserWebhookSigningSecret",
+      "file": "server/api/user_service_webhooks.go",
+      "line": 261,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:223."
+    },
+    {
+      "id": "RT-197",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListLinkedIdentities",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListLinkedIdentities",
+      "file": "server/api/user_service_identities.go",
+      "line": 14,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:230."
+    },
+    {
+      "id": "RT-198",
+      "method": "POST",
+      "path": "/memos.api.UserService/GetLinkedIdentity",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.GetLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 84,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:237."
+    },
+    {
+      "id": "RT-199",
+      "method": "POST",
+      "path": "/memos.api.UserService/CreateLinkedIdentity",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreateLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 39,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:244."
+    },
+    {
+      "id": "RT-200",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeleteLinkedIdentity",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeleteLinkedIdentity",
+      "file": "server/api/user_service_identities.go",
+      "line": 109,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:254."
+    },
+    {
+      "id": "RT-201",
+      "method": "POST",
+      "path": "/memos.api.UserService/ListPersonalAccessTokens",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ListPersonalAccessTokens",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 20,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:263."
+    },
+    {
+      "id": "RT-202",
+      "method": "POST",
+      "path": "/memos.api.UserService/CreatePersonalAccessToken",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.CreatePersonalAccessToken",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 71,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:271."
+    },
+    {
+      "id": "RT-203",
+      "method": "POST",
+      "path": "/memos.api.UserService/DeletePersonalAccessToken",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.DeletePersonalAccessToken",
+      "file": "server/api/user_service_access_tokens.go",
+      "line": 129,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:280."
+    },
+    {
+      "id": "RT-204",
+      "method": "POST",
+      "path": "/memos.api.UserService/ImportMemos",
+      "handler_symbol": "github.com/usememos/memos/server/api.APIService.ImportMemos",
+      "file": "server/api/user_service_memo_transfer.go",
+      "line": 50,
+      "auth_expected": true,
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:292."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "store/db/sqlite/sqlite.go",
+      "line": 61,
+      "note": "Default driver (viper default driver=sqlite, cmd/memos/main.go)."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "mysql",
+      "boundary_kind": "sql",
+      "file": "store/db/mysql/mysql.go",
+      "line": 35
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "store/db/postgres/postgres.go",
+      "line": 27
+    },
+    {
+      "id": "DS-04",
+      "canonical": "s3",
+      "boundary_kind": "object_storage",
+      "file": "provider/storage/s3/s3.go",
+      "line": 150,
+      "note": "PutObject; client at line 78."
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "smtp",
+      "file": "internal/email/client.go",
+      "line": 95
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "http",
+      "file": "internal/webhook/webhook.go",
+      "line": 148,
+      "note": "User-configured webhook POST."
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "openai",
+      "file": "provider/ai/clients.go",
+      "line": 108
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "anthropic",
+      "file": "provider/ai/clients.go",
+      "line": 156
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "gemini",
+      "file": "provider/ai/clients.go",
+      "line": 160
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "oauth2",
+      "file": "provider/idp/oauth2/oauth2.go",
+      "line": 68,
+      "note": "OAuth2 code exchange with configured IdP."
+    },
+    {
+      "id": "EXT-07",
+      "canonical": "http",
+      "file": "internal/linkmeta/html_meta.go",
+      "line": 250,
+      "note": "Outbound fetch for link previews (GetLinkMetadata)."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "main.main",
+      "file": "cmd/memos/main.go",
+      "line": 246
+    },
+    {
+      "id": "EP-02",
+      "kind": "cli",
+      "symbol": "main.rootCmd",
+      "file": "cmd/memos/main.go",
+      "line": 38,
+      "note": "cobra root \"memos\" -> runServer()."
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "main.versionCmd",
+      "file": "cmd/memos/main.go",
+      "line": 46,
+      "note": "memos version"
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "main.configCmd",
+      "file": "cmd/memos/config.go",
+      "line": 33,
+      "note": "memos config (group)"
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "main.configValidateCmd",
+      "file": "cmd/memos/config.go",
+      "line": 37
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "main.configPlanCmd",
+      "file": "cmd/memos/config.go",
+      "line": 45
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "main.configApplyCmd",
+      "file": "cmd/memos/config.go",
+      "line": 61
+    },
+    {
+      "id": "EP-08",
+      "kind": "cli",
+      "symbol": "main.configStateCmd",
+      "file": "cmd/memos/config.go",
+      "line": 77
+    },
+    {
+      "id": "EP-09",
+      "kind": "worker",
+      "symbol": "github.com/usememos/memos/core/memoembedding.Runner.Run",
+      "file": "core/memoembedding/runner.go",
+      "line": 122,
+      "note": "Background goroutine started in Server.startBackgroundJobs (server/server.go:174)."
+    },
+    {
+      "id": "EP-10",
+      "kind": "worker",
+      "symbol": "github.com/usememos/memos/core/memopayload.Runner.Backfill",
+      "file": "server/server.go",
+      "line": 178,
+      "note": "One-off background goroutine (startBackgroundJobs). file:line is the call site."
+    },
+    {
+      "id": "EP-11",
+      "kind": "sse",
+      "symbol": "github.com/usememos/memos/server/api.handleSSE",
+      "file": "server/api/sse_handler.go",
+      "line": 24,
+      "note": "Long-lived SSE stream (not WebSocket); also listed as HTTP route GET /api/sse."
+    },
+    {
+      "id": "EP-12",
+      "kind": "main",
+      "symbol": "main.main",
+      "file": "markdown/parser/tagdata/main.go",
+      "line": 37,
+      "note": "Code-generator command (go generate) for tag lexer tables; not part of the server binary."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/auth/signin",
+      "reason": "Intentional public sign-in (PublicMethods, server/api/acl_config.go)."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/users",
+      "reason": "Public registration; policy enforced inside UserService.CreateUser (acl_config.go comment)."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/auth/refresh",
+      "reason": "Cookie-based token refresh must work with expired access token (acl_config.go)."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:github.com/usememos/memos/proto/gen/api/apiconnect",
+      "reason": "Generated Connect handlers registered in connect_handler.go:38-45."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:github.com/usememos/memos/server/fileserver",
+      "reason": "RegisterRoutes called at server/server.go:108."
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:github.com/usememos/memos/store/db/postgres",
+      "reason": "Selected at runtime by driver setting (store/db/db.go)."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "github.com/usememos/memos/internal/webhook.PostAsync",
+      "expected_entrypoint_path": "/api/memos",
+      "min_hops": 3,
+      "note": "POST /api/memos -> APIService.CreateMemo -> DispatchMemoCreatedWebhook (memo_service.go:101) -> dispatchMemoRelatedWebhook -> webhook.PostAsync (memo_service_webhooks.go:100). Requires resolving the grpc-gateway binding to APIService.CreateMemo."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "github.com/usememos/memos/store.Store.CreateMemo",
+      "expected_entrypoint_path": "/api/memos",
+      "min_hops": 2
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "github.com/usememos/memos/store.Store.GetUser",
+      "expected_entrypoint_path": "/api/auth/signin",
+      "min_hops": 1,
+      "note": "APIService.SignIn (auth_service.go:73)."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "github.com/usememos/memos/core/memoembedding.Runner.Run",
+      "expected_entrypoint_path": "main.main",
+      "min_hops": 3,
+      "note": "main -> rootCmd.RunE -> runServer -> Server.Start -> startBackgroundJobs -> Run (goroutine)."
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "github.com/usememos/memos/server/api.handleSSE",
+      "expected_entrypoint_path": "/api/sse",
+      "min_hops": 0
+    }
+  ]
+}

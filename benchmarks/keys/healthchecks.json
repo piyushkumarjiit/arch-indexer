@@ -1,0 +1,2674 @@
+{
+ "schema_version": "2.1",
+ "slug": "healthchecks",
+ "repo": "healthchecks/healthchecks",
+ "sha": "08c33eb8e40248652dfb0e12ceab63fe17ad304e",
+ "authored_blind": true,
+ "exhaustive": {
+  "http_routes": true,
+  "entrypoints": true,
+  "data_stores": false,
+  "external_sinks": false
+ },
+ "key_changelog": [],
+ "http_routes": [
+  {
+   "id": "RT-001",
+   "method": "GET",
+   "path": "/admin/login/",
+   "handler_symbol": "hc.accounts.views.login",
+   "file": "hc/accounts/views.py",
+   "line": 162,
+   "auth_expected": false,
+   "note": "hc/urls.py:16 overrides Django admin login with accounts login"
+  },
+  {
+   "id": "RT-002",
+   "method": "POST",
+   "path": "/admin/login/",
+   "handler_symbol": "hc.accounts.views.login",
+   "file": "hc/accounts/views.py",
+   "line": 162,
+   "auth_expected": false,
+   "note": "hc/urls.py:16 overrides Django admin login with accounts login"
+  },
+  {
+   "id": "RT-003",
+   "method": "POST",
+   "path": "/projects/add/",
+   "handler_symbol": "hc.accounts.views.add_project",
+   "file": "hc/accounts/views.py",
+   "line": 348,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-004",
+   "method": "GET",
+   "path": "/projects/{code}/settings/",
+   "handler_symbol": "hc.accounts.views.project",
+   "file": "hc/accounts/views.py",
+   "line": 362,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-005",
+   "method": "POST",
+   "path": "/projects/{code}/settings/",
+   "handler_symbol": "hc.accounts.views.project",
+   "file": "hc/accounts/views.py",
+   "line": 362,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-006",
+   "method": "POST",
+   "path": "/projects/{code}/remove/",
+   "handler_symbol": "hc.accounts.views.remove_project",
+   "file": "hc/accounts/views.py",
+   "line": 710,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-007",
+   "method": "GET",
+   "path": "/accounts/login/",
+   "handler_symbol": "hc.accounts.views.login",
+   "file": "hc/accounts/views.py",
+   "line": 162,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-008",
+   "method": "POST",
+   "path": "/accounts/login/",
+   "handler_symbol": "hc.accounts.views.login",
+   "file": "hc/accounts/views.py",
+   "line": 162,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-009",
+   "method": "GET",
+   "path": "/accounts/login/two_factor/",
+   "handler_symbol": "hc.accounts.views.login_webauthn",
+   "file": "hc/accounts/views.py",
+   "line": 828,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-010",
+   "method": "POST",
+   "path": "/accounts/login/two_factor/",
+   "handler_symbol": "hc.accounts.views.login_webauthn",
+   "file": "hc/accounts/views.py",
+   "line": 828,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-011",
+   "method": "GET",
+   "path": "/accounts/login/two_factor/totp/",
+   "handler_symbol": "hc.accounts.views.login_totp",
+   "file": "hc/accounts/views.py",
+   "line": 883,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-012",
+   "method": "POST",
+   "path": "/accounts/login/two_factor/totp/",
+   "handler_symbol": "hc.accounts.views.login_totp",
+   "file": "hc/accounts/views.py",
+   "line": 883,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-013",
+   "method": "POST",
+   "path": "/accounts/logout/",
+   "handler_symbol": "hc.accounts.views.logout",
+   "file": "hc/accounts/views.py",
+   "line": 205,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-014",
+   "method": "GET",
+   "path": "/accounts/signup/csrf/",
+   "handler_symbol": "hc.accounts.views.signup_csrf",
+   "file": "hc/accounts/views.py",
+   "line": 210,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-015",
+   "method": "POST",
+   "path": "/accounts/signup/",
+   "handler_symbol": "hc.accounts.views.signup",
+   "file": "hc/accounts/views.py",
+   "line": 218,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-016",
+   "method": "GET",
+   "path": "/accounts/login_link_sent/",
+   "handler_symbol": "hc.accounts.views.login_link_sent",
+   "file": "hc/accounts/views.py",
+   "line": 250,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-017",
+   "method": "GET",
+   "path": "/accounts/check_token/{username}/{token}/",
+   "handler_symbol": "hc.accounts.views.check_token",
+   "file": "hc/accounts/views.py",
+   "line": 254,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-018",
+   "method": "POST",
+   "path": "/accounts/check_token/{username}/{token}/",
+   "handler_symbol": "hc.accounts.views.check_token",
+   "file": "hc/accounts/views.py",
+   "line": 254,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-019",
+   "method": "GET",
+   "path": "/accounts/profile/",
+   "handler_symbol": "hc.accounts.views.profile",
+   "file": "hc/accounts/views.py",
+   "line": 288,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-020",
+   "method": "POST",
+   "path": "/accounts/profile/",
+   "handler_symbol": "hc.accounts.views.profile",
+   "file": "hc/accounts/views.py",
+   "line": 288,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-021",
+   "method": "GET",
+   "path": "/accounts/profile/appearance/",
+   "handler_symbol": "hc.accounts.views.appearance",
+   "file": "hc/accounts/views.py",
+   "line": 928,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-022",
+   "method": "POST",
+   "path": "/accounts/profile/appearance/",
+   "handler_symbol": "hc.accounts.views.appearance",
+   "file": "hc/accounts/views.py",
+   "line": 928,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-023",
+   "method": "GET",
+   "path": "/accounts/profile/notifications/",
+   "handler_symbol": "hc.accounts.views.notifications",
+   "file": "hc/accounts/views.py",
+   "line": 546,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-024",
+   "method": "POST",
+   "path": "/accounts/profile/notifications/",
+   "handler_symbol": "hc.accounts.views.notifications",
+   "file": "hc/accounts/views.py",
+   "line": 546,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-025",
+   "method": "GET",
+   "path": "/accounts/close/",
+   "handler_symbol": "hc.accounts.views.close",
+   "file": "hc/accounts/views.py",
+   "line": 685,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-026",
+   "method": "POST",
+   "path": "/accounts/close/",
+   "handler_symbol": "hc.accounts.views.close",
+   "file": "hc/accounts/views.py",
+   "line": 685,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-027",
+   "method": "GET",
+   "path": "/accounts/unsubscribe_reports/{signed_username}/",
+   "handler_symbol": "hc.accounts.views.unsubscribe_reports",
+   "file": "hc/accounts/views.py",
+   "line": 641,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-028",
+   "method": "POST",
+   "path": "/accounts/unsubscribe_reports/{signed_username}/",
+   "handler_symbol": "hc.accounts.views.unsubscribe_reports",
+   "file": "hc/accounts/views.py",
+   "line": 641,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-029",
+   "method": "GET",
+   "path": "/accounts/set_password/",
+   "handler_symbol": "hc.accounts.views.set_password",
+   "file": "hc/accounts/views.py",
+   "line": 580,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-030",
+   "method": "POST",
+   "path": "/accounts/set_password/",
+   "handler_symbol": "hc.accounts.views.set_password",
+   "file": "hc/accounts/views.py",
+   "line": 580,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-031",
+   "method": "GET",
+   "path": "/accounts/change_email/",
+   "handler_symbol": "hc.accounts.views.change_email",
+   "file": "hc/accounts/views.py",
+   "line": 603,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-032",
+   "method": "POST",
+   "path": "/accounts/change_email/",
+   "handler_symbol": "hc.accounts.views.change_email",
+   "file": "hc/accounts/views.py",
+   "line": 603,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-033",
+   "method": "GET",
+   "path": "/accounts/change_email/{signed_payload}/",
+   "handler_symbol": "hc.accounts.views.change_email_verify",
+   "file": "hc/accounts/views.py",
+   "line": 631,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-034",
+   "method": "GET",
+   "path": "/accounts/two_factor/webauthn/",
+   "handler_symbol": "hc.accounts.views.add_webauthn",
+   "file": "hc/accounts/views.py",
+   "line": 720,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-035",
+   "method": "POST",
+   "path": "/accounts/two_factor/webauthn/",
+   "handler_symbol": "hc.accounts.views.add_webauthn",
+   "file": "hc/accounts/views.py",
+   "line": 720,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-036",
+   "method": "GET",
+   "path": "/accounts/two_factor/totp/",
+   "handler_symbol": "hc.accounts.views.add_totp",
+   "file": "hc/accounts/views.py",
+   "line": 756,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-037",
+   "method": "POST",
+   "path": "/accounts/two_factor/totp/",
+   "handler_symbol": "hc.accounts.views.add_totp",
+   "file": "hc/accounts/views.py",
+   "line": 756,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-038",
+   "method": "GET",
+   "path": "/accounts/two_factor/totp/remove/",
+   "handler_symbol": "hc.accounts.views.remove_totp",
+   "file": "hc/accounts/views.py",
+   "line": 791,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-039",
+   "method": "POST",
+   "path": "/accounts/two_factor/totp/remove/",
+   "handler_symbol": "hc.accounts.views.remove_totp",
+   "file": "hc/accounts/views.py",
+   "line": 791,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-040",
+   "method": "GET",
+   "path": "/accounts/two_factor/{code}/remove/",
+   "handler_symbol": "hc.accounts.views.remove_credential",
+   "file": "hc/accounts/views.py",
+   "line": 805,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-041",
+   "method": "POST",
+   "path": "/accounts/two_factor/{code}/remove/",
+   "handler_symbol": "hc.accounts.views.remove_credential",
+   "file": "hc/accounts/views.py",
+   "line": 805,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-042",
+   "method": "GET",
+   "path": "/ping/{code}",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-043",
+   "method": "POST",
+   "path": "/ping/{code}",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-044",
+   "method": "GET",
+   "path": "/ping/{code}/",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-045",
+   "method": "POST",
+   "path": "/ping/{code}/",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-046",
+   "method": "GET",
+   "path": "/ping/{code}/fail",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-047",
+   "method": "POST",
+   "path": "/ping/{code}/fail",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-048",
+   "method": "GET",
+   "path": "/ping/{code}/start",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-049",
+   "method": "POST",
+   "path": "/ping/{code}/start",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-050",
+   "method": "GET",
+   "path": "/ping/{code}/log",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-051",
+   "method": "POST",
+   "path": "/ping/{code}/log",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-052",
+   "method": "GET",
+   "path": "/ping/{code}/{exitstatus}",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-053",
+   "method": "POST",
+   "path": "/ping/{code}/{exitstatus}",
+   "handler_symbol": "hc.api.views.ping",
+   "file": "hc/api/views.py",
+   "line": 198,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-054",
+   "method": "GET",
+   "path": "/ping/{ping_key}/{slug}",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-055",
+   "method": "POST",
+   "path": "/ping/{ping_key}/{slug}",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-056",
+   "method": "GET",
+   "path": "/ping/{ping_key}/{slug}/fail",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-057",
+   "method": "POST",
+   "path": "/ping/{ping_key}/{slug}/fail",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-058",
+   "method": "GET",
+   "path": "/ping/{ping_key}/{slug}/start",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-059",
+   "method": "POST",
+   "path": "/ping/{ping_key}/{slug}/start",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-060",
+   "method": "GET",
+   "path": "/ping/{ping_key}/{slug}/log",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-061",
+   "method": "POST",
+   "path": "/ping/{ping_key}/{slug}/log",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-062",
+   "method": "GET",
+   "path": "/ping/{ping_key}/{slug}/{exitstatus}",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-063",
+   "method": "POST",
+   "path": "/ping/{ping_key}/{slug}/{exitstatus}",
+   "handler_symbol": "hc.api.views.ping_by_slug",
+   "file": "hc/api/views.py",
+   "line": 265,
+   "auth_expected": false,
+   "note": "Ping endpoint: method-agnostic view (accepts HEAD/GET/POST and others); keyed GET+POST. Public by design - the UUID/ping_key in the URL is the capability."
+  },
+  {
+   "id": "RT-064",
+   "method": "GET",
+   "path": "/api/v1/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-065",
+   "method": "POST",
+   "path": "/api/v1/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-066",
+   "method": "GET",
+   "path": "/api/v1/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-067",
+   "method": "POST",
+   "path": "/api/v1/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-068",
+   "method": "DELETE",
+   "path": "/api/v1/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-069",
+   "method": "GET",
+   "path": "/api/v1/checks/{unique_key}",
+   "handler_symbol": "hc.api.views.get_check_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 514,
+   "auth_expected": true,
+   "note": "sha1 converter (40 hex chars) distinguishes from uuid route"
+  },
+  {
+   "id": "RT-070",
+   "method": "POST",
+   "path": "/api/v1/checks/{code}/pause",
+   "handler_symbol": "hc.api.views.pause",
+   "file": "hc/api/views.py",
+   "line": 569,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-071",
+   "method": "POST",
+   "path": "/api/v1/checks/{code}/resume",
+   "handler_symbol": "hc.api.views.resume",
+   "file": "hc/api/views.py",
+   "line": 596,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-072",
+   "method": "POST",
+   "path": "/api/v1/notifications/{code}/status",
+   "handler_symbol": "hc.api.views.notification_status",
+   "file": "hc/api/views.py",
+   "line": 838,
+   "auth_expected": false,
+   "note": "Delivery-status callback from SMS/call providers; csrf_exempt+require_POST, no auth (looked up by notification UUID, api/views.py:838)"
+  },
+  {
+   "id": "RT-073",
+   "method": "GET",
+   "path": "/api/v1/checks/{code}/pings/",
+   "handler_symbol": "hc.api.views.pings",
+   "file": "hc/api/views.py",
+   "line": 618,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-074",
+   "method": "GET",
+   "path": "/api/v1/checks/{code}/pings/{n}/body",
+   "handler_symbol": "hc.api.views.ping_body",
+   "file": "hc/api/views.py",
+   "line": 648,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-075",
+   "method": "GET",
+   "path": "/api/v1/checks/{code}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_uuid",
+   "file": "hc/api/views.py",
+   "line": 697,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-076",
+   "method": "GET",
+   "path": "/api/v1/checks/{unique_key}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 705,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-077",
+   "method": "GET",
+   "path": "/api/v1/channels/",
+   "handler_symbol": "hc.api.views.channels",
+   "file": "hc/api/views.py",
+   "line": 496,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-078",
+   "method": "GET",
+   "path": "/api/v1/badges/",
+   "handler_symbol": "hc.api.views.badges",
+   "file": "hc/api/views.py",
+   "line": 715,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-079",
+   "method": "GET",
+   "path": "/api/v1/metrics/",
+   "handler_symbol": "hc.api.views.metrics",
+   "file": "hc/api/views.py",
+   "line": 877,
+   "auth_expected": true,
+   "note": "Guarded by X-Metrics-Key header vs settings.METRICS_KEY (api/views.py:877-883)"
+  },
+  {
+   "id": "RT-080",
+   "method": "GET",
+   "path": "/api/v1/status/",
+   "handler_symbol": "hc.api.views.status",
+   "file": "hc/api/views.py",
+   "line": 895,
+   "auth_expected": false,
+   "note": "DB liveness probe"
+  },
+  {
+   "id": "RT-081",
+   "method": "POST",
+   "path": "/api/v1/bounces/",
+   "handler_symbol": "hc.api.views.bounces",
+   "file": "hc/api/views.py",
+   "line": 904,
+   "auth_expected": false,
+   "note": "Email bounce webhook; reads raw request.body, csrf_exempt; validated by signed bounce id not by auth (api/views.py:904-913). Method-agnostic view, POST is the meaningful method."
+  },
+  {
+   "id": "RT-082",
+   "method": "GET",
+   "path": "/api/v2/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-083",
+   "method": "POST",
+   "path": "/api/v2/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-084",
+   "method": "GET",
+   "path": "/api/v2/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-085",
+   "method": "POST",
+   "path": "/api/v2/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-086",
+   "method": "DELETE",
+   "path": "/api/v2/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-087",
+   "method": "GET",
+   "path": "/api/v2/checks/{unique_key}",
+   "handler_symbol": "hc.api.views.get_check_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 514,
+   "auth_expected": true,
+   "note": "sha1 converter (40 hex chars) distinguishes from uuid route"
+  },
+  {
+   "id": "RT-088",
+   "method": "POST",
+   "path": "/api/v2/checks/{code}/pause",
+   "handler_symbol": "hc.api.views.pause",
+   "file": "hc/api/views.py",
+   "line": 569,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-089",
+   "method": "POST",
+   "path": "/api/v2/checks/{code}/resume",
+   "handler_symbol": "hc.api.views.resume",
+   "file": "hc/api/views.py",
+   "line": 596,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-090",
+   "method": "POST",
+   "path": "/api/v2/notifications/{code}/status",
+   "handler_symbol": "hc.api.views.notification_status",
+   "file": "hc/api/views.py",
+   "line": 838,
+   "auth_expected": false,
+   "note": "Delivery-status callback from SMS/call providers; csrf_exempt+require_POST, no auth (looked up by notification UUID, api/views.py:838)"
+  },
+  {
+   "id": "RT-091",
+   "method": "GET",
+   "path": "/api/v2/checks/{code}/pings/",
+   "handler_symbol": "hc.api.views.pings",
+   "file": "hc/api/views.py",
+   "line": 618,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-092",
+   "method": "GET",
+   "path": "/api/v2/checks/{code}/pings/{n}/body",
+   "handler_symbol": "hc.api.views.ping_body",
+   "file": "hc/api/views.py",
+   "line": 648,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-093",
+   "method": "GET",
+   "path": "/api/v2/checks/{code}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_uuid",
+   "file": "hc/api/views.py",
+   "line": 697,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-094",
+   "method": "GET",
+   "path": "/api/v2/checks/{unique_key}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 705,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-095",
+   "method": "GET",
+   "path": "/api/v2/channels/",
+   "handler_symbol": "hc.api.views.channels",
+   "file": "hc/api/views.py",
+   "line": 496,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-096",
+   "method": "GET",
+   "path": "/api/v2/badges/",
+   "handler_symbol": "hc.api.views.badges",
+   "file": "hc/api/views.py",
+   "line": 715,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-097",
+   "method": "GET",
+   "path": "/api/v2/metrics/",
+   "handler_symbol": "hc.api.views.metrics",
+   "file": "hc/api/views.py",
+   "line": 877,
+   "auth_expected": true,
+   "note": "Guarded by X-Metrics-Key header vs settings.METRICS_KEY (api/views.py:877-883)"
+  },
+  {
+   "id": "RT-098",
+   "method": "GET",
+   "path": "/api/v2/status/",
+   "handler_symbol": "hc.api.views.status",
+   "file": "hc/api/views.py",
+   "line": 895,
+   "auth_expected": false,
+   "note": "DB liveness probe"
+  },
+  {
+   "id": "RT-099",
+   "method": "POST",
+   "path": "/api/v2/bounces/",
+   "handler_symbol": "hc.api.views.bounces",
+   "file": "hc/api/views.py",
+   "line": 904,
+   "auth_expected": false,
+   "note": "Email bounce webhook; reads raw request.body, csrf_exempt; validated by signed bounce id not by auth (api/views.py:904-913). Method-agnostic view, POST is the meaningful method."
+  },
+  {
+   "id": "RT-100",
+   "method": "GET",
+   "path": "/api/v3/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-101",
+   "method": "POST",
+   "path": "/api/v3/checks/",
+   "handler_symbol": "hc.api.views.checks",
+   "file": "hc/api/views.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-102",
+   "method": "GET",
+   "path": "/api/v3/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-103",
+   "method": "POST",
+   "path": "/api/v3/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-104",
+   "method": "DELETE",
+   "path": "/api/v3/checks/{code}",
+   "handler_symbol": "hc.api.views.single",
+   "file": "hc/api/views.py",
+   "line": 556,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-105",
+   "method": "GET",
+   "path": "/api/v3/checks/{unique_key}",
+   "handler_symbol": "hc.api.views.get_check_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 514,
+   "auth_expected": true,
+   "note": "sha1 converter (40 hex chars) distinguishes from uuid route"
+  },
+  {
+   "id": "RT-106",
+   "method": "POST",
+   "path": "/api/v3/checks/{code}/pause",
+   "handler_symbol": "hc.api.views.pause",
+   "file": "hc/api/views.py",
+   "line": 569,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-107",
+   "method": "POST",
+   "path": "/api/v3/checks/{code}/resume",
+   "handler_symbol": "hc.api.views.resume",
+   "file": "hc/api/views.py",
+   "line": 596,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-108",
+   "method": "POST",
+   "path": "/api/v3/notifications/{code}/status",
+   "handler_symbol": "hc.api.views.notification_status",
+   "file": "hc/api/views.py",
+   "line": 838,
+   "auth_expected": false,
+   "note": "Delivery-status callback from SMS/call providers; csrf_exempt+require_POST, no auth (looked up by notification UUID, api/views.py:838)"
+  },
+  {
+   "id": "RT-109",
+   "method": "GET",
+   "path": "/api/v3/checks/{code}/pings/",
+   "handler_symbol": "hc.api.views.pings",
+   "file": "hc/api/views.py",
+   "line": 618,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-110",
+   "method": "GET",
+   "path": "/api/v3/checks/{code}/pings/{n}/body",
+   "handler_symbol": "hc.api.views.ping_body",
+   "file": "hc/api/views.py",
+   "line": 648,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-111",
+   "method": "GET",
+   "path": "/api/v3/checks/{code}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_uuid",
+   "file": "hc/api/views.py",
+   "line": 697,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-112",
+   "method": "GET",
+   "path": "/api/v3/checks/{unique_key}/flips/",
+   "handler_symbol": "hc.api.views.flips_by_unique_key",
+   "file": "hc/api/views.py",
+   "line": 705,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-113",
+   "method": "GET",
+   "path": "/api/v3/channels/",
+   "handler_symbol": "hc.api.views.channels",
+   "file": "hc/api/views.py",
+   "line": 496,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-114",
+   "method": "GET",
+   "path": "/api/v3/badges/",
+   "handler_symbol": "hc.api.views.badges",
+   "file": "hc/api/views.py",
+   "line": 715,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-115",
+   "method": "GET",
+   "path": "/api/v3/metrics/",
+   "handler_symbol": "hc.api.views.metrics",
+   "file": "hc/api/views.py",
+   "line": 877,
+   "auth_expected": true,
+   "note": "Guarded by X-Metrics-Key header vs settings.METRICS_KEY (api/views.py:877-883)"
+  },
+  {
+   "id": "RT-116",
+   "method": "GET",
+   "path": "/api/v3/status/",
+   "handler_symbol": "hc.api.views.status",
+   "file": "hc/api/views.py",
+   "line": 895,
+   "auth_expected": false,
+   "note": "DB liveness probe"
+  },
+  {
+   "id": "RT-117",
+   "method": "POST",
+   "path": "/api/v3/bounces/",
+   "handler_symbol": "hc.api.views.bounces",
+   "file": "hc/api/views.py",
+   "line": 904,
+   "auth_expected": false,
+   "note": "Email bounce webhook; reads raw request.body, csrf_exempt; validated by signed bounce id not by auth (api/views.py:904-913). Method-agnostic view, POST is the meaningful method."
+  },
+  {
+   "id": "RT-118",
+   "method": "GET",
+   "path": "/badge/{badge_key}/{signature}/{tag}.{fmt}",
+   "handler_symbol": "hc.api.views.badge",
+   "file": "hc/api/views.py",
+   "line": 751,
+   "auth_expected": false,
+   "note": "Public signed badge URL"
+  },
+  {
+   "id": "RT-119",
+   "method": "GET",
+   "path": "/badge/{badge_key}/{signature}.{fmt}",
+   "handler_symbol": "hc.api.views.badge",
+   "file": "hc/api/views.py",
+   "line": 751,
+   "auth_expected": false,
+   "note": "Public signed badge URL (tag='*')"
+  },
+  {
+   "id": "RT-120",
+   "method": "GET",
+   "path": "/b/{states}/{badge_key}.{fmt}",
+   "handler_symbol": "hc.api.views.check_badge",
+   "file": "hc/api/views.py",
+   "line": 805,
+   "auth_expected": false,
+   "note": "Public badge URL"
+  },
+  {
+   "id": "RT-121",
+   "method": "POST",
+   "path": "/checks/{code}/name/",
+   "handler_symbol": "hc.front.views.update_name",
+   "file": "hc/front/views.py",
+   "line": 560,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-122",
+   "method": "GET",
+   "path": "/checks/{code}/details/",
+   "handler_symbol": "hc.front.views.details",
+   "file": "hc/front/views.py",
+   "line": 1009,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-123",
+   "method": "POST",
+   "path": "/checks/{code}/filtering_rules/",
+   "handler_symbol": "hc.front.views.filtering_rules",
+   "file": "hc/front/views.py",
+   "line": 583,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-124",
+   "method": "POST",
+   "path": "/checks/{code}/timeout/",
+   "handler_symbol": "hc.front.views.update_timeout",
+   "file": "hc/front/views.py",
+   "line": 608,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-125",
+   "method": "POST",
+   "path": "/checks/{code}/pause/",
+   "handler_symbol": "hc.front.views.pause",
+   "file": "hc/front/views.py",
+   "line": 832,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-126",
+   "method": "POST",
+   "path": "/checks/{code}/resume/",
+   "handler_symbol": "hc.front.views.resume",
+   "file": "hc/front/views.py",
+   "line": 860,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-127",
+   "method": "POST",
+   "path": "/checks/{code}/remove/",
+   "handler_symbol": "hc.front.views.remove_check",
+   "file": "hc/front/views.py",
+   "line": 878,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-128",
+   "method": "POST",
+   "path": "/checks/{code}/clear_events/",
+   "handler_symbol": "hc.front.views.clear_events",
+   "file": "hc/front/views.py",
+   "line": 888,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-129",
+   "method": "GET",
+   "path": "/checks/{code}/log/",
+   "handler_symbol": "hc.front.views.log",
+   "file": "hc/front/views.py",
+   "line": 969,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-130",
+   "method": "GET",
+   "path": "/checks/{code}/log_events/",
+   "handler_symbol": "hc.front.views.log_events",
+   "file": "hc/front/views.py",
+   "line": 1404,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-131",
+   "method": "GET",
+   "path": "/checks/{code}/status/",
+   "handler_symbol": "hc.front.views.status_single",
+   "file": "hc/front/views.py",
+   "line": 1128,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-132",
+   "method": "GET",
+   "path": "/checks/{code}/last_ping/",
+   "handler_symbol": "hc.front.views.ping_details",
+   "file": "hc/front/views.py",
+   "line": 745,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-133",
+   "method": "GET",
+   "path": "/checks/{code}/transfer/",
+   "handler_symbol": "hc.front.views.transfer",
+   "file": "hc/front/views.py",
+   "line": 1060,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-134",
+   "method": "POST",
+   "path": "/checks/{code}/transfer/",
+   "handler_symbol": "hc.front.views.transfer",
+   "file": "hc/front/views.py",
+   "line": 1060,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-135",
+   "method": "POST",
+   "path": "/checks/{code}/copy/",
+   "handler_symbol": "hc.front.views.copy",
+   "file": "hc/front/views.py",
+   "line": 1086,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-136",
+   "method": "POST",
+   "path": "/checks/{code}/channels/{channel_code}/enabled",
+   "handler_symbol": "hc.front.views.switch_channel",
+   "file": "hc/front/views.py",
+   "line": 345,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-137",
+   "method": "GET",
+   "path": "/checks/{code}/pings/{n}/",
+   "handler_symbol": "hc.front.views.ping_details",
+   "file": "hc/front/views.py",
+   "line": 745,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-138",
+   "method": "GET",
+   "path": "/checks/{code}/pings/{n}/body/",
+   "handler_symbol": "hc.front.views.ping_body",
+   "file": "hc/front/views.py",
+   "line": 812,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-139",
+   "method": "GET",
+   "path": "/integrations/{code}/checks/",
+   "handler_symbol": "hc.front.views.channel_checks",
+   "file": "hc/front/views.py",
+   "line": 1287,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-140",
+   "method": "POST",
+   "path": "/integrations/{code}/name/",
+   "handler_symbol": "hc.front.views.update_channel_name",
+   "file": "hc/front/views.py",
+   "line": 1299,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-141",
+   "method": "GET",
+   "path": "/integrations/{code}/edit/",
+   "handler_symbol": "hc.front.views.edit_channel",
+   "file": "hc/front/views.py",
+   "line": 1358,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-142",
+   "method": "POST",
+   "path": "/integrations/{code}/edit/",
+   "handler_symbol": "hc.front.views.edit_channel",
+   "file": "hc/front/views.py",
+   "line": 1358,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-143",
+   "method": "POST",
+   "path": "/integrations/{code}/test/",
+   "handler_symbol": "hc.front.views.send_test_notification",
+   "file": "hc/front/views.py",
+   "line": 1312,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-144",
+   "method": "POST",
+   "path": "/integrations/{code}/remove/",
+   "handler_symbol": "hc.front.views.remove_channel",
+   "file": "hc/front/views.py",
+   "line": 1349,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-145",
+   "method": "GET",
+   "path": "/projects/{code}/badges/",
+   "handler_symbol": "hc.front.views.badges",
+   "file": "hc/front/views.py",
+   "line": 1161,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-146",
+   "method": "POST",
+   "path": "/projects/{code}/badges/",
+   "handler_symbol": "hc.front.views.badges",
+   "file": "hc/front/views.py",
+   "line": 1161,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-147",
+   "method": "GET",
+   "path": "/projects/{code}/checks/",
+   "handler_symbol": "hc.front.views.checks",
+   "file": "hc/front/views.py",
+   "line": 224,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-148",
+   "method": "POST",
+   "path": "/projects/{code}/checks/add/",
+   "handler_symbol": "hc.front.views.add_check",
+   "file": "hc/front/views.py",
+   "line": 531,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-149",
+   "method": "GET",
+   "path": "/projects/{code}/checks/status/",
+   "handler_symbol": "hc.front.views.status",
+   "file": "hc/front/views.py",
+   "line": 317,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-150",
+   "method": "GET",
+   "path": "/projects/{code}/integrations/",
+   "handler_symbol": "hc.front.views.channels",
+   "file": "hc/front/views.py",
+   "line": 1211,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-151",
+   "method": "POST",
+   "path": "/projects/{code}/integrations/",
+   "handler_symbol": "hc.front.views.channels",
+   "file": "hc/front/views.py",
+   "line": 1211,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-152",
+   "method": "GET",
+   "path": "/",
+   "handler_symbol": "hc.front.views.index",
+   "file": "hc/front/views.py",
+   "line": 386,
+   "auth_expected": false,
+   "note": "Public landing; redirects logged-in users"
+  },
+  {
+   "id": "RT-153",
+   "method": "GET",
+   "path": "/tv/",
+   "handler_symbol": "hc.front.views.dashboard",
+   "file": "hc/front/views.py",
+   "line": 441,
+   "auth_expected": false,
+   "note": "Static TV dashboard page; data fetched client-side via API key"
+  },
+  {
+   "id": "RT-154",
+   "method": "POST",
+   "path": "/checks/cron_preview/",
+   "handler_symbol": "hc.front.views.cron_preview",
+   "file": "hc/front/views.py",
+   "line": 676,
+   "auth_expected": false,
+   "note": "require_POST only, no login_required (front/views.py:675-676); read-only preview, no DB writes"
+  },
+  {
+   "id": "RT-155",
+   "method": "POST",
+   "path": "/checks/oncalendar_preview/",
+   "handler_symbol": "hc.front.views.oncalendar_preview",
+   "file": "hc/front/views.py",
+   "line": 694,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-156",
+   "method": "GET",
+   "path": "/checks/validate_schedule/",
+   "handler_symbol": "hc.front.views.validate_schedule",
+   "file": "hc/front/views.py",
+   "line": 722,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-157",
+   "method": "GET",
+   "path": "/cloaked/{unique_key}/",
+   "handler_symbol": "hc.front.views.uncloak",
+   "file": "hc/front/views.py",
+   "line": 1051,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-158",
+   "method": "GET",
+   "path": "/projects/menu/",
+   "handler_symbol": "hc.front.views.projects_menu",
+   "file": "hc/front/views.py",
+   "line": 424,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-159",
+   "method": "GET",
+   "path": "/docs/",
+   "handler_symbol": "hc.front.views.serve_doc",
+   "file": "hc/front/views.py",
+   "line": 476,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-160",
+   "method": "GET",
+   "path": "/docs/cron/",
+   "handler_symbol": "hc.front.views.docs_cron",
+   "file": "hc/front/views.py",
+   "line": 525,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-161",
+   "method": "GET",
+   "path": "/docs/search/",
+   "handler_symbol": "hc.front.views.docs_search",
+   "file": "hc/front/views.py",
+   "line": 501,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-162",
+   "method": "GET",
+   "path": "/docs/{doc}/",
+   "handler_symbol": "hc.front.views.serve_doc",
+   "file": "hc/front/views.py",
+   "line": 476,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-163",
+   "method": "GET",
+   "path": "/contact.vcf",
+   "handler_symbol": "hc.front.views.contact_vcf",
+   "file": "hc/front/views.py",
+   "line": 1438,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-164",
+   "method": "GET",
+   "path": "/projects/{code}/pricing/",
+   "handler_symbol": "hc.payments.views.pricing",
+   "file": "hc/payments/views.py",
+   "line": 9,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-165",
+   "method": "GET",
+   "path": "/pricing/",
+   "handler_symbol": "hc.payments.views.pricing",
+   "file": "hc/payments/views.py",
+   "line": 9,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-166",
+   "method": "GET",
+   "path": "/accounts/profile/billing/",
+   "handler_symbol": "hc.payments.views.billing",
+   "file": "hc/payments/views.py",
+   "line": 15,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-167",
+   "method": "GET",
+   "path": "/projects/{code}/add_apprise/",
+   "handler_symbol": "hc.integrations.apprise.views.add",
+   "file": "hc/integrations/apprise/views.py",
+   "line": 39,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-168",
+   "method": "POST",
+   "path": "/projects/{code}/add_apprise/",
+   "handler_symbol": "hc.integrations.apprise.views.add",
+   "file": "hc/integrations/apprise/views.py",
+   "line": 39,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-169",
+   "method": "GET",
+   "path": "/projects/{code}/add_call/",
+   "handler_symbol": "hc.integrations.call.views.add",
+   "file": "hc/integrations/call/views.py",
+   "line": 19,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-170",
+   "method": "POST",
+   "path": "/projects/{code}/add_call/",
+   "handler_symbol": "hc.integrations.call.views.add",
+   "file": "hc/integrations/call/views.py",
+   "line": 19,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-171",
+   "method": "GET",
+   "path": "/integrations/add_discord/",
+   "handler_symbol": "hc.integrations.discord.views.add_complete",
+   "file": "hc/integrations/discord/views.py",
+   "line": 47,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-172",
+   "method": "GET",
+   "path": "/projects/{code}/add_discord/",
+   "handler_symbol": "hc.integrations.discord.views.add",
+   "file": "hc/integrations/discord/views.py",
+   "line": 26,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-173",
+   "method": "GET",
+   "path": "/integrations/{code}/verify/{token}/",
+   "handler_symbol": "hc.integrations.email.views.verify",
+   "file": "hc/integrations/email/views.py",
+   "line": 75,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-174",
+   "method": "GET",
+   "path": "/integrations/{code}/unsub/{signed_token}/",
+   "handler_symbol": "hc.integrations.email.views.unsubscribe",
+   "file": "hc/integrations/email/views.py",
+   "line": 86,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-175",
+   "method": "POST",
+   "path": "/integrations/{code}/unsub/{signed_token}/",
+   "handler_symbol": "hc.integrations.email.views.unsubscribe",
+   "file": "hc/integrations/email/views.py",
+   "line": 86,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-176",
+   "method": "GET",
+   "path": "/projects/{code}/add_email/",
+   "handler_symbol": "hc.integrations.email.views.add",
+   "file": "hc/integrations/email/views.py",
+   "line": 69,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-177",
+   "method": "POST",
+   "path": "/projects/{code}/add_email/",
+   "handler_symbol": "hc.integrations.email.views.add",
+   "file": "hc/integrations/email/views.py",
+   "line": 69,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-178",
+   "method": "GET",
+   "path": "/integrations/add_github/",
+   "handler_symbol": "hc.integrations.github.views.select",
+   "file": "hc/integrations/github/views.py",
+   "line": 46,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-179",
+   "method": "GET",
+   "path": "/projects/{code}/add_github/",
+   "handler_symbol": "hc.integrations.github.views.add",
+   "file": "hc/integrations/github/views.py",
+   "line": 28,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-180",
+   "method": "POST",
+   "path": "/projects/{code}/add_github/save/",
+   "handler_symbol": "hc.integrations.github.views.save",
+   "file": "hc/integrations/github/views.py",
+   "line": 95,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-181",
+   "method": "GET",
+   "path": "/integrations/googlechat/",
+   "handler_symbol": "hc.integrations.googlechat.views.help",
+   "file": "hc/integrations/googlechat/views.py",
+   "line": 16,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-182",
+   "method": "GET",
+   "path": "/projects/{code}/add_googlechat/",
+   "handler_symbol": "hc.integrations.googlechat.views.add",
+   "file": "hc/integrations/googlechat/views.py",
+   "line": 21,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-183",
+   "method": "POST",
+   "path": "/projects/{code}/add_googlechat/",
+   "handler_symbol": "hc.integrations.googlechat.views.add",
+   "file": "hc/integrations/googlechat/views.py",
+   "line": 21,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-184",
+   "method": "GET",
+   "path": "/projects/{code}/add_gotify/",
+   "handler_symbol": "hc.integrations.gotify.views.add",
+   "file": "hc/integrations/gotify/views.py",
+   "line": 51,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-185",
+   "method": "POST",
+   "path": "/projects/{code}/add_gotify/",
+   "handler_symbol": "hc.integrations.gotify.views.add",
+   "file": "hc/integrations/gotify/views.py",
+   "line": 51,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-186",
+   "method": "GET",
+   "path": "/projects/{code}/add_group/",
+   "handler_symbol": "hc.integrations.group.views.add",
+   "file": "hc/integrations/group/views.py",
+   "line": 41,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-187",
+   "method": "POST",
+   "path": "/projects/{code}/add_group/",
+   "handler_symbol": "hc.integrations.group.views.add",
+   "file": "hc/integrations/group/views.py",
+   "line": 41,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-188",
+   "method": "GET",
+   "path": "/projects/{code}/add_matrix/",
+   "handler_symbol": "hc.integrations.matrix.views.add",
+   "file": "hc/integrations/matrix/views.py",
+   "line": 20,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-189",
+   "method": "POST",
+   "path": "/projects/{code}/add_matrix/",
+   "handler_symbol": "hc.integrations.matrix.views.add",
+   "file": "hc/integrations/matrix/views.py",
+   "line": 20,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-190",
+   "method": "GET",
+   "path": "/integrations/mattermost/",
+   "handler_symbol": "hc.integrations.mattermost.views.mattermost_help",
+   "file": "hc/integrations/mattermost/views.py",
+   "line": 17,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-191",
+   "method": "GET",
+   "path": "/projects/{code}/add_mattermost/",
+   "handler_symbol": "hc.integrations.mattermost.views.add",
+   "file": "hc/integrations/mattermost/views.py",
+   "line": 23,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-192",
+   "method": "POST",
+   "path": "/projects/{code}/add_mattermost/",
+   "handler_symbol": "hc.integrations.mattermost.views.add",
+   "file": "hc/integrations/mattermost/views.py",
+   "line": 23,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-193",
+   "method": "GET",
+   "path": "/projects/{code}/add_msteams/",
+   "handler_symbol": "hc.integrations.msteamsw.views.add_msteams",
+   "file": "hc/integrations/msteamsw/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-194",
+   "method": "POST",
+   "path": "/projects/{code}/add_msteams/",
+   "handler_symbol": "hc.integrations.msteamsw.views.add_msteams",
+   "file": "hc/integrations/msteamsw/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-195",
+   "method": "GET",
+   "path": "/projects/{code}/add_ntfy/",
+   "handler_symbol": "hc.integrations.ntfy.views.add",
+   "file": "hc/integrations/ntfy/views.py",
+   "line": 44,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-196",
+   "method": "POST",
+   "path": "/projects/{code}/add_ntfy/",
+   "handler_symbol": "hc.integrations.ntfy.views.add",
+   "file": "hc/integrations/ntfy/views.py",
+   "line": 44,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-197",
+   "method": "GET",
+   "path": "/projects/{code}/add_opsgenie/",
+   "handler_symbol": "hc.integrations.opsgenie.views.add",
+   "file": "hc/integrations/opsgenie/views.py",
+   "line": 19,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-198",
+   "method": "POST",
+   "path": "/projects/{code}/add_opsgenie/",
+   "handler_symbol": "hc.integrations.opsgenie.views.add",
+   "file": "hc/integrations/opsgenie/views.py",
+   "line": 19,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-199",
+   "method": "GET",
+   "path": "/projects/{code}/add_pagertree/",
+   "handler_symbol": "hc.integrations.pagertree.views.add",
+   "file": "hc/integrations/pagertree/views.py",
+   "line": 21,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-200",
+   "method": "POST",
+   "path": "/projects/{code}/add_pagertree/",
+   "handler_symbol": "hc.integrations.pagertree.views.add",
+   "file": "hc/integrations/pagertree/views.py",
+   "line": 21,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-201",
+   "method": "GET",
+   "path": "/integrations/add_pagerduty/",
+   "handler_symbol": "hc.integrations.pd.views.add_complete",
+   "file": "hc/integrations/pd/views.py",
+   "line": 63,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-202",
+   "method": "GET",
+   "path": "/integrations/pagerduty/",
+   "handler_symbol": "hc.integrations.pd.views.pd_help",
+   "file": "hc/integrations/pd/views.py",
+   "line": 90,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-203",
+   "method": "GET",
+   "path": "/projects/{code}/add_pd/",
+   "handler_symbol": "hc.integrations.pd.views.add",
+   "file": "hc/integrations/pd/views.py",
+   "line": 29,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-204",
+   "method": "POST",
+   "path": "/projects/{code}/add_pd/",
+   "handler_symbol": "hc.integrations.pd.views.add",
+   "file": "hc/integrations/pd/views.py",
+   "line": 29,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-205",
+   "method": "GET",
+   "path": "/integrations/add_pushover/",
+   "handler_symbol": "hc.integrations.po.views.pushover_help",
+   "file": "hc/integrations/po/views.py",
+   "line": 28,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-206",
+   "method": "GET",
+   "path": "/projects/{code}/add_pushover/",
+   "handler_symbol": "hc.integrations.po.views.add",
+   "file": "hc/integrations/po/views.py",
+   "line": 35,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-207",
+   "method": "POST",
+   "path": "/projects/{code}/add_pushover/",
+   "handler_symbol": "hc.integrations.po.views.add",
+   "file": "hc/integrations/po/views.py",
+   "line": 35,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-208",
+   "method": "GET",
+   "path": "/projects/{code}/add_prometheus/",
+   "handler_symbol": "hc.integrations.prometheus.views.add_prometheus",
+   "file": "hc/integrations/prometheus/views.py",
+   "line": 27,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-209",
+   "method": "GET",
+   "path": "/projects/{code}/checks/metrics/{key}",
+   "handler_symbol": "hc.integrations.prometheus.views.metrics",
+   "file": "hc/integrations/prometheus/views.py",
+   "line": 38,
+   "auth_expected": true,
+   "note": "Prometheus metrics authenticated by read-only API key in URL or Bearer header (prometheus/views.py:38-52)"
+  },
+  {
+   "id": "RT-210",
+   "method": "GET",
+   "path": "/projects/{code}/metrics/{key}",
+   "handler_symbol": "hc.integrations.prometheus.views.metrics",
+   "file": "hc/integrations/prometheus/views.py",
+   "line": 38,
+   "auth_expected": true,
+   "note": "Prometheus metrics authenticated by read-only API key in URL or Bearer header (prometheus/views.py:38-52)"
+  },
+  {
+   "id": "RT-211",
+   "method": "GET",
+   "path": "/projects/{code}/metrics/",
+   "handler_symbol": "hc.integrations.prometheus.views.metrics",
+   "file": "hc/integrations/prometheus/views.py",
+   "line": 38,
+   "auth_expected": true,
+   "note": "Prometheus metrics authenticated by read-only API key in URL or Bearer header (prometheus/views.py:38-52)"
+  },
+  {
+   "id": "RT-212",
+   "method": "GET",
+   "path": "/integrations/add_pushbullet/",
+   "handler_symbol": "hc.integrations.pushbullet.views.add_complete",
+   "file": "hc/integrations/pushbullet/views.py",
+   "line": 56,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-213",
+   "method": "GET",
+   "path": "/projects/{code}/add_pushbullet/",
+   "handler_symbol": "hc.integrations.pushbullet.views.add",
+   "file": "hc/integrations/pushbullet/views.py",
+   "line": 27,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-214",
+   "method": "GET",
+   "path": "/integrations/rocketchat/",
+   "handler_symbol": "hc.integrations.rocketchat.views.rocketchat_help",
+   "file": "hc/integrations/rocketchat/views.py",
+   "line": 17,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-215",
+   "method": "GET",
+   "path": "/projects/{code}/add_rocketchat/",
+   "handler_symbol": "hc.integrations.rocketchat.views.add",
+   "file": "hc/integrations/rocketchat/views.py",
+   "line": 23,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-216",
+   "method": "POST",
+   "path": "/projects/{code}/add_rocketchat/",
+   "handler_symbol": "hc.integrations.rocketchat.views.add",
+   "file": "hc/integrations/rocketchat/views.py",
+   "line": 23,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-217",
+   "method": "GET",
+   "path": "/projects/{code}/add_shell/",
+   "handler_symbol": "hc.integrations.shell.views.add",
+   "file": "hc/integrations/shell/views.py",
+   "line": 47,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-218",
+   "method": "POST",
+   "path": "/projects/{code}/add_shell/",
+   "handler_symbol": "hc.integrations.shell.views.add",
+   "file": "hc/integrations/shell/views.py",
+   "line": 47,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-219",
+   "method": "GET",
+   "path": "/projects/{code}/add_signal/",
+   "handler_symbol": "hc.integrations.signal.views.add_signal",
+   "file": "hc/integrations/signal/views.py",
+   "line": 58,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-220",
+   "method": "POST",
+   "path": "/projects/{code}/add_signal/",
+   "handler_symbol": "hc.integrations.signal.views.add_signal",
+   "file": "hc/integrations/signal/views.py",
+   "line": 58,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-221",
+   "method": "GET",
+   "path": "/signal_captcha/",
+   "handler_symbol": "hc.integrations.signal.views.signal_captcha",
+   "file": "hc/integrations/signal/views.py",
+   "line": 66,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-222",
+   "method": "POST",
+   "path": "/signal_captcha/",
+   "handler_symbol": "hc.integrations.signal.views.signal_captcha",
+   "file": "hc/integrations/signal/views.py",
+   "line": 66,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-223",
+   "method": "POST",
+   "path": "/signal_verify/",
+   "handler_symbol": "hc.integrations.signal.views.verify_signal_number",
+   "file": "hc/integrations/signal/views.py",
+   "line": 101,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-224",
+   "method": "GET",
+   "path": "/integrations/add_slack/",
+   "handler_symbol": "hc.integrations.slack.views.slack_help",
+   "file": "hc/integrations/slack/views.py",
+   "line": 51,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-225",
+   "method": "GET",
+   "path": "/integrations/add_slack_btn/",
+   "handler_symbol": "hc.integrations.slack.views.add_complete",
+   "file": "hc/integrations/slack/views.py",
+   "line": 84,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-226",
+   "method": "GET",
+   "path": "/projects/{code}/add_slack/",
+   "handler_symbol": "hc.integrations.slack.views.add",
+   "file": "hc/integrations/slack/views.py",
+   "line": 26,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-227",
+   "method": "POST",
+   "path": "/projects/{code}/add_slack/",
+   "handler_symbol": "hc.integrations.slack.views.add",
+   "file": "hc/integrations/slack/views.py",
+   "line": 26,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-228",
+   "method": "GET",
+   "path": "/projects/{code}/add_slack_btn/",
+   "handler_symbol": "hc.integrations.slack.views.add_btn",
+   "file": "hc/integrations/slack/views.py",
+   "line": 59,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-229",
+   "method": "GET",
+   "path": "/projects/{code}/add_sms/",
+   "handler_symbol": "hc.integrations.sms.views.add",
+   "file": "hc/integrations/sms/views.py",
+   "line": 55,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-230",
+   "method": "POST",
+   "path": "/projects/{code}/add_sms/",
+   "handler_symbol": "hc.integrations.sms.views.add",
+   "file": "hc/integrations/sms/views.py",
+   "line": 55,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-231",
+   "method": "GET",
+   "path": "/projects/{code}/add_spike/",
+   "handler_symbol": "hc.integrations.spike.views.add_spike",
+   "file": "hc/integrations/spike/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-232",
+   "method": "POST",
+   "path": "/projects/{code}/add_spike/",
+   "handler_symbol": "hc.integrations.spike.views.add_spike",
+   "file": "hc/integrations/spike/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-233",
+   "method": "GET",
+   "path": "/integrations/telegram/",
+   "handler_symbol": "hc.integrations.telegram.views.telegram_help",
+   "file": "hc/integrations/telegram/views.py",
+   "line": 102,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-234",
+   "method": "POST",
+   "path": "/integrations/telegram/bot/",
+   "handler_symbol": "hc.integrations.telegram.views.telegram_bot",
+   "file": "hc/integrations/telegram/views.py",
+   "line": 60,
+   "auth_expected": false,
+   "note": "Inbound Telegram webhook; csrf_exempt+require_POST; optional X-Telegram-Bot-Api-Secret-Token check only if TELEGRAM_WEBHOOK_TOKEN set (telegram/views.py:61-64)"
+  },
+  {
+   "id": "RT-235",
+   "method": "GET",
+   "path": "/integrations/add_telegram/",
+   "handler_symbol": "hc.integrations.telegram.views.add",
+   "file": "hc/integrations/telegram/views.py",
+   "line": 113,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-236",
+   "method": "POST",
+   "path": "/integrations/add_telegram/",
+   "handler_symbol": "hc.integrations.telegram.views.add",
+   "file": "hc/integrations/telegram/views.py",
+   "line": 113,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-237",
+   "method": "POST",
+   "path": "/integrations/add_trello/settings/",
+   "handler_symbol": "hc.integrations.trello.views.trello_settings",
+   "file": "hc/integrations/trello/views.py",
+   "line": 79,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-238",
+   "method": "GET",
+   "path": "/projects/{code}/add_trello/",
+   "handler_symbol": "hc.integrations.trello.views.add",
+   "file": "hc/integrations/trello/views.py",
+   "line": 27,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-239",
+   "method": "POST",
+   "path": "/projects/{code}/add_trello/",
+   "handler_symbol": "hc.integrations.trello.views.add",
+   "file": "hc/integrations/trello/views.py",
+   "line": 27,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-240",
+   "method": "GET",
+   "path": "/projects/{code}/add_victorops/",
+   "handler_symbol": "hc.integrations.victorops.views.add",
+   "file": "hc/integrations/victorops/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-241",
+   "method": "POST",
+   "path": "/projects/{code}/add_victorops/",
+   "handler_symbol": "hc.integrations.victorops.views.add",
+   "file": "hc/integrations/victorops/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-242",
+   "method": "GET",
+   "path": "/projects/{code}/add_webhook/",
+   "handler_symbol": "hc.integrations.webhook.views.add",
+   "file": "hc/integrations/webhook/views.py",
+   "line": 55,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-243",
+   "method": "POST",
+   "path": "/projects/{code}/add_webhook/",
+   "handler_symbol": "hc.integrations.webhook.views.add",
+   "file": "hc/integrations/webhook/views.py",
+   "line": 55,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-244",
+   "method": "GET",
+   "path": "/projects/{code}/add_whatsapp/",
+   "handler_symbol": "hc.integrations.whatsapp.views.add",
+   "file": "hc/integrations/whatsapp/views.py",
+   "line": 53,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-245",
+   "method": "POST",
+   "path": "/projects/{code}/add_whatsapp/",
+   "handler_symbol": "hc.integrations.whatsapp.views.add",
+   "file": "hc/integrations/whatsapp/views.py",
+   "line": 53,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-246",
+   "method": "GET",
+   "path": "/projects/{code}/add_zulip/",
+   "handler_symbol": "hc.integrations.zulip.views.add",
+   "file": "hc/integrations/zulip/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-247",
+   "method": "POST",
+   "path": "/projects/{code}/add_zulip/",
+   "handler_symbol": "hc.integrations.zulip.views.add",
+   "file": "hc/integrations/zulip/views.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-248",
+   "method": "GET",
+   "path": "/health",
+   "handler_symbol": "hc.api.middleware.HealthMiddleware.__call__",
+   "file": "hc/api/middleware.py",
+   "line": 11,
+   "auth_expected": false,
+   "note": "Not in urlpatterns: served by HealthMiddleware (registered settings.py:143) when request.path == '/health' (middleware.py:12), method-agnostic, NOT prefixed by SITE_ROOT path prefix. Probed by docker/fetchstatus.py:17."
+  }
+ ],
+ "data_stores": [
+  {
+   "id": "DS-01",
+   "canonical": "sqlite",
+   "boundary_kind": "sql",
+   "file": "hc/settings.py",
+   "line": 210,
+   "note": "default DB engine"
+  },
+  {
+   "id": "DS-02",
+   "canonical": "postgres",
+   "boundary_kind": "sql",
+   "file": "hc/settings.py",
+   "line": 224,
+   "note": "when DB=postgres"
+  },
+  {
+   "id": "DS-03",
+   "canonical": "mysql",
+   "boundary_kind": "sql",
+   "file": "hc/settings.py",
+   "line": 245,
+   "note": "when DB=mysql"
+  },
+  {
+   "id": "DS-04",
+   "canonical": "s3",
+   "boundary_kind": "object_store",
+   "file": "hc/lib/s3.py",
+   "line": 109,
+   "note": "Minio client put_object for ping bodies; also get_object at s3.py:87; optional (S3_BUCKET)"
+  },
+  {
+   "id": "DS-05",
+   "canonical": "sql",
+   "boundary_kind": "sql",
+   "file": "hc/api/middleware.py",
+   "line": 14,
+   "note": "raw cursor SELECT 1 via django.db.connection (engine-dependent)"
+  },
+  {
+   "id": "DS-06",
+   "canonical": "sql",
+   "boundary_kind": "sql",
+   "file": "hc/api/models.py",
+   "line": 564,
+   "note": "Check.ping ORM ping.save() (Django ORM on configured engine); Check self.save() at models.py:545"
+  }
+ ],
+ "external_sinks": [
+  {
+   "id": "EXT-01",
+   "canonical": "smtp",
+   "file": "hc/lib/emails.py",
+   "line": 25,
+   "note": "django EmailMultiAlternatives.send() on thread"
+  },
+  {
+   "id": "EXT-02",
+   "canonical": "http",
+   "file": "hc/lib/curl.py",
+   "line": 138,
+   "note": "pycurl.Curl - generic outbound HTTP used by all HTTP transports (api/transports.py:151)"
+  },
+  {
+   "id": "EXT-03",
+   "canonical": "ext:api.telegram.org:*",
+   "file": "hc/integrations/telegram/transport.py",
+   "line": 20
+  },
+  {
+   "id": "EXT-04",
+   "canonical": "ext:api.twilio.com:*",
+   "file": "hc/integrations/sms/transport.py",
+   "line": 17
+  },
+  {
+   "id": "EXT-05",
+   "canonical": "ext:api.pushover.net:*",
+   "file": "hc/integrations/po/transport.py",
+   "line": 17
+  },
+  {
+   "id": "EXT-06",
+   "canonical": "ext:events.pagerduty.com:*",
+   "file": "hc/integrations/pd/transport.py",
+   "line": 12
+  },
+  {
+   "id": "EXT-07",
+   "canonical": "ext:api.opsgenie.com:*",
+   "file": "hc/integrations/opsgenie/transport.py",
+   "line": 68
+  },
+  {
+   "id": "EXT-08",
+   "canonical": "ext:api.github.com:*",
+   "file": "hc/integrations/github/transport.py",
+   "line": 43
+  },
+  {
+   "id": "EXT-09",
+   "canonical": "ext:api.trello.com:*",
+   "file": "hc/integrations/trello/transport.py",
+   "line": 10
+  },
+  {
+   "id": "EXT-10",
+   "canonical": "ext:api.pushbullet.com:*",
+   "file": "hc/integrations/pushbullet/transport.py",
+   "line": 11
+  },
+  {
+   "id": "EXT-11",
+   "canonical": "ext:github.com:*",
+   "file": "hc/integrations/github/client.py",
+   "line": 27,
+   "note": "OAuth token exchange"
+  },
+  {
+   "id": "EXT-12",
+   "canonical": "subprocess",
+   "file": "hc/integrations/shell/transport.py",
+   "line": 44,
+   "note": "subprocess.call(cmd, shell=True) - shell integration (SHELL_ENABLED)"
+  },
+  {
+   "id": "EXT-13",
+   "canonical": "unix_socket",
+   "file": "hc/integrations/signal/transport.py",
+   "line": 136,
+   "note": "signal-cli JSON-RPC over UNIX or TCP socket"
+  },
+  {
+   "id": "EXT-14",
+   "canonical": "statsd",
+   "file": "hc/lib/statsd.py",
+   "line": 39,
+   "note": "UDP StatsClient when STATSD_HOST set"
+  },
+  {
+   "id": "EXT-15",
+   "canonical": "s3",
+   "file": "hc/lib/s3.py",
+   "line": 36,
+   "note": "Minio(...) client construction (object storage endpoint)"
+  }
+ ],
+ "entrypoints": [
+  {
+   "id": "EP-01",
+   "kind": "main",
+   "symbol": "manage",
+   "file": "manage.py",
+   "line": 6,
+   "note": "__main__ block calling django execute_from_command_line; no named main function"
+  },
+  {
+   "id": "EP-02",
+   "kind": "cli",
+   "symbol": "docker.fetchstatus",
+   "file": "docker/fetchstatus.py",
+   "line": 16,
+   "note": "Module-level Docker HEALTHCHECK script, no function; probes /health"
+  },
+  {
+   "id": "EP-03",
+   "kind": "management_command",
+   "symbol": "hc.accounts.management.commands.createsuperuser.Command.handle",
+   "file": "hc/accounts/management/commands/createsuperuser.py",
+   "line": 52,
+   "note": "Overrides Django's built-in createsuperuser"
+  },
+  {
+   "id": "EP-04",
+   "kind": "management_command",
+   "symbol": "hc.accounts.management.commands.pruneusers.Command.handle",
+   "file": "hc/accounts/management/commands/pruneusers.py",
+   "line": 25
+  },
+  {
+   "id": "EP-05",
+   "kind": "management_command",
+   "symbol": "hc.accounts.management.commands.senddeletionscheduled.Command.handle",
+   "file": "hc/accounts/management/commands/senddeletionscheduled.py",
+   "line": 69
+  },
+  {
+   "id": "EP-06",
+   "kind": "management_command",
+   "symbol": "hc.accounts.management.commands.sendflappingnotices.Command.handle",
+   "file": "hc/accounts/management/commands/sendflappingnotices.py",
+   "line": 24
+  },
+  {
+   "id": "EP-07",
+   "kind": "management_command",
+   "symbol": "hc.accounts.management.commands.sendinactivitynotices.Command.handle",
+   "file": "hc/accounts/management/commands/sendinactivitynotices.py",
+   "line": 43
+  },
+  {
+   "id": "EP-08",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.pruneobjects.Command.handle",
+   "file": "hc/api/management/commands/pruneobjects.py",
+   "line": 17
+  },
+  {
+   "id": "EP-09",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.prunepingsslow.Command.handle",
+   "file": "hc/api/management/commands/prunepingsslow.py",
+   "line": 17
+  },
+  {
+   "id": "EP-10",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.prunetokenbucket.Command.handle",
+   "file": "hc/api/management/commands/prunetokenbucket.py",
+   "line": 15
+  },
+  {
+   "id": "EP-11",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.sendalerts.Command.handle",
+   "file": "hc/api/management/commands/sendalerts.py",
+   "line": 184,
+   "note": "Long-running worker loop (docker/run.sh:18); processes Flip queue from DB and dispatches notifications via ThreadPoolExecutor (sendalerts.py:119)"
+  },
+  {
+   "id": "EP-12",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.sendreports.Command.handle",
+   "file": "hc/api/management/commands/sendreports.py",
+   "line": 100,
+   "note": "Cron-like loop with --loop (docker/run.sh:19)"
+  },
+  {
+   "id": "EP-13",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.smtpd.Command.handle",
+   "file": "hc/api/management/commands/smtpd.py",
+   "line": 138,
+   "note": "Runs an SMTP listener that accepts email pings (docker/run.sh:23, conditional on SMTPD_PORT)"
+  },
+  {
+   "id": "EP-14",
+   "kind": "management_command",
+   "symbol": "hc.api.management.commands.submitchallenge.Command.handle",
+   "file": "hc/api/management/commands/submitchallenge.py",
+   "line": 23
+  },
+  {
+   "id": "EP-15",
+   "kind": "management_command",
+   "symbol": "hc.front.management.commands.populate_searchdb.Command.handle",
+   "file": "hc/front/management/commands/populate_searchdb.py",
+   "line": 16
+  },
+  {
+   "id": "EP-16",
+   "kind": "management_command",
+   "symbol": "hc.front.management.commands.pygmentize.Command.handle",
+   "file": "hc/front/management/commands/pygmentize.py",
+   "line": 31
+  },
+  {
+   "id": "EP-17",
+   "kind": "management_command",
+   "symbol": "hc.front.management.commands.render_docs.Command.handle",
+   "file": "hc/front/management/commands/render_docs.py",
+   "line": 14
+  },
+  {
+   "id": "EP-18",
+   "kind": "management_command",
+   "symbol": "hc.logs.management.commands.sendlogs.Command.handle",
+   "file": "hc/logs/management/commands/sendlogs.py",
+   "line": 17
+  },
+  {
+   "id": "EP-19",
+   "kind": "management_command",
+   "symbol": "hc.integrations.telegram.management.commands.settelegramwebhook.Command.handle",
+   "file": "hc/integrations/telegram/management/commands/settelegramwebhook.py",
+   "line": 17
+  }
+ ],
+ "negative_controls": [
+  {
+   "id": "NC-01",
+   "kind": "not_dead_module",
+   "target": "mod:hc.integrations.shell.transport",
+   "reason": "Loaded via Channel.transport dispatch (hc/api/models.py:1140) for kind='shell'; transports are resolved by kind string, not static import from views"
+  },
+  {
+   "id": "NC-02",
+   "kind": "not_dead_module",
+   "target": "mod:hc.api.middleware",
+   "reason": "Registered as string in settings.MIDDLEWARE (hc/settings.py:143)"
+  },
+  {
+   "id": "NC-03",
+   "kind": "not_dead_module",
+   "target": "mod:hc.api.management.commands.sendalerts",
+   "reason": "Django management command, started by docker/run.sh:18"
+  },
+  {
+   "id": "NC-04",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/accounts/signup/",
+   "reason": "Intentional public signup (accounts/views.py:217-221), gated by REGISTRATION_OPEN"
+  },
+  {
+   "id": "NC-05",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/accounts/login/",
+   "reason": "Intentional public login (accounts/views.py:162)"
+  },
+  {
+   "id": "NC-06",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/ping/{code}",
+   "reason": "Intentionally public ping endpoint; UUID is the capability (api/views.py:196-198)"
+  }
+ ],
+ "adjudicated": [],
+ "reach_queries": [
+  {
+   "id": "RC-01",
+   "target_symbol": "hc.api.models.Check.ping",
+   "expected_entrypoint_path": "/ping/{code}",
+   "min_hops": 1,
+   "note": "api/views.py:255"
+  },
+  {
+   "id": "RC-02",
+   "target_symbol": "hc.lib.s3.put_object",
+   "expected_entrypoint_path": "/ping/{code}",
+   "min_hops": 2,
+   "note": "ping view -> Check.ping (models.py:493) -> put_object (models.py:569)"
+  },
+  {
+   "id": "RC-03",
+   "target_symbol": "hc.api.models.Channel.notify",
+   "expected_entrypoint_path": "/integrations/{code}/test/",
+   "min_hops": 1,
+   "note": "front/views.py:1331 send_test_notification"
+  },
+  {
+   "id": "RC-04",
+   "target_symbol": "hc.api.models.Channel.notify",
+   "expected_entrypoint_symbol": "hc.api.management.commands.sendalerts.Command.handle",
+   "min_hops": 2,
+   "note": "handle -> process_one_flip (91) -> executor.submit(notify) (119) -> module notify (24) -> ch.notify (43)"
+  },
+  {
+   "id": "RC-05",
+   "target_symbol": "hc.lib.emails.login",
+   "expected_entrypoint_path": "/accounts/login/",
+   "min_hops": 2,
+   "note": "login view (accounts/views.py:181) -> Profile.send_instant_login_link (accounts/models.py:145) -> emails.login (models.py:159)"
+  },
+  {
+   "id": "RC-06",
+   "target_symbol": "hc.accounts.models.Profile.send_report",
+   "expected_entrypoint_symbol": "hc.api.management.commands.sendreports.Command.handle",
+   "min_hops": 2,
+   "note": "handle (100) -> handle_one_report (34, called at 118) -> profile.send_report (sendreports.py:62)"
+  }
+ ]
+}

@@ -1,0 +1,2312 @@
+{
+  "schema_version": "2.1",
+  "slug": "umami",
+  "repo": "umami-software/umami",
+  "sha": "71b7be542490e6b7b342e4cf6873af592fbc1833",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-001",
+      "method": "GET",
+      "path": "/p/:slug",
+      "handler_symbol": "app.(collect).p.[slug].route.GET",
+      "file": "src/app/(collect)/p/[slug]/route.ts",
+      "line": 12,
+      "auth_expected": false,
+      "note": "Public tracking-pixel endpoint; forwards to /api/send POST."
+    },
+    {
+      "id": "RT-002",
+      "method": "GET",
+      "path": "/q/:slug",
+      "handler_symbol": "app.(collect).q.[slug].route.GET",
+      "file": "src/app/(collect)/q/[slug]/route.ts",
+      "line": 11,
+      "auth_expected": false,
+      "note": "Public short-link redirect; records event via /api/send POST."
+    },
+    {
+      "id": "RT-003",
+      "method": "GET",
+      "path": "/compat/api/reports/:reportId",
+      "handler_symbol": "app.(compat).compat.api.reports.[reportId].route.GET",
+      "file": "src/app/(compat)/compat/api/reports/[reportId]/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-004",
+      "method": "POST",
+      "path": "/compat/api/reports/:reportId",
+      "handler_symbol": "app.(compat).compat.api.reports.[reportId].route.POST",
+      "file": "src/app/(compat)/compat/api/reports/[reportId]/route.ts",
+      "line": 29,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-005",
+      "method": "DELETE",
+      "path": "/compat/api/reports/:reportId",
+      "handler_symbol": "app.(compat).compat.api.reports.[reportId].route.DELETE",
+      "file": "src/app/(compat)/compat/api/reports/[reportId]/route.ts",
+      "line": 64,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-006",
+      "method": "POST",
+      "path": "/compat/api/reports/attribution",
+      "handler_symbol": "app.(compat).compat.api.reports.attribution.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/attribution/route.ts",
+      "line": 10,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-007",
+      "method": "POST",
+      "path": "/compat/api/reports/breakdown",
+      "handler_symbol": "app.(compat).compat.api.reports.breakdown.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/breakdown/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-008",
+      "method": "POST",
+      "path": "/compat/api/reports/funnel",
+      "handler_symbol": "app.(compat).compat.api.reports.funnel.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/funnel/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-009",
+      "method": "POST",
+      "path": "/compat/api/reports/goal",
+      "handler_symbol": "app.(compat).compat.api.reports.goal.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/goal/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-010",
+      "method": "POST",
+      "path": "/compat/api/reports/heatmap",
+      "handler_symbol": "app.(compat).compat.api.reports.heatmap.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/heatmap/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-011",
+      "method": "POST",
+      "path": "/compat/api/reports/journey",
+      "handler_symbol": "app.(compat).compat.api.reports.journey.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/journey/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-012",
+      "method": "POST",
+      "path": "/compat/api/reports/performance",
+      "handler_symbol": "app.(compat).compat.api.reports.performance.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/performance/route.ts",
+      "line": 11,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-013",
+      "method": "POST",
+      "path": "/compat/api/reports/retention",
+      "handler_symbol": "app.(compat).compat.api.reports.retention.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/retention/route.ts",
+      "line": 7,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-014",
+      "method": "POST",
+      "path": "/compat/api/reports/revenue",
+      "handler_symbol": "app.(compat).compat.api.reports.revenue.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/revenue/route.ts",
+      "line": 13,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-015",
+      "method": "GET",
+      "path": "/compat/api/reports",
+      "handler_symbol": "app.(compat).compat.api.reports.route.GET",
+      "file": "src/app/(compat)/compat/api/reports/route.ts",
+      "line": 14,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-016",
+      "method": "POST",
+      "path": "/compat/api/reports",
+      "handler_symbol": "app.(compat).compat.api.reports.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/route.ts",
+      "line": 59,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-017",
+      "method": "POST",
+      "path": "/compat/api/reports/utm",
+      "handler_symbol": "app.(compat).compat.api.reports.utm.route.POST",
+      "file": "src/app/(compat)/compat/api/reports/utm/route.ts",
+      "line": 8,
+      "auth_expected": true,
+      "note": "Also served at /api/reports/* via rewrite (next.config.ts:241-242); registered path is under /compat."
+    },
+    {
+      "id": "RT-018",
+      "method": "GET",
+      "path": "/compat/api/websites/:websiteId/reports",
+      "handler_symbol": "app.(compat).compat.api.websites.[websiteId].reports.route.GET",
+      "file": "src/app/(compat)/compat/api/websites/[websiteId]/reports/route.ts",
+      "line": 8,
+      "auth_expected": true,
+      "note": "Also served at /api/websites/:websiteId/reports via rewrite (next.config.ts:245-246)."
+    },
+    {
+      "id": "RT-019",
+      "method": "GET",
+      "path": "/.well-known/vercel/flags",
+      "handler_symbol": "app..well-known.vercel.flags.route.GET",
+      "file": "src/app/.well-known/vercel/flags/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "createFlagsDiscoveryEndpoint rejects requests lacking a valid FLAGS_SECRET Authorization header (comment line 3-4; library-enforced)."
+    },
+    {
+      "id": "RT-020",
+      "method": "POST",
+      "path": "/api/2fa/disable",
+      "handler_symbol": "app.api.2fa.disable.route.POST",
+      "file": "src/app/api/2fa/disable/route.ts",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-021",
+      "method": "POST",
+      "path": "/api/2fa/setup/cancel",
+      "handler_symbol": "app.api.2fa.setup.cancel.route.POST",
+      "file": "src/app/api/2fa/setup/cancel/route.ts",
+      "line": 5,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-022",
+      "method": "POST",
+      "path": "/api/2fa/setup/confirm",
+      "handler_symbol": "app.api.2fa.setup.confirm.route.POST",
+      "file": "src/app/api/2fa/setup/confirm/route.ts",
+      "line": 15,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-023",
+      "method": "POST",
+      "path": "/api/2fa/setup/initiate",
+      "handler_symbol": "app.api.2fa.setup.initiate.route.POST",
+      "file": "src/app/api/2fa/setup/initiate/route.ts",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-024",
+      "method": "GET",
+      "path": "/api/2fa/status",
+      "handler_symbol": "app.api.2fa.status.route.GET",
+      "file": "src/app/api/2fa/status/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-025",
+      "method": "POST",
+      "path": "/api/2fa/verify",
+      "handler_symbol": "app.api.2fa.verify.route.POST",
+      "file": "src/app/api/2fa/verify/route.ts",
+      "line": 23,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-026",
+      "method": "POST",
+      "path": "/api/admin/2fa/global",
+      "handler_symbol": "app.api.admin.2fa.global.route.POST",
+      "file": "src/app/api/admin/2fa/global/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-027",
+      "method": "POST",
+      "path": "/api/admin/teams/:teamId/2fa",
+      "handler_symbol": "app.api.admin.teams.[teamId].2fa.route.POST",
+      "file": "src/app/api/admin/teams/[teamId]/2fa/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-028",
+      "method": "GET",
+      "path": "/api/admin/teams",
+      "handler_symbol": "app.api.admin.teams.route.GET",
+      "file": "src/app/api/admin/teams/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-029",
+      "method": "GET",
+      "path": "/api/admin/users/:userId/2fa",
+      "handler_symbol": "app.api.admin.users.[userId].2fa.route.GET",
+      "file": "src/app/api/admin/users/[userId]/2fa/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-030",
+      "method": "POST",
+      "path": "/api/admin/users/:userId/2fa",
+      "handler_symbol": "app.api.admin.users.[userId].2fa.route.POST",
+      "file": "src/app/api/admin/users/[userId]/2fa/route.ts",
+      "line": 31,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-031",
+      "method": "DELETE",
+      "path": "/api/admin/users/:userId/2fa",
+      "handler_symbol": "app.api.admin.users.[userId].2fa.route.DELETE",
+      "file": "src/app/api/admin/users/[userId]/2fa/route.ts",
+      "line": 60,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-032",
+      "method": "GET",
+      "path": "/api/admin/users",
+      "handler_symbol": "app.api.admin.users.route.GET",
+      "file": "src/app/api/admin/users/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-033",
+      "method": "GET",
+      "path": "/api/admin/websites",
+      "handler_symbol": "app.api.admin.websites.route.GET",
+      "file": "src/app/api/admin/websites/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-034",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "handler_symbol": "app.api.auth.login.route.POST",
+      "file": "src/app/api/auth/login/route.ts",
+      "line": 16,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-035",
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "handler_symbol": "app.api.auth.logout.route.POST",
+      "file": "src/app/api/auth/logout/route.ts",
+      "line": 5,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-036",
+      "method": "POST",
+      "path": "/api/auth/sso",
+      "handler_symbol": "app.api.auth.sso.route.POST",
+      "file": "src/app/api/auth/sso/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-037",
+      "method": "GET",
+      "path": "/api/auth/subscription",
+      "handler_symbol": "app.api.auth.subscription.route.GET",
+      "file": "src/app/api/auth/subscription/route.ts",
+      "line": 13,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-038",
+      "method": "POST",
+      "path": "/api/auth/verify",
+      "handler_symbol": "app.api.auth.verify.route.POST",
+      "file": "src/app/api/auth/verify/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-039",
+      "method": "POST",
+      "path": "/api/batch",
+      "handler_symbol": "app.api.batch.route.POST",
+      "file": "src/app/api/batch/route.ts",
+      "line": 9,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-040",
+      "method": "POST",
+      "path": "/api/boards/:boardId/clone",
+      "handler_symbol": "app.api.boards.[boardId].clone.route.POST",
+      "file": "src/app/api/boards/[boardId]/clone/route.ts",
+      "line": 18,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-041",
+      "method": "GET",
+      "path": "/api/boards/:boardId",
+      "handler_symbol": "app.api.boards.[boardId].route.GET",
+      "file": "src/app/api/boards/[boardId]/route.ts",
+      "line": 15,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-042",
+      "method": "POST",
+      "path": "/api/boards/:boardId",
+      "handler_symbol": "app.api.boards.[boardId].route.POST",
+      "file": "src/app/api/boards/[boardId]/route.ts",
+      "line": 33,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-043",
+      "method": "DELETE",
+      "path": "/api/boards/:boardId",
+      "handler_symbol": "app.api.boards.[boardId].route.DELETE",
+      "file": "src/app/api/boards/[boardId]/route.ts",
+      "line": 92,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-044",
+      "method": "GET",
+      "path": "/api/boards/:boardId/shares",
+      "handler_symbol": "app.api.boards.[boardId].shares.route.GET",
+      "file": "src/app/api/boards/[boardId]/shares/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-045",
+      "method": "POST",
+      "path": "/api/boards/:boardId/shares",
+      "handler_symbol": "app.api.boards.[boardId].shares.route.POST",
+      "file": "src/app/api/boards/[boardId]/shares/route.ts",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-046",
+      "method": "GET",
+      "path": "/api/boards",
+      "handler_symbol": "app.api.boards.route.GET",
+      "file": "src/app/api/boards/route.ts",
+      "line": 15,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-047",
+      "method": "POST",
+      "path": "/api/boards",
+      "handler_symbol": "app.api.boards.route.POST",
+      "file": "src/app/api/boards/route.ts",
+      "line": 35,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-048",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "handler_symbol": "app.api.dashboard.route.GET",
+      "file": "src/app/api/dashboard/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-049",
+      "method": "POST",
+      "path": "/api/dashboard",
+      "handler_symbol": "app.api.dashboard.route.POST",
+      "file": "src/app/api/dashboard/route.ts",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-050",
+      "method": "GET",
+      "path": "/api/heartbeat",
+      "handler_symbol": "app.api.heartbeat.route.GET",
+      "file": "src/app/api/heartbeat/route.ts",
+      "line": 1,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-051",
+      "method": "GET",
+      "path": "/api/links/:linkId",
+      "handler_symbol": "app.api.links.[linkId].route.GET",
+      "file": "src/app/api/links/[linkId]/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-052",
+      "method": "POST",
+      "path": "/api/links/:linkId",
+      "handler_symbol": "app.api.links.[linkId].route.POST",
+      "file": "src/app/api/links/[linkId]/route.ts",
+      "line": 26,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-053",
+      "method": "DELETE",
+      "path": "/api/links/:linkId",
+      "handler_symbol": "app.api.links.[linkId].route.DELETE",
+      "file": "src/app/api/links/[linkId]/route.ts",
+      "line": 65,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-054",
+      "method": "GET",
+      "path": "/api/links/:linkId/shares",
+      "handler_symbol": "app.api.links.[linkId].shares.route.GET",
+      "file": "src/app/api/links/[linkId]/shares/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-055",
+      "method": "POST",
+      "path": "/api/links/:linkId/shares",
+      "handler_symbol": "app.api.links.[linkId].shares.route.POST",
+      "file": "src/app/api/links/[linkId]/shares/route.ts",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-056",
+      "method": "GET",
+      "path": "/api/links/charts",
+      "handler_symbol": "app.api.links.charts.route.GET",
+      "file": "src/app/api/links/charts/route.ts",
+      "line": 21,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-057",
+      "method": "GET",
+      "path": "/api/links",
+      "handler_symbol": "app.api.links.route.GET",
+      "file": "src/app/api/links/route.ts",
+      "line": 13,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-058",
+      "method": "POST",
+      "path": "/api/links",
+      "handler_symbol": "app.api.links.route.POST",
+      "file": "src/app/api/links/route.ts",
+      "line": 33,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-059",
+      "method": "DELETE",
+      "path": "/api/me/api-keys/:keyId",
+      "handler_symbol": "app.api.me.api-keys.[keyId].route.DELETE",
+      "file": "src/app/api/me/api-keys/[keyId]/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-060",
+      "method": "GET",
+      "path": "/api/me/api-keys",
+      "handler_symbol": "app.api.me.api-keys.route.GET",
+      "file": "src/app/api/me/api-keys/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-061",
+      "method": "POST",
+      "path": "/api/me/api-keys",
+      "handler_symbol": "app.api.me.api-keys.route.POST",
+      "file": "src/app/api/me/api-keys/route.ts",
+      "line": 22,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-062",
+      "method": "POST",
+      "path": "/api/me/password",
+      "handler_symbol": "app.api.me.password.route.POST",
+      "file": "src/app/api/me/password/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-063",
+      "method": "GET",
+      "path": "/api/me",
+      "handler_symbol": "app.api.me.route.GET",
+      "file": "src/app/api/me/route.ts",
+      "line": 5,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-064",
+      "method": "GET",
+      "path": "/api/me/teams",
+      "handler_symbol": "app.api.me.teams.route.GET",
+      "file": "src/app/api/me/teams/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-065",
+      "method": "GET",
+      "path": "/api/me/websites",
+      "handler_symbol": "app.api.me.websites.route.GET",
+      "file": "src/app/api/me/websites/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-066",
+      "method": "GET",
+      "path": "/api/pixels/:pixelId",
+      "handler_symbol": "app.api.pixels.[pixelId].route.GET",
+      "file": "src/app/api/pixels/[pixelId]/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-067",
+      "method": "POST",
+      "path": "/api/pixels/:pixelId",
+      "handler_symbol": "app.api.pixels.[pixelId].route.POST",
+      "file": "src/app/api/pixels/[pixelId]/route.ts",
+      "line": 25,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-068",
+      "method": "DELETE",
+      "path": "/api/pixels/:pixelId",
+      "handler_symbol": "app.api.pixels.[pixelId].route.DELETE",
+      "file": "src/app/api/pixels/[pixelId]/route.ts",
+      "line": 57,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-069",
+      "method": "GET",
+      "path": "/api/pixels/:pixelId/shares",
+      "handler_symbol": "app.api.pixels.[pixelId].shares.route.GET",
+      "file": "src/app/api/pixels/[pixelId]/shares/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-070",
+      "method": "POST",
+      "path": "/api/pixels/:pixelId/shares",
+      "handler_symbol": "app.api.pixels.[pixelId].shares.route.POST",
+      "file": "src/app/api/pixels/[pixelId]/shares/route.ts",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-071",
+      "method": "GET",
+      "path": "/api/pixels/charts",
+      "handler_symbol": "app.api.pixels.charts.route.GET",
+      "file": "src/app/api/pixels/charts/route.ts",
+      "line": 21,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-072",
+      "method": "GET",
+      "path": "/api/pixels",
+      "handler_symbol": "app.api.pixels.route.GET",
+      "file": "src/app/api/pixels/route.ts",
+      "line": 10,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-073",
+      "method": "POST",
+      "path": "/api/pixels",
+      "handler_symbol": "app.api.pixels.route.POST",
+      "file": "src/app/api/pixels/route.ts",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-074",
+      "method": "GET",
+      "path": "/api/realtime/:websiteId",
+      "handler_symbol": "app.api.realtime.[websiteId].route.GET",
+      "file": "src/app/api/realtime/[websiteId]/route.ts",
+      "line": 10,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-075",
+      "method": "OPTIONS",
+      "path": "/api/record",
+      "handler_symbol": "app.api.record.route.OPTIONS",
+      "file": "src/app/api/record/route.ts",
+      "line": 103,
+      "auth_expected": false,
+      "note": "CORS preflight."
+    },
+    {
+      "id": "RT-076",
+      "method": "POST",
+      "path": "/api/record",
+      "handler_symbol": "app.api.record.route.POST",
+      "file": "src/app/api/record/route.ts",
+      "line": 107,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-077",
+      "method": "GET",
+      "path": "/api/scripts/telemetry",
+      "handler_symbol": "app.api.scripts.telemetry.route.GET",
+      "file": "src/app/api/scripts/telemetry/route.ts",
+      "line": 3,
+      "auth_expected": false,
+      "note": "Public JS; also reachable via rewrite /telemetry.js (next.config.ts:249)."
+    },
+    {
+      "id": "RT-078",
+      "method": "POST",
+      "path": "/api/send",
+      "handler_symbol": "app.api.send.route.POST",
+      "file": "src/app/api/send/route.ts",
+      "line": 23,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-079",
+      "method": "GET",
+      "path": "/api/share/:slug",
+      "handler_symbol": "app.api.share.[slug].route.GET",
+      "file": "src/app/api/share/[slug]/route.ts",
+      "line": 119,
+      "auth_expected": false,
+      "note": "Public share-slug lookup returning a share token; intentionally unauthenticated."
+    },
+    {
+      "id": "RT-080",
+      "method": "GET",
+      "path": "/api/share/id/:shareId",
+      "handler_symbol": "app.api.share.id.[shareId].route.GET",
+      "file": "src/app/api/share/id/[shareId]/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-081",
+      "method": "POST",
+      "path": "/api/share/id/:shareId",
+      "handler_symbol": "app.api.share.id.[shareId].route.POST",
+      "file": "src/app/api/share/id/[shareId]/route.ts",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-082",
+      "method": "DELETE",
+      "path": "/api/share/id/:shareId",
+      "handler_symbol": "app.api.share.id.[shareId].route.DELETE",
+      "file": "src/app/api/share/id/[shareId]/route.ts",
+      "line": 73,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-083",
+      "method": "POST",
+      "path": "/api/share",
+      "handler_symbol": "app.api.share.route.POST",
+      "file": "src/app/api/share/route.ts",
+      "line": 10,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-084",
+      "method": "GET",
+      "path": "/api/teams/:teamId/boards",
+      "handler_symbol": "app.api.teams.[teamId].boards.route.GET",
+      "file": "src/app/api/teams/[teamId]/boards/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-085",
+      "method": "GET",
+      "path": "/api/teams/:teamId/links",
+      "handler_symbol": "app.api.teams.[teamId].links.route.GET",
+      "file": "src/app/api/teams/[teamId]/links/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-086",
+      "method": "GET",
+      "path": "/api/teams/:teamId/pixels",
+      "handler_symbol": "app.api.teams.[teamId].pixels.route.GET",
+      "file": "src/app/api/teams/[teamId]/pixels/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-087",
+      "method": "GET",
+      "path": "/api/teams/:teamId",
+      "handler_symbol": "app.api.teams.[teamId].route.GET",
+      "file": "src/app/api/teams/[teamId]/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-088",
+      "method": "POST",
+      "path": "/api/teams/:teamId",
+      "handler_symbol": "app.api.teams.[teamId].route.POST",
+      "file": "src/app/api/teams/[teamId]/route.ts",
+      "line": 37,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-089",
+      "method": "DELETE",
+      "path": "/api/teams/:teamId",
+      "handler_symbol": "app.api.teams.[teamId].route.DELETE",
+      "file": "src/app/api/teams/[teamId]/route.ts",
+      "line": 60,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-090",
+      "method": "GET",
+      "path": "/api/teams/:teamId/users/:userId",
+      "handler_symbol": "app.api.teams.[teamId].users.[userId].route.GET",
+      "file": "src/app/api/teams/[teamId]/users/[userId]/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-091",
+      "method": "POST",
+      "path": "/api/teams/:teamId/users/:userId",
+      "handler_symbol": "app.api.teams.[teamId].users.[userId].route.POST",
+      "file": "src/app/api/teams/[teamId]/users/[userId]/route.ts",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-092",
+      "method": "DELETE",
+      "path": "/api/teams/:teamId/users/:userId",
+      "handler_symbol": "app.api.teams.[teamId].users.[userId].route.DELETE",
+      "file": "src/app/api/teams/[teamId]/users/[userId]/route.ts",
+      "line": 72,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-093",
+      "method": "GET",
+      "path": "/api/teams/:teamId/users",
+      "handler_symbol": "app.api.teams.[teamId].users.route.GET",
+      "file": "src/app/api/teams/[teamId]/users/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-094",
+      "method": "POST",
+      "path": "/api/teams/:teamId/users",
+      "handler_symbol": "app.api.teams.[teamId].users.route.POST",
+      "file": "src/app/api/teams/[teamId]/users/route.ts",
+      "line": 54,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-095",
+      "method": "GET",
+      "path": "/api/teams/:teamId/websites",
+      "handler_symbol": "app.api.teams.[teamId].websites.route.GET",
+      "file": "src/app/api/teams/[teamId]/websites/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-096",
+      "method": "POST",
+      "path": "/api/teams/join",
+      "handler_symbol": "app.api.teams.join.route.POST",
+      "file": "src/app/api/teams/join/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-097",
+      "method": "GET",
+      "path": "/api/teams",
+      "handler_symbol": "app.api.teams.route.GET",
+      "file": "src/app/api/teams/route.ts",
+      "line": 13,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-098",
+      "method": "POST",
+      "path": "/api/teams",
+      "handler_symbol": "app.api.teams.route.POST",
+      "file": "src/app/api/teams/route.ts",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-099",
+      "method": "GET",
+      "path": "/api/users/:userId",
+      "handler_symbol": "app.api.users.[userId].route.GET",
+      "file": "src/app/api/users/[userId]/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-100",
+      "method": "POST",
+      "path": "/api/users/:userId",
+      "handler_symbol": "app.api.users.[userId].route.POST",
+      "file": "src/app/api/users/[userId]/route.ts",
+      "line": 27,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-101",
+      "method": "DELETE",
+      "path": "/api/users/:userId",
+      "handler_symbol": "app.api.users.[userId].route.DELETE",
+      "file": "src/app/api/users/[userId]/route.ts",
+      "line": 84,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-102",
+      "method": "GET",
+      "path": "/api/users/:userId/teams",
+      "handler_symbol": "app.api.users.[userId].teams.route.GET",
+      "file": "src/app/api/users/[userId]/teams/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-103",
+      "method": "GET",
+      "path": "/api/users/:userId/websites",
+      "handler_symbol": "app.api.users.[userId].websites.route.GET",
+      "file": "src/app/api/users/[userId]/websites/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-104",
+      "method": "POST",
+      "path": "/api/users",
+      "handler_symbol": "app.api.users.route.POST",
+      "file": "src/app/api/users/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-105",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/active",
+      "handler_symbol": "app.api.websites.[websiteId].active.route.GET",
+      "file": "src/app/api/websites/[websiteId]/active/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-106",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/annotations/:annotationId",
+      "handler_symbol": "app.api.websites.[websiteId].annotations.[annotationId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/annotations/[annotationId]/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-107",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/annotations/:annotationId",
+      "handler_symbol": "app.api.websites.[websiteId].annotations.[annotationId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/annotations/[annotationId]/route.ts",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-108",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId/annotations/:annotationId",
+      "handler_symbol": "app.api.websites.[websiteId].annotations.[annotationId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/annotations/[annotationId]/route.ts",
+      "line": 60,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-109",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/annotations",
+      "handler_symbol": "app.api.websites.[websiteId].annotations.route.GET",
+      "file": "src/app/api/websites/[websiteId]/annotations/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-110",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/annotations",
+      "handler_symbol": "app.api.websites.[websiteId].annotations.route.POST",
+      "file": "src/app/api/websites/[websiteId]/annotations/route.ts",
+      "line": 44,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-111",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/attribution",
+      "handler_symbol": "app.api.websites.[websiteId].attribution.route.GET",
+      "file": "src/app/api/websites/[websiteId]/attribution/route.ts",
+      "line": 10,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-112",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/breakdown",
+      "handler_symbol": "app.api.websites.[websiteId].breakdown.route.GET",
+      "file": "src/app/api/websites/[websiteId]/breakdown/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-113",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/daterange",
+      "handler_symbol": "app.api.websites.[websiteId].daterange.route.GET",
+      "file": "src/app/api/websites/[websiteId]/daterange/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-114",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/:issueId/events/:eventId",
+      "handler_symbol": "app.api.websites.[websiteId].errors.[issueId].events.[eventId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/[issueId]/events/[eventId]/route.ts",
+      "line": 5,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-115",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/:issueId/events",
+      "handler_symbol": "app.api.websites.[websiteId].errors.[issueId].events.route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/[issueId]/events/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-116",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/:issueId",
+      "handler_symbol": "app.api.websites.[websiteId].errors.[issueId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/[issueId]/route.ts",
+      "line": 9,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-117",
+      "method": "PATCH",
+      "path": "/api/websites/:websiteId/errors/:issueId",
+      "handler_symbol": "app.api.websites.[websiteId].errors.[issueId].route.PATCH",
+      "file": "src/app/api/websites/[websiteId]/errors/[issueId]/route.ts",
+      "line": 18,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-118",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/:issueId/values",
+      "handler_symbol": "app.api.websites.[websiteId].errors.[issueId].values.route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/[issueId]/values/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-119",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors",
+      "handler_symbol": "app.api.websites.[websiteId].errors.route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-120",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/stats",
+      "handler_symbol": "app.api.websites.[websiteId].errors.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/stats/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-121",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/errors/values",
+      "handler_symbol": "app.api.websites.[websiteId].errors.values.route.GET",
+      "file": "src/app/api/websites/[websiteId]/errors/values/route.ts",
+      "line": 6,
+      "auth_expected": true,
+      "note": "Auth via errorAccess -> parseRequest (src/lib/errors/access.ts:16)."
+    },
+    {
+      "id": "RT-122",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot/array-series",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.array-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/array-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-123",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot/date-series",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.date-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/date-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-124",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot/numeric-series",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.numeric-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/numeric-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-125",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot/numeric-stats",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.numeric-stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/numeric-stats/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-126",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot/property-series",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.property-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/property-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-127",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data-pivot",
+      "handler_symbol": "app.api.websites.[websiteId].event-data-pivot.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data-pivot/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-128",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/:eventId",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.[eventId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/[eventId]/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-129",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/events",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.events.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/events/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-130",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/fields",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.fields.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/fields/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-131",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/properties",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.properties.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/properties/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-132",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/route.ts",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-133",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/stats",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-134",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/event-data/values",
+      "handler_symbol": "app.api.websites.[websiteId].event-data.values.route.GET",
+      "file": "src/app/api/websites/[websiteId]/event-data/values/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-135",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/events",
+      "handler_symbol": "app.api.websites.[websiteId].events.route.GET",
+      "file": "src/app/api/websites/[websiteId]/events/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-136",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/events/series",
+      "handler_symbol": "app.api.websites.[websiteId].events.series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/events/series/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-137",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/events/stats",
+      "handler_symbol": "app.api.websites.[websiteId].events.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/events/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-138",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/export",
+      "handler_symbol": "app.api.websites.[websiteId].export.route.GET",
+      "file": "src/app/api/websites/[websiteId]/export/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-139",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/:funnelId/breakdown",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].breakdown.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/breakdown/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-140",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/:funnelId/chart",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].chart.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/chart/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-141",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/:funnelId",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-142",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/funnels/:funnelId",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/route.ts",
+      "line": 20,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-143",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId/funnels/:funnelId",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/route.ts",
+      "line": 39,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-144",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/:funnelId/stats",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-145",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/:funnelId/times",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.[funnelId].times.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/[funnelId]/times/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-146",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-147",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/funnels",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.route.POST",
+      "file": "src/app/api/websites/[websiteId]/funnels/route.ts",
+      "line": 21,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-148",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/funnels/stats",
+      "handler_symbol": "app.api.websites.[websiteId].funnels.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/funnels/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-149",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/:goalId/breakdown",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].breakdown.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/breakdown/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-150",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/:goalId/chart",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].chart.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/chart/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-151",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/:goalId",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-152",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/goals/:goalId",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/route.ts",
+      "line": 20,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-153",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId/goals/:goalId",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/route.ts",
+      "line": 39,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-154",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/:goalId/stats",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-155",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/:goalId/summary",
+      "handler_symbol": "app.api.websites.[websiteId].goals.[goalId].summary.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/[goalId]/summary/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-156",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals",
+      "handler_symbol": "app.api.websites.[websiteId].goals.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-157",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/goals",
+      "handler_symbol": "app.api.websites.[websiteId].goals.route.POST",
+      "file": "src/app/api/websites/[websiteId]/goals/route.ts",
+      "line": 21,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-158",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/goals/stats",
+      "handler_symbol": "app.api.websites.[websiteId].goals.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/goals/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-159",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/heatmaps",
+      "handler_symbol": "app.api.websites.[websiteId].heatmaps.route.GET",
+      "file": "src/app/api/websites/[websiteId]/heatmaps/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-160",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/journeys",
+      "handler_symbol": "app.api.websites.[websiteId].journeys.route.GET",
+      "file": "src/app/api/websites/[websiteId]/journeys/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-161",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/metrics/expanded",
+      "handler_symbol": "app.api.websites.[websiteId].metrics.expanded.route.GET",
+      "file": "src/app/api/websites/[websiteId]/metrics/expanded/route.ts",
+      "line": 14,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-162",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/metrics",
+      "handler_symbol": "app.api.websites.[websiteId].metrics.route.GET",
+      "file": "src/app/api/websites/[websiteId]/metrics/route.ts",
+      "line": 14,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-163",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/pageviews",
+      "handler_symbol": "app.api.websites.[websiteId].pageviews.route.GET",
+      "file": "src/app/api/websites/[websiteId]/pageviews/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-164",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/performance/chart",
+      "handler_symbol": "app.api.websites.[websiteId].performance.chart.route.GET",
+      "file": "src/app/api/websites/[websiteId]/performance/chart/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-165",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/performance/metrics",
+      "handler_symbol": "app.api.websites.[websiteId].performance.metrics.route.GET",
+      "file": "src/app/api/websites/[websiteId]/performance/metrics/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-166",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/performance/stats",
+      "handler_symbol": "app.api.websites.[websiteId].performance.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/performance/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-167",
+      "method": "OPTIONS",
+      "path": "/api/websites/:websiteId/recorder",
+      "handler_symbol": "app.api.websites.[websiteId].recorder.route.OPTIONS",
+      "file": "src/app/api/websites/[websiteId]/recorder/route.ts",
+      "line": 6,
+      "auth_expected": false,
+      "note": "CORS preflight."
+    },
+    {
+      "id": "RT-168",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/recorder",
+      "handler_symbol": "app.api.websites.[websiteId].recorder.route.GET",
+      "file": "src/app/api/websites/[websiteId]/recorder/route.ts",
+      "line": 10,
+      "auth_expected": false,
+      "note": "parseRequest(..., { skipAuth: true })"
+    },
+    {
+      "id": "RT-169",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/replays/:replayId",
+      "handler_symbol": "app.api.websites.[websiteId].replays.[replayId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/replays/[replayId]/route.ts",
+      "line": 73,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-170",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/replays",
+      "handler_symbol": "app.api.websites.[websiteId].replays.route.GET",
+      "file": "src/app/api/websites/[websiteId]/replays/route.ts",
+      "line": 13,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-171",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/replays/saved/:replayId",
+      "handler_symbol": "app.api.websites.[websiteId].replays.saved.[replayId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/replays/saved/[replayId]/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-172",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/replays/saved/:replayId",
+      "handler_symbol": "app.api.websites.[websiteId].replays.saved.[replayId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/replays/saved/[replayId]/route.ts",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-173",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/replays/saved",
+      "handler_symbol": "app.api.websites.[websiteId].replays.saved.route.GET",
+      "file": "src/app/api/websites/[websiteId]/replays/saved/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-174",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/reset",
+      "handler_symbol": "app.api.websites.[websiteId].reset.route.POST",
+      "file": "src/app/api/websites/[websiteId]/reset/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-175",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/retention",
+      "handler_symbol": "app.api.websites.[websiteId].retention.route.GET",
+      "file": "src/app/api/websites/[websiteId]/retention/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-176",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/revenue/chart",
+      "handler_symbol": "app.api.websites.[websiteId].revenue.chart.route.GET",
+      "file": "src/app/api/websites/[websiteId]/revenue/chart/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-177",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/revenue/metrics",
+      "handler_symbol": "app.api.websites.[websiteId].revenue.metrics.route.GET",
+      "file": "src/app/api/websites/[websiteId]/revenue/metrics/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-178",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/revenue/sessions",
+      "handler_symbol": "app.api.websites.[websiteId].revenue.sessions.route.GET",
+      "file": "src/app/api/websites/[websiteId]/revenue/sessions/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-179",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/revenue/stats",
+      "handler_symbol": "app.api.websites.[websiteId].revenue.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/revenue/stats/route.ts",
+      "line": 10,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-180",
+      "method": "GET",
+      "path": "/api/websites/:websiteId",
+      "handler_symbol": "app.api.websites.[websiteId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/route.ts",
+      "line": 18,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-181",
+      "method": "POST",
+      "path": "/api/websites/:websiteId",
+      "handler_symbol": "app.api.websites.[websiteId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/route.ts",
+      "line": 39,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-182",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId",
+      "handler_symbol": "app.api.websites.[websiteId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/route.ts",
+      "line": 109,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-183",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/segments/:segmentId",
+      "handler_symbol": "app.api.websites.[websiteId].segments.[segmentId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/segments/[segmentId]/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-184",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/segments/:segmentId",
+      "handler_symbol": "app.api.websites.[websiteId].segments.[segmentId].route.POST",
+      "file": "src/app/api/websites/[websiteId]/segments/[segmentId]/route.ts",
+      "line": 33,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-185",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId/segments/:segmentId",
+      "handler_symbol": "app.api.websites.[websiteId].segments.[segmentId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/segments/[segmentId]/route.ts",
+      "line": 82,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-186",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/segments",
+      "handler_symbol": "app.api.websites.[websiteId].segments.route.GET",
+      "file": "src/app/api/websites/[websiteId]/segments/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-187",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/segments",
+      "handler_symbol": "app.api.websites.[websiteId].segments.route.POST",
+      "file": "src/app/api/websites/[websiteId]/segments/route.ts",
+      "line": 38,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-188",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data-pivot",
+      "handler_symbol": "app.api.websites.[websiteId].session-data-pivot.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data-pivot/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-189",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/array-series",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.array-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/array-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-190",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/date-series",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.date-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/date-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-191",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/numeric-series",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.numeric-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/numeric-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-192",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/numeric-stats",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.numeric-stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/numeric-stats/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-193",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/properties",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.properties.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/properties/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-194",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/property-series",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.property-series.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/property-series/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-195",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/stats",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/stats/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-196",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/session-data/values",
+      "handler_symbol": "app.api.websites.[websiteId].session-data.values.route.GET",
+      "file": "src/app/api/websites/[websiteId]/session-data/values/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-197",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/:sessionId/activity",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.[sessionId].activity.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/[sessionId]/activity/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-198",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/:sessionId/properties",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.[sessionId].properties.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/[sessionId]/properties/route.ts",
+      "line": 6,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-199",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/:sessionId/replays",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.[sessionId].replays.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/[sessionId]/replays/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-200",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/:sessionId",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.[sessionId].route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/[sessionId]/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-201",
+      "method": "DELETE",
+      "path": "/api/websites/:websiteId/sessions/:sessionId",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.[sessionId].route.DELETE",
+      "file": "src/app/api/websites/[websiteId]/sessions/[sessionId]/route.ts",
+      "line": 60,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-202",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-203",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/stats",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-204",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/sessions/weekly",
+      "handler_symbol": "app.api.websites.[websiteId].sessions.weekly.route.GET",
+      "file": "src/app/api/websites/[websiteId]/sessions/weekly/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-205",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/shares",
+      "handler_symbol": "app.api.websites.[websiteId].shares.route.GET",
+      "file": "src/app/api/websites/[websiteId]/shares/route.ts",
+      "line": 11,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-206",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/shares",
+      "handler_symbol": "app.api.websites.[websiteId].shares.route.POST",
+      "file": "src/app/api/websites/[websiteId]/shares/route.ts",
+      "line": 42,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-207",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/stats",
+      "handler_symbol": "app.api.websites.[websiteId].stats.route.GET",
+      "file": "src/app/api/websites/[websiteId]/stats/route.ts",
+      "line": 8,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-208",
+      "method": "POST",
+      "path": "/api/websites/:websiteId/transfer",
+      "handler_symbol": "app.api.websites.[websiteId].transfer.route.POST",
+      "file": "src/app/api/websites/[websiteId]/transfer/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-209",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/utm/metrics",
+      "handler_symbol": "app.api.websites.[websiteId].utm.metrics.route.GET",
+      "file": "src/app/api/websites/[websiteId]/utm/metrics/route.ts",
+      "line": 7,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-210",
+      "method": "GET",
+      "path": "/api/websites/:websiteId/values",
+      "handler_symbol": "app.api.websites.[websiteId].values.route.GET",
+      "file": "src/app/api/websites/[websiteId]/values/route.ts",
+      "line": 9,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-211",
+      "method": "GET",
+      "path": "/api/websites/charts",
+      "handler_symbol": "app.api.websites.charts.route.GET",
+      "file": "src/app/api/websites/charts/route.ts",
+      "line": 20,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-212",
+      "method": "GET",
+      "path": "/api/websites",
+      "handler_symbol": "app.api.websites.route.GET",
+      "file": "src/app/api/websites/route.ts",
+      "line": 13,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-213",
+      "method": "POST",
+      "path": "/api/websites",
+      "handler_symbol": "app.api.websites.route.POST",
+      "file": "src/app/api/websites/route.ts",
+      "line": 31,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-214",
+      "method": "OPTIONS",
+      "path": "/mcp",
+      "handler_symbol": "app.mcp.route.OPTIONS",
+      "file": "src/app/mcp/route.ts",
+      "line": 60,
+      "auth_expected": false,
+      "note": "CORS preflight."
+    },
+    {
+      "id": "RT-215",
+      "method": "GET",
+      "path": "/mcp",
+      "handler_symbol": "app.mcp.route.GET",
+      "file": "src/app/mcp/route.ts",
+      "line": 72,
+      "auth_expected": true,
+      "note": "Bearer auth via authenticateMcpRequest (mcp/route.ts:48); returns 404 unless MCP_ENABLED=1."
+    },
+    {
+      "id": "RT-216",
+      "method": "POST",
+      "path": "/mcp",
+      "handler_symbol": "app.mcp.route.POST",
+      "file": "src/app/mcp/route.ts",
+      "line": 76,
+      "auth_expected": true,
+      "note": "Bearer auth via authenticateMcpRequest; returns 404 unless MCP_ENABLED=1."
+    },
+    {
+      "id": "RT-217",
+      "method": "DELETE",
+      "path": "/mcp",
+      "handler_symbol": "app.mcp.route.DELETE",
+      "file": "src/app/mcp/route.ts",
+      "line": 80,
+      "auth_expected": true,
+      "note": "Bearer auth via authenticateMcpRequest; returns 404 unless MCP_ENABLED=1."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/lib/prisma.ts",
+      "line": 893,
+      "note": "PrismaClient over PrismaPg adapter; read replica client at line 911."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/queries/prisma/website.ts",
+      "line": 198
+    },
+    {
+      "id": "DS-03",
+      "canonical": "clickhouse",
+      "boundary_kind": "sql",
+      "file": "src/lib/clickhouse.ts",
+      "line": 56
+    },
+    {
+      "id": "DS-04",
+      "canonical": "clickhouse",
+      "boundary_kind": "sql",
+      "file": "src/queries/sql/events/saveEvent.ts",
+      "line": 69
+    },
+    {
+      "id": "DS-05",
+      "canonical": "redis",
+      "boundary_kind": "kv",
+      "file": "src/lib/redis.ts",
+      "line": 17
+    },
+    {
+      "id": "DS-06",
+      "canonical": "redis",
+      "boundary_kind": "kv",
+      "file": "src/lib/load.ts",
+      "line": 10
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "kafka",
+      "file": "src/lib/kafka.ts",
+      "line": 111,
+      "note": "producer.send; Kafka client constructed at line 60; used from saveEvent (src/queries/sql/events/saveEvent.ts:269)."
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "ext:api.umami.is",
+      "file": "scripts/telemetry.js",
+      "line": 29,
+      "note": "Build telemetry POST via node-fetch (url at line 9)."
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "http",
+      "file": "src/lib/fetch.ts",
+      "line": 24,
+      "note": "Generic fetch wrapper."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "instrumentation.register",
+      "file": "src/instrumentation.ts",
+      "line": 4,
+      "note": "Next.js server startup hook. The HTTP server itself is Next (`next start` / generated standalone server.js, not in repo)."
+    },
+    {
+      "id": "EP-02",
+      "kind": "cli",
+      "symbol": "packages.mcp.bin.umami-mcp",
+      "file": "packages/mcp/bin/umami-mcp.js",
+      "line": 1,
+      "note": "Workspace package bin 'umami-mcp' (packages/mcp/package.json:10-11): standalone stdio MCP server. Uncertain whether to count since it is a separately published package; included because it ships in the repo."
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "scripts.check-db.<iife>",
+      "file": "scripts/check-db.js",
+      "line": 85,
+      "note": "npm check:db; runs at start:docker; applies prisma migrations (applyMigration line 72)."
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "scripts.update-tracker",
+      "file": "scripts/update-tracker.js",
+      "line": 6,
+      "note": "npm update:tracker; runs at start:docker; top-level script."
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "scripts.start-env",
+      "file": "scripts/start-env.js",
+      "line": 4,
+      "note": "npm start:env; starts Next via cli.nextStart."
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "scripts.seed-data.main",
+      "file": "scripts/seed-data.ts",
+      "line": 106,
+      "note": "npm db:seed."
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "scripts.check-env",
+      "file": "scripts/check-env.js",
+      "line": 4,
+      "note": "npm check:env (build); top-level script, helper at line 4."
+    },
+    {
+      "id": "EP-08",
+      "kind": "cli",
+      "symbol": "scripts.postbuild.run",
+      "file": "scripts/postbuild.js",
+      "line": 4,
+      "note": "npm postbuild; sends build telemetry."
+    },
+    {
+      "id": "EP-09",
+      "kind": "cli",
+      "symbol": "scripts.build-geo",
+      "file": "scripts/build-geo.js",
+      "line": 10,
+      "note": "npm build:geo (build-time GeoIP DB download)."
+    },
+    {
+      "id": "EP-10",
+      "kind": "cli",
+      "symbol": "scripts.build-prisma-client",
+      "file": "scripts/build-prisma-client.js",
+      "line": 3,
+      "note": "npm build:prisma:client (build-time esbuild)."
+    },
+    {
+      "id": "EP-11",
+      "kind": "cli",
+      "symbol": "scripts.bump-components",
+      "file": "scripts/bump-components.js",
+      "line": 5,
+      "note": "npm build:components (build-time)."
+    },
+    {
+      "id": "EP-12",
+      "kind": "cli",
+      "symbol": "scripts.check-missing-messages",
+      "file": "scripts/check-missing-messages.js",
+      "line": 5,
+      "note": "npm check:messages (dev tooling)."
+    },
+    {
+      "id": "EP-13",
+      "kind": "cli",
+      "symbol": "scripts.download-country-names",
+      "file": "scripts/download-country-names.js",
+      "line": 8,
+      "note": "npm download:countries (build-time)."
+    },
+    {
+      "id": "EP-14",
+      "kind": "cli",
+      "symbol": "scripts.download-language-names",
+      "file": "scripts/download-language-names.js",
+      "line": 8,
+      "note": "npm download:languages (build-time)."
+    },
+    {
+      "id": "EP-15",
+      "kind": "cli",
+      "symbol": "scripts.generate-openapi",
+      "file": "scripts/generate-openapi.ts",
+      "line": 11,
+      "note": "npm openapi:generate (build-time codegen)."
+    },
+    {
+      "id": "EP-16",
+      "kind": "cli",
+      "symbol": "scripts.generate-openapi-contracts",
+      "file": "scripts/generate-openapi-contracts.ts",
+      "line": 11,
+      "note": "npm openapi:contracts (dev codegen)."
+    },
+    {
+      "id": "EP-17",
+      "kind": "cli",
+      "symbol": "scripts.check-openapi",
+      "file": "scripts/check-openapi.ts",
+      "line": 8,
+      "note": "npm openapi:check (dev tooling)."
+    },
+    {
+      "id": "EP-18",
+      "kind": "cli",
+      "symbol": "scripts.generate-api-client",
+      "file": "scripts/generate-api-client.ts",
+      "line": 16,
+      "note": "npm generate:api:client / check:api:client (build-time codegen)."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "reason": "Intentional public login (skipAuth)."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/send",
+      "reason": "Intentional public analytics collection endpoint for the tracker script."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/batch",
+      "reason": "Intentional public batched collection endpoint."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/record",
+      "reason": "Intentional public session-replay recording ingestion."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/2fa/verify",
+      "reason": "Second step of login; must be callable before a full session exists."
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:src.app.(compat).compat.api.reports.route",
+      "reason": "Live via next.config.ts rewrite /api/reports/:path* -> /compat/api/reports/:path* (line 241)."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "saveEvent",
+      "expected_entrypoint_path": "/api/send",
+      "min_hops": 1,
+      "note": "src/app/api/send/route.ts:207 -> src/queries/sql/events/saveEvent.ts:66."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "createWebsite",
+      "expected_entrypoint_path": "/api/websites",
+      "min_hops": 1,
+      "note": "src/app/api/websites/route.ts:80 -> src/queries/prisma/website.ts:198."
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "getUserByUsername",
+      "expected_entrypoint_path": "/api/auth/login",
+      "min_hops": 1,
+      "note": "src/app/api/auth/login/route.ts:25 -> src/queries/prisma/user.ts:60."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "deleteUser",
+      "expected_entrypoint_path": "/api/users/:userId",
+      "min_hops": 1,
+      "note": "src/app/api/users/[userId]/route.ts:104 -> src/queries/prisma/user.ts:121."
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "getWebsiteStats",
+      "expected_entrypoint_path": "/api/websites/:websiteId/stats",
+      "min_hops": 1,
+      "note": "stats/route.ts:26."
+    },
+    {
+      "id": "RC-06",
+      "target_symbol": "saveEvent",
+      "expected_entrypoint_path": "/q/:slug",
+      "min_hops": 2,
+      "note": "q/[slug]/route.ts imports POST from api/send/route (line 4) -> saveEvent."
+    }
+  ]
+}

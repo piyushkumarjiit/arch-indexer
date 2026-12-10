@@ -1,0 +1,327 @@
+{
+  "schema_version": "2.1",
+  "slug": "spring-realworld",
+  "repo": "gothinkster/spring-boot-realworld-example-app",
+  "sha": "ee17e31aafe733d98c4853c8b9a74d7f2f6c924a",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/tags",
+      "handler_symbol": "io.spring.api.TagsApi.getTags",
+      "file": "src/main/java/io/spring/api/TagsApi.java",
+      "line": 18,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/user",
+      "handler_symbol": "io.spring.api.CurrentUserApi.currentUser",
+      "file": "src/main/java/io/spring/api/CurrentUserApi.java",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-03",
+      "method": "PUT",
+      "path": "/user",
+      "handler_symbol": "io.spring.api.CurrentUserApi.updateProfile",
+      "file": "src/main/java/io/spring/api/CurrentUserApi.java",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/users",
+      "handler_symbol": "io.spring.api.UsersApi.createUser",
+      "file": "src/main/java/io/spring/api/UsersApi.java",
+      "line": 40,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-05",
+      "method": "POST",
+      "path": "/users/login",
+      "handler_symbol": "io.spring.api.UsersApi.userLogin",
+      "file": "src/main/java/io/spring/api/UsersApi.java",
+      "line": 48,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/articles/{slug}/favorite",
+      "handler_symbol": "io.spring.api.ArticleFavoriteApi.favoriteArticle",
+      "file": "src/main/java/io/spring/api/ArticleFavoriteApi.java",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "DELETE",
+      "path": "/articles/{slug}/favorite",
+      "handler_symbol": "io.spring.api.ArticleFavoriteApi.unfavoriteArticle",
+      "file": "src/main/java/io/spring/api/ArticleFavoriteApi.java",
+      "line": 40,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "POST",
+      "path": "/articles",
+      "handler_symbol": "io.spring.api.ArticlesApi.createArticle",
+      "file": "src/main/java/io/spring/api/ArticlesApi.java",
+      "line": 29,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "GET",
+      "path": "/articles/feed",
+      "handler_symbol": "io.spring.api.ArticlesApi.getFeed",
+      "file": "src/main/java/io/spring/api/ArticlesApi.java",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/articles",
+      "handler_symbol": "io.spring.api.ArticlesApi.getArticles",
+      "file": "src/main/java/io/spring/api/ArticlesApi.java",
+      "line": 49,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-11",
+      "method": "GET",
+      "path": "/articles/{slug}",
+      "handler_symbol": "io.spring.api.ArticleApi.article",
+      "file": "src/main/java/io/spring/api/ArticleApi.java",
+      "line": 36,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-12",
+      "method": "PUT",
+      "path": "/articles/{slug}",
+      "handler_symbol": "io.spring.api.ArticleApi.updateArticle",
+      "file": "src/main/java/io/spring/api/ArticleApi.java",
+      "line": 45,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-13",
+      "method": "DELETE",
+      "path": "/articles/{slug}",
+      "handler_symbol": "io.spring.api.ArticleApi.deleteArticle",
+      "file": "src/main/java/io/spring/api/ArticleApi.java",
+      "line": 66,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "POST",
+      "path": "/articles/{slug}/comments",
+      "handler_symbol": "io.spring.api.CommentsApi.createComment",
+      "file": "src/main/java/io/spring/api/CommentsApi.java",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-15",
+      "method": "GET",
+      "path": "/articles/{slug}/comments",
+      "handler_symbol": "io.spring.api.CommentsApi.getComments",
+      "file": "src/main/java/io/spring/api/CommentsApi.java",
+      "line": 54,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-16",
+      "method": "DELETE",
+      "path": "/articles/{slug}/comments/{id}",
+      "handler_symbol": "io.spring.api.CommentsApi.deleteComment",
+      "file": "src/main/java/io/spring/api/CommentsApi.java",
+      "line": 68,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/profiles/{username}",
+      "handler_symbol": "io.spring.api.ProfileApi.getProfile",
+      "file": "src/main/java/io/spring/api/ProfileApi.java",
+      "line": 29,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-18",
+      "method": "POST",
+      "path": "/profiles/{username}/follow",
+      "handler_symbol": "io.spring.api.ProfileApi.follow",
+      "file": "src/main/java/io/spring/api/ProfileApi.java",
+      "line": 38,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "DELETE",
+      "path": "/profiles/{username}/follow",
+      "handler_symbol": "io.spring.api.ProfileApi.unfollow",
+      "file": "src/main/java/io/spring/api/ProfileApi.java",
+      "line": 52,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-20",
+      "method": "POST",
+      "path": "/graphql",
+      "handler_symbol": "com.netflix.graphql.dgs.mvc.DgsRestController",
+      "file": "build.gradle",
+      "line": 39,
+      "auth_expected": false,
+      "note": "Framework-registered by graphql-dgs-spring-boot-starter (build.gradle:39), not declared in repo source; permitAll at src/main/java/io/spring/api/security/WebSecurityConfig.java:53. Resolvers in src/main/java/io/spring/graphql/* enforce auth per field via SecurityUtil."
+    },
+    {
+      "id": "RT-21",
+      "method": "GET",
+      "path": "/graphiql",
+      "handler_symbol": "com.netflix.graphql.dgs.webmvc.autoconfigure.GraphiQLConfigurer",
+      "file": "src/main/java/io/spring/api/security/WebSecurityConfig.java",
+      "line": 51,
+      "auth_expected": false,
+      "note": "DGS starter default GraphiQL UI (framework-registered); repo explicitly permitAll's it at WebSecurityConfig.java:51-52. Uncertain: depends on DGS default dgs.graphql.graphiql.enabled=true."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/main/resources/application.properties",
+      "line": 1
+    },
+    {
+      "id": "DS-02",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/main/java/io/spring/infrastructure/mybatis/mapper/ArticleMapper.java",
+      "line": 9,
+      "note": "MyBatis @Mapper interface; SQL lives in src/main/resources/mapper/ArticleMapper.xml"
+    },
+    {
+      "id": "DS-03",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/main/java/io/spring/infrastructure/mybatis/mapper/UserMapper.java",
+      "line": 9
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/main/java/io/spring/infrastructure/mybatis/readservice/TagReadService.java",
+      "line": 7
+    },
+    {
+      "id": "DS-05",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/main/java/io/spring/infrastructure/mybatis/mapper/CommentMapper.java",
+      "line": 8
+    }
+  ],
+  "external_sinks": [],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "io.spring.RealWorldApplication.main",
+      "file": "src/main/java/io/spring/RealWorldApplication.java",
+      "line": 9
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/users",
+      "reason": "Intentional public signup; permitAll at src/main/java/io/spring/api/security/WebSecurityConfig.java:57"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/users/login",
+      "reason": "Intentional public login; permitAll at src/main/java/io/spring/api/security/WebSecurityConfig.java:57"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:io.spring.graphql",
+      "reason": "DGS @DgsComponent resolvers (e.g. src/main/java/io/spring/graphql/ArticleMutation.java:27) wired by annotation scanning, no direct Java callers"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:io.spring.infrastructure.mybatis.readservice",
+      "reason": "MyBatis @Mapper interfaces (e.g. TagReadService.java:6) implemented at runtime from src/main/resources/mapper/*.xml and injected into application query services"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:io.spring.api.security",
+      "reason": "WebSecurityConfig @Configuration (WebSecurityConfig.java:21) and JwtTokenFilter bean registered by Spring, no direct callers"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "io.spring.infrastructure.mybatis.mapper.ArticleMapper.insert",
+      "expected_entrypoint_path": "/articles",
+      "min_hops": 2,
+      "note": "ArticlesApi.createArticle:31 -> ArticleCommandService.createArticle:26 -> ArticleRepository.save (impl MyBatisArticleRepository.save:21 -> createNew:40)"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.insert",
+      "expected_entrypoint_path": "/users",
+      "min_hops": 2,
+      "note": "UsersApi.createUser:41 -> UserService.createUser:42 -> UserRepository.save (impl MyBatisUserRepository.save:23)"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.findByEmail",
+      "expected_entrypoint_path": "/users/login",
+      "min_hops": 1,
+      "note": "UsersApi.userLogin:49 -> UserRepository.findByEmail (impl MyBatisUserRepository.findByEmail:41)"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "io.spring.infrastructure.mybatis.readservice.TagReadService.all",
+      "expected_entrypoint_path": "/tags",
+      "min_hops": 2,
+      "note": "TagsApi.getTags:22 -> TagsQueryService.allTags:14 -> TagReadService.all"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "io.spring.infrastructure.mybatis.mapper.CommentMapper.delete",
+      "expected_entrypoint_path": "/articles/{slug}/comments/{id}",
+      "min_hops": 1,
+      "note": "CommentsApi.deleteComment:81 -> CommentRepository.remove (impl MyBatisCommentRepository.remove:31)"
+    }
+  ]
+}
