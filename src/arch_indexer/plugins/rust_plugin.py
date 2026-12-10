@@ -640,7 +640,10 @@ class RustPlugin(LanguagePlugin):
             for pat in members:
                 if not pat or Path(pat).is_absolute():
                     continue
-                for match_dir in ct.parent.glob(pat):
+                norm = PurePosixPath(pat).as_posix()
+                # Path.glob rejects an empty pattern; "." names the root itself.
+                match_dirs = [ct.parent] if norm == "." else ct.parent.glob(norm)
+                for match_dir in match_dirs:
                     member_toml = (match_dir / "Cargo.toml").resolve()
                     if (
                         member_toml.is_relative_to(repo_path)
