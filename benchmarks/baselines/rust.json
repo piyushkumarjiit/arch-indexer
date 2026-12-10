@@ -7,7 +7,7 @@
     "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
     "runner_label": "agentic-dev"
   },
-  "key_changelog_total": 0,
+  "key_changelog_total": 3,
   "repos": {
     "axum-realworld": {
       "slug": "axum-realworld",
@@ -239,7 +239,7 @@
         "failures": []
       },
       "unadjudicated_count": 5,
-      "key_changelog_count": 0,
+      "key_changelog_count": 3,
       "reach": {
         "passed": false,
         "queries_total": 5,

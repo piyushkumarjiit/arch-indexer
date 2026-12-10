@@ -10,7 +10,11 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {"date": "2026-12-10", "id": "RC-03", "field": "target_symbol", "old": "grep_cli::DecompressionReaderBuilder::build", "new": "grep_cli::decompress::DecompressionReaderBuilder::build", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."},
+    {"date": "2026-12-10", "id": "RC-04", "field": "target_symbol", "old": "grep_searcher::Searcher::search_path", "new": "grep_searcher::searcher::Searcher::search_path", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."},
+    {"date": "2026-12-10", "id": "RC-05", "field": "target_symbol", "old": "grep_cli::hostname", "new": "grep_cli::hostname::hostname", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."}
+  ],
   "http_routes": [],
   "data_stores": [],
   "external_sinks": [
