@@ -1,0 +1,520 @@
+"""Tests for ``arch-indexer pr-check`` CLI subcommand and Markdown renderer."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from arch_indexer.checks.pr_check_render import (
+    MAX_MARKDOWN_CHARS,
+    _enforce_char_cap,
+    format_pr_check_markdown,
+)
+from arch_indexer.cli import main
+
+
+def _git(repo: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
+
+def _init_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "app.py").write_text("def hello():\n    return 'hi'\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+    (repo / "README.md").write_text("# Readme\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "docs")
+    return repo
+
+
+def _commit(repo: Path, files: dict[str, str], message: str) -> None:
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", message)
+
+
+def _sample_report(
+    findings: list[dict[str, Any]],
+    *,
+    fail_on: str = "none",
+    passed: bool = True,
+    status: str = "ok",
+    entrypoints: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    active_in_diff = [f for f in findings if not f.get("suppressed") and f.get("in_diff")]
+    return {
+        "schema_version": "1.0",
+        "run_id": "20261209T061500Z-owner-repo-pr42-def5678",
+        "timestamp_utc": "2026-12-09T06:15:00Z",
+        "tool_version": "deadbeef1234567890abcdef1234567890abcdef",
+        "repo": "owner/repo",
+        "pr_number": 42,
+        "base_sha": "1111111222222333333444444555555666666777",
+        "head_sha": "def5678901234567890abcdef1234567890abcde",
+        "status": status,
+        "index_tier": "tier2-offline",
+        "delta": {"changed_files": 1, "added_symbols": 1, "modified_symbols": 0},
+        "blast_radius": {
+            "seeds_count": 1,
+            "truncated": False,
+            "impacted_entrypoints": entrypoints or [],
+            "impacted_modules": ["mod:app"],
+            "impacted_boundaries": [],
+        },
+        "findings": findings,
+        "summary": {
+            "new_high": sum(1 for f in active_in_diff if f["severity"] == "high"),
+            "new_medium": sum(1 for f in active_in_diff if f["severity"] == "medium"),
+            "new_low": sum(1 for f in active_in_diff if f["severity"] == "low"),
+            "untouched_count": sum(
+                1 for f in findings if not f.get("suppressed") and not f.get("in_diff")
+            ),
+            "suppressed_count": sum(1 for f in findings if f.get("suppressed")),
+            "preexisting_count": 2,
+            "fail_on": fail_on,
+            "passed": passed,
+        },
+        "limitations": [],
+    }
+
+
+def _finding(
+    fid: str,
+    *,
+    severity: str = "high",
+    in_diff: bool = True,
+    suppressed: bool = False,
+    category: str = "NEW_UNPROTECTED_MUTATING_ROUTE",
+    file: str = "api.py",
+    line: int = 10,
+    message: str = "POST /items has no auth",
+) -> dict[str, Any]:
+    return {
+        "finding_id": fid,
+        "category": category,
+        "severity": severity,
+        "in_diff": in_diff,
+        "file": file,
+        "line": line,
+        "symbol": "create_item",
+        "message": message,
+        "details": {},
+        "suppressed": suppressed,
+        "suppression_reason": "ignore_paths" if suppressed else None,
+    }
+
+
+def test_cli_report_only_default_exit_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    high_finding = _finding("aaa111222333", severity="high", in_diff=True)
+    monkeypatch.setattr(
+        "arch_indexer.cli.run_pr_check",
+        lambda *a, **kw: _sample_report([high_finding], fail_on=kw.get("fail_on", "none")),
+    )
+    json_out = tmp_path / "out" / "pr-check-report.v1.json"
+    md_out = tmp_path / "out" / "pr-check-comment.md"
+    rc = main(
+        [
+            "pr-check",
+            str(tmp_path),
+            "--base",
+            "HEAD^1",
+            "--offline",
+            "--json-out",
+            str(json_out),
+            "--md-out",
+            str(md_out),
+        ]
+    )
+    assert rc == 0
+    assert json_out.is_file()
+    assert md_out.is_file()
+    data = json.loads(json_out.read_text(encoding="utf-8"))
+    assert data["findings"][0]["finding_id"] == "aaa111222333"
+    md = md_out.read_text(encoding="utf-8")
+    assert "<!-- arch-indexer:pr-check:v1 -->" in md
+    assert "aaa111222333" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("scenario", "fail_on", "advisory", "expected_rc"),
+    [
+        ("untouched_high", "high", False, 0),
+        ("medium_in_diff", "high", False, 0),
+        ("high_in_diff", "high", False, 3),
+        ("suppressed_high", "high", False, 0),
+        ("medium_in_diff", "medium", False, 3),
+        ("low_in_diff", "medium", False, 0),
+        ("low_in_diff", "all", False, 3),
+        ("untouched_high", "all", False, 0),
+        ("high_in_diff", "high", True, 0),
+    ],
+)
+def test_cli_fail_on_thresholds_and_untouched_exclusion(
+    tmp_path: Path,
+    scenario: str,
+    fail_on: str,
+    advisory: bool,
+    expected_rc: int,
+) -> None:
+    repo = _init_repo(tmp_path)
+    if scenario == "high_in_diff":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.get('/api/ok', dependencies=[Security(auth)])\n"
+                    "def ok_ep():\n    return 1\n"
+                    "@app.post('/api/unsafe')\n"
+                    "def unsafe():\n    return 2\n"
+                )
+            },
+            "add unprotected post with protected sibling",
+        )
+    elif scenario == "medium_in_diff":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.get('/api/ok')\n"
+                    "def ok_ep():\n    return 1\n"
+                )
+            },
+            "add baseline entrypoint",
+        )
+        _commit(
+            repo,
+            {
+                "dead_mod/__init__.py": "",
+                "dead_mod/unused.py": "def never_called():\n    return 42\n",
+            },
+            "add dead module",
+        )
+    elif scenario == "low_in_diff":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI\n"
+                    "app = FastAPI()\n"
+                    "@app.get('/api/orphan')\n"
+                    "def orphan():\n    pass\n"
+                )
+            },
+            "add orphan get route",
+        )
+    elif scenario == "untouched_high":
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.post('/api/one')\n"
+                    "def one():\n    return 1\n"
+                    "@app.post('/api/two')\n"
+                    "def two():\n    return 2\n"
+                )
+            },
+            "two unprotected posts",
+        )
+        _commit(
+            repo,
+            {
+                "app.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.post('/api/one', dependencies=[Security(auth)])\n"
+                    "def one():\n    return 1\n"
+                    "@app.post('/api/two')\n"
+                    "def two():\n    return 2\n"
+                )
+            },
+            "protect route one only",
+        )
+    elif scenario == "suppressed_high":
+        _commit(
+            repo,
+            {".arch-indexer.toml": '[pr_check]\nignore_paths = ["ignored/**"]\n'},
+            "add suppression config",
+        )
+        _commit(
+            repo,
+            {
+                "ignored/routes.py": (
+                    "from fastapi import FastAPI, Security\n"
+                    "app = FastAPI()\n"
+                    "def auth():\n    return True\n"
+                    "@app.get('/api/ok', dependencies=[Security(auth)])\n"
+                    "def ok_ep():\n    return 1\n"
+                    "@app.post('/api/unsafe')\n"
+                    "def unsafe():\n    return 2\n"
+                )
+            },
+            "add suppressed route with protected sibling",
+        )
+
+    json_out = tmp_path / "report.json"
+    argv = [
+        "pr-check",
+        str(repo),
+        "--base",
+        "HEAD^1",
+        "--offline",
+        "--fail-on",
+        fail_on,
+        "--json-out",
+        str(json_out),
+    ]
+    if advisory:
+        argv.append("--advisory")
+    assert main(argv) == expected_rc
+
+    summary = json.loads(json_out.read_text(encoding="utf-8"))["summary"]
+    if scenario == "high_in_diff":
+        assert summary["new_high"] >= 1
+    elif scenario == "medium_in_diff":
+        assert summary["new_medium"] >= 1
+        assert summary["new_high"] == 0
+    elif scenario == "low_in_diff":
+        assert summary["new_low"] >= 1
+        assert summary["new_high"] == 0
+        assert summary["new_medium"] == 0
+    elif scenario == "untouched_high":
+        assert summary["untouched_count"] >= 1
+        assert summary["new_high"] == 0
+    elif scenario == "suppressed_high":
+        assert summary["suppressed_count"] >= 1
+        assert summary["new_high"] == 0
+
+
+def test_cli_output_write_and_internal_errors_exit_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "arch_indexer.cli.run_pr_check",
+        lambda *a, **kw: _sample_report([]),
+    )
+    bad_out = tmp_path / "existing_dir"
+    bad_out.mkdir()
+    rc_out_err = main(["pr-check", str(tmp_path), "--base", "HEAD^1", "--json-out", str(bad_out)])
+    assert rc_out_err == 1
+    assert "Error running pr-check" in capsys.readouterr().err
+
+    def _boom(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise KeyError("unexpected internal error")
+
+    monkeypatch.setattr("arch_indexer.cli.run_pr_check", _boom)
+    rc_boom = main(["pr-check", str(tmp_path), "--base", "HEAD^1"])
+    assert rc_boom == 1
+    assert "Error running pr-check" in capsys.readouterr().err
+
+
+def test_cli_invalid_base_and_mismatched_head_exit_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_repo(tmp_path)
+    rc_bad_base = main(["pr-check", str(repo), "--base", "nonexistent-ref-xyz", "--offline"])
+    assert rc_bad_base == 1
+    assert "Error running pr-check" in capsys.readouterr().err
+
+    rc_bad_head = main(["pr-check", str(repo), "--base", "HEAD^1", "--head", "HEAD^1", "--offline"])
+    assert rc_bad_head == 1
+    assert "must match checked-out HEAD" in capsys.readouterr().err
+
+
+def test_markdown_sticky_markers_untouched_section_and_no_reactions() -> None:
+    in_diff_f = _finding("111111111111", severity="high", in_diff=True)
+    untouched_f = _finding(
+        "222222222222",
+        severity="high",
+        in_diff=False,
+        message="Untouched sibling POST /legacy",
+    )
+    ep = {
+        "id": "ep:POST:/items",
+        "kind": "http",
+        "method": "POST",
+        "route_or_trigger": "/items",
+        "file_path": "api.py",
+        "line": 10,
+        "min_depth": 1,
+    }
+    md = format_pr_check_markdown(_sample_report([in_diff_f, untouched_f], entrypoints=[ep]))
+    lines = md.splitlines()
+    assert lines[0] == "<!-- arch-indexer:pr-check:v1 -->"
+    meta_match = re.match(r"^<!-- arch-indexer:meta (\{.*\}) -->$", lines[1])
+    assert meta_match is not None
+    meta = json.loads(meta_match.group(1))
+    assert meta["tool_version"] == "deadbeef1234567890abcdef1234567890abcdef"
+    assert meta["finding_ids"] == ["111111111111", "222222222222"]
+    assert "<summary>Newly surfaced in unchanged code (1)</summary>" in md
+    assert "👍" not in md
+    assert "👎" not in md
+    assert "/arch-fp" in md
+
+    compact = format_pr_check_markdown(_sample_report([], status="no_code_changes"))
+    assert len(compact.splitlines()) == 3
+    assert "No new architectural findings or entrypoint impact detected" in compact
+
+
+def test_markdown_truncation_cap_60k() -> None:
+    findings = [
+        _finding(
+            f"{i:012x}",
+            severity="high" if i % 2 == 0 else "medium",
+            in_diff=(i < 150),
+            message="X" * 400,
+        )
+        for i in range(250)
+    ]
+    md = format_pr_check_markdown(_sample_report(findings))
+    assert len(md) <= MAX_MARKDOWN_CHARS
+    assert "pr-check-report.v1.json" in md
+    assert md.startswith("<!-- arch-indexer:pr-check:v1 -->")
+
+    huge_findings = [
+        _finding(f"{i:012x}", severity="high", in_diff=True, message="Y" * 3500) for i in range(25)
+    ]
+    md_huge = format_pr_check_markdown(_sample_report(huge_findings))
+    assert len(md_huge) <= MAX_MARKDOWN_CHARS
+    assert "Output truncated to stay within GitHub comment size limits" in md_huge
+    assert "/arch-fp" in md_huge
+
+    mixed_findings = [
+        _finding(f"{i:012x}", severity="high", in_diff=True, message="Z" * 3000) for i in range(18)
+    ] + [
+        _finding(f"u{i:011x}", severity="high", in_diff=False, message="U" * 800) for i in range(8)
+    ]
+    md_mixed = format_pr_check_markdown(_sample_report(mixed_findings))
+    assert len(md_mixed) <= MAX_MARKDOWN_CHARS
+    assert md_mixed.count("<details>") == md_mixed.count("</details>")
+    last_close = md_mixed.rfind("</details>")
+    notice_idx = md_mixed.find("Output truncated to stay within GitHub comment size limits")
+    footer_idx = md_mixed.find("/arch-fp")
+    assert last_close != -1
+    assert last_close < notice_idx < footer_idx
+
+
+def test_markdown_message_html_is_escaped_but_code_spans_stay_literal() -> None:
+    # GFM passes raw HTML tags through in plain text, so `<int:id>` would be
+    # dropped and `<!--` would hide the rest of the comment unless escaped.
+    route_f = _finding(
+        "333333333333",
+        message="Backend handler POST /items/<int:id> has no frontend caller",
+    )
+    comment_f = _finding("444444444444", message="rule <!-- hides & more")
+    ep = {
+        "kind": "http",
+        "method": "POST",
+        "route_or_trigger": "/items/<int:id>",
+        "file_path": "api.py",
+        "line": 10,
+        "min_depth": 1,
+    }
+    md = format_pr_check_markdown(_sample_report([route_f, comment_f], entrypoints=[ep]))
+    assert "Backend handler POST /items/&lt;int:id&gt; has no frontend caller" in md
+    assert "rule &lt;!-- hides &amp; more" in md
+    assert md.count("<!--") == 2
+    assert "`/items/<int:id>`" in md
+
+
+def test_char_cap_reserves_room_when_shorter_cut_drops_a_closer() -> None:
+    footer = "FOOTER /arch-miss <category> <description>."
+    prefix_len = len("H\n")
+    notice_len = len(
+        "\n\n*Output truncated to stay within GitHub comment size limits. "
+        "See `pr-check-report.v1.json` artifact for full details.*"
+    )
+    budget = MAX_MARKDOWN_CHARS - prefix_len - notice_len - 2 - len(footer)
+    filler = budget - len("<details><details></details>") - 3
+    body = "<details>" + "a" * filler + "<details></details>" + "c" * 200 + "</details>"
+    md = _enforce_char_cap(["H"], body, footer)
+    assert len(md) <= MAX_MARKDOWN_CHARS
+    assert md.endswith(footer)
+    assert md.count("<details>") == md.count("</details>")
+
+
+@pytest.mark.parametrize("fmt", ["json", "markdown"])
+def test_cli_stdout_contains_only_rendered_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fmt: str
+) -> None:
+    """Indexer progress must go to stderr so stdout is a pipeable report.
+
+    Oracle: SPEC §8.8 says ``--format`` selects what is written to stdout, so
+    ``--format json`` stdout must parse as one JSON document and ``markdown``
+    stdout must start with the sticky marker. A leaked ``Indexed N files``
+    progress line (the pre-fix behaviour) breaks both.
+    """
+    repo = _init_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.post('/api/unsafe')\n"
+                "def unsafe():\n    return 2\n"
+            )
+        },
+        "add route",
+    )
+    capsys.readouterr()
+    rc = main(["pr-check", str(repo), "--base", "HEAD^1", "--offline", "--format", fmt])
+    assert rc == 0
+    captured = capsys.readouterr()
+    if fmt == "json":
+        report = json.loads(captured.out)
+        assert report["schema_version"] == "1.0"
+    else:
+        assert captured.out.startswith("<!-- arch-indexer:pr-check:v1 -->\n")
+    assert "Indexed " not in captured.out
+    assert "Indexed " in captured.err
+
+
+def test_markdown_footer_feedback_placeholders_survive_rendering() -> None:
+    """The feedback footer must show its ``<id>``-style placeholders to readers.
+
+    Oracle: the ai-pr-check spec v2 footer text is
+    ``... via /arch-fp <id> [reason], /arch-tp <id>, or /arch-miss <category>
+    <description>.`` as *displayed* text. GitHub Markdown treats a bare
+    ``<id>`` as an HTML tag and drops it, so the emitted comment must carry no
+    raw ``<``/``>`` in the footer and must decode (HTML entities) to the
+    spec text. The pre-fix renderer emitted bare tags and fails this.
+    """
+    import html as _html
+
+    md = format_pr_check_markdown(_sample_report([_finding("aaa111222333")]))
+    footer = md.rstrip("\n").splitlines()[-1]
+    assert "<" not in footer and ">" not in footer
+    assert _html.unescape(footer).endswith(
+        "Maintainers/reviewers can label findings via /arch-fp <id> [reason], "
+        "/arch-tp <id>, or /arch-miss <category> <description>."
+    )

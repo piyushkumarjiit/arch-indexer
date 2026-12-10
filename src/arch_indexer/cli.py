@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import re
 import subprocess
@@ -20,6 +22,8 @@ from arch_indexer.checks.claims import (
     run_verify_claims_plan,
 )
 from arch_indexer.checks.mermaid import run_check_mermaid
+from arch_indexer.checks.pr_check import run_pr_check
+from arch_indexer.checks.pr_check_render import format_pr_check_markdown
 from arch_indexer.checks.style import run_check_style
 from arch_indexer.config import (
     DEFAULT_CHUNK_FILES,
@@ -102,6 +106,55 @@ def _non_negative_int(value: str) -> int:
     if parsed < 0:
         raise argparse.ArgumentTypeError("must be a non-negative integer")
     return parsed
+
+
+def _handle_pr_check(args: argparse.Namespace) -> int:
+    """Run ``arch-indexer pr-check``, write optional outputs, and map exit code."""
+    effective_fail_on = "none" if args.advisory else args.fail_on
+    try:
+        # Indexer progress output must not pollute the rendered stdout formats.
+        with contextlib.redirect_stdout(sys.stderr):
+            report = run_pr_check(
+                args.repo,
+                base=args.base,
+                head=args.head,
+                docs_dir=args.docs_dir,
+                extra_forbid=args.forbid,
+                offline=args.offline,
+                max_depth=args.max_depth,
+                tool_version=args.tool_version,
+                pr_number=args.pr_number,
+                repo_slug=args.repo_slug,
+                include_tests=args.include_tests,
+                fail_on=effective_fail_on,
+            )
+        json_text = json.dumps(report, indent=2)
+        md_text = format_pr_check_markdown(report)
+
+        if args.json_out:
+            out_p = Path(args.json_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json_text + "\n", encoding="utf-8")
+        if args.md_out:
+            out_p = Path(args.md_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(md_text + "\n", encoding="utf-8")
+    except Exception as e:
+        sys.stderr.write(f"Error running pr-check: {e}\n")
+        return EXIT_ERROR
+
+    if args.format == "json":
+        print(json_text)
+    elif args.format == "both":
+        print(md_text)
+        print()
+        print(json_text)
+    else:
+        print(md_text)
+
+    if effective_fail_on != "none" and not report.get("summary", {}).get("passed", True):
+        return EXIT_VALIDATION_FAILED
+    return EXIT_OK
 
 
 def _parse_lookback_seconds(value: str) -> int:
@@ -767,6 +820,69 @@ def build_parser() -> argparse.ArgumentParser:
     )
     style_p.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # 7d. pr-check
+    pr_p = subparsers.add_parser(
+        "pr-check",
+        help="Base-vs-head architectural diff, blast radius, and PR comment output",
+    )
+    pr_p.add_argument("repo", help="Target repository path")
+    pr_p.add_argument("--base", required=True, help="Base git ref")
+    pr_p.add_argument("--head", default="HEAD", help="Head git ref (must match checked-out HEAD)")
+    pr_p.add_argument(
+        "--docs-dir",
+        default=DEFAULT_DOCS_DIR,
+        help="Relative docs directory (read-only for overview.json)",
+    )
+    pr_p.add_argument(
+        "--forbid",
+        action="append",
+        dest="forbid",
+        default=None,
+        metavar="RULE",
+        help="Forbidden dependency rule ('<source> -> <target>', repeatable)",
+    )
+    pr_p.add_argument(
+        "--format",
+        choices=["json", "markdown", "both"],
+        default="markdown",
+        help="Stdout output format (default: markdown)",
+    )
+    pr_p.add_argument("--json-out", default=None, help="Write pr-check-report.v1.json to path")
+    pr_p.add_argument("--md-out", default=None, help="Write PR comment Markdown to path")
+    pr_p.add_argument(
+        "--fail-on",
+        choices=["none", "high", "medium", "all"],
+        default="none",
+        help="Severity threshold to fail on (default: none)",
+    )
+    pr_p.add_argument(
+        "--advisory",
+        action="store_true",
+        default=False,
+        help="Alias for --fail-on none",
+    )
+    pr_p.add_argument(
+        "--offline",
+        action="store_true",
+        default=False,
+        help="Force Tier-2 tree-sitter indexing",
+    )
+    pr_p.add_argument(
+        "--max-depth",
+        type=int,
+        default=4,
+        help="Blast radius BFS depth (default: 4, range: 0..12)",
+    )
+    pr_p.add_argument("--tool-version", default=None, help="Optional tool version override")
+    pr_p.add_argument("--pr-number", type=int, default=None, help="Optional PR number metadata")
+    pr_p.add_argument("--repo-slug", default=None, help="Optional owner/name repo slug")
+    pr_p.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include test files in indexing and blast radius",
+    )
+
     # 8. describe
     describe_parser = subparsers.add_parser(
         "describe", help="Plan and validate plain-language descriptions"
@@ -1351,6 +1467,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         except Exception as e:
             sys.stderr.write(f"Error checking style: {e}\n")
             return EXIT_ERROR
+
+    elif args.command == "pr-check":
+        return _handle_pr_check(args)
 
     elif args.command == "trace":
         if args.trace_action == "ingest":
