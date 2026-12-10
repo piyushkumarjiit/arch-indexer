@@ -1,0 +1,205 @@
+schema_version = "2.1"
+
+[[repos]]
+slug = "fastapi-template"
+repo = "fastapi/full-stack-fastapi-template"
+sha = "a79cf1cd4c4b3884b24a9361844726736ae423fb"
+track = "core"
+size_class = "medium"
+languages = ["python", "typescript"]
+framework_versions = { fastapi = "0.115+", sqlmodel = "0.0.21+", react = "18+" }
+license = "MIT"
+key_path = "benchmarks/keys/fastapi-template.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "healthchecks"
+repo = "healthchecks/healthchecks"
+sha = "08c33eb8e40248652dfb0e12ceab63fe17ad304e"
+track = "core"
+size_class = "large"
+languages = ["python"]
+framework_versions = { django = "5.x" }
+license = "BSD-3-Clause"
+key_path = "benchmarks/keys/healthchecks.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "ctfd"
+repo = "CTFd/CTFd"
+sha = "794de5d3bb366118673a39bb5467f48f3c289983"
+track = "core"
+size_class = "large"
+languages = ["python", "javascript"]
+framework_versions = { flask = "3.x", sqlalchemy = "2.x", boto3 = "1.x" }
+license = "Apache-2.0"
+key_path = "benchmarks/keys/ctfd.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "umami"
+repo = "umami-software/umami"
+sha = "71b7be542490e6b7b342e4cf6873af592fbc1833"
+track = "core"
+size_class = "large"
+languages = ["typescript"]
+framework_versions = { nextjs = "15.x", prisma = "5.x", clickhouse = "1.x" }
+license = "MIT"
+key_path = "benchmarks/keys/umami.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "nestjs-boilerplate"
+repo = "brocoders/nestjs-boilerplate"
+sha = "9620f159eefe38f47747d02ab162852367c5472c"
+track = "core"
+size_class = "medium"
+languages = ["typescript"]
+framework_versions = { nestjs = "10/11", typeorm = "0.3+", mongoose = "8.x" }
+license = "MIT"
+key_path = "benchmarks/keys/nestjs-boilerplate.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "fastify-demo"
+repo = "fastify/demo"
+sha = "895908e4e706b896aa3991f3f6507617edddb1dd"
+track = "core"
+size_class = "small"
+languages = ["javascript"]
+framework_versions = { fastify = "5.x" }
+license = "MIT"
+key_path = "benchmarks/keys/fastify-demo.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "navidrome"
+repo = "navidrome/navidrome"
+sha = "9e466197febe7e0789b07f1a2a2bdbd43e09cee5"
+track = "core"
+size_class = "large"
+languages = ["go", "typescript", "javascript"]
+framework_versions = { chi = "5.x", react = "18+" }
+license = "GPL-3.0"
+key_path = "benchmarks/keys/navidrome.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "gotify"
+repo = "gotify/server"
+sha = "f9b1bc6572545ab1aaec99c5d928d7708711233b"
+track = "core"
+size_class = "medium"
+languages = ["go", "typescript"]
+framework_versions = { gin = "1.x", gorm = "1.x", react = "18+" }
+license = "MIT"
+key_path = "benchmarks/keys/gotify.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "petclinic-ms"
+repo = "spring-petclinic/spring-petclinic-microservices"
+sha = "13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c"
+track = "core"
+size_class = "medium"
+languages = ["java"]
+framework_versions = { spring_boot = "3.x", maven = "3.x" }
+license = "Apache-2.0"
+key_path = "benchmarks/keys/petclinic-ms.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "spring-realworld"
+repo = "gothinkster/spring-boot-realworld-example-app"
+sha = "ee17e31aafe733d98c4853c8b9a74d7f2f6c924a"
+track = "core"
+size_class = "small"
+languages = ["java"]
+framework_versions = { spring_boot = "2.x", gradle = "7.x", mybatis = "2.x" }
+license = "MIT"
+key_path = "benchmarks/keys/spring-realworld.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "axum-realworld"
+repo = "launchbadge/realworld-axum-sqlx"
+sha = "f1b25654773228297e35c292f357d33b7121a101"
+track = "rust"
+size_class = "small"
+languages = ["rust"]
+framework_versions = { axum = "0.5/0.6", sqlx = "0.6+" }
+license = "AGPL-3.0"
+key_path = "benchmarks/keys/axum-realworld.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "ripgrep"
+repo = "BurntSushi/ripgrep"
+sha = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"
+track = "rust"
+size_class = "medium"
+languages = ["rust"]
+framework_versions = { cargo_workspace = "1.x" }
+license = "Unlicense"
+key_path = "benchmarks/keys/ripgrep.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "litestar-fullstack"
+repo = "litestar-org/litestar-fullstack"
+sha = "da67c098bf482cfe4c30afa74f7f465432d15c53"
+track = "holdout"
+size_class = "medium"
+languages = ["python", "typescript"]
+framework_versions = { litestar = "2.x", sqlalchemy = "2.x", react = "18+" }
+license = "MIT"
+key_path = "benchmarks/keys/litestar-fullstack.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "uptime-kuma"
+repo = "louislam/uptime-kuma"
+sha = "d8e08ffb17a8ce7bfffaf362e303fb4f60be2048"
+track = "holdout"
+size_class = "large"
+languages = ["javascript", "typescript"]
+framework_versions = { express = "4.x", socket_io = "4.x", vue = "3.x" }
+license = "MIT"
+key_path = "benchmarks/keys/uptime-kuma.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "memos"
+repo = "usememos/memos"
+sha = "a8689b759acd4518bc74044b66a682223a49d539"
+track = "holdout"
+size_class = "large"
+languages = ["go", "typescript"]
+framework_versions = { echo = "4.x", grpc = "1.x", react = "18+" }
+license = "MIT"
+key_path = "benchmarks/keys/memos.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "spring-petclinic-rest"
+repo = "spring-petclinic/spring-petclinic-rest"
+sha = "476026ae8bc519b197bc70d55f936b3c6449972d"
+track = "holdout"
+size_class = "medium"
+languages = ["java"]
+framework_versions = { spring_boot = "3.x", maven = "3.x" }
+license = "Apache-2.0"
+key_path = "benchmarks/keys/spring-petclinic-rest.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "loco"
+repo = "loco-rs/loco"
+sha = "40833bf130248100e069ba17a26f7381ed08ac24"
+track = "holdout"
+size_class = "large"
+languages = ["rust"]
+framework_versions = { loco = "0.x", axum = "0.7+", sea_orm = "1.x" }
+license = "Apache-2.0"
+key_path = "benchmarks/keys/loco.json"
+key_sha256 = ""
