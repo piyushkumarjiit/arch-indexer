@@ -1,0 +1,458 @@
+"""Blind-key scorer and mechanical adjudication for arch-indexer benchmarks.
+
+General scoring conventions (never repo-specific):
+- Route method ``ANY`` (or ``*`` / ``ALL``) matches any HTTP method on the same
+  normalized path (1-to-1 greedy match), supporting wildcard mounts/gateways.
+- Parameter placeholders (``{id}``, ``:id``, ``<id>``, ``[id]``, ``[...slug]``)
+  normalize to ``*``; trailing ``/`` is stripped (except ``/``). Mount prefixes
+  are NEVER stripped.
+- Items whose ``note`` contains ``"default false"`` (case-insensitive) or whose
+  ``file`` is under ``examples/`` / ``example/`` are filtered out of scope.
+- ``build_script`` entrypoints (e.g. Cargo ``build.rs``) are excluded from
+  runtime entrypoint scoring.
+- Connect RPC and REST routes are retained as distinct ``(method, path)`` pairs;
+  exact ``(method, normalized_path)`` duplicates in a key are deduplicated.
+- Author sink/store canonicals (``azure_blob``, ``spring-data-jpa``, ``gemini``,
+  ``email``, ``cache``, ``vector_store``) map to scorer canonicals.
+- ``not_dead_module`` targets (``mod:<dotted.path>``) normalize ``.`` and ``/``
+  separators when matching emitted ``dead_modules``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.core.entrypoints import list_entrypoints
+
+_CANONICAL_ALIASES: dict[str, frozenset[str]] = {
+    "azure_blob": frozenset({"azure-blob", "azure_blob"}),
+    "spring-data-jpa": frozenset({"jpa", "spring-data-jpa"}),
+    "gemini": frozenset({"google-genai", "gemini"}),
+    "email": frozenset({"smtp", "sendgrid", "mailgun", "ses", "resend", "email"}),
+    "cache": frozenset({"redis", "memcached", "cache"}),
+    "vector_store": frozenset(
+        {"faiss", "chroma", "qdrant", "pinecone", "weaviate", "lancedb", "pgvector", "vector_store"}
+    ),
+}
+
+
+def verify_key_sha256(key_path: Path, expected_sha256: str) -> dict[str, Any]:
+    """Verify SHA-256 of ``key_path`` against ``expected_sha256`` and return parsed JSON."""
+    if not expected_sha256:
+        raise ValueError(f"Missing expected key_sha256 for {key_path}")
+    raw = key_path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected_sha256.strip().lower():
+        raise ValueError(f"key_sha256 mismatch for {key_path}: {expected_sha256} != {actual}")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Key file {key_path} must contain a JSON object")
+    return data
+
+
+def normalize_route_path(path: str) -> str:
+    """Normalize an HTTP route path without ever stripping mount prefixes."""
+    cleaned = (path or "").strip().split("?", 1)[0].split("#", 1)[0]
+    if not cleaned:
+        return "/"
+    parts = [
+        "*"
+        if (
+            (seg[0] == "{" and seg[-1] == "}")
+            or (seg[0] == "<" and seg[-1] == ">")
+            or (seg[0] == "[" and seg[-1] == "]")
+            or seg.startswith(":")
+        )
+        else seg
+        for seg in cleaned.split("/")
+        if seg
+    ]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _norm_method(method: str | None) -> str:
+    m = (method or "ANY").strip().upper()
+    return "ANY" if m in {"*", "ALL", "ANY", ""} else m
+
+
+def _norm_sym(sym: str | None) -> str:
+    if not sym:
+        return ""
+    s = sym.strip().replace("(*)", "").replace("()", "")
+    return s.replace("::", ".").replace("/", ".").strip(".").lower()
+
+
+_CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
+
+
+def _segments_match(ks: str, es: str) -> bool:
+    e_leaf = es.rsplit(".", 1)[-1]
+    if "." not in ks or ks == "main.main":
+        return e_leaf == ks.rsplit(".", 1)[-1]
+    return es == ks or es.endswith("." + ks) or ("." in es and ks.endswith("." + es))
+
+
+def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
+    ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
+    if not ks or not es:
+        return True
+    if _segments_match(ks, es):
+        return True
+    call = _CALL_WRAPPED.match(ks)
+    return bool(call) and any(
+        _segments_match(c, es) for c in (call.group(2).strip("."), call.group(1)) if c
+    )
+
+
+def _norm_file(path: str | None) -> str:
+    return (path or "").replace("\\", "/").lstrip("./").lower()
+
+
+def _is_example_path(path: str | None) -> bool:
+    fp = _norm_file(path)
+    return fp.startswith(("examples/", "example/")) or "/examples/" in fp or "/example/" in fp
+
+
+def _in_scope(item: dict[str, Any]) -> bool:
+    note = item.get("note")
+    if isinstance(note, str) and "default false" in note.lower():
+        return False
+    return not _is_example_path(item.get("file"))
+
+
+def _norm_mod(target: str | None) -> str:
+    s = (target or "").strip().lower()
+    return (s[4:] if s.startswith("mod:") else s).replace("\\", "/").replace("/", ".").strip(".")
+
+
+def _canonical_candidates(canonical: str) -> frozenset[str]:
+    c = (canonical or "").strip().lower()
+    if c in _CANONICAL_ALIASES:
+        return _CANONICAL_ALIASES[c]
+    if c.startswith("ext:host:"):
+        return frozenset({c, f"ext:{c[9:]}", c[9:]})
+    if c.startswith("ext:"):
+        return frozenset({c, f"ext:host:{c[4:]}", c[4:]})
+    return frozenset({c, c.replace("_", "-")})
+
+
+def _pr(tp: int, fp: int, fn: int, *, with_precision: bool = True) -> dict[str, Any]:
+    recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else 1.0
+    prec = (
+        (round(tp / (tp + fp), 4) if tp + fp > 0 else (1.0 if tp + fn == 0 else 0.0))
+        if with_precision
+        else None
+    )
+    return {"tp": tp, "fp": fp, "fn": fn, "recall": recall, "precision": prec}
+
+
+def _load_emitted(db_path: Path | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if db_path is None or not db_path.exists():
+        return [], []
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        has_ep = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entrypoints'"
+        ).fetchone()
+        rows = list_entrypoints(conn) if has_ep else []
+    http = [r for r in rows if str(r.get("kind") or "").strip().lower() == "http"]
+    other = [r for r in rows if str(r.get("kind") or "").strip().lower() != "http"]
+    return http, other
+
+
+def _score_http_routes(
+    key_routes: list[dict[str, Any]], emitted_routes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    deduped, seen = [], set()
+    out_of_scope = []
+    for r in key_routes:
+        pair = (_norm_method(r.get("method")), normalize_route_path(str(r.get("path") or "")))
+        norm = {**r, "_m": pair[0], "_p": pair[1]}
+        if not _in_scope(r):
+            out_of_scope.append(norm)
+        elif pair not in seen:
+            seen.add(pair)
+            deduped.append(norm)
+    emitted = [
+        {
+            **e,
+            "_m": _norm_method(e.get("method")),
+            "_p": normalize_route_path(str(e.get("route_or_trigger") or e.get("path") or "")),
+            "_s": str(e.get("symbol_fqname") or e.get("handler_symbol") or ""),
+        }
+        for e in emitted_routes
+    ]
+
+    def _route_match(kr: dict[str, Any], er: dict[str, Any], exact: bool) -> bool:
+        if kr["_p"] != er["_p"]:
+            return False
+        m_ok = (
+            kr["_m"] == er["_m"]
+            if exact
+            else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
+        )
+        return m_ok and _symbols_match(kr.get("handler_symbol"), er["_s"])
+
+    mk: set[int] = set()
+    me: set[int] = set()
+    for exact in (True, False):
+        for ki, kr in enumerate(deduped):
+            if ki in mk:
+                continue
+            for ei, er in enumerate(emitted):
+                if ei not in me and _route_match(kr, er, exact):
+                    mk.add(ki)
+                    me.add(ei)
+                    break
+    neutral = {
+        ei
+        for ei, er in enumerate(emitted)
+        if ei not in me
+        and (
+            _is_example_path(er.get("file_path") or er.get("file"))
+            or any(_route_match(kr, er, False) for kr in out_of_scope)
+        )
+    }
+    return _pr(len(mk), len(emitted) - len(me) - len(neutral), len(deduped) - len(mk))
+
+
+def _score_entrypoints(
+    key_eps: list[dict[str, Any]], emitted_eps: list[dict[str, Any]]
+) -> dict[str, Any]:
+    def _ep_match(ke: dict[str, Any], ee: dict[str, Any]) -> bool:
+        if str(ee.get("kind") or "").strip().lower() != str(ke.get("kind") or "").strip().lower():
+            return False
+        kfile, kline, ksym = _norm_file(ke.get("file")), int(ke.get("line") or 0), ke.get("symbol")
+        esym = ee.get("symbol_fqname") or ee.get("symbol")
+        sym_ok = bool(_norm_sym(ksym) and _norm_sym(esym) and _symbols_match(ksym, esym))
+        efile, eline = (
+            _norm_file(ee.get("file_path") or ee.get("file")),
+            int(ee.get("line") or 0),
+        )
+        return sym_ok or bool(kfile and efile == kfile and kline > 0 and abs(kline - eline) <= 8)
+
+    runtime = [e for e in key_eps if str(e.get("kind") or "").strip().lower() != "build_script"]
+    filtered = [e for e in runtime if _in_scope(e)]
+    out_of_scope = [e for e in runtime if not _in_scope(e)]
+    me: set[int] = set()
+    for ke in filtered:
+        for ei, ee in enumerate(emitted_eps):
+            if ei not in me and _ep_match(ke, ee):
+                me.add(ei)
+                break
+    neutral = {
+        ei
+        for ei, ee in enumerate(emitted_eps)
+        if ei not in me
+        and (
+            _is_example_path(ee.get("file_path") or ee.get("file"))
+            or any(_ep_match(ke, ee) for ke in out_of_scope)
+        )
+    }
+    return _pr(len(me), len(emitted_eps) - len(me) - len(neutral), len(filtered) - len(me))
+
+
+def _extract_boundaries(
+    graph: dict[str, Any], prefix: str, graph_keys: tuple[str, ...]
+) -> list[tuple[str, str, str]]:
+    f2m = {
+        _norm_file(f.get("path")): _norm_mod(f.get("module_id"))
+        for f in graph.get("files", ())
+        if isinstance(f, dict)
+    }
+    nmap = {
+        str(n["id"]): (_norm_mod(n.get("module_id")), _norm_file(n.get("file")))
+        for n in graph.get("nodes", ())
+        if isinstance(n, dict) and n.get("id")
+    }
+    out: list[tuple[str, str, str]] = []
+    for edge in graph.get("edges", ()):
+        if isinstance(edge, dict) and str(edge.get("target") or "").lower().startswith(prefix):
+            tgt = str(edge["target"]).lower()
+            canon = tgt[len(prefix) :] if not tgt.startswith("ext:host:") else tgt
+            nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
+            fp = _norm_file(edge.get("file")) or nfile
+            out.append((canon, fp, f2m.get(fp, "") or nmod))
+    located = {(c, f) for c, f, _ in out}
+    for gk in graph_keys:
+        for rec in graph.get(gk, ()):
+            if not isinstance(rec, dict):
+                continue
+            canon = str(rec.get("canonical") or rec.get("id") or "").lower()
+            if canon.startswith(prefix) and not canon.startswith("ext:host:"):
+                canon = canon[len(prefix) :]
+            for ev in rec.get("evidence") or ():
+                path, _, line = str(ev).rpartition(":")
+                fp = _norm_file(path if path and line.isdigit() else str(ev))
+                if fp and (canon, fp) not in located:
+                    out.append((canon, fp, f2m.get(fp, "")))
+    return out
+
+
+def _score_boundaries(
+    key_items: list[dict[str, Any]],
+    emitted: list[tuple[str, str, str]],
+    *,
+    f2m: dict[str, str],
+    exhaustive: bool,
+) -> dict[str, Any]:
+    filtered = [i for i in key_items if _in_scope(i)]
+    out_of_scope = [i for i in key_items if not _in_scope(i)]
+    distinct = set(emitted)
+
+    def _matches(i: dict[str, Any], ec: str, ef: str, em: str) -> bool:
+        kf = _norm_file(i.get("file"))
+        km = f2m.get(kf, "")
+        return ec in _canonical_candidates(str(i.get("canonical") or "")) and (
+            (bool(kf) and ef == kf) or (bool(km) and em == km)
+        )
+
+    tp = sum(1 for i in filtered if any(_matches(i, *e) for e in distinct))
+    fp = (
+        sum(
+            1
+            for e in distinct
+            if (e[1] or e[2])
+            and not _is_example_path(e[1])
+            and not any(_matches(i, *e) for i in (*filtered, *out_of_scope))
+        )
+        if exhaustive
+        else 0
+    )
+    return _pr(tp, fp, len(filtered) - tp, with_precision=exhaustive)
+
+
+def _score_audit(
+    key_data: dict[str, Any], audit: dict[str, Any] | None
+) -> tuple[dict[str, Any], int]:
+    if not audit:
+        return _pr(0, 0, 0, with_precision=False), 0
+    adj: dict[tuple[str, str], str] = {}
+    for e in key_data.get("adjudicated", ()):
+        if isinstance(e, dict):
+            fc, rk = str(e.get("finding_class") or "").strip(), str(e.get("key") or "").strip()
+            if fc == "dead_modules":
+                rk = _norm_mod(rk)
+            elif (
+                fc in {"unprotected_mutating_routes", "dead_fe_routes", "unwired_handlers"}
+                and len(rk.split(None, 1)) == 2
+            ):
+                m, p = rk.split(None, 1)
+                rk = f"{_norm_method(m)} {normalize_route_path(p)}"
+            adj[(fc, rk)] = str(e.get("verdict") or "").strip().upper()
+
+    ai = audit.get("ai_audit") if isinstance(audit.get("ai_audit"), dict) else {}
+    emitted = [
+        (fc, f"{_norm_method(i.get('method'))} {normalize_route_path(str(i.get('route') or ''))}")
+        for fc in ("unprotected_mutating_routes", "dead_fe_routes", "unwired_handlers")
+        for i in ai.get(fc, ())
+        if isinstance(i, dict)
+    ]
+    emitted += [
+        ("potential_secrets", f"{_norm_file(i.get('file'))}:{i.get('line', 0)}")
+        for i in ai.get("potential_secrets", ())
+        if isinstance(i, dict)
+    ]
+    emitted += [
+        ("dead_modules", _norm_mod(i.get("module_id")))
+        for i in audit.get("dead_modules", ())
+        if isinstance(i, dict)
+    ]
+    emitted += [
+        ("orphan_entrypoints", str(i.get("node_id") or ""))
+        for i in audit.get("orphan_entrypoints", ())
+        if isinstance(i, dict)
+    ]
+
+    tp = sum(1 for k in emitted if adj.get(k) == "TP")
+    fp = sum(1 for k in emitted if adj.get(k) == "FP")
+    unadj = len(emitted) - tp - fp
+    m = (
+        _pr(tp, fp, 0)
+        if (tp + fp > 0 or (unadj == 0 and not emitted))
+        else {"tp": 0, "fp": 0, "fn": 0, "recall": None, "precision": None}
+    )
+    m["unadjudicated_count"] = unadj
+    return m, unadj
+
+
+def _check_neg_controls(
+    controls: list[dict[str, Any]], audit: dict[str, Any] | None
+) -> dict[str, Any]:
+    if not controls:
+        return {"total": 0, "passed": 0, "failed": 0, "failures": []}
+    dead = {
+        _norm_mod(m.get(k))
+        for m in (audit or {}).get("dead_modules", ())
+        if isinstance(m, dict)
+        for k in ("module_id", "name", "path")
+        if m.get(k)
+    }
+    unprot = {
+        (_norm_method(r.get("method")), normalize_route_path(str(r.get("route") or "")))
+        for r in ((audit or {}).get("ai_audit") or {}).get("unprotected_mutating_routes", ())
+        if isinstance(r, dict)
+    }
+    fails = []
+    for nc in controls:
+        kind = str(nc.get("kind") or "")
+        if kind == "not_dead_module" and _norm_mod(nc.get("target")) in dead:
+            fails.append({"id": nc.get("id"), "kind": kind, "target": nc.get("target")})
+        elif kind == "not_unprotected_route":
+            m0, p0 = _norm_method(nc.get("method")), normalize_route_path(str(nc.get("path") or ""))
+            if any("ANY" in {m, m0} or m == m0 for m, p in unprot if p == p0):
+                fails.append({"id": nc.get("id"), "kind": kind, "path": p0})
+    return {
+        "total": len(controls),
+        "passed": len(controls) - len(fails),
+        "failed": len(fails),
+        "failures": fails,
+    }
+
+
+def score_repo(
+    key_data: dict[str, Any],
+    *,
+    graph: dict[str, Any],
+    db_path: Path | None = None,
+    audit_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Score indexed outputs for one repo against its verified blind key."""
+    eroutes, eeps = _load_emitted(db_path)
+    f2m = {
+        _norm_file(f.get("path")): _norm_mod(f.get("module_id"))
+        for f in graph.get("files", ())
+        if isinstance(f, dict)
+    }
+    ex = key_data.get("exhaustive") or {}
+    audit_scores, unadj = _score_audit(key_data, audit_payload)
+    changelog = key_data.get("key_changelog", [])
+    return {
+        "scores": {
+            "http_routes": _score_http_routes(key_data.get("http_routes", []), eroutes),
+            "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
+            "data_stores": _score_boundaries(
+                key_data.get("data_stores", []),
+                _extract_boundaries(graph, "ds:", ("data_stores",)),
+                f2m=f2m,
+                exhaustive=bool(ex.get("data_stores", False)),
+            ),
+            "external_sinks": _score_boundaries(
+                key_data.get("external_sinks", []),
+                _extract_boundaries(graph, "ext:", ("external_sinks", "unlinked_external_sinks")),
+                f2m=f2m,
+                exhaustive=bool(ex.get("external_sinks", False)),
+            ),
+            "audit_hygiene": audit_scores,
+        },
+        "negative_controls": _check_neg_controls(
+            key_data.get("negative_controls", []), audit_payload
+        ),
+        "unadjudicated_count": unadj,
+        "key_changelog_count": len(changelog) if isinstance(changelog, list) else 0,
+    }

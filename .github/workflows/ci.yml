@@ -7,6 +7,7 @@ on:
       - main
   schedule:
     - cron: "0 3 * * *"
+  workflow_dispatch:
 
 jobs:
   check:
@@ -150,3 +151,56 @@ jobs:
           pytest -v -rs -m engine tests/test_dataflow_cli.py | tee /tmp/pytest-dataflow.log
           grep -q " passed" /tmp/pytest-dataflow.log
           ! grep -q " skipped" /tmp/pytest-dataflow.log
+
+  key-guard:
+    name: blind-key anti-tampering guard
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Reject PRs touching both src/ and benchmarks/keys/
+        run: |
+          if git rev-parse --verify -q HEAD^1 >/dev/null; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+          else
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
+            changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)"
+          fi
+          if printf '%s\n' "$changed" | grep -q '^src/' && printf '%s\n' "$changed" | grep -q '^benchmarks/keys/'; then
+            echo "ERROR: PR must not modify both src/ and benchmarks/keys/" >&2
+            exit 1
+          fi
+
+  benchmark-nightly:
+    name: benchmark-nightly (core)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package with dev extras
+        run: pip install -e ".[dev]"
+
+      - name: Run core benchmark suite
+        run: |
+          args=(--corpus benchmarks/corpus.toml --track core --scratch /tmp/arch-indexer-bench --out benchmarks/results/nightly.json)
+          if [ -f benchmarks/baselines/core.json ]; then
+            args+=(--compare benchmarks/baselines/core.json)
+          fi
+          python -m arch_indexer.bench.run "${args[@]}"
+
+      - name: Upload nightly benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-nightly-core
+          path: benchmarks/results/nightly.json

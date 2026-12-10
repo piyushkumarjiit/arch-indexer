@@ -396,3 +396,24 @@ def test_rust_scoped_type_qualifier_preserved(tmp_path: Path) -> None:
     assert ("sym:my_crate.User", "implements", "sym:my_crate.traits.Runner") in edges
     assert ("sym:my_crate.User", "implements", "sym:my_crate.other.Display") not in edges
     assert ("sym:my_crate.call_http", "calls", "sym:my_crate.http.Client.send") in edges
+
+
+def test_rust_workspace_member_dot_includes_root_package(tmp_path: Path) -> None:
+    # Cargo allows the workspace root package to list itself as a member
+    # (ripgrep: members = [".", "crates/*"]); detect() must not crash on it.
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "rg-root"\nversion = "0.1.0"\n\n'
+        '[workspace]\nmembers = [".", "./", "crates/*"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+    sub = tmp_path / "crates" / "grep-core"
+    (sub / "src").mkdir(parents=True)
+    (sub / "Cargo.toml").write_text(
+        '[package]\nname = "grep-core"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (sub / "src" / "lib.rs").write_text("pub fn search() {}\n", encoding="utf-8")
+
+    units = RustPlugin().detect(tmp_path)
+    assert {u.name for u in units} == {"rg_root", "grep_core"}
