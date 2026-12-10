@@ -197,8 +197,9 @@ def _collect_boundaries(
         ref_kind: str | None,
         ref_role: str | None = None,
         allow_edge: bool,
+        classify_as: str | None = None,
     ) -> None:
-        classified = classify(token, ecos.get(file_path))
+        classified = classify(classify_as or token, ecos.get(file_path))
         if classified is None:
             return
         boundary, kind, canonical, _label, rule_id = classified
@@ -252,6 +253,7 @@ def _collect_boundaries(
             ref_kind=row.get("ref_kind"),
             ref_role=row.get("ref_role"),
             allow_edge=True,
+            classify_as=row.get("boundary_symbol"),
         )
     return boundaries, candidates
 

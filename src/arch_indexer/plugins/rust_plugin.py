@@ -149,18 +149,29 @@ def _cargo_dependencies(
     return {name: sorted(features) for name, features in sorted(deps.items())}
 
 
-def _external_call_symbol(sym: str, external_crates: set[str], sqlx_backend: str) -> str | None:
-    """Return the boundary symbol for an external call, or ``None`` when ``sym`` is not external.
+def _external_call_ref(
+    sym: str, external_crates: set[str], sqlx_backend: str, rel_path: str, line: int
+) -> dict[str, Any] | None:
+    """Return the unresolved call ref for ``sym``, or ``None`` when ``sym`` is not external.
 
-    A ``sqlx`` call that names no backend is qualified with the crate's single enabled
-    sqlx backend feature so it classifies as that database.
+    ``raw_symbol`` keeps the source call path. A ``sqlx`` call that names no backend gets a
+    ``boundary_symbol`` qualified with the crate's single enabled sqlx backend feature so
+    it classifies as that database.
     """
     head, _, rest = sym.partition(".")
     if head not in external_crates:
         return None
+    ref: dict[str, Any] = {
+        "file_path": rel_path,
+        "line": line,
+        "raw_symbol": sym,
+        "language": "rust",
+        "ref_kind": "call",
+        "ref_role": "method_call",
+    }
     if head == "sqlx" and sqlx_backend and not rest.lower().startswith(_SQLX_BACKEND_PREFIXES):
-        return f"sqlx.{sqlx_backend}.{rest}" if rest else f"sqlx.{sqlx_backend}"
-    return sym
+        ref["boundary_symbol"] = f"sqlx.{sqlx_backend}.{rest}" if rest else f"sqlx.{sqlx_backend}"
+    return ref
 
 
 def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, Any]]:
@@ -256,18 +267,11 @@ def _collect_external_macro_calls(
                 target_sym = explicit_imports[macro_text]
             else:
                 target_sym = ""
-            ext_sym = _external_call_symbol(target_sym, external_crates, sqlx_backend)
-            if ext_sym:
-                unresolved_refs.append(
-                    {
-                        "file_path": rel_path,
-                        "line": node.start_point[0] + 1,
-                        "raw_symbol": ext_sym,
-                        "language": "rust",
-                        "ref_kind": "call",
-                        "ref_role": "method_call",
-                    }
-                )
+            ref = _external_call_ref(
+                target_sym, external_crates, sqlx_backend, rel_path, node.start_point[0] + 1
+            )
+            if ref:
+                unresolved_refs.append(ref)
         stack.extend(reversed(node.children))
 
 
@@ -1123,18 +1127,11 @@ class RustPlugin(LanguagePlugin):
                     call_sym = raw_text.split("(", 1)[0].replace("::", ".").strip(".")
                 else:
                     continue
-                ext_sym = _external_call_symbol(call_sym, external_crates, sqlx_backend)
-                if ext_sym:
-                    unresolved_refs.append(
-                        {
-                            "file_path": rel_path,
-                            "line": int(fact.get("line") or 1),
-                            "raw_symbol": ext_sym,
-                            "language": "rust",
-                            "ref_kind": "call",
-                            "ref_role": "method_call",
-                        }
-                    )
+                ref = _external_call_ref(
+                    call_sym, external_crates, sqlx_backend, rel_path, int(fact.get("line") or 1)
+                )
+                if ref:
+                    unresolved_refs.append(ref)
             _collect_external_macro_calls(
                 tree.root_node,
                 source_bytes,

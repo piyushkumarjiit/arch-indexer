@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -276,3 +277,14 @@ def test_sqlx_workspace_inherited_backend_feature(
     assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
     graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
     assert {t for _s, t in _boundary_edges(graph)} == {expected}
+
+
+def test_sqlx_macro_raw_symbol_keeps_source_call_path(tmp_path: Path) -> None:
+    dep = 'sqlx = { version = "0.7", features = ["postgres"] }'
+    graph = _index_crate(tmp_path, "db-app", [dep], {"src/lib.rs": _QUERY_ONLY})
+    assert ("sym:db_app.q", "ds:postgres") in _boundary_edges(graph)
+    db_path = next((tmp_path / ".cache" / "repos").glob("*/index.db"))
+    with sqlite3.connect(db_path) as conn:
+        raw = {r[0] for r in conn.execute("SELECT raw_symbol FROM unresolved_refs")}
+    assert "sqlx.query" in raw
+    assert not any(sym.startswith("sqlx.postgres") for sym in raw)

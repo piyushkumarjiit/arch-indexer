@@ -123,7 +123,16 @@ def test_schema_creation_and_column_names(tmp_path: Path):
     # Verify column names for unresolved_refs
     c.execute("PRAGMA table_info('unresolved_refs')")
     cols = [r[1] for r in c.fetchall()]
-    assert cols == ["id", "file_path", "line", "raw_symbol", "language", "ref_kind", "ref_role"]
+    assert cols == [
+        "id",
+        "file_path",
+        "line",
+        "raw_symbol",
+        "language",
+        "ref_kind",
+        "ref_role",
+        "boundary_symbol",
+    ]
 
     # Index tables (spec §4.5)
     c.execute("PRAGMA table_info('meta')")

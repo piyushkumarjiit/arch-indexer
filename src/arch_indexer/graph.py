@@ -1915,7 +1915,7 @@ def build_graph(
     unresolved_rows = filter_rows(
         _row_dicts(
             store,
-            "SELECT file_path, line, raw_symbol, language, ref_kind, ref_role "
+            "SELECT file_path, line, raw_symbol, language, ref_kind, ref_role, boundary_symbol "
             "FROM unresolved_refs ORDER BY file_path, line, raw_symbol",
         ),
         include_tests,
