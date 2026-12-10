@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
 def _metric_drop_pp(base_val: float, cand_val: float) -> float:
     """Return drop in percentage points (supports 0-1 or 0-100 scales)."""
     scale = 100.0 if (base_val <= 1.0 and cand_val <= 1.0) else 1.0
@@ -64,22 +68,37 @@ def compare_runs(
 
             b_reach = b.get("reach", {})
             c_reach = c.get("reach", {})
-            if b_reach.get("passed") is True and c_reach.get("passed") is False:
+            if (
+                isinstance(b_reach, dict)
+                and b_reach.get("passed") is True
+                and (not isinstance(c_reach, dict) or c_reach.get("passed") is not True)
+            ):
                 regressions.append(f"{slug}: reach chain regression")
                 notes.append("REGRESSION: reach")
 
             b_scores = b.get("scores", {})
             c_scores = c.get("scores", {})
-            for cat, b_cat in b_scores.items():
-                c_cat = c_scores.get(cat, {})
-                for metric in ("recall", "precision"):
-                    bv = b_cat.get(metric)
-                    cv = c_cat.get(metric)
-                    if isinstance(bv, (int, float)) and isinstance(cv, (int, float)):
-                        drop = _metric_drop_pp(float(bv), float(cv))
-                        if drop > max_drop_pp:
-                            regressions.append(f"{slug}: {cat}.{metric} dropped {drop:.2f} pp")
-                            notes.append(f"{cat}.{metric} -{drop:.1f}pp")
+            if isinstance(b_scores, dict):
+                c_scores_dict = c_scores if isinstance(c_scores, dict) else {}
+                for cat, b_cat in b_scores.items():
+                    if not isinstance(b_cat, dict):
+                        continue
+                    c_cat = c_scores_dict.get(cat, {})
+                    c_cat_dict = c_cat if isinstance(c_cat, dict) else {}
+                    for metric in ("recall", "precision"):
+                        bv = b_cat.get(metric)
+                        cv = c_cat_dict.get(metric)
+                        if _is_number(bv):
+                            if not _is_number(cv):
+                                regressions.append(f"{slug}: {cat}.{metric} missing in candidate")
+                                notes.append(f"{cat}.{metric} missing")
+                            else:
+                                drop = _metric_drop_pp(float(bv), float(cv))
+                                if drop > max_drop_pp:
+                                    regressions.append(
+                                        f"{slug}: {cat}.{metric} dropped {drop:.2f} pp"
+                                    )
+                                    notes.append(f"{cat}.{metric} -{drop:.1f}pp")
 
         if not notes and c and c_status != "PASS":
             notes.append(str(c.get("failure_reason", "")))

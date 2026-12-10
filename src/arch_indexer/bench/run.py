@@ -19,6 +19,8 @@ from typing import Any
 from arch_indexer.bench.compare import compare_runs
 from arch_indexer.bench.fetch import CorpusEntry, fetch_repo, load_corpus
 from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.source_scope import is_test_path, is_tool_config_file
+from arch_indexer.core.toolchain import get_repo_files
 
 _EDIT_SNIPPETS: dict[str, str] = {
     ".py": "\n\ndef _arch_bench_noop() -> int:\n    return 0\n",
@@ -162,11 +164,15 @@ def _clean_dir(path: Path) -> Path:
 
 
 def _apply_synthetic_edit(repo_dir: Path) -> str | None:
-    tracked = subprocess.run(
-        ["git", "-C", str(repo_dir), "ls-files"], check=True, capture_output=True, text=True
-    ).stdout.splitlines()
-    candidates = [repo_dir / r.strip() for r in tracked if (repo_dir / r.strip()).is_file()]
-    sources = [p for p in candidates if p.suffix in _EDIT_SNIPPETS]
+    sources = [
+        repo_dir / rel
+        for rel in get_repo_files(repo_dir, include_tests=False)
+        if (repo_dir / rel).is_file()
+        and (repo_dir / rel).suffix in _EDIT_SNIPPETS
+        and not is_test_path(rel)
+        and not is_tool_config_file(rel)
+        and not any(part.startswith(".") for part in Path(rel).parts)
+    ]
     target = next(
         (p for p in sources if "test" not in p.name.lower()), sources[0] if sources else None
     )
@@ -285,7 +291,13 @@ def benchmark_repo(
     rc2, _, _, timed_out2, _ = _run_index(prefix, repo_dir, cache_dir, docs_dir, timeout_sec)
     delta_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_delta_json
     delta_counts = json.loads(delta_path.read_text(encoding="utf-8")).get("counts", {})
-    noop_ok = not timed_out2 and rc2 in (0, 2) and all(v == 0 for v in delta_counts.values())
+    noop_ok = (
+        not timed_out2
+        and rc2 in (0, 2)
+        and isinstance(delta_counts, dict)
+        and bool(delta_counts)
+        and all(v == 0 for v in delta_counts.values())
+    )
     edit_eq = _check_edit_equivalence(entry, repo_dir, scratch_dir, prefix, timeout_sec)
 
     audit_cmd = [
@@ -304,7 +316,13 @@ def benchmark_repo(
     a_rc, _, _, a_out, _, a_to = run_timed_cmd(audit_cmd, timeout_sec)
     audit_info: dict[str, Any] = {"exit_code": a_rc, "timed_out": a_to}
     if a_out.strip().startswith("{"):
-        audit_info["ai_audit_keys"] = sorted(json.loads(a_out).get("ai_audit", {}).keys())
+        try:
+            audit_payload = json.loads(a_out)
+        except json.JSONDecodeError:
+            audit_info["parse_error"] = True
+        else:
+            if isinstance(audit_payload, dict):
+                audit_info["ai_audit_keys"] = sorted(audit_payload.get("ai_audit", {}).keys())
 
     failures: list[str] = []
     if not noop_ok:

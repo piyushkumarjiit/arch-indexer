@@ -202,3 +202,109 @@ def test_run_timed_cmd_allowlist_and_rejection(tmp_path: Path) -> None:
     base_p.write_text(json.dumps(baseline), encoding="utf-8")
     cand_p.write_text(json.dumps(degraded), encoding="utf-8")
     assert compare_main(["--baseline", str(base_p), "--candidate", str(cand_p)]) == 1
+
+
+def test_load_corpus_track_and_repos_mismatch() -> None:
+    with pytest.raises(ValueError, match="ripgrep"):
+        load_corpus(REPO_ROOT / "benchmarks" / "corpus.toml", track="core", repos=["ripgrep"])
+
+
+def test_compare_runs_missing_and_bool_metrics_fail() -> None:
+    baseline = {
+        "repos": {
+            "repo-a": {
+                "status": "PASS",
+                "reach": {"passed": True},
+                "scores": {"imports": {"recall": 0.9, "precision": 0.95}},
+            }
+        }
+    }
+    missing_reach = {"repos": {"repo-a": {"status": "PASS", "scores": {"imports": {"recall": 0.9, "precision": 0.95}}}}}
+    ok_reach, _ = compare_runs(baseline, missing_reach)
+    assert ok_reach is False
+
+    missing_score = {"repos": {"repo-a": {"status": "PASS", "reach": {"passed": True}, "scores": {}}}}
+    ok_score, _ = compare_runs(baseline, missing_score)
+    assert ok_score is False
+
+    bool_score = {
+        "repos": {
+            "repo-a": {
+                "status": "PASS",
+                "reach": {"passed": True},
+                "scores": {"imports": {"recall": True, "precision": 0.95}},
+            }
+        }
+    }
+    ok_bool, _ = compare_runs(baseline, bool_score)
+    assert ok_bool is False
+
+
+def test_synthetic_edit_skips_excluded_and_dts_files(tmp_path: Path) -> None:
+    from arch_indexer.bench.run import _apply_synthetic_edit
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "bench@example.com")
+    _git(repo, "config", "user.name", "Bench")
+    (repo / "tests" / "conftest.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "src" / "types.d.ts").write_text("export type Id = string;\n", encoding="utf-8")
+    (repo / ".eslintrc.js").write_text("module.exports = {};\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "excluded only")
+
+    assert _apply_synthetic_edit(repo) is None
+
+    (repo / "src" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    _git(repo, "add", "src/app.ts")
+    _git(repo, "commit", "-m", "add app")
+
+    assert _apply_synthetic_edit(repo) == "src/app.ts"
+
+
+def test_benchmark_repo_empty_delta_and_malformed_audit_fail(tmp_path: Path) -> None:
+    from arch_indexer.bench.run import benchmark_repo
+    from arch_indexer.core.config import RepoCachePaths
+
+    bare, sha = _create_bare_repo(tmp_path)
+    entry = CorpusEntry(
+        slug="mini-py",
+        repo=str(bare),
+        sha=sha,
+        track="core",
+        size_class="small",
+        languages=("python",),
+        framework_versions={},
+        license="MIT",
+        key_path="benchmarks/keys/mini-py.json",
+        key_sha256="",
+    )
+    scratch = tmp_path / "scratch"
+    repo_dir = scratch / "repos" / "mini-py"
+    cache_dir = scratch / "cache" / "mini-py"
+    docs_dir = scratch / "docs" / "mini-py"
+
+    def fake_run_timed_cmd(cmd: list[str], timeout_sec: int, rss_file: Path | None = None):
+        if "index" in cmd:
+            docs_dir.mkdir(parents=True, exist_ok=True)
+            (docs_dir / "graph.json").write_text(json.dumps({"files": [], "nodes": [], "edges": []}), encoding="utf-8")
+            delta_p = RepoCachePaths.from_repo(repo_dir, cache_dir).index_delta_json
+            delta_p.parent.mkdir(parents=True, exist_ok=True)
+            delta_p.write_text(json.dumps({"counts": {}}), encoding="utf-8")
+            return 0, 0.1, 10.0, "", "", False
+        if "check-arch" in cmd:
+            return 1, 0.1, None, "{truncated", "err", False
+        return 0, 0.1, None, "", "", False
+
+    with (
+        patch("arch_indexer.bench.run.run_timed_cmd", side_effect=fake_run_timed_cmd),
+        patch("arch_indexer.bench.run._check_edit_equivalence", return_value={"passed": True}),
+    ):
+        result = benchmark_repo(entry, scratch, timeout_sec=10)
+
+    assert result["status"] == "FAIL"
+    assert result["incremental_noop"]["passed"] is False
+    assert result["ai_audit"]["parse_error"] is True
+    assert "check-arch failed (rc=1)" in result["failure_reason"]

@@ -87,7 +87,8 @@ def load_corpus(
         entries = [e for e in entries if e.track == track]
     if repos:
         wanted = set(repos)
-        if unknown := wanted - seen:
+        available = {e.slug for e in entries}
+        if unknown := wanted - available:
             raise ValueError(f"unknown repo slug(s): {sorted(unknown)}")
         entries = [e for e in entries if e.slug in wanted]
     return entries
