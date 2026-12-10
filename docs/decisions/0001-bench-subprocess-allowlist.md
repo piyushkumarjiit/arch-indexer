@@ -1,6 +1,6 @@
 # Decision: Accept SA001 (`dangerous-subprocess-use-audit`) in `bench/run.py`
 
-- **Finding:** `SA001` (`python.lang.security.audit.dangerous-subprocess-use-audit`) on `subprocess.Popen` in `src/arch_indexer/bench/run.py` (line 102).
+- **Finding:** `SA001` (`python.lang.security.audit.dangerous-subprocess-use-audit`) on the single `subprocess.Popen` call in `run_timed_cmd` in `src/arch_indexer/bench/run.py` (line 77).
 - **Status:** Accepted.
 - **Rationale:**
   - `src/arch_indexer/bench/run.py` is dev-only benchmark runner code and is never reached from user input.

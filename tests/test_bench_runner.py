@@ -433,3 +433,38 @@ key_sha256 = ""
     full_payload = json.loads((tmp_path / "full.json").read_text(encoding="utf-8"))
     assert full_payload["summary"]["failed"] == 0
     assert "retired-repo: PASS -> MISSING" in full_report
+
+
+def test_compare_exit_treats_fail_to_fail_as_parity(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus.toml"
+    corpus.write_text(
+        f'''schema_version = "2.1"
+[[repos]]
+slug = "broken"
+repo = "{tmp_path / 'does-not-exist.git'}"
+sha = "{"f" * 40}"
+track = "core"
+size_class = "small"
+languages = ["python"]
+framework_versions = {{}}
+license = "MIT"
+key_path = "benchmarks/keys/broken.json"
+key_sha256 = ""
+''',
+        encoding="utf-8",
+    )
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text(
+        json.dumps({"repos": {"broken": {"status": "FAIL", "failure_reason": "FAIL (timeout)"}}}),
+        encoding="utf-8",
+    )
+    common = ["--corpus", str(corpus), "--scratch", str(tmp_path / "scratch")]
+
+    compare_rc = run_main(
+        [*common, "--out", str(tmp_path / "cmp.json"), "--compare", str(baseline_path)]
+    )
+    assert compare_rc == 0
+    payload = json.loads((tmp_path / "cmp.json").read_text(encoding="utf-8"))
+    assert payload["repos"]["broken"]["status"] == "FAIL"
+
+    assert run_main([*common, "--out", str(tmp_path / "plain.json")]) == 1

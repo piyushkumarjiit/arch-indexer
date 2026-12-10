@@ -69,44 +69,19 @@ def run_timed_cmd(
         rss_file.parent.mkdir(parents=True, exist_ok=True)
         time_args = ["-f", "%M", "-o", str(rss_file)]
 
-    t0 = time.monotonic()
+    argv = ["git", *inner_args] if kind == "git" else [sys.executable, "-m", *inner_args]
     if time_args is not None:
-        if kind == "git":
-            proc = subprocess.Popen(
-                [_TIME_BIN, *time_args, "git", *inner_args],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-                shell=False,
-            )
-        else:
-            proc = subprocess.Popen(
-                [_TIME_BIN, *time_args, sys.executable, "-m", inner_args[0], *inner_args[1:]],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-                shell=False,
-            )
-    elif kind == "git":
-        proc = subprocess.Popen(
-            ["git", *inner_args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-            shell=False,
-        )
-    else:
-        proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv is restricted by the closed executable allowlist above; dev-only benchmark code, never reached from user input
-            [sys.executable, "-m", inner_args[0], *inner_args[1:]],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-            shell=False,
-        )
+        argv = [_TIME_BIN, *time_args, *argv]
+
+    t0 = time.monotonic()
+    proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv is restricted by the closed executable allowlist above; dev-only benchmark code, never reached from user input
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        shell=False,
+    )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_sec)
         wall = time.monotonic() - t0
@@ -389,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             }
         ok, report = compare_runs(baseline, payload)
         print(report)
-        return 0 if (ok and payload["summary"]["failed"] == 0) else 1
+        return 0 if ok else 1
     return 0 if payload["summary"]["failed"] == 0 else 1
 
 
