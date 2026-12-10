@@ -1,0 +1,21 @@
+name: Arch-Indexer PR Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: arch-pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pr-check:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    uses: ./.github/workflows/pr-check.yml
+    with:
+      install_local: true
+      fail_on: none

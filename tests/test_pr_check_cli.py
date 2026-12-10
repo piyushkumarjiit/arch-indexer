@@ -156,6 +156,34 @@ def test_cli_report_only_default_exit_0(
     assert "aaa111222333" in capsys.readouterr().out
 
 
+def test_cli_gate_tripped_still_writes_comment_markdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    high_finding = _finding("bbb444555666", severity="high", in_diff=True)
+    monkeypatch.setattr(
+        "arch_indexer.cli.run_pr_check",
+        lambda *a, **kw: _sample_report([high_finding], fail_on="high", passed=False),
+    )
+    md_out = tmp_path / "out" / "pr-check-comment.md"
+    rc = main(
+        [
+            "pr-check",
+            str(tmp_path),
+            "--base",
+            "HEAD^1",
+            "--offline",
+            "--fail-on",
+            "high",
+            "--md-out",
+            str(md_out),
+        ]
+    )
+    assert rc == 3
+    md = md_out.read_text(encoding="utf-8")
+    assert "<!-- arch-indexer:pr-check:v1 -->" in md
+    assert "bbb444555666" in md
+
+
 @pytest.mark.parametrize(
     ("scenario", "fail_on", "advisory", "expected_rc"),
     [
