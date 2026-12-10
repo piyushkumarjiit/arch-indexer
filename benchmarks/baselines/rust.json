@@ -1,13 +1,13 @@
 {
   "schema_version": "2.1",
   "tier": "2-only",
-  "timestamp_utc": "2026-12-10T05:50:18.635385+00:00",
+  "timestamp_utc": "2026-12-10T06:11:51.366307+00:00",
   "host": {
     "nproc": 16,
     "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
     "runner_label": "agentic-dev"
   },
-  "key_changelog_total": 3,
+  "key_changelog_total": 0,
   "repos": {
     "axum-realworld": {
       "slug": "axum-realworld",
@@ -16,8 +16,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 2.226,
-        "peak_rss_mb": 47.98,
+        "wall_time_sec": 2.557,
+        "peak_rss_mb": 50.18,
         "files": 18,
         "nodes": 39,
         "edges": 69
@@ -104,47 +104,47 @@
         "passed": false,
         "queries_total": 5,
         "queries_passed": 4,
-        "max_median_ms": 16.582,
+        "max_median_ms": 12.162,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "realworld_axum_sqlx::http::articles::article_by_id",
             "passed": true,
-            "median_ms": 13.527,
+            "median_ms": 6.614,
             "chains_found": 3,
-            "cli_wall_ms": 539.0
+            "cli_wall_ms": 838.0
           },
           {
             "id": "RC-02",
             "target_symbol": "realworld_axum_sqlx::http::users::hash_password",
             "passed": true,
-            "median_ms": 9.759,
+            "median_ms": 7.021,
             "chains_found": 3,
-            "cli_wall_ms": 539.0
+            "cli_wall_ms": 957.0
           },
           {
             "id": "RC-03",
             "target_symbol": "realworld_axum_sqlx::http::users::verify_password",
             "passed": true,
-            "median_ms": 16.582,
+            "median_ms": 10.813,
             "chains_found": 2,
-            "cli_wall_ms": 1110.0
+            "cli_wall_ms": 917.0
           },
           {
             "id": "RC-04",
             "target_symbol": "realworld_axum_sqlx::http::extractor::AuthUser::to_jwt",
             "passed": false,
-            "median_ms": 7.242,
+            "median_ms": 12.162,
             "chains_found": 3,
-            "cli_wall_ms": 1308.0
+            "cli_wall_ms": 797.0
           },
           {
             "id": "RC-05",
             "target_symbol": "realworld_axum_sqlx::http::serve",
             "passed": true,
-            "median_ms": 4.983,
+            "median_ms": 8.296,
             "chains_found": 1,
-            "cli_wall_ms": 460.0
+            "cli_wall_ms": 621.0
           }
         ]
       }
@@ -156,8 +156,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 9.361,
-        "peak_rss_mb": 100.96,
+        "wall_time_sec": 10.875,
+        "peak_rss_mb": 109.28,
         "files": 93,
         "nodes": 1715,
         "edges": 3630
@@ -239,52 +239,54 @@
         "failures": []
       },
       "unadjudicated_count": 5,
-      "key_changelog_count": 3,
+      "key_changelog_count": 0,
       "reach": {
         "passed": false,
         "queries_total": 5,
         "queries_passed": 0,
-        "max_median_ms": 7.162,
+        "max_median_ms": 10.756,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "rg::flags::config::args",
             "passed": false,
-            "median_ms": 4.643,
+            "median_ms": 3.916,
             "chains_found": 0,
-            "cli_wall_ms": 859.0
+            "cli_wall_ms": 835.0
           },
           {
             "id": "RC-02",
             "target_symbol": "rg::search::SearchWorker::search_preprocessor",
             "passed": false,
-            "median_ms": 7.162,
+            "median_ms": 4.479,
             "chains_found": 0,
-            "cli_wall_ms": 541.0
+            "cli_wall_ms": 489.0
           },
           {
             "id": "RC-03",
-            "target_symbol": "grep_cli::decompress::DecompressionReaderBuilder::build",
+            "target_symbol": "grep_cli::DecompressionReaderBuilder::build",
             "passed": false,
-            "median_ms": 6.922,
+            "median_ms": 0.0,
             "chains_found": 0,
-            "cli_wall_ms": 524.0
+            "error": "symbol not found: grep_cli::DecompressionReaderBuilder::build (normalised: grep_cli.DecompressionReaderBuilder.build)\nDid you mean:\n  globset.GlobSetBuilder.build  (crates/globset/src/lib.rs:612)\n  globset.RequiredExtensionStrategyBuilder.build  (crates/globset/src/lib.rs:1123)\n  globset.glob.GlobBuilder.build  (crates/globset/src/glob.rs:600)\n  grep_cli.decompress.DecompressionMatcherBuilder.build  (crates/cli/src/decompress.rs:52)\n  grep_cli.decompress.DecompressionReaderBuilder.build  (crates/cli/src/decompress.rs:246)",
+            "cli_wall_ms": 528.0
           },
           {
             "id": "RC-04",
-            "target_symbol": "grep_searcher::searcher::Searcher::search_path",
+            "target_symbol": "grep_searcher::Searcher::search_path",
             "passed": false,
-            "median_ms": 6.964,
+            "median_ms": 0.0,
             "chains_found": 0,
-            "cli_wall_ms": 842.0
+            "error": "symbol not found: grep_searcher::Searcher::search_path (normalised: grep_searcher.Searcher.search_path)\nDid you mean:\n  grep_searcher.searcher.Searcher.search_path  (crates/searcher/src/searcher/mod.rs:658)\n  rg.search.SearchWorker.search_path  (crates/core/search.rs:376)\n  rg.search.search_path  (crates/core/search.rs:414)",
+            "cli_wall_ms": 802.0
           },
           {
             "id": "RC-05",
-            "target_symbol": "grep_cli::hostname::hostname",
+            "target_symbol": "grep_cli::hostname",
             "passed": false,
-            "median_ms": 6.866,
+            "median_ms": 10.756,
             "chains_found": 0,
-            "cli_wall_ms": 512.0
+            "cli_wall_ms": 694.0
           }
         ]
       }

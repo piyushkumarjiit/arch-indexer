@@ -142,7 +142,7 @@ languages = ["rust"]
 framework_versions = { cargo_workspace = "1.x" }
 license = "Unlicense"
 key_path = "benchmarks/keys/ripgrep.json"
-key_sha256 = "1aee9e9fbe3c34021e6ff7eb0a3e0e63f760ebdc32198fd5b35445befb989c3b"
+key_sha256 = "f83e687ac6349660a84745094a7af61954e647cd2a9c53d1bc10d78223d55843"
 
 [[repos]]
 slug = "litestar-fullstack"

@@ -10,11 +10,7 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [
-    {"date": "2026-12-10", "id": "RC-03", "field": "target_symbol", "old": "grep_cli::DecompressionReaderBuilder::build", "new": "grep_cli::decompress::DecompressionReaderBuilder::build", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."},
-    {"date": "2026-12-10", "id": "RC-04", "field": "target_symbol", "old": "grep_searcher::Searcher::search_path", "new": "grep_searcher::searcher::Searcher::search_path", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."},
-    {"date": "2026-12-10", "id": "RC-05", "field": "target_symbol", "old": "grep_cli::hostname", "new": "grep_cli::hostname::hostname", "reason": "The Tier 2 Rust indexer names symbols by their defining module and does not resolve `pub use` re-exports, so the re-export path never matched an indexed symbol."}
-  ],
+  "key_changelog": [],
   "http_routes": [],
   "data_stores": [],
   "external_sinks": [
@@ -164,21 +160,21 @@
     },
     {
       "id": "RC-03",
-      "target_symbol": "grep_cli::decompress::DecompressionReaderBuilder::build",
+      "target_symbol": "grep_cli::DecompressionReaderBuilder::build",
       "expected_entrypoint_path": "rg::main",
       "min_hops": 3,
       "note": "cross-crate: ... SearchWorker::search -> search_decompress (search.rs:263,331) -> decomp_builder.build (search.rs:335, cli/src/decompress.rs:246)"
     },
     {
       "id": "RC-04",
-      "target_symbol": "grep_searcher::searcher::Searcher::search_path",
+      "target_symbol": "grep_searcher::Searcher::search_path",
       "expected_entrypoint_path": "rg::main",
       "min_hops": 3,
       "note": "cross-crate: ... SearchWorker::search -> SearchWorker::search_path (search.rs:267,376) -> free fn search_path (search.rs:414) -> searcher.search_path (search.rs:423; searcher/mod.rs:658, File::open at 670)"
     },
     {
       "id": "RC-05",
-      "target_symbol": "grep_cli::hostname::hostname",
+      "target_symbol": "grep_cli::hostname",
       "expected_entrypoint_path": "rg::main",
       "min_hops": 3,
       "note": "main -> flags::parse -> HiArgs::from_low_args (parse.rs:50, hiargs.rs:117) -> take_hyperlink_config (hiargs.rs:152,1450) -> hostname (1455,1503) -> platform_hostname (1553) -> grep::cli::hostname (1554)"
