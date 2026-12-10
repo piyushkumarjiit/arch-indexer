@@ -356,7 +356,17 @@ def run_benchmark(
 ) -> dict[str, Any]:
     """Execute benchmark over selected corpus entries and write schema v2.1 JSON."""
     entries = load_corpus(corpus_path, track=track, repos=repos)
-    results = {e.slug: benchmark_repo(e, scratch_dir, timeout_sec, cmd_prefix) for e in entries}
+    results: dict[str, dict[str, Any]] = {}
+    for e in entries:
+        try:
+            results[e.slug] = benchmark_repo(e, scratch_dir, timeout_sec, cmd_prefix)
+        except Exception as exc:
+            results[e.slug] = {
+                "slug": e.slug,
+                "track": e.track,
+                "status": "FAIL",
+                "failure_reason": f"{type(exc).__name__}: {exc}",
+            }
     passed_count = sum(1 for r in results.values() if r["status"] == "PASS")
     payload: dict[str, Any] = {
         "schema_version": "2.1",

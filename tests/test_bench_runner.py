@@ -308,3 +308,48 @@ def test_benchmark_repo_empty_delta_and_malformed_audit_fail(tmp_path: Path) -> 
     assert result["incremental_noop"]["passed"] is False
     assert result["ai_audit"]["parse_error"] is True
     assert "check-arch failed (rc=1)" in result["failure_reason"]
+
+
+def test_run_benchmark_records_fail_when_repo_fetch_raises(tmp_path: Path) -> None:
+    bare, sha = _create_bare_repo(tmp_path)
+    missing_sha = "0" * 40
+    corpus = tmp_path / "corpus.toml"
+    corpus.write_text(
+        f'''schema_version = "2.1"
+[[repos]]
+slug = "broken"
+repo = "{tmp_path / 'does-not-exist.git'}"
+sha = "{missing_sha}"
+track = "core"
+size_class = "small"
+languages = ["python"]
+framework_versions = {{}}
+license = "MIT"
+key_path = "benchmarks/keys/broken.json"
+key_sha256 = ""
+
+[[repos]]
+slug = "mini-py"
+repo = "{bare}"
+sha = "{sha}"
+track = "core"
+size_class = "small"
+languages = ["python"]
+framework_versions = {{}}
+license = "MIT"
+key_path = "benchmarks/keys/mini-py.json"
+key_sha256 = ""
+''',
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "out.json"
+    payload = run_benchmark(corpus, tmp_path / "scratch", out_json, timeout_sec=60)
+
+    assert out_json.exists()
+    assert json.loads(out_json.read_text(encoding="utf-8"))["summary"] == payload["summary"]
+    assert payload["summary"] == {"total": 2, "passed": 1, "failed": 1}
+    broken = payload["repos"]["broken"]
+    assert broken["status"] == "FAIL"
+    assert broken["track"] == "core"
+    assert broken["failure_reason"]
+    assert payload["repos"]["mini-py"]["status"] == "PASS"
