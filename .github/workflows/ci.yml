@@ -206,6 +206,7 @@ jobs:
           path: benchmarks/results/nightly.json
 
       - name: Run rust benchmark suite
+        if: success() || failure()
         run: |
           args=(--corpus benchmarks/corpus.toml --track rust --scratch /tmp/arch-indexer-bench-rust --out benchmarks/results/nightly-rust.json)
           if [ -f benchmarks/baselines/rust.json ]; then

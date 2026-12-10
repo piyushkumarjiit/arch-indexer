@@ -113,12 +113,32 @@ def _visibility_for_rust_node(node: Node, source_bytes: bytes) -> str:
     return "internal"
 
 
-def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str]]:
-    """Return ``(crate_ident, workspace_members)`` from a ``Cargo.toml``."""
+def _cargo_dependency_idents(data: dict[str, Any]) -> list[str]:
+    """Return the crate identifiers a manifest declares as dependencies (``-`` -> ``_``)."""
+    tables: list[Any] = []
+    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    tables.extend(data.get(sec) for sec in sections)
+    target = data.get("target")
+    if isinstance(target, dict):
+        for cfg in target.values():
+            if isinstance(cfg, dict):
+                tables.extend(cfg.get(sec) for sec in sections)
+    return sorted(
+        {
+            str(name).strip().replace("-", "_")
+            for table in tables
+            if isinstance(table, dict)
+            for name in table
+        }
+    )
+
+
+def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], list[str]]:
+    """Return ``(crate_ident, workspace_members, dependency_idents)`` from a ``Cargo.toml``."""
     try:
         data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
     except Exception:
-        return "", []
+        return "", [], []
     pkg = data.get("package")
     crate_name = (
         pkg["name"].strip().replace("-", "_")
@@ -131,7 +151,7 @@ def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str]]:
         if isinstance(ws, dict) and isinstance(ws.get("members"), list)
         else []
     )
-    return crate_name, members
+    return crate_name, members, _cargo_dependency_idents(data)
 
 
 def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> str:
@@ -188,8 +208,7 @@ def _collect_external_macro_calls(
     root: Node,
     source_bytes: bytes,
     rel_path: str,
-    crate_name: str,
-    ws_crates: dict[str, str],
+    external_crates: set[str],
     explicit_imports: dict[str, str],
     unresolved_refs: list[dict[str, Any]],
 ) -> None:
@@ -206,24 +225,17 @@ def _collect_external_macro_calls(
                 target_sym = explicit_imports[macro_text]
             else:
                 target_sym = ""
-            if target_sym:
-                head = target_sym.split(".", 1)[0]
-                if (
-                    head
-                    and head not in _STD_CRATES
-                    and head not in ("crate", "self", "super", crate_name)
-                    and head not in ws_crates
-                ):
-                    unresolved_refs.append(
-                        {
-                            "file_path": rel_path,
-                            "line": node.start_point[0] + 1,
-                            "raw_symbol": target_sym,
-                            "language": "rust",
-                            "ref_kind": "call",
-                            "ref_role": "method_call",
-                        }
-                    )
+            if target_sym and target_sym.split(".", 1)[0] in external_crates:
+                unresolved_refs.append(
+                    {
+                        "file_path": rel_path,
+                        "line": node.start_point[0] + 1,
+                        "raw_symbol": target_sym,
+                        "language": "rust",
+                        "ref_kind": "call",
+                        "ref_role": "method_call",
+                    }
+                )
         stack.extend(reversed(node.children))
 
 
@@ -676,10 +688,10 @@ class RustPlugin(LanguagePlugin):
             and "target" not in Path(rel).parts
             and not any(ex in Path(rel).parts for ex in EXCLUDED_DIR_NAMES)
         ]
-        manifests: dict[Path, tuple[str, list[str]]] = {
+        manifests: dict[Path, tuple[str, list[str], list[str]]] = {
             ct: _parse_cargo_manifest(ct) for ct in cargo_tomls
         }
-        for ct, (_cname, members) in list(manifests.items()):
+        for ct, (_cname, members, _deps) in list(manifests.items()):
             for pat in members:
                 if not pat or Path(pat).is_absolute():
                     continue
@@ -696,7 +708,7 @@ class RustPlugin(LanguagePlugin):
                         manifests[member_toml] = _parse_cargo_manifest(member_toml)
 
         pkg_tomls = sorted(
-            [ct for ct, (cname, _) in manifests.items() if cname],
+            [ct for ct, (cname, _, _) in manifests.items() if cname],
             key=lambda p: (-len(p.parts), p.as_posix()),
         )
         ws_crates = {manifests[ct][0]: manifests[ct][0] for ct in pkg_tomls if manifests[ct][0]}
@@ -716,6 +728,7 @@ class RustPlugin(LanguagePlugin):
                 "unit_dir": rel_dir,
                 "crate_name": crate_ident,
                 "workspace_crates": ws_crates,
+                "cargo_dependencies": manifests[ct][2],
             }
             units.append(
                 IndexUnit(
@@ -992,6 +1005,11 @@ class RustPlugin(LanguagePlugin):
         unit_dir_rel = str(unit.metadata.get("unit_dir") or ".")
         crate_name = str(unit.metadata.get("crate_name") or "crate")
         ws_crates = dict(unit.metadata.get("workspace_crates") or {})
+        external_crates = {
+            dep
+            for dep in unit.metadata.get("cargo_dependencies") or ()
+            if dep not in ws_crates and dep not in _STD_CRATES and dep != crate_name
+        }
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
@@ -1053,13 +1071,7 @@ class RustPlugin(LanguagePlugin):
                     ext_sym = raw_text.split("(", 1)[0].replace("::", ".").strip(".")
                 else:
                     continue
-                head = ext_sym.split(".", 1)[0]
-                if (
-                    head
-                    and head not in _STD_CRATES
-                    and head not in ("crate", "self", "super", crate_name)
-                    and head not in ws_crates
-                ):
+                if ext_sym.split(".", 1)[0] in external_crates:
                     unresolved_refs.append(
                         {
                             "file_path": rel_path,
@@ -1074,8 +1086,7 @@ class RustPlugin(LanguagePlugin):
                 tree.root_node,
                 source_bytes,
                 rel_path,
-                crate_name,
-                ws_crates,
+                external_crates,
                 explicit_imports,
                 unresolved_refs,
             )

@@ -150,3 +150,39 @@ def test_negative_unrelated_helpers_do_not_emit_boundaries(tmp_path: Path) -> No
         },
     )
     assert _boundary_edges(graph) == set()
+
+
+def test_local_types_named_like_datastores_do_not_emit_boundaries(tmp_path: Path) -> None:
+    graph = _index_crate(
+        tmp_path,
+        "app",
+        [],
+        {
+            "src/lib.rs": (
+                "#[derive(Default)]\npub struct MongoRepo;\n"
+                "#[derive(Default)]\npub struct PostgresPool;\n"
+                "#[derive(Default)]\npub struct KafkaProducer;\n"
+                "macro_rules! redis_cmd { () => {} }\n"
+                "pub fn d() {\n"
+                "    let _ = MongoRepo::default();\n"
+                "    let _ = PostgresPool::default();\n"
+                "    let _ = KafkaProducer::default();\n"
+                "    redis::cmd!();\n"
+                "    redis_cmd!();\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _boundary_edges(graph) == set()
+
+
+def test_declared_dependency_with_dash_still_emits_boundary(tmp_path: Path) -> None:
+    graph = _index_crate(
+        tmp_path,
+        "s3-app",
+        ["aws-sdk-s3"],
+        {
+            "src/lib.rs": "pub fn put() {\n    let _ = aws_sdk_s3::Client::new();\n}\n",
+        },
+    )
+    assert ("sym:s3_app.put", "ds:s3") in _boundary_edges(graph)
