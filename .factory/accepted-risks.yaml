@@ -36,6 +36,51 @@ risks:
       bound via ? parameters.
     approved_by: captain
     expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/blast_radius.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/reach.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/graph.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/checks/style.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/mcp/audit_handlers.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
   - id: generic-api-key
     tool: secrets
     scope: benchmarks/corpus.toml
