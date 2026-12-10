@@ -497,3 +497,24 @@ def test_call_wrapped_key_symbols_match_callee_or_argument() -> None:
         [{"method": "GET", "route_or_trigger": "/api/song", "symbol_fqname": "rest.GetAll"}],
     )
     assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)
+
+
+def test_nextjs_route_group_symbols_are_not_treated_as_calls() -> None:
+    from arch_indexer.bench.score import _score_http_routes, _symbols_match
+
+    key = "app.(collect).p.[slug].route.GET"
+    assert _symbols_match(key, "src/app/(collect)/p/[slug]/route.GET")
+    assert _symbols_match(key, key)
+    assert not _symbols_match(key, "x.app")
+    assert not _symbols_match(key, "x.collect")
+    r = _score_http_routes(
+        [{"method": "POST", "path": "/api/send", "handler_symbol": key}],
+        [
+            {
+                "method": "POST",
+                "route_or_trigger": "/api/send",
+                "symbol_fqname": "src/app/(collect)/p/[slug]/route.GET",
+            }
+        ],
+    )
+    assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)

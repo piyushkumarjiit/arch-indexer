@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -86,18 +87,26 @@ def _norm_sym(sym: str | None) -> str:
     return s.replace("::", ".").replace("/", ".").strip(".").lower()
 
 
-def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
-    ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
-    if not ks or not es:
-        return True
-    if "(" in ks:
-        outer = ks[: ks.index("(")]
-        inner = ks[ks.rindex("(") + 1 :].split(")", 1)[0]
-        return any(_symbols_match(c, es) for c in (inner, outer) if c.strip("."))
+_CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
+
+
+def _segments_match(ks: str, es: str) -> bool:
     e_leaf = es.rsplit(".", 1)[-1]
     if "." not in ks or ks == "main.main":
         return e_leaf == ks.rsplit(".", 1)[-1]
     return es == ks or es.endswith("." + ks) or ("." in es and ks.endswith("." + es))
+
+
+def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
+    ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
+    if not ks or not es:
+        return True
+    if _segments_match(ks, es):
+        return True
+    call = _CALL_WRAPPED.match(ks)
+    return bool(call) and any(
+        _segments_match(c, es) for c in (call.group(2).strip("."), call.group(1)) if c
+    )
 
 
 def _norm_file(path: str | None) -> str:
