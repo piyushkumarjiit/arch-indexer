@@ -1,0 +1,183 @@
+{
+  "schema_version": "2.1",
+  "slug": "ripgrep",
+  "repo": "BurntSushi/ripgrep",
+  "sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [],
+  "data_stores": [],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "subprocess",
+      "file": "crates/core/search.rs",
+      "line": 305,
+      "note": "--pre preprocessor command spawned per file (SearchWorker::search_preprocessor, search.rs:298)"
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "subprocess",
+      "file": "crates/cli/src/decompress.rs",
+      "line": 189,
+      "note": "-z/--search-zip decompression commands (gzip, xz, ...) built by DecompressionMatcher::command"
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "subprocess",
+      "file": "crates/cli/src/process.rs",
+      "line": 111,
+      "note": "CommandReaderBuilder::build spawns the child process"
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "subprocess",
+      "file": "crates/core/flags/hiargs.rs",
+      "line": 1515,
+      "note": "--hostname-bin command for hyperlink hostname"
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "filesystem",
+      "file": "crates/searcher/src/searcher/mod.rs",
+      "line": 670,
+      "note": "Searcher::search_path opens each searched file"
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "filesystem",
+      "file": "crates/core/flags/config.rs",
+      "line": 67,
+      "note": "reads RIPGREP_CONFIG_PATH rc file"
+    },
+    {
+      "id": "EXT-07",
+      "canonical": "filesystem",
+      "file": "crates/ignore/src/gitignore.rs",
+      "line": 456,
+      "note": "reads .gitignore/.ignore files"
+    },
+    {
+      "id": "EXT-08",
+      "canonical": "mmap",
+      "file": "crates/searcher/src/searcher/mmap.rs",
+      "line": 84,
+      "note": "memmap2 Mmap::map of searched files"
+    },
+    {
+      "id": "EXT-09",
+      "canonical": "stdout",
+      "file": "crates/cli/src/wtr.rs",
+      "line": 23,
+      "note": "grep_cli::stdout StandardStream used as the search output sink (HiArgs::stdout, hiargs.rs:853)"
+    },
+    {
+      "id": "EXT-10",
+      "canonical": "env",
+      "file": "crates/core/flags/config.rs",
+      "line": 17,
+      "note": "RIPGREP_CONFIG_PATH environment variable"
+    },
+    {
+      "id": "EXT-11",
+      "canonical": "libc:gethostname",
+      "file": "crates/cli/src/hostname.rs",
+      "line": 61,
+      "note": "FFI syscall used for hyperlink hostname"
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "rg::main",
+      "file": "crates/core/main.rs",
+      "line": 43,
+      "note": "sole [[bin]] 'rg' (Cargo.toml:28-31). CLI has no subcommands; modes (search/files/types/generate/special) dispatched internally by run() at main.rs:77"
+    },
+    {
+      "id": "EP-02",
+      "kind": "build_script",
+      "symbol": "build::main",
+      "file": "build.rs",
+      "line": 1,
+      "note": "Cargo build script (Cargo.toml:23 build = \"build.rs\"); runs at compile time, not at runtime. Included so a detector that reports it is not penalised; scorers that only count runtime entrypoints may drop it"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:crates.core.search",
+      "reason": "SearchWorker used by main.rs search() (main.rs:126) and search_parallel() (main.rs:194)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:crates.core.flags.config",
+      "reason": "config::args() called from flags::parse_low (flags/parse.rs:95)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:crates.ignore",
+      "reason": "ignore::WalkBuilder used by main.rs via args.walk_builder() (main.rs:111,179,250,307)"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:crates.cli.src.decompress",
+      "reason": "DecompressionReaderBuilder constructed in core/search.rs:73 when --search-zip"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:crates.searcher.src.searcher.mmap",
+      "reason": "memory-map search strategy used by Searcher; live code path for file search"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "rg::flags::config::args",
+      "expected_entrypoint_path": "rg::main",
+      "min_hops": 2,
+      "note": "main -> flags::parse (main.rs:44, parse.rs:49) -> parse_low (parse.rs:50,64) -> config::args (parse.rs:95)"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "rg::search::SearchWorker::search_preprocessor",
+      "expected_entrypoint_path": "rg::main",
+      "min_hops": 2,
+      "note": "main -> run (main.rs:44) -> search (main.rs:107) -> SearchWorker::search (main.rs:126, search.rs:245) -> search_preprocessor (search.rs:261)"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "grep_cli::DecompressionReaderBuilder::build",
+      "expected_entrypoint_path": "rg::main",
+      "min_hops": 3,
+      "note": "cross-crate: ... SearchWorker::search -> search_decompress (search.rs:263,331) -> decomp_builder.build (search.rs:335, cli/src/decompress.rs:246)"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "grep_searcher::Searcher::search_path",
+      "expected_entrypoint_path": "rg::main",
+      "min_hops": 3,
+      "note": "cross-crate: ... SearchWorker::search -> SearchWorker::search_path (search.rs:267,376) -> free fn search_path (search.rs:414) -> searcher.search_path (search.rs:423; searcher/mod.rs:658, File::open at 670)"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "grep_cli::hostname",
+      "expected_entrypoint_path": "rg::main",
+      "min_hops": 3,
+      "note": "main -> flags::parse -> HiArgs::from_low_args (parse.rs:50, hiargs.rs:117) -> take_hyperlink_config (hiargs.rs:152,1450) -> hostname (1455,1503) -> platform_hostname (1553) -> grep::cli::hostname (1554)"
+    }
+  ]
+}

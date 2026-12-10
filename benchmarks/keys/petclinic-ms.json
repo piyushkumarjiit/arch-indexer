@@ -1,0 +1,444 @@
+{
+  "schema_version": "2.1",
+  "slug": "petclinic-ms",
+  "repo": "spring-petclinic/spring-petclinic-microservices",
+  "sha": "13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "POST",
+      "path": "/owners",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.OwnerResource.createOwner",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java",
+      "line": 59,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/owners/{ownerId}",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.OwnerResource.findOwner",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java",
+      "line": 68,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-03",
+      "method": "GET",
+      "path": "/owners",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.OwnerResource.findAll",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java",
+      "line": 76,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-04",
+      "method": "PUT",
+      "path": "/owners/{ownerId}",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.OwnerResource.updateOwner",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java",
+      "line": 85,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/petTypes",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.PetResource.getPetTypes",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java",
+      "line": 51,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/owners/{ownerId}/pets",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.PetResource.processCreationForm",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java",
+      "line": 57,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-07",
+      "method": "PUT",
+      "path": "/owners/*/pets/{petId}",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.PetResource.processUpdateForm",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java",
+      "line": 71,
+      "auth_expected": false,
+      "note": "Literal Spring ant wildcard '*' in the owner segment; normalizes to /owners/*/pets/*"
+    },
+    {
+      "id": "RT-08",
+      "method": "GET",
+      "path": "/owners/*/pets/{petId}",
+      "handler_symbol": "org.springframework.samples.petclinic.customers.web.PetResource.findPet",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java",
+      "line": 90,
+      "auth_expected": false,
+      "note": "Declared without leading slash: @GetMapping(\"owners/*/pets/{petId}\") at line 89"
+    },
+    {
+      "id": "RT-09",
+      "method": "POST",
+      "path": "/owners/*/pets/{petId}/visits",
+      "handler_symbol": "org.springframework.samples.petclinic.visits.web.VisitResource.create",
+      "file": "spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java",
+      "line": 58,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/owners/*/pets/{petId}/visits",
+      "handler_symbol": "org.springframework.samples.petclinic.visits.web.VisitResource.read",
+      "file": "spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java",
+      "line": 68,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-11",
+      "method": "GET",
+      "path": "/pets/visits",
+      "handler_symbol": "org.springframework.samples.petclinic.visits.web.VisitResource.read",
+      "file": "spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java",
+      "line": 73,
+      "auth_expected": false,
+      "note": "Overloaded method name read(List<Integer>)"
+    },
+    {
+      "id": "RT-12",
+      "method": "GET",
+      "path": "/vets",
+      "handler_symbol": "org.springframework.samples.petclinic.vets.web.VetResource.showResourcesVetList",
+      "file": "spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/web/VetResource.java",
+      "line": 46,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-13",
+      "method": "POST",
+      "path": "/chatclient",
+      "handler_symbol": "org.springframework.samples.petclinic.genai.PetclinicChatClient.exchange",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/PetclinicChatClient.java",
+      "line": 58,
+      "auth_expected": false,
+      "note": "Class-level @RequestMapping(\"/\") + @PostMapping(\"/chatclient\")"
+    },
+    {
+      "id": "RT-14",
+      "method": "GET",
+      "path": "/api/gateway/owners/{ownerId}",
+      "handler_symbol": "org.springframework.samples.petclinic.api.boundary.web.ApiGatewayController.getOwnerDetails",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/boundary/web/ApiGatewayController.java",
+      "line": 55,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-15",
+      "method": "GET",
+      "path": "/fallback",
+      "handler_symbol": "org.springframework.samples.petclinic.api.boundary.web.FallbackController.fallback",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/boundary/web/FallbackController.java",
+      "line": 14,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-16",
+      "method": "POST",
+      "path": "/fallback",
+      "handler_symbol": "org.springframework.samples.petclinic.api.boundary.web.FallbackController.fallback",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/boundary/web/FallbackController.java",
+      "line": 14,
+      "auth_expected": false,
+      "note": "Same handler; method = {GET, POST} at line 12-13. Static 503 response, no state change"
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/**",
+      "handler_symbol": "org.springframework.samples.petclinic.api.ApiGatewayApplication.routerFunction",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/ApiGatewayApplication.java",
+      "line": 58,
+      "auth_expected": false,
+      "note": "Functional WebFlux SPA fallback serving static/index.html for text/html GETs, excluding /api/**, /actuator/**, /webjars/**, /fallback (lines 60-71). Uncertain whether a scorer should count catch-all routes."
+    },
+    {
+      "id": "RT-18",
+      "method": "ANY",
+      "path": "/api/vet/**",
+      "handler_symbol": "spring.cloud.gateway.route:vets-service",
+      "file": "spring-petclinic-api-gateway/src/main/resources/application.yml",
+      "line": 26,
+      "auth_expected": false,
+      "note": "Spring Cloud Gateway proxy route (Path predicate, StripPrefix=2) forwarding to lb://vets-service; declared in YAML, no Java handler"
+    },
+    {
+      "id": "RT-19",
+      "method": "ANY",
+      "path": "/api/visit/**",
+      "handler_symbol": "spring.cloud.gateway.route:visits-service",
+      "file": "spring-petclinic-api-gateway/src/main/resources/application.yml",
+      "line": 32,
+      "auth_expected": false,
+      "note": "Spring Cloud Gateway proxy route (Path predicate, StripPrefix=2) forwarding to lb://visits-service; declared in YAML, no Java handler"
+    },
+    {
+      "id": "RT-20",
+      "method": "ANY",
+      "path": "/api/customer/**",
+      "handler_symbol": "spring.cloud.gateway.route:customers-service",
+      "file": "spring-petclinic-api-gateway/src/main/resources/application.yml",
+      "line": 38,
+      "auth_expected": false,
+      "note": "Spring Cloud Gateway proxy route (Path predicate, StripPrefix=2) forwarding to lb://customers-service; declared in YAML, no Java handler"
+    },
+    {
+      "id": "RT-21",
+      "method": "ANY",
+      "path": "/api/genai/**",
+      "handler_symbol": "spring.cloud.gateway.route:genai-service",
+      "file": "spring-petclinic-api-gateway/src/main/resources/application.yml",
+      "line": 44,
+      "auth_expected": false,
+      "note": "Spring Cloud Gateway proxy route (Path predicate, StripPrefix=2) forwarding to lb://genai-service; declared in YAML, no Java handler"
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "hsqldb",
+      "boundary_kind": "sql",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/model/OwnerRepository.java",
+      "line": 30,
+      "note": "Spring Data JPA repository; hsqldb default, mysql via profile (customers pom.xml:66,71)"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "hsqldb",
+      "boundary_kind": "sql",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/model/PetRepository.java",
+      "line": 41
+    },
+    {
+      "id": "DS-03",
+      "canonical": "hsqldb",
+      "boundary_kind": "sql",
+      "file": "spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/model/VisitRepository.java",
+      "line": 33
+    },
+    {
+      "id": "DS-04",
+      "canonical": "hsqldb",
+      "boundary_kind": "sql",
+      "file": "spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/model/VetRepository.java",
+      "line": 30
+    },
+    {
+      "id": "DS-05",
+      "canonical": "mysql",
+      "boundary_kind": "sql",
+      "file": "spring-petclinic-visits-service/pom.xml",
+      "line": 73,
+      "note": "Optional mysql profile driver; schema in src/main/resources/db/mysql/schema.sql"
+    },
+    {
+      "id": "DS-06",
+      "canonical": "vector_store",
+      "boundary_kind": "vector",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/AIBeanConfiguration.java",
+      "line": 21,
+      "note": "Spring AI SimpleVectorStore (in-memory, persisted to temp file at VectorStoreController.java:86)"
+    },
+    {
+      "id": "DS-07",
+      "canonical": "cache",
+      "boundary_kind": "cache",
+      "file": "spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/web/VetResource.java",
+      "line": 45,
+      "note": "@Cacheable(\"vets\") with @EnableCaching in vets/system/CacheConfig.java (production profile)"
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "openai",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/PetclinicChatClient.java",
+      "line": 62,
+      "note": "ChatClient.prompt().call(); provider configured at genai application.yml:16-23"
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "ext:host:customers-service",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/application/CustomersServiceClient.java",
+      "line": 37
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "ext:host:visits-service",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/application/VisitsServiceClient.java",
+      "line": 45
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "ext:host:vets-service",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/VectorStoreController.java",
+      "line": 69
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "ext:host:customers-service",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/AIDataProvider.java",
+      "line": 45,
+      "note": "RestClient with URI resolved via DiscoveryClient at line 90"
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "ext:host:github.com",
+      "file": "spring-petclinic-config-server/src/main/resources/application.yml",
+      "line": 7,
+      "note": "Spring Cloud Config git backend (config only, no repo code)"
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.api.ApiGatewayApplication.main",
+      "file": "spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/ApiGatewayApplication.java",
+      "line": 47
+    },
+    {
+      "id": "EP-02",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.config.ConfigServerApplication.main",
+      "file": "spring-petclinic-config-server/src/main/java/org/springframework/samples/petclinic/config/ConfigServerApplication.java",
+      "line": 29
+    },
+    {
+      "id": "EP-03",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.discovery.DiscoveryServerApplication.main",
+      "file": "spring-petclinic-discovery-server/src/main/java/org/springframework/samples/petclinic/discovery/DiscoveryServerApplication.java",
+      "line": 29
+    },
+    {
+      "id": "EP-04",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.customers.CustomersServiceApplication.main",
+      "file": "spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/CustomersServiceApplication.java",
+      "line": 29
+    },
+    {
+      "id": "EP-05",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.admin.SpringBootAdminApplication.main",
+      "file": "spring-petclinic-admin-server/src/main/java/org/springframework/samples/petclinic/admin/SpringBootAdminApplication.java",
+      "line": 27
+    },
+    {
+      "id": "EP-06",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.visits.VisitsServiceApplication.main",
+      "file": "spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/VisitsServiceApplication.java",
+      "line": 29
+    },
+    {
+      "id": "EP-07",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.genai.GenAIServiceApplication.main",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/GenAIServiceApplication.java",
+      "line": 29
+    },
+    {
+      "id": "EP-08",
+      "kind": "main",
+      "symbol": "org.springframework.samples.petclinic.vets.VetsServiceApplication.main",
+      "file": "spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/VetsServiceApplication.java",
+      "line": 32
+    },
+    {
+      "id": "EP-09",
+      "kind": "startup_hook",
+      "symbol": "org.springframework.samples.petclinic.genai.VectorStoreController.loadVetDataToVectorStoreOnStartup",
+      "file": "spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/VectorStoreController.java",
+      "line": 50,
+      "note": "@EventListener(ApplicationStartedEvent) at line 49; framework-invoked at startup. Kind not in the protocol's example list; included because it is a non-HTTP runtime entry with no Java caller."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:org.springframework.samples.petclinic.genai.VectorStoreController",
+      "reason": "@Component with @EventListener startup hook (VectorStoreController.java:36,49); no direct callers by design"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:org.springframework.samples.petclinic.genai.PetclinicTools",
+      "reason": "@Tool methods registered with ChatClient via .defaultTools(petclinicTools) at PetclinicChatClient.java:53 and invoked by the LLM"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:org.springframework.samples.petclinic.api.boundary.web.FallbackController",
+      "reason": "Target of gateway circuit-breaker fallbackUri forward:/fallback in api-gateway application.yml:16"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:org.springframework.samples.petclinic.vets.system.CacheConfig",
+      "reason": "@Configuration @EnableCaching @Profile(\"production\") (CacheConfig.java:26-28), active via vets application.yml:11"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:org.springframework.samples.petclinic.discovery",
+      "reason": "Standalone Eureka server app with main at DiscoveryServerApplication.java:29; no in-repo callers by design"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypes",
+      "expected_entrypoint_path": "/petTypes",
+      "min_hops": 1
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "org.springframework.samples.petclinic.visits.model.VisitRepository.findByPetIdIn",
+      "expected_entrypoint_path": "/pets/visits",
+      "min_hops": 1
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypeById",
+      "expected_entrypoint_path": "/owners/{ownerId}/pets",
+      "min_hops": 2,
+      "note": "processCreationForm:66 -> private save:82 -> findPetTypeById"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "org.springframework.samples.petclinic.api.application.VisitsServiceClient.getVisitsForPets",
+      "expected_entrypoint_path": "/api/gateway/owners/{ownerId}",
+      "min_hops": 1,
+      "note": "Called inside a lambda in getOwnerDetails:58"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "org.springframework.samples.petclinic.api.application.CustomersServiceClient.getOwner",
+      "expected_entrypoint_path": "/api/gateway/owners/{ownerId}",
+      "min_hops": 1
+    }
+  ]
+}

@@ -1,0 +1,775 @@
+{
+  "schema_version": "2.1",
+  "slug": "gotify",
+  "repo": "gotify/server",
+  "sha": "f9b1bc6572545ab1aaec99c5d928d7708711233b",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/auth/oidc/login",
+      "handler_symbol": "api.OIDCAPI.LoginHandler",
+      "file": "router/router.go",
+      "line": 134,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); public OIDC login redirect"
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/auth/oidc/callback",
+      "handler_symbol": "api.OIDCAPI.CallbackHandler",
+      "file": "router/router.go",
+      "line": 135,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); public OIDC callback"
+    },
+    {
+      "id": "RT-03",
+      "method": "POST",
+      "path": "/auth/oidc/external/authorize",
+      "handler_symbol": "api.OIDCAPI.ExternalAuthorizeHandler",
+      "file": "router/router.go",
+      "line": 136,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); public external-app OIDC authorize (PKCE flow)"
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/auth/oidc/external/token",
+      "handler_symbol": "api.OIDCAPI.ExternalTokenHandler",
+      "file": "router/router.go",
+      "line": 137,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); public external-app OIDC token exchange"
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/auth/oidc/elevate",
+      "handler_symbol": "api.OIDCAPI.ElevateHandler",
+      "file": "router/router.go",
+      "line": 138,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie (auth/authentication.go:167), so unauthenticated requests pass. Uncertain auth classification."
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/auth/oidc/elevate",
+      "handler_symbol": "api.OIDCAPI.ElevateConfirmHandler",
+      "file": "router/router.go",
+      "line": 139,
+      "auth_expected": false,
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie; starts an IdP redirect, does not itself mutate state. Uncertain auth classification."
+    },
+    {
+      "id": "RT-07",
+      "method": "GET",
+      "path": "/health",
+      "handler_symbol": "api.HealthAPI.Health",
+      "file": "router/router.go",
+      "line": 142,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-08",
+      "method": "HEAD",
+      "path": "/health",
+      "handler_symbol": "api.HealthAPI.Health",
+      "file": "router/router.go",
+      "line": 142,
+      "auth_expected": false,
+      "note": "g.Match([GET, HEAD])"
+    },
+    {
+      "id": "RT-09",
+      "method": "GET",
+      "path": "/swagger",
+      "handler_symbol": "docs.Serve",
+      "file": "router/router.go",
+      "line": 143,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/image/*filepath",
+      "handler_symbol": "router.onlyImageFS",
+      "file": "router/router.go",
+      "line": 144,
+      "auth_expected": false,
+      "note": "gin StaticFS registers GET and HEAD /image/*filepath; filesystem restricted to image extensions by onlyImageFS.Open (router/router.go:330)"
+    },
+    {
+      "id": "RT-11",
+      "method": "HEAD",
+      "path": "/image/*filepath",
+      "handler_symbol": "router.onlyImageFS",
+      "file": "router/router.go",
+      "line": 144,
+      "auth_expected": false,
+      "note": "gin StaticFS implicit HEAD registration"
+    },
+    {
+      "id": "RT-12",
+      "method": "GET",
+      "path": "/docs",
+      "handler_symbol": "docs.UI",
+      "file": "router/router.go",
+      "line": 146,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-13",
+      "method": "GET",
+      "path": "/plugin",
+      "handler_symbol": "api.PluginAPI.GetPlugins",
+      "file": "router/router.go",
+      "line": 157,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "GET",
+      "path": "/plugin/:id/config",
+      "handler_symbol": "api.PluginAPI.GetConfig",
+      "file": "router/router.go",
+      "line": 160,
+      "auth_expected": true,
+      "note": "Group g.Group(\"/plugin/\", RequireClient) at line 158"
+    },
+    {
+      "id": "RT-15",
+      "method": "POST",
+      "path": "/plugin/:id/config",
+      "handler_symbol": "api.PluginAPI.UpdateConfig",
+      "file": "router/router.go",
+      "line": 161,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-16",
+      "method": "GET",
+      "path": "/plugin/:id/display",
+      "handler_symbol": "api.PluginAPI.GetDisplay",
+      "file": "router/router.go",
+      "line": 162,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-17",
+      "method": "POST",
+      "path": "/plugin/:id/enable",
+      "handler_symbol": "api.PluginAPI.EnablePlugin",
+      "file": "router/router.go",
+      "line": 163,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-18",
+      "method": "POST",
+      "path": "/plugin/:id/disable",
+      "handler_symbol": "api.PluginAPI.DisablePlugin",
+      "file": "router/router.go",
+      "line": 164,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "POST",
+      "path": "/user",
+      "handler_symbol": "api.UserAPI.CreateUser",
+      "file": "router/router.go",
+      "line": 168,
+      "auth_expected": false,
+      "note": "auth.OptionalAdmin: anonymous allowed only when conf.Registration is true and non-admin (api/user.go:207-215); authenticated callers must be admin. Intentional self-registration endpoint."
+    },
+    {
+      "id": "RT-20",
+      "method": "POST",
+      "path": "/auth/local/login",
+      "handler_symbol": "api.SessionAPI.Login",
+      "file": "router/router.go",
+      "line": 170,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-21",
+      "method": "OPTIONS",
+      "path": "/*any",
+      "handler_symbol": "router.Create",
+      "file": "router/router.go",
+      "line": 172,
+      "auth_expected": false,
+      "note": "Handler-less catch-all for CORS preflight; only global middleware (cors.New at line 154) runs"
+    },
+    {
+      "id": "RT-22",
+      "method": "GET",
+      "path": "/version",
+      "handler_symbol": "router.Create.func",
+      "file": "router/router.go",
+      "line": 185,
+      "auth_expected": false,
+      "note": "Anonymous closure; registered as g.GET(\"version\") without leading slash"
+    },
+    {
+      "id": "RT-23",
+      "method": "GET",
+      "path": "/gotifyinfo",
+      "handler_symbol": "router.Create.func",
+      "file": "router/router.go",
+      "line": 200,
+      "auth_expected": false,
+      "note": "Anonymous closure; registered as g.GET(\"gotifyinfo\")"
+    },
+    {
+      "id": "RT-24",
+      "method": "POST",
+      "path": "/message",
+      "handler_symbol": "api.MessageAPI.CreateMessage",
+      "file": "router/router.go",
+      "line": 211,
+      "auth_expected": true,
+      "note": "g.Group(\"/\").Use(RequireApplicationOrClient)"
+    },
+    {
+      "id": "RT-25",
+      "method": "GET",
+      "path": "/mcp",
+      "handler_symbol": "api.MCPAPI.Handle",
+      "file": "router/router.go",
+      "line": 215,
+      "auth_expected": true,
+      "note": "Registered only when conf.MCP.Enabled (router/router.go:213); default true at config/config.go:137"
+    },
+    {
+      "id": "RT-26",
+      "method": "POST",
+      "path": "/mcp",
+      "handler_symbol": "api.MCPAPI.Handle",
+      "file": "router/router.go",
+      "line": 215,
+      "auth_expected": true,
+      "note": "Registered only when conf.MCP.Enabled (router/router.go:213); default true at config/config.go:137"
+    },
+    {
+      "id": "RT-27",
+      "method": "DELETE",
+      "path": "/mcp",
+      "handler_symbol": "api.MCPAPI.Handle",
+      "file": "router/router.go",
+      "line": 215,
+      "auth_expected": true,
+      "note": "Registered only when conf.MCP.Enabled (router/router.go:213); default true at config/config.go:137"
+    },
+    {
+      "id": "RT-28",
+      "method": "GET",
+      "path": "/application",
+      "handler_symbol": "api.ApplicationAPI.GetApplications",
+      "file": "router/router.go",
+      "line": 223,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-29",
+      "method": "POST",
+      "path": "/application",
+      "handler_symbol": "api.ApplicationAPI.CreateApplication",
+      "file": "router/router.go",
+      "line": 224,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-30",
+      "method": "POST",
+      "path": "/application/:id/image",
+      "handler_symbol": "api.ApplicationAPI.UploadApplicationImage",
+      "file": "router/router.go",
+      "line": 225,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-31",
+      "method": "DELETE",
+      "path": "/application/:id/image",
+      "handler_symbol": "api.ApplicationAPI.RemoveApplicationImage",
+      "file": "router/router.go",
+      "line": 226,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-32",
+      "method": "PUT",
+      "path": "/application/:id",
+      "handler_symbol": "api.ApplicationAPI.UpdateApplication",
+      "file": "router/router.go",
+      "line": 227,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-33",
+      "method": "GET",
+      "path": "/application/:id/message",
+      "handler_symbol": "api.MessageAPI.GetMessagesWithApplication",
+      "file": "router/router.go",
+      "line": 231,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-34",
+      "method": "DELETE",
+      "path": "/application/:id/message",
+      "handler_symbol": "api.MessageAPI.DeleteMessageWithApplication",
+      "file": "router/router.go",
+      "line": 232,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-35",
+      "method": "GET",
+      "path": "/client",
+      "handler_symbol": "api.ClientAPI.GetClients",
+      "file": "router/router.go",
+      "line": 238,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-36",
+      "method": "POST",
+      "path": "/client",
+      "handler_symbol": "api.ClientAPI.CreateClient",
+      "file": "router/router.go",
+      "line": 239,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-37",
+      "method": "PUT",
+      "path": "/client/:id",
+      "handler_symbol": "api.ClientAPI.UpdateClient",
+      "file": "router/router.go",
+      "line": 240,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-38",
+      "method": "GET",
+      "path": "/message",
+      "handler_symbol": "api.MessageAPI.GetMessages",
+      "file": "router/router.go",
+      "line": 245,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-39",
+      "method": "DELETE",
+      "path": "/message",
+      "handler_symbol": "api.MessageAPI.DeleteMessages",
+      "file": "router/router.go",
+      "line": 246,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-40",
+      "method": "DELETE",
+      "path": "/message/:id",
+      "handler_symbol": "api.MessageAPI.DeleteMessage",
+      "file": "router/router.go",
+      "line": 247,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-41",
+      "method": "GET",
+      "path": "/stream",
+      "handler_symbol": "stream.API.Handle",
+      "file": "router/router.go",
+      "line": 250,
+      "auth_expected": true,
+      "note": "WebSocket upgrade (api/stream/stream.go:147)"
+    },
+    {
+      "id": "RT-42",
+      "method": "GET",
+      "path": "/current/user",
+      "handler_symbol": "api.UserAPI.GetCurrentUser",
+      "file": "router/router.go",
+      "line": 251,
+      "auth_expected": true,
+      "note": "Registered as clientAuth.GET(\"current/user\")"
+    },
+    {
+      "id": "RT-43",
+      "method": "POST",
+      "path": "/auth/logout",
+      "handler_symbol": "api.SessionAPI.Logout",
+      "file": "router/router.go",
+      "line": 252,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-44",
+      "method": "POST",
+      "path": "/client/:id/elevate",
+      "handler_symbol": "api.ClientAPI.ElevateClient",
+      "file": "router/router.go",
+      "line": 258,
+      "auth_expected": true,
+      "note": "RequireElevatedClient"
+    },
+    {
+      "id": "RT-45",
+      "method": "DELETE",
+      "path": "/application/:id",
+      "handler_symbol": "api.ApplicationAPI.DeleteApplication",
+      "file": "router/router.go",
+      "line": 259,
+      "auth_expected": true,
+      "note": "RequireElevatedClient"
+    },
+    {
+      "id": "RT-46",
+      "method": "PUT",
+      "path": "/application/:id/security",
+      "handler_symbol": "api.ApplicationAPI.UpdateApplicationSecurity",
+      "file": "router/router.go",
+      "line": 260,
+      "auth_expected": true,
+      "note": "RequireElevatedClient"
+    },
+    {
+      "id": "RT-47",
+      "method": "DELETE",
+      "path": "/client/:id",
+      "handler_symbol": "api.ClientAPI.DeleteClient",
+      "file": "router/router.go",
+      "line": 261,
+      "auth_expected": true,
+      "note": "RequireElevatedClient"
+    },
+    {
+      "id": "RT-48",
+      "method": "POST",
+      "path": "/current/user/password",
+      "handler_symbol": "api.UserAPI.ChangePassword",
+      "file": "router/router.go",
+      "line": 262,
+      "auth_expected": true,
+      "note": "RequireElevatedClient"
+    },
+    {
+      "id": "RT-49",
+      "method": "GET",
+      "path": "/user",
+      "handler_symbol": "api.UserAPI.GetUsers",
+      "file": "router/router.go",
+      "line": 268,
+      "auth_expected": true,
+      "note": "RequireAdmin"
+    },
+    {
+      "id": "RT-50",
+      "method": "DELETE",
+      "path": "/user/:id",
+      "handler_symbol": "api.UserAPI.DeleteUserByID",
+      "file": "router/router.go",
+      "line": 269,
+      "auth_expected": true,
+      "note": "RequireAdmin"
+    },
+    {
+      "id": "RT-51",
+      "method": "GET",
+      "path": "/user/:id",
+      "handler_symbol": "api.UserAPI.GetUserByID",
+      "file": "router/router.go",
+      "line": 270,
+      "auth_expected": true,
+      "note": "RequireAdmin"
+    },
+    {
+      "id": "RT-52",
+      "method": "POST",
+      "path": "/user/:id",
+      "handler_symbol": "api.UserAPI.UpdateUserByID",
+      "file": "router/router.go",
+      "line": 271,
+      "auth_expected": true,
+      "note": "RequireAdmin"
+    },
+    {
+      "id": "RT-53",
+      "method": "GET",
+      "path": "/",
+      "handler_symbol": "ui.serveFile",
+      "file": "ui/serve.go",
+      "line": 54,
+      "auth_expected": false,
+      "note": "ui.Register called at router/router.go:129; group g.Group(\"/\", gzip)"
+    },
+    {
+      "id": "RT-54",
+      "method": "GET",
+      "path": "/index.html",
+      "handler_symbol": "ui.serveFile",
+      "file": "ui/serve.go",
+      "line": 55,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-55",
+      "method": "GET",
+      "path": "/manifest.json",
+      "handler_symbol": "ui.serveFile",
+      "file": "ui/serve.go",
+      "line": 56,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-56",
+      "method": "GET",
+      "path": "/static/*any",
+      "handler_symbol": "ui.Register",
+      "file": "ui/serve.go",
+      "line": 62,
+      "auth_expected": false,
+      "note": "gin.WrapH(http.FileServer) over embedded UI build"
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "database/database.go",
+      "line": 58,
+      "note": "gorm sqlite3 dialect (default)"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "mysql",
+      "boundary_kind": "sql",
+      "file": "database/database.go",
+      "line": 54
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "database/database.go",
+      "line": 56
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "database/message.go",
+      "line": 22,
+      "note": "GormDatabase.CreateMessage; dialect chosen at runtime, any of sqlite/mysql/postgres"
+    },
+    {
+      "id": "DS-05",
+      "canonical": "filesystem",
+      "boundary_kind": "file",
+      "file": "api/application.go",
+      "line": 571,
+      "note": "Uploaded application images written with os.Create under conf.UploadedImagesDir"
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "oidc",
+      "file": "api/oidc.go",
+      "line": 63,
+      "note": "zitadel rp.NewRelyingPartyOIDC to configured issuer; code exchange at api/oidc.go:324"
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "go_plugin",
+      "file": "plugin/manager.go",
+      "line": 233,
+      "note": "plugin.Open loads third-party .so plugins from conf.PluginsDir. Uncertain whether this counts as an external sink."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "main.main",
+      "file": "app.go",
+      "line": 35
+    },
+    {
+      "id": "EP-02",
+      "kind": "cli",
+      "symbol": "main.serve",
+      "file": "app.go",
+      "line": 84,
+      "note": "subcommand 'serve' (default) dispatched at app.go:53"
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "main.run",
+      "file": "app.go",
+      "line": 55,
+      "note": "subcommand 'version' inline in run()"
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "migrate.Config",
+      "file": "app.go",
+      "line": 67,
+      "note": "subcommand 'migrate-config' calls config/migrate.Config"
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "main.runUser",
+      "file": "user.go",
+      "line": 23,
+      "note": "subcommand 'user' dispatched at app.go:65"
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "main.createUser",
+      "file": "user.go",
+      "line": 80,
+      "note": "'user create' at user.go:30"
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "main.setUserPassword",
+      "file": "user.go",
+      "line": 105,
+      "note": "'user set-password' at user.go:46"
+    },
+    {
+      "id": "EP-08",
+      "kind": "cli",
+      "symbol": "main.setUserAdmin",
+      "file": "user.go",
+      "line": 128,
+      "note": "'user set-admin' at user.go:56"
+    },
+    {
+      "id": "EP-09",
+      "kind": "websocket",
+      "symbol": "stream.API.Handle",
+      "file": "api/stream/stream.go",
+      "line": 146,
+      "note": "Mounted at GET /stream (router/router.go:250)"
+    },
+    {
+      "id": "EP-10",
+      "kind": "cron",
+      "symbol": "router.Create.func",
+      "file": "router/router.go",
+      "line": 77,
+      "note": "Anonymous goroutine with 5-minute ticker: updates client last-used and cleans up expired clients"
+    },
+    {
+      "id": "EP-11",
+      "kind": "worker",
+      "symbol": "plugin.NewManager.func",
+      "file": "plugin/manager.go",
+      "line": 67,
+      "note": "Anonymous goroutine consuming manager.messages channel and persisting plugin messages via db.CreateMessage"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/auth/local/login",
+      "reason": "Intentional public login (router/router.go:170)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/user",
+      "reason": "Intentional self-registration gated by conf.Registration (api/user.go:207-215)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/auth/oidc/external/token",
+      "reason": "Intentional public OIDC token exchange for external apps (router/router.go:137)"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:plugin/compat",
+      "reason": "Used by plugin/manager.go to wrap loaded plugins (manager.go:249 LoadPlugin(compat.Plugin))"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:ui",
+      "reason": "ui.Register called from router/router.go:129"
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:config/migrate",
+      "reason": "Called by migrate-config CLI at app.go:68"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "database.GormDatabase.CreateMessage",
+      "expected_entrypoint_path": "/message",
+      "min_hops": 2,
+      "note": "MessageAPI.CreateMessage -> createMessage -> a.DB.CreateMessage (api/message.go:405), interface dispatch"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "database.GormDatabase.GetUserByName",
+      "expected_entrypoint_path": "/auth/local/login",
+      "min_hops": 1,
+      "note": "SessionAPI.Login -> a.DB.GetUserByName (api/session.go:73)"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "database.GormDatabase.DeleteUserByID",
+      "expected_entrypoint_path": "/user/:id",
+      "min_hops": 1,
+      "note": "UserAPI.DeleteUserByID -> a.DB.DeleteUserByID (api/user.go:347)"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "database.GormDatabase.CreateApplication",
+      "expected_entrypoint_path": "/application",
+      "min_hops": 1,
+      "note": "ApplicationAPI.CreateApplication -> a.DB.CreateApplication (api/application.go:112)"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "database.GormDatabase.DeleteMessagesByUser",
+      "expected_entrypoint_path": "/message",
+      "min_hops": 1,
+      "note": "DELETE /message: MessageAPI.DeleteMessages -> a.DB.DeleteMessagesByUser (api/message.go:218)"
+    }
+  ]
+}

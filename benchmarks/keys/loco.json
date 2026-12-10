@@ -1,0 +1,399 @@
+{
+  "schema_version": "2.1",
+  "slug": "loco",
+  "repo": "loco-rs/loco",
+  "sha": "40833bf130248100e069ba17a26f7381ed08ac24",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/_readiness",
+      "handler_symbol": "loco_rs::controller::monitoring::readiness",
+      "file": "src/controller/monitoring.rs",
+      "line": 44,
+      "auth_expected": false,
+      "note": "Framework built-in route: monitoring::routes() (src/controller/monitoring.rs:104-108), mounted only when a host app calls AppRoutes::with_default_routes() (src/controller/app_routes.rs:52-53). No app in the shipped workspace mounts it outside examples/ (excluded). Path assumes no app-level prefix."
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/_ping",
+      "handler_symbol": "loco_rs::controller::monitoring::ping",
+      "file": "src/controller/monitoring.rs",
+      "line": 27,
+      "auth_expected": false,
+      "note": "Framework built-in route: monitoring::routes() (src/controller/monitoring.rs:104-108), mounted only when a host app calls AppRoutes::with_default_routes() (src/controller/app_routes.rs:52-53). No app in the shipped workspace mounts it outside examples/ (excluded). Path assumes no app-level prefix."
+    },
+    {
+      "id": "RT-03",
+      "method": "GET",
+      "path": "/_health",
+      "handler_symbol": "loco_rs::controller::monitoring::health",
+      "file": "src/controller/monitoring.rs",
+      "line": 35,
+      "auth_expected": false,
+      "note": "Framework built-in route: monitoring::routes() (src/controller/monitoring.rs:104-108), mounted only when a host app calls AppRoutes::with_default_routes() (src/controller/app_routes.rs:52-53). No app in the shipped workspace mounts it outside examples/ (excluded). Path assumes no app-level prefix."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "seaorm",
+      "boundary_kind": "sql",
+      "file": "src/db/connect.rs",
+      "line": 128,
+      "note": "sea_orm Database::connect (postgres/sqlite by URI)."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "queue",
+      "file": "src/bgworker/pg.rs",
+      "line": 262,
+      "note": "sqlx PgPool for Postgres job queue."
+    },
+    {
+      "id": "DS-03",
+      "canonical": "sqlite",
+      "boundary_kind": "queue",
+      "file": "src/bgworker/sqlt.rs",
+      "line": 264,
+      "note": "sqlx SqlitePool for SQLite job queue."
+    },
+    {
+      "id": "DS-04",
+      "canonical": "redis",
+      "boundary_kind": "queue",
+      "file": "src/bgworker/redis.rs",
+      "line": 196,
+      "note": "redis Client::open for Redis job queue."
+    },
+    {
+      "id": "DS-05",
+      "canonical": "redis",
+      "boundary_kind": "cache",
+      "file": "src/cache/drivers/redis.rs",
+      "line": 28,
+      "note": "bb8 RedisConnectionManager cache driver."
+    },
+    {
+      "id": "DS-06",
+      "canonical": "s3",
+      "boundary_kind": "object_storage",
+      "file": "src/storage/drivers/aws.rs",
+      "line": 38,
+      "note": "opendal S3."
+    },
+    {
+      "id": "DS-07",
+      "canonical": "gcs",
+      "boundary_kind": "object_storage",
+      "file": "src/storage/drivers/gcp.rs",
+      "line": 18
+    },
+    {
+      "id": "DS-08",
+      "canonical": "azure_blob",
+      "boundary_kind": "object_storage",
+      "file": "src/storage/drivers/azure.rs",
+      "line": 23
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "smtp",
+      "file": "src/mailer/email_sender.rs",
+      "line": 51,
+      "note": "lettre AsyncSmtpTransport starttls_relay."
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "http",
+      "file": "src/notifications/webhook.rs",
+      "line": 90,
+      "note": "reqwest POST to webhook URL."
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "ext:host:slack",
+      "file": "src/notifications/slack.rs",
+      "line": 49,
+      "note": "reqwest POST to Slack incoming-webhook URL."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "loco_rs::cli::main",
+      "file": "src/cli.rs",
+      "line": 786,
+      "note": "#[cfg(feature=\"with-db\")] variant; host app bin calls cli::main::<App, Migrator>()."
+    },
+    {
+      "id": "EP-02",
+      "kind": "main",
+      "symbol": "loco_rs::cli::main",
+      "file": "src/cli.rs",
+      "line": 986,
+      "note": "#[cfg(not(feature=\"with-db\"))] variant (same symbol, different cfg)."
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::playground",
+      "file": "src/cli.rs",
+      "line": 747,
+      "note": "Library helper for app playground binaries."
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Start",
+      "file": "src/cli.rs",
+      "line": 73,
+      "note": "cargo loco start -> boot::start (src/boot.rs:95), serves HTTP and/or runs workers."
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Db",
+      "file": "src/cli.rs",
+      "line": 98,
+      "note": "with-db feature; subcommands DbCommands (create/migrate/down/reset/status/entities/truncate/seed/schema) at cli.rs:523-559 are not listed separately."
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Routes",
+      "file": "src/cli.rs",
+      "line": 103
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Middleware",
+      "file": "src/cli.rs",
+      "line": 105
+    },
+    {
+      "id": "EP-08",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Task",
+      "file": "src/cli.rs",
+      "line": 112
+    },
+    {
+      "id": "EP-09",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Jobs",
+      "file": "src/cli.rs",
+      "line": 123,
+      "note": "worker feature; JobsCommands (cancel/tidy/purge/dump/import/retry/requeue) at cli.rs:664-716 not listed separately."
+    },
+    {
+      "id": "EP-10",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Scheduler",
+      "file": "src/cli.rs",
+      "line": 128
+    },
+    {
+      "id": "EP-11",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Generate",
+      "file": "src/cli.rs",
+      "line": 148,
+      "note": "generators feature; ComponentArg subcommands (model/migration/scaffold/controller/task/scheduler/worker/mailer/notifier/data/oauth/deployment/override) not listed separately."
+    },
+    {
+      "id": "EP-12",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Doctor",
+      "file": "src/cli.rs",
+      "line": 154
+    },
+    {
+      "id": "EP-13",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Version",
+      "file": "src/cli.rs",
+      "line": 166
+    },
+    {
+      "id": "EP-14",
+      "kind": "cli",
+      "symbol": "loco_rs::cli::Commands::Watch",
+      "file": "src/cli.rs",
+      "line": 170
+    },
+    {
+      "id": "EP-15",
+      "kind": "queue_consumer",
+      "symbol": "loco_rs::bgworker::Queue::run",
+      "file": "src/bgworker/mod.rs",
+      "line": 707,
+      "note": "Dispatches to the configured provider run loop; started via boot::start_queue_worker (src/boot.rs:171)."
+    },
+    {
+      "id": "EP-16",
+      "kind": "queue_consumer",
+      "symbol": "loco_rs::bgworker::redis::RedisQueue::run",
+      "file": "src/bgworker/redis.rs",
+      "line": 1146
+    },
+    {
+      "id": "EP-17",
+      "kind": "queue_consumer",
+      "symbol": "loco_rs::bgworker::pg::PgQueue::run",
+      "file": "src/bgworker/pg.rs",
+      "line": 151
+    },
+    {
+      "id": "EP-18",
+      "kind": "queue_consumer",
+      "symbol": "loco_rs::bgworker::sqlt::SqliteQueue::run",
+      "file": "src/bgworker/sqlt.rs",
+      "line": 153
+    },
+    {
+      "id": "EP-19",
+      "kind": "cron",
+      "symbol": "loco_rs::scheduler::Scheduler::run",
+      "file": "src/scheduler.rs",
+      "line": 330,
+      "note": "Runs cron-scheduled jobs (cargo loco scheduler)."
+    },
+    {
+      "id": "EP-20",
+      "kind": "main",
+      "symbol": "loco::main",
+      "file": "loco-new/src/bin/main.rs",
+      "line": 74,
+      "note": "[[bin]] name=\"loco\" (loco-new/Cargo.toml:30-32): project generator CLI; Commands::New at line 33."
+    },
+    {
+      "id": "EP-21",
+      "kind": "cli",
+      "symbol": "loco::Commands::New",
+      "file": "loco-new/src/bin/main.rs",
+      "line": 33
+    },
+    {
+      "id": "EP-22",
+      "kind": "main",
+      "symbol": "xtask::main",
+      "file": "xtask/src/bin/main.rs",
+      "line": 70,
+      "note": "Dev task runner (cargo xtask); Commands Test/Bump/DocsSyntax/AgentSkill/Eval at lines 18-40."
+    },
+    {
+      "id": "EP-23",
+      "kind": "cli",
+      "symbol": "xtask::Commands::Test",
+      "file": "xtask/src/bin/main.rs",
+      "line": 18
+    },
+    {
+      "id": "EP-24",
+      "kind": "cli",
+      "symbol": "xtask::Commands::Bump",
+      "file": "xtask/src/bin/main.rs",
+      "line": 24
+    },
+    {
+      "id": "EP-25",
+      "kind": "cli",
+      "symbol": "xtask::Commands::DocsSyntax",
+      "file": "xtask/src/bin/main.rs",
+      "line": 30
+    },
+    {
+      "id": "EP-26",
+      "kind": "cli",
+      "symbol": "xtask::Commands::AgentSkill",
+      "file": "xtask/src/bin/main.rs",
+      "line": 34
+    },
+    {
+      "id": "EP-27",
+      "kind": "cli",
+      "symbol": "xtask::Commands::Eval",
+      "file": "xtask/src/bin/main.rs",
+      "line": 40
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:loco_rs::controller::monitoring",
+      "reason": "Public library API used by AppRoutes::with_default_routes (app_routes.rs:53)."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:loco_rs::bgworker::pg",
+      "reason": "Selected at runtime by queue config (feature bg_pg); public library module."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:loco_rs::storage::drivers::aws",
+      "reason": "Public storage driver constructor; library API consumed by apps."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:loco_rs::cli",
+      "reason": "cli::main is the entry every Loco app binary calls."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_unprotected_route",
+      "method": "GET",
+      "path": "/_health",
+      "reason": "Intentionally public liveness probe (read-only)."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "loco_rs::bgworker::pg::dequeue",
+      "expected_entrypoint_path": "loco_rs::bgworker::pg::PgQueue::run",
+      "min_hops": 1,
+      "note": "Worker loop inside spawned tasks (pg.rs:157-174) calls dequeue (pg.rs:590)."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "loco_rs::boot::start",
+      "expected_entrypoint_path": "loco_rs::cli::main",
+      "min_hops": 1,
+      "note": "Commands::Start branch in cli::main."
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "loco_rs::boot::run_scheduler",
+      "expected_entrypoint_path": "loco_rs::cli::main",
+      "min_hops": 1,
+      "note": "Commands::Scheduler branch calls boot::run_scheduler (imported cli.rs:37)."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "loco_rs::bgworker::pg::ping",
+      "expected_entrypoint_path": "/_readiness",
+      "min_hops": 2,
+      "note": "readiness (monitoring.rs:56-57 queue.ping()) -> Queue::ping (bgworker/mod.rs:736) -> PgQueue::ping (trait dispatch) -> pg::ping (pg.rs:920). Requires trait-object dispatch resolution."
+    }
+  ]
+}

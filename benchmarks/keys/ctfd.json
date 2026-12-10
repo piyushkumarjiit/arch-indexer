@@ -1,0 +1,2578 @@
+{
+ "schema_version": "2.1",
+ "slug": "ctfd",
+ "repo": "CTFd/CTFd",
+ "sha": "794de5d3bb366118673a39bb5467f48f3c289983",
+ "authored_blind": true,
+ "exhaustive": {
+  "http_routes": true,
+  "entrypoints": true,
+  "data_stores": false,
+  "external_sinks": false
+ },
+ "key_changelog": [],
+ "http_routes": [
+  {
+   "id": "RT-001",
+   "method": "GET",
+   "path": "/admin",
+   "handler_symbol": "CTFd.admin.view",
+   "file": "CTFd/admin/__init__.py",
+   "line": 76,
+   "auth_expected": false,
+   "note": "No guard; redirects to admin.statistics or auth.login"
+  },
+  {
+   "id": "RT-002",
+   "method": "GET",
+   "path": "/admin/plugins/<plugin>",
+   "handler_symbol": "CTFd.admin.plugin",
+   "file": "CTFd/admin/__init__.py",
+   "line": 84,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-003",
+   "method": "POST",
+   "path": "/admin/plugins/<plugin>",
+   "handler_symbol": "CTFd.admin.plugin",
+   "file": "CTFd/admin/__init__.py",
+   "line": 84,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-004",
+   "method": "GET",
+   "path": "/admin/import",
+   "handler_symbol": "CTFd.admin.import_ctf",
+   "file": "CTFd/admin/__init__.py",
+   "line": 112,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-005",
+   "method": "POST",
+   "path": "/admin/import",
+   "handler_symbol": "CTFd.admin.import_ctf",
+   "file": "CTFd/admin/__init__.py",
+   "line": 112,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-006",
+   "method": "GET",
+   "path": "/admin/export",
+   "handler_symbol": "CTFd.admin.export_ctf",
+   "file": "CTFd/admin/__init__.py",
+   "line": 133,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-007",
+   "method": "POST",
+   "path": "/admin/export",
+   "handler_symbol": "CTFd.admin.export_ctf",
+   "file": "CTFd/admin/__init__.py",
+   "line": 133,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-008",
+   "method": "POST",
+   "path": "/admin/import/csv",
+   "handler_symbol": "CTFd.admin.import_csv",
+   "file": "CTFd/admin/__init__.py",
+   "line": 148,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-009",
+   "method": "GET",
+   "path": "/admin/export/csv",
+   "handler_symbol": "CTFd.admin.export_csv",
+   "file": "CTFd/admin/__init__.py",
+   "line": 179,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-010",
+   "method": "GET",
+   "path": "/admin/config",
+   "handler_symbol": "CTFd.admin.config",
+   "file": "CTFd/admin/__init__.py",
+   "line": 196,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-011",
+   "method": "POST",
+   "path": "/admin/config",
+   "handler_symbol": "CTFd.admin.config",
+   "file": "CTFd/admin/__init__.py",
+   "line": 196,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-012",
+   "method": "GET",
+   "path": "/admin/reset",
+   "handler_symbol": "CTFd.admin.reset",
+   "file": "CTFd/admin/__init__.py",
+   "line": 228,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-013",
+   "method": "POST",
+   "path": "/admin/reset",
+   "handler_symbol": "CTFd.admin.reset",
+   "file": "CTFd/admin/__init__.py",
+   "line": 228,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-014",
+   "method": "GET",
+   "path": "/admin/audiences",
+   "handler_symbol": "CTFd.admin.audiences.audiences_listing",
+   "file": "CTFd/admin/audiences.py",
+   "line": 12,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-015",
+   "method": "GET",
+   "path": "/admin/audiences/new",
+   "handler_symbol": "CTFd.admin.audiences.audiences_new",
+   "file": "CTFd/admin/audiences.py",
+   "line": 27,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-016",
+   "method": "GET",
+   "path": "/admin/audiences/<int:audience_id>",
+   "handler_symbol": "CTFd.admin.audiences.audiences_detail",
+   "file": "CTFd/admin/audiences.py",
+   "line": 33,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-017",
+   "method": "GET",
+   "path": "/admin/challenges",
+   "handler_symbol": "CTFd.admin.challenges.challenges_listing",
+   "file": "CTFd/admin/challenges.py",
+   "line": 14,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-018",
+   "method": "GET",
+   "path": "/admin/challenges/<int:challenge_id>",
+   "handler_symbol": "CTFd.admin.challenges.challenges_detail",
+   "file": "CTFd/admin/challenges.py",
+   "line": 39,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-019",
+   "method": "GET",
+   "path": "/admin/challenges/preview/<int:challenge_id>",
+   "handler_symbol": "CTFd.admin.challenges.challenges_preview",
+   "file": "CTFd/admin/challenges.py",
+   "line": 79,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-020",
+   "method": "GET",
+   "path": "/admin/challenges/new",
+   "handler_symbol": "CTFd.admin.challenges.challenges_new",
+   "file": "CTFd/admin/challenges.py",
+   "line": 118,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-021",
+   "method": "GET",
+   "path": "/admin/modules",
+   "handler_symbol": "CTFd.admin.modules.modules_listing",
+   "file": "CTFd/admin/modules.py",
+   "line": 11,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-022",
+   "method": "GET",
+   "path": "/admin/modules/new",
+   "handler_symbol": "CTFd.admin.modules.modules_new",
+   "file": "CTFd/admin/modules.py",
+   "line": 26,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-023",
+   "method": "GET",
+   "path": "/admin/modules/<int:module_id>",
+   "handler_symbol": "CTFd.admin.modules.modules_detail",
+   "file": "CTFd/admin/modules.py",
+   "line": 32,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-024",
+   "method": "GET",
+   "path": "/admin/notifications",
+   "handler_symbol": "CTFd.admin.notifications.notifications",
+   "file": "CTFd/admin/notifications.py",
+   "line": 10,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-025",
+   "method": "GET",
+   "path": "/admin/pages",
+   "handler_symbol": "CTFd.admin.pages.pages_listing",
+   "file": "CTFd/admin/pages.py",
+   "line": 12,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-026",
+   "method": "GET",
+   "path": "/admin/pages/new",
+   "handler_symbol": "CTFd.admin.pages.pages_new",
+   "file": "CTFd/admin/pages.py",
+   "line": 19,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-027",
+   "method": "POST",
+   "path": "/admin/pages/preview",
+   "handler_symbol": "CTFd.admin.pages.pages_preview",
+   "file": "CTFd/admin/pages.py",
+   "line": 25,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-028",
+   "method": "GET",
+   "path": "/admin/pages/<int:page_id>",
+   "handler_symbol": "CTFd.admin.pages.pages_detail",
+   "file": "CTFd/admin/pages.py",
+   "line": 40,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-029",
+   "method": "GET",
+   "path": "/admin/scoreboard",
+   "handler_symbol": "CTFd.admin.scoreboard.scoreboard_listing",
+   "file": "CTFd/admin/scoreboard.py",
+   "line": 11,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-030",
+   "method": "GET",
+   "path": "/admin/statistics",
+   "handler_symbol": "CTFd.admin.statistics.statistics",
+   "file": "CTFd/admin/statistics.py",
+   "line": 12,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-031",
+   "method": "GET",
+   "path": "/admin/submissions",
+   "handler_symbol": "CTFd.admin.submissions.submissions_listing",
+   "file": "CTFd/admin/submissions.py",
+   "line": 13,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-032",
+   "method": "GET",
+   "path": "/admin/submissions/<submission_type>",
+   "handler_symbol": "CTFd.admin.submissions.submissions_listing",
+   "file": "CTFd/admin/submissions.py",
+   "line": 13,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-033",
+   "method": "GET",
+   "path": "/admin/teams",
+   "handler_symbol": "CTFd.admin.teams.teams_listing",
+   "file": "CTFd/admin/teams.py",
+   "line": 11,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-034",
+   "method": "GET",
+   "path": "/admin/teams/new",
+   "handler_symbol": "CTFd.admin.teams.teams_new",
+   "file": "CTFd/admin/teams.py",
+   "line": 43,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-035",
+   "method": "GET",
+   "path": "/admin/teams/<int:team_id>",
+   "handler_symbol": "CTFd.admin.teams.teams_detail",
+   "file": "CTFd/admin/teams.py",
+   "line": 49,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-036",
+   "method": "GET",
+   "path": "/admin/users",
+   "handler_symbol": "CTFd.admin.users.users_listing",
+   "file": "CTFd/admin/users.py",
+   "line": 13,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-037",
+   "method": "GET",
+   "path": "/admin/users/new",
+   "handler_symbol": "CTFd.admin.users.users_new",
+   "file": "CTFd/admin/users.py",
+   "line": 54,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-038",
+   "method": "GET",
+   "path": "/admin/users/<int:user_id>",
+   "handler_symbol": "CTFd.admin.users.users_detail",
+   "file": "CTFd/admin/users.py",
+   "line": 60,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-039",
+   "method": "POST",
+   "path": "/confirm",
+   "handler_symbol": "CTFd.auth.confirm",
+   "file": "CTFd/auth.py",
+   "line": 37,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-040",
+   "method": "GET",
+   "path": "/confirm",
+   "handler_symbol": "CTFd.auth.confirm",
+   "file": "CTFd/auth.py",
+   "line": 37,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-041",
+   "method": "POST",
+   "path": "/confirm/<data>",
+   "handler_symbol": "CTFd.auth.confirm",
+   "file": "CTFd/auth.py",
+   "line": 37,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-042",
+   "method": "GET",
+   "path": "/confirm/<data>",
+   "handler_symbol": "CTFd.auth.confirm",
+   "file": "CTFd/auth.py",
+   "line": 37,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-043",
+   "method": "POST",
+   "path": "/reset_password",
+   "handler_symbol": "CTFd.auth.reset_password",
+   "file": "CTFd/auth.py",
+   "line": 119,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-044",
+   "method": "GET",
+   "path": "/reset_password",
+   "handler_symbol": "CTFd.auth.reset_password",
+   "file": "CTFd/auth.py",
+   "line": 119,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-045",
+   "method": "POST",
+   "path": "/reset_password/<data>",
+   "handler_symbol": "CTFd.auth.reset_password",
+   "file": "CTFd/auth.py",
+   "line": 119,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-046",
+   "method": "GET",
+   "path": "/reset_password/<data>",
+   "handler_symbol": "CTFd.auth.reset_password",
+   "file": "CTFd/auth.py",
+   "line": 119,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-047",
+   "method": "POST",
+   "path": "/register",
+   "handler_symbol": "CTFd.auth.register",
+   "file": "CTFd/auth.py",
+   "line": 236,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-048",
+   "method": "GET",
+   "path": "/register",
+   "handler_symbol": "CTFd.auth.register",
+   "file": "CTFd/auth.py",
+   "line": 236,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-049",
+   "method": "POST",
+   "path": "/login",
+   "handler_symbol": "CTFd.auth.login",
+   "file": "CTFd/auth.py",
+   "line": 440,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-050",
+   "method": "GET",
+   "path": "/login",
+   "handler_symbol": "CTFd.auth.login",
+   "file": "CTFd/auth.py",
+   "line": 440,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-051",
+   "method": "GET",
+   "path": "/oauth",
+   "handler_symbol": "CTFd.auth.oauth_login",
+   "file": "CTFd/auth.py",
+   "line": 515,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-052",
+   "method": "GET",
+   "path": "/redirect",
+   "handler_symbol": "CTFd.auth.oauth_redirect",
+   "file": "CTFd/auth.py",
+   "line": 545,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-053",
+   "method": "GET",
+   "path": "/logout",
+   "handler_symbol": "CTFd.auth.logout",
+   "file": "CTFd/auth.py",
+   "line": 675,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-054",
+   "method": "GET",
+   "path": "/challenges",
+   "handler_symbol": "CTFd.challenges.listing",
+   "file": "CTFd/challenges.py",
+   "line": 24,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-055",
+   "method": "GET",
+   "path": "/setup/git",
+   "handler_symbol": "CTFd.git.repository",
+   "file": "CTFd/git.py",
+   "line": 90,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-056",
+   "method": "DELETE",
+   "path": "/setup/git",
+   "handler_symbol": "CTFd.git.repository",
+   "file": "CTFd/git.py",
+   "line": 90,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-057",
+   "method": "POST",
+   "path": "/setup/git/<provider_id>/device",
+   "handler_symbol": "CTFd.git.device",
+   "file": "CTFd/git.py",
+   "line": 129,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-058",
+   "method": "POST",
+   "path": "/setup/git/<provider_id>/device/token",
+   "handler_symbol": "CTFd.git.device_token",
+   "file": "CTFd/git.py",
+   "line": 141,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-059",
+   "method": "POST",
+   "path": "/setup/git/<provider_id>/token",
+   "handler_symbol": "CTFd.git.token",
+   "file": "CTFd/git.py",
+   "line": 163,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-060",
+   "method": "GET",
+   "path": "/setup/git/<provider_id>/repositories",
+   "handler_symbol": "CTFd.git.repositories",
+   "file": "CTFd/git.py",
+   "line": 179,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-061",
+   "method": "POST",
+   "path": "/setup/git/<provider_id>/repositories",
+   "handler_symbol": "CTFd.git.repositories",
+   "file": "CTFd/git.py",
+   "line": 179,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-062",
+   "method": "GET",
+   "path": "/scoreboard",
+   "handler_symbol": "CTFd.scoreboard.listing",
+   "file": "CTFd/scoreboard.py",
+   "line": 19,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-063",
+   "method": "GET",
+   "path": "/share/<type>/assets/<path>",
+   "handler_symbol": "CTFd.share.assets",
+   "file": "CTFd/share.py",
+   "line": 10,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-064",
+   "method": "GET",
+   "path": "/share/<type>",
+   "handler_symbol": "CTFd.share.share",
+   "file": "CTFd/share.py",
+   "line": 25,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-065",
+   "method": "GET",
+   "path": "/teams",
+   "handler_symbol": "CTFd.teams.listing",
+   "file": "CTFd/teams.py",
+   "line": 25,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-066",
+   "method": "GET",
+   "path": "/teams/invite",
+   "handler_symbol": "CTFd.teams.invite",
+   "file": "CTFd/teams.py",
+   "line": 59,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-067",
+   "method": "POST",
+   "path": "/teams/invite",
+   "handler_symbol": "CTFd.teams.invite",
+   "file": "CTFd/teams.py",
+   "line": 59,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-068",
+   "method": "GET",
+   "path": "/teams/join",
+   "handler_symbol": "CTFd.teams.join",
+   "file": "CTFd/teams.py",
+   "line": 128,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-069",
+   "method": "POST",
+   "path": "/teams/join",
+   "handler_symbol": "CTFd.teams.join",
+   "file": "CTFd/teams.py",
+   "line": 128,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-070",
+   "method": "GET",
+   "path": "/teams/new",
+   "handler_symbol": "CTFd.teams.new",
+   "file": "CTFd/teams.py",
+   "line": 191,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-071",
+   "method": "POST",
+   "path": "/teams/new",
+   "handler_symbol": "CTFd.teams.new",
+   "file": "CTFd/teams.py",
+   "line": 191,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-072",
+   "method": "GET",
+   "path": "/team",
+   "handler_symbol": "CTFd.teams.private",
+   "file": "CTFd/teams.py",
+   "line": 339,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-073",
+   "method": "GET",
+   "path": "/teams/<int:team_id>",
+   "handler_symbol": "CTFd.teams.public",
+   "file": "CTFd/teams.py",
+   "line": 377,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-074",
+   "method": "GET",
+   "path": "/users",
+   "handler_symbol": "CTFd.users.listing",
+   "file": "CTFd/users.py",
+   "line": 18,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-075",
+   "method": "GET",
+   "path": "/profile",
+   "handler_symbol": "CTFd.users.private",
+   "file": "CTFd/users.py",
+   "line": 51,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-076",
+   "method": "GET",
+   "path": "/user",
+   "handler_symbol": "CTFd.users.private",
+   "file": "CTFd/users.py",
+   "line": 51,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-077",
+   "method": "GET",
+   "path": "/users/<int:user_id>",
+   "handler_symbol": "CTFd.users.public",
+   "file": "CTFd/users.py",
+   "line": 72,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-078",
+   "method": "GET",
+   "path": "/setup",
+   "handler_symbol": "CTFd.views.setup",
+   "file": "CTFd/views.py",
+   "line": 79,
+   "auth_expected": false,
+   "note": "Public only before setup completes; after setup redirects (views.py:79). Intentional unauthenticated mutation during first-run setup."
+  },
+  {
+   "id": "RT-079",
+   "method": "POST",
+   "path": "/setup",
+   "handler_symbol": "CTFd.views.setup",
+   "file": "CTFd/views.py",
+   "line": 79,
+   "auth_expected": false,
+   "note": "Public only before setup completes; after setup redirects (views.py:79). Intentional unauthenticated mutation during first-run setup."
+  },
+  {
+   "id": "RT-080",
+   "method": "GET",
+   "path": "/setup/integrations",
+   "handler_symbol": "CTFd.views.integrations",
+   "file": "CTFd/views.py",
+   "line": 307,
+   "auth_expected": true,
+   "note": "Admin-only after setup (is_admin() or not is_setup(), views.py:308) plus signed state token; open only during first-run setup"
+  },
+  {
+   "id": "RT-081",
+   "method": "POST",
+   "path": "/setup/integrations",
+   "handler_symbol": "CTFd.views.integrations",
+   "file": "CTFd/views.py",
+   "line": 307,
+   "auth_expected": true,
+   "note": "Admin-only after setup (is_admin() or not is_setup(), views.py:308) plus signed state token; open only during first-run setup"
+  },
+  {
+   "id": "RT-082",
+   "method": "GET",
+   "path": "/notifications",
+   "handler_symbol": "CTFd.views.notifications",
+   "file": "CTFd/views.py",
+   "line": 335,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-083",
+   "method": "GET",
+   "path": "/settings",
+   "handler_symbol": "CTFd.views.settings",
+   "file": "CTFd/views.py",
+   "line": 342,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-084",
+   "method": "GET",
+   "path": "/",
+   "handler_symbol": "CTFd.views.static_html",
+   "file": "CTFd/views.py",
+   "line": 386,
+   "auth_expected": false,
+   "note": "Custom pages; per-page auth_required checked in-body (views.py:396)"
+  },
+  {
+   "id": "RT-085",
+   "method": "GET",
+   "path": "/<path:route>",
+   "handler_symbol": "CTFd.views.static_html",
+   "file": "CTFd/views.py",
+   "line": 386,
+   "auth_expected": false,
+   "note": "Custom pages; per-page auth_required checked in-body (views.py:396)"
+  },
+  {
+   "id": "RT-086",
+   "method": "GET",
+   "path": "/tos",
+   "handler_symbol": "CTFd.views.tos",
+   "file": "CTFd/views.py",
+   "line": 403,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-087",
+   "method": "GET",
+   "path": "/privacy",
+   "handler_symbol": "CTFd.views.privacy",
+   "file": "CTFd/views.py",
+   "line": 415,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-088",
+   "method": "GET",
+   "path": "/files",
+   "handler_symbol": "CTFd.views.files",
+   "file": "CTFd/views.py",
+   "line": 428,
+   "auth_expected": false,
+   "note": "Admin, or authed per visibility, or signed ?token= (views.py:437-458); auth enforced in-body"
+  },
+  {
+   "id": "RT-089",
+   "method": "GET",
+   "path": "/files/<path:path>",
+   "handler_symbol": "CTFd.views.files",
+   "file": "CTFd/views.py",
+   "line": 428,
+   "auth_expected": false,
+   "note": "Admin, or authed per visibility, or signed ?token= (views.py:437-458); auth enforced in-body"
+  },
+  {
+   "id": "RT-090",
+   "method": "GET",
+   "path": "/themes/<theme>/static/<path:path>",
+   "handler_symbol": "CTFd.views.themes",
+   "file": "CTFd/views.py",
+   "line": 530,
+   "auth_expected": false,
+   "note": "themes_beta (views.py:552) registers the identical rule and is shadowed by this one"
+  },
+  {
+   "id": "RT-091",
+   "method": "GET",
+   "path": "/healthcheck",
+   "handler_symbol": "CTFd.views.healthcheck",
+   "file": "CTFd/views.py",
+   "line": 575,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-092",
+   "method": "GET",
+   "path": "/debug",
+   "handler_symbol": "CTFd.views.debug",
+   "file": "CTFd/views.py",
+   "line": 584,
+   "auth_expected": false,
+   "note": "Returns content only when SAFE_MODE is True, else 404"
+  },
+  {
+   "id": "RT-093",
+   "method": "GET",
+   "path": "/robots.txt",
+   "handler_symbol": "CTFd.views.robots",
+   "file": "CTFd/views.py",
+   "line": 601,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-094",
+   "method": "GET",
+   "path": "/events",
+   "handler_symbol": "CTFd.events.subscribe",
+   "file": "CTFd/events/__init__.py",
+   "line": 13,
+   "auth_expected": true,
+   "note": "Server-Sent Events stream (long-lived streaming response)"
+  },
+  {
+   "id": "RT-095",
+   "method": "GET",
+   "path": "/api/v1/audiences",
+   "handler_symbol": "CTFd.api.v1.audiences.AudienceList.get",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 35,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-096",
+   "method": "POST",
+   "path": "/api/v1/audiences",
+   "handler_symbol": "CTFd.api.v1.audiences.AudienceList.post",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 53,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-097",
+   "method": "GET",
+   "path": "/api/v1/audiences/<int:audience_id>",
+   "handler_symbol": "CTFd.api.v1.audiences.Audience.get",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 73,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-098",
+   "method": "PATCH",
+   "path": "/api/v1/audiences/<int:audience_id>",
+   "handler_symbol": "CTFd.api.v1.audiences.Audience.patch",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 82,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-099",
+   "method": "DELETE",
+   "path": "/api/v1/audiences/<int:audience_id>",
+   "handler_symbol": "CTFd.api.v1.audiences.Audience.delete",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 97,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-100",
+   "method": "GET",
+   "path": "/api/v1/audiences/<int:audience_id>/members",
+   "handler_symbol": "CTFd.api.v1.audiences.AudienceMemberList.get",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 109,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-101",
+   "method": "POST",
+   "path": "/api/v1/audiences/<int:audience_id>/members",
+   "handler_symbol": "CTFd.api.v1.audiences.AudienceMemberList.post",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 119,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-102",
+   "method": "DELETE",
+   "path": "/api/v1/audiences/<int:audience_id>/members/<int:member_id>",
+   "handler_symbol": "CTFd.api.v1.audiences.AudienceMember.delete",
+   "file": "CTFd/api/v1/audiences.py",
+   "line": 158,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-103",
+   "method": "GET",
+   "path": "/api/v1/awards",
+   "handler_symbol": "CTFd.api.v1.awards.AwardList.get",
+   "file": "CTFd/api/v1/awards.py",
+   "line": 76,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-104",
+   "method": "POST",
+   "path": "/api/v1/awards",
+   "handler_symbol": "CTFd.api.v1.awards.AwardList.post",
+   "file": "CTFd/api/v1/awards.py",
+   "line": 101,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-105",
+   "method": "GET",
+   "path": "/api/v1/awards/<award_id>",
+   "handler_symbol": "CTFd.api.v1.awards.Award.get",
+   "file": "CTFd/api/v1/awards.py",
+   "line": 155,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-106",
+   "method": "DELETE",
+   "path": "/api/v1/awards/<award_id>",
+   "handler_symbol": "CTFd.api.v1.awards.Award.delete",
+   "file": "CTFd/api/v1/awards.py",
+   "line": 168,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-107",
+   "method": "GET",
+   "path": "/api/v1/brackets",
+   "handler_symbol": "CTFd.api.v1.brackets.BracketList.get",
+   "file": "CTFd/api/v1/brackets.py",
+   "line": 32,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-108",
+   "method": "POST",
+   "path": "/api/v1/brackets",
+   "handler_symbol": "CTFd.api.v1.brackets.BracketList.post",
+   "file": "CTFd/api/v1/brackets.py",
+   "line": 45,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-109",
+   "method": "PATCH",
+   "path": "/api/v1/brackets/<int:bracket_id>",
+   "handler_symbol": "CTFd.api.v1.brackets.Bracket.patch",
+   "file": "CTFd/api/v1/brackets.py",
+   "line": 65,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-110",
+   "method": "DELETE",
+   "path": "/api/v1/brackets/<int:bracket_id>",
+   "handler_symbol": "CTFd.api.v1.brackets.Bracket.delete",
+   "file": "CTFd/api/v1/brackets.py",
+   "line": 83,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-111",
+   "method": "GET",
+   "path": "/api/v1/challenges",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeList.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 148,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-112",
+   "method": "POST",
+   "path": "/api/v1/challenges",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeList.post",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 290,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-113",
+   "method": "GET",
+   "path": "/api/v1/challenges/types",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeTypes.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 317,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-114",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>",
+   "handler_symbol": "CTFd.api.v1.challenges.Challenge.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 349,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-115",
+   "method": "PATCH",
+   "path": "/api/v1/challenges/<challenge_id>",
+   "handler_symbol": "CTFd.api.v1.challenges.Challenge.patch",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 620,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-116",
+   "method": "DELETE",
+   "path": "/api/v1/challenges/<challenge_id>",
+   "handler_symbol": "CTFd.api.v1.challenges.Challenge.delete",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 649,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-117",
+   "method": "POST",
+   "path": "/api/v1/challenges/attempt",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeAttempt.post",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 665,
+   "auth_expected": true,
+   "note": "Also checks authed() in body (challenges.py:666)"
+  },
+  {
+   "id": "RT-118",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/solves",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeSolves.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1076,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-119",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/files",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeFiles.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1105,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-120",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/tags",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeTags.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1127,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-121",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/topics",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeTopics.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1142,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-122",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/hints",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeHints.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1162,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-123",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/flags",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeFlags.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1176,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-124",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/requirements",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeRequirements.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1190,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-125",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/ratings",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeRatings.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1198,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-126",
+   "method": "PUT",
+   "path": "/api/v1/challenges/<challenge_id>/ratings",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeRatings.put",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1246,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-127",
+   "method": "GET",
+   "path": "/api/v1/challenges/<challenge_id>/solution",
+   "handler_symbol": "CTFd.api.v1.challenges.ChallengeSolution.get",
+   "file": "CTFd/api/v1/challenges.py",
+   "line": 1346,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-128",
+   "method": "GET",
+   "path": "/api/v1/comments",
+   "handler_symbol": "CTFd.api.v1.comments.CommentList.get",
+   "file": "CTFd/api/v1/comments.py",
+   "line": 84,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-129",
+   "method": "POST",
+   "path": "/api/v1/comments",
+   "handler_symbol": "CTFd.api.v1.comments.CommentList.post",
+   "file": "CTFd/api/v1/comments.py",
+   "line": 128,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-130",
+   "method": "DELETE",
+   "path": "/api/v1/comments/<comment_id>",
+   "handler_symbol": "CTFd.api.v1.comments.Comment.delete",
+   "file": "CTFd/api/v1/comments.py",
+   "line": 153,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-131",
+   "method": "GET",
+   "path": "/api/v1/configs",
+   "handler_symbol": "CTFd.api.v1.config.ConfigList.get",
+   "file": "CTFd/api/v1/config.py",
+   "line": 62,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-132",
+   "method": "POST",
+   "path": "/api/v1/configs",
+   "handler_symbol": "CTFd.api.v1.config.ConfigList.post",
+   "file": "CTFd/api/v1/config.py",
+   "line": 86,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-133",
+   "method": "PATCH",
+   "path": "/api/v1/configs",
+   "handler_symbol": "CTFd.api.v1.config.ConfigList.patch",
+   "file": "CTFd/api/v1/config.py",
+   "line": 111,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-134",
+   "method": "GET",
+   "path": "/api/v1/configs/<config_key>",
+   "handler_symbol": "CTFd.api.v1.config.Config.get",
+   "file": "CTFd/api/v1/config.py",
+   "line": 141,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-135",
+   "method": "PATCH",
+   "path": "/api/v1/configs/<config_key>",
+   "handler_symbol": "CTFd.api.v1.config.Config.patch",
+   "file": "CTFd/api/v1/config.py",
+   "line": 158,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-136",
+   "method": "DELETE",
+   "path": "/api/v1/configs/<config_key>",
+   "handler_symbol": "CTFd.api.v1.config.Config.delete",
+   "file": "CTFd/api/v1/config.py",
+   "line": 189,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-137",
+   "method": "GET",
+   "path": "/api/v1/configs/fields",
+   "handler_symbol": "CTFd.api.v1.config.FieldList.get",
+   "file": "CTFd/api/v1/config.py",
+   "line": 214,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-138",
+   "method": "POST",
+   "path": "/api/v1/configs/fields",
+   "handler_symbol": "CTFd.api.v1.config.FieldList.post",
+   "file": "CTFd/api/v1/config.py",
+   "line": 230,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-139",
+   "method": "GET",
+   "path": "/api/v1/configs/fields/<field_id>",
+   "handler_symbol": "CTFd.api.v1.config.Field.get",
+   "file": "CTFd/api/v1/config.py",
+   "line": 250,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-140",
+   "method": "PATCH",
+   "path": "/api/v1/configs/fields/<field_id>",
+   "handler_symbol": "CTFd.api.v1.config.Field.patch",
+   "file": "CTFd/api/v1/config.py",
+   "line": 262,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-141",
+   "method": "DELETE",
+   "path": "/api/v1/configs/fields/<field_id>",
+   "handler_symbol": "CTFd.api.v1.config.Field.delete",
+   "file": "CTFd/api/v1/config.py",
+   "line": 280,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-142",
+   "method": "POST",
+   "path": "/api/v1/exports/raw",
+   "handler_symbol": "CTFd.api.v1.exports.ExportList.post",
+   "file": "CTFd/api/v1/exports.py",
+   "line": 18,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-143",
+   "method": "GET",
+   "path": "/api/v1/files",
+   "handler_symbol": "CTFd.api.v1.files.FilesList.get",
+   "file": "CTFd/api/v1/files.py",
+   "line": 63,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-144",
+   "method": "POST",
+   "path": "/api/v1/files",
+   "handler_symbol": "CTFd.api.v1.files.FilesList.post",
+   "file": "CTFd/api/v1/files.py",
+   "line": 109,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-145",
+   "method": "GET",
+   "path": "/api/v1/files/<file_id>",
+   "handler_symbol": "CTFd.api.v1.files.FilesDetail.get",
+   "file": "CTFd/api/v1/files.py",
+   "line": 158,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-146",
+   "method": "DELETE",
+   "path": "/api/v1/files/<file_id>",
+   "handler_symbol": "CTFd.api.v1.files.FilesDetail.delete",
+   "file": "CTFd/api/v1/files.py",
+   "line": 173,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-147",
+   "method": "GET",
+   "path": "/api/v1/flags",
+   "handler_symbol": "CTFd.api.v1.flags.FlagList.get",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 67,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-148",
+   "method": "POST",
+   "path": "/api/v1/flags",
+   "handler_symbol": "CTFd.api.v1.flags.FlagList.post",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 91,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-149",
+   "method": "GET",
+   "path": "/api/v1/flags/types",
+   "handler_symbol": "CTFd.api.v1.flags.FlagTypes.get",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 116,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-150",
+   "method": "GET",
+   "path": "/api/v1/flags/types/<type_name>",
+   "handler_symbol": "CTFd.api.v1.flags.FlagType.get",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 130,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-151",
+   "method": "GET",
+   "path": "/api/v1/flags/<flag_id>",
+   "handler_symbol": "CTFd.api.v1.flags.Flag.get",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 149,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-152",
+   "method": "DELETE",
+   "path": "/api/v1/flags/<flag_id>",
+   "handler_symbol": "CTFd.api.v1.flags.Flag.delete",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 166,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-153",
+   "method": "PATCH",
+   "path": "/api/v1/flags/<flag_id>",
+   "handler_symbol": "CTFd.api.v1.flags.Flag.patch",
+   "file": "CTFd/api/v1/flags.py",
+   "line": 186,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-154",
+   "method": "GET",
+   "path": "/api/v1/hints",
+   "handler_symbol": "CTFd.api.v1.hints.HintList.get",
+   "file": "CTFd/api/v1/hints.py",
+   "line": 68,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-155",
+   "method": "POST",
+   "path": "/api/v1/hints",
+   "handler_symbol": "CTFd.api.v1.hints.HintList.post",
+   "file": "CTFd/api/v1/hints.py",
+   "line": 92,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-156",
+   "method": "GET",
+   "path": "/api/v1/hints/<hint_id>",
+   "handler_symbol": "CTFd.api.v1.hints.Hint.get",
+   "file": "CTFd/api/v1/hints.py",
+   "line": 122,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-157",
+   "method": "PATCH",
+   "path": "/api/v1/hints/<hint_id>",
+   "handler_symbol": "CTFd.api.v1.hints.Hint.patch",
+   "file": "CTFd/api/v1/hints.py",
+   "line": 217,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-158",
+   "method": "DELETE",
+   "path": "/api/v1/hints/<hint_id>",
+   "handler_symbol": "CTFd.api.v1.hints.Hint.delete",
+   "file": "CTFd/api/v1/hints.py",
+   "line": 239,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-159",
+   "method": "GET",
+   "path": "/api/v1/modules",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleList.get",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 36,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-160",
+   "method": "POST",
+   "path": "/api/v1/modules",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleList.post",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 54,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-161",
+   "method": "GET",
+   "path": "/api/v1/modules/<int:module_id>",
+   "handler_symbol": "CTFd.api.v1.modules.Module.get",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 71,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-162",
+   "method": "PATCH",
+   "path": "/api/v1/modules/<int:module_id>",
+   "handler_symbol": "CTFd.api.v1.modules.Module.patch",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 80,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-163",
+   "method": "DELETE",
+   "path": "/api/v1/modules/<int:module_id>",
+   "handler_symbol": "CTFd.api.v1.modules.Module.delete",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 94,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-164",
+   "method": "GET",
+   "path": "/api/v1/modules/<int:module_id>/challenges",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleChallengeList.get",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 107,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-165",
+   "method": "POST",
+   "path": "/api/v1/modules/<int:module_id>/challenges",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleChallengeList.post",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 117,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-166",
+   "method": "GET",
+   "path": "/api/v1/modules/<int:module_id>/audiences",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleAudienceAccessList.get",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 141,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-167",
+   "method": "POST",
+   "path": "/api/v1/modules/<int:module_id>/audiences",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleAudienceAccessList.post",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 151,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-168",
+   "method": "DELETE",
+   "path": "/api/v1/modules/<int:module_id>/audiences/<int:audience_id>",
+   "handler_symbol": "CTFd.api.v1.modules.ModuleAudienceAccessItem.delete",
+   "file": "CTFd/api/v1/modules.py",
+   "line": 177,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-169",
+   "method": "GET",
+   "path": "/api/v1/notifications",
+   "handler_symbol": "CTFd.api.v1.notifications.NotificantionList.get",
+   "file": "CTFd/api/v1/notifications.py",
+   "line": 67,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-170",
+   "method": "POST",
+   "path": "/api/v1/notifications",
+   "handler_symbol": "CTFd.api.v1.notifications.NotificantionList.post",
+   "file": "CTFd/api/v1/notifications.py",
+   "line": 131,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-171",
+   "method": "GET",
+   "path": "/api/v1/notifications/<notification_id>",
+   "handler_symbol": "CTFd.api.v1.notifications.Notification.get",
+   "file": "CTFd/api/v1/notifications.py",
+   "line": 169,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-172",
+   "method": "DELETE",
+   "path": "/api/v1/notifications/<notification_id>",
+   "handler_symbol": "CTFd.api.v1.notifications.Notification.delete",
+   "file": "CTFd/api/v1/notifications.py",
+   "line": 183,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-173",
+   "method": "GET",
+   "path": "/api/v1/pages",
+   "handler_symbol": "CTFd.api.v1.pages.PageList.get",
+   "file": "CTFd/api/v1/pages.py",
+   "line": 75,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-174",
+   "method": "POST",
+   "path": "/api/v1/pages",
+   "handler_symbol": "CTFd.api.v1.pages.PageList.post",
+   "file": "CTFd/api/v1/pages.py",
+   "line": 100,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-175",
+   "method": "GET",
+   "path": "/api/v1/pages/<page_id>",
+   "handler_symbol": "CTFd.api.v1.pages.PageDetail.get",
+   "file": "CTFd/api/v1/pages.py",
+   "line": 133,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-176",
+   "method": "PATCH",
+   "path": "/api/v1/pages/<page_id>",
+   "handler_symbol": "CTFd.api.v1.pages.PageDetail.patch",
+   "file": "CTFd/api/v1/pages.py",
+   "line": 145,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-177",
+   "method": "DELETE",
+   "path": "/api/v1/pages/<page_id>",
+   "handler_symbol": "CTFd.api.v1.pages.PageDetail.delete",
+   "file": "CTFd/api/v1/pages.py",
+   "line": 169,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-178",
+   "method": "GET",
+   "path": "/api/v1/scoreboard",
+   "handler_symbol": "CTFd.api.v1.scoreboard.ScoreboardList.get",
+   "file": "CTFd/api/v1/scoreboard.py",
+   "line": 28,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-179",
+   "method": "GET",
+   "path": "/api/v1/scoreboard/top/<int:count>",
+   "handler_symbol": "CTFd.api.v1.scoreboard.ScoreboardDetail.get",
+   "file": "CTFd/api/v1/scoreboard.py",
+   "line": 94,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-180",
+   "method": "POST",
+   "path": "/api/v1/shares",
+   "handler_symbol": "CTFd.api.v1.shares.Share.post",
+   "file": "CTFd/api/v1/shares.py",
+   "line": 15,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-181",
+   "method": "GET",
+   "path": "/api/v1/solutions",
+   "handler_symbol": "CTFd.api.v1.solutions.SolutionList.get",
+   "file": "CTFd/api/v1/solutions.py",
+   "line": 80,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-182",
+   "method": "POST",
+   "path": "/api/v1/solutions",
+   "handler_symbol": "CTFd.api.v1.solutions.SolutionList.post",
+   "file": "CTFd/api/v1/solutions.py",
+   "line": 119,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-183",
+   "method": "GET",
+   "path": "/api/v1/solutions/<solution_id>",
+   "handler_symbol": "CTFd.api.v1.solutions.Solution.get",
+   "file": "CTFd/api/v1/solutions.py",
+   "line": 164,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-184",
+   "method": "PATCH",
+   "path": "/api/v1/solutions/<solution_id>",
+   "handler_symbol": "CTFd.api.v1.solutions.Solution.patch",
+   "file": "CTFd/api/v1/solutions.py",
+   "line": 216,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-185",
+   "method": "DELETE",
+   "path": "/api/v1/solutions/<solution_id>",
+   "handler_symbol": "CTFd.api.v1.solutions.Solution.delete",
+   "file": "CTFd/api/v1/solutions.py",
+   "line": 245,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-186",
+   "method": "GET",
+   "path": "/api/v1/submissions",
+   "handler_symbol": "CTFd.api.v1.submissions.SubmissionsList.get",
+   "file": "CTFd/api/v1/submissions.py",
+   "line": 83,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-187",
+   "method": "POST",
+   "path": "/api/v1/submissions",
+   "handler_symbol": "CTFd.api.v1.submissions.SubmissionsList.post",
+   "file": "CTFd/api/v1/submissions.py",
+   "line": 129,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-188",
+   "method": "GET",
+   "path": "/api/v1/submissions/<submission_id>",
+   "handler_symbol": "CTFd.api.v1.submissions.Submission.get",
+   "file": "CTFd/api/v1/submissions.py",
+   "line": 165,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-189",
+   "method": "PATCH",
+   "path": "/api/v1/submissions/<submission_id>",
+   "handler_symbol": "CTFd.api.v1.submissions.Submission.patch",
+   "file": "CTFd/api/v1/submissions.py",
+   "line": 186,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-190",
+   "method": "DELETE",
+   "path": "/api/v1/submissions/<submission_id>",
+   "handler_symbol": "CTFd.api.v1.submissions.Submission.delete",
+   "file": "CTFd/api/v1/submissions.py",
+   "line": 259,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-191",
+   "method": "GET",
+   "path": "/api/v1/tags",
+   "handler_symbol": "CTFd.api.v1.tags.TagList.get",
+   "file": "CTFd/api/v1/tags.py",
+   "line": 63,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-192",
+   "method": "POST",
+   "path": "/api/v1/tags",
+   "handler_symbol": "CTFd.api.v1.tags.TagList.post",
+   "file": "CTFd/api/v1/tags.py",
+   "line": 88,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-193",
+   "method": "GET",
+   "path": "/api/v1/tags/<tag_id>",
+   "handler_symbol": "CTFd.api.v1.tags.Tag.get",
+   "file": "CTFd/api/v1/tags.py",
+   "line": 121,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-194",
+   "method": "PATCH",
+   "path": "/api/v1/tags/<tag_id>",
+   "handler_symbol": "CTFd.api.v1.tags.Tag.patch",
+   "file": "CTFd/api/v1/tags.py",
+   "line": 142,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-195",
+   "method": "DELETE",
+   "path": "/api/v1/tags/<tag_id>",
+   "handler_symbol": "CTFd.api.v1.tags.Tag.delete",
+   "file": "CTFd/api/v1/tags.py",
+   "line": 165,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-196",
+   "method": "GET",
+   "path": "/api/v1/teams",
+   "handler_symbol": "CTFd.api.v1.teams.TeamList.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 100,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-197",
+   "method": "POST",
+   "path": "/api/v1/teams",
+   "handler_symbol": "CTFd.api.v1.teams.TeamList.post",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 159,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-198",
+   "method": "GET",
+   "path": "/api/v1/teams/<int:team_id>",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublic.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 196,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-199",
+   "method": "PATCH",
+   "path": "/api/v1/teams/<int:team_id>",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublic.patch",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 224,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-200",
+   "method": "DELETE",
+   "path": "/api/v1/teams/<int:team_id>",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublic.delete",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 251,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-201",
+   "method": "GET",
+   "path": "/api/v1/teams/me",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivate.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 288,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-202",
+   "method": "PATCH",
+   "path": "/api/v1/teams/me",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivate.patch",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 314,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-203",
+   "method": "DELETE",
+   "path": "/api/v1/teams/me",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivate.delete",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 345,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-204",
+   "method": "POST",
+   "path": "/api/v1/teams/me/members",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivateMembers.post",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 413,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-205",
+   "method": "GET",
+   "path": "/api/v1/teams/<team_id>/members",
+   "handler_symbol": "CTFd.api.v1.teams.TeamMembers.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 435,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-206",
+   "method": "POST",
+   "path": "/api/v1/teams/<team_id>/members",
+   "handler_symbol": "CTFd.api.v1.teams.TeamMembers.post",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 450,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-207",
+   "method": "DELETE",
+   "path": "/api/v1/teams/<team_id>/members",
+   "handler_symbol": "CTFd.api.v1.teams.TeamMembers.delete",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 486,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-208",
+   "method": "GET",
+   "path": "/api/v1/teams/me/solves",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivateSolves.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 526,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-209",
+   "method": "GET",
+   "path": "/api/v1/teams/me/fails",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivateFails.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 547,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-210",
+   "method": "GET",
+   "path": "/api/v1/teams/me/awards",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPrivateAwards.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 577,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-211",
+   "method": "GET",
+   "path": "/api/v1/teams/<team_id>/solves",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublicSolves.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 598,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-212",
+   "method": "GET",
+   "path": "/api/v1/teams/<team_id>/fails",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublicFails.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 623,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-213",
+   "method": "GET",
+   "path": "/api/v1/teams/<team_id>/awards",
+   "handler_symbol": "CTFd.api.v1.teams.TeamPublicAwards.get",
+   "file": "CTFd/api/v1/teams.py",
+   "line": 657,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-214",
+   "method": "GET",
+   "path": "/api/v1/tokens",
+   "handler_symbol": "CTFd.api.v1.tokens.TokenList.get",
+   "file": "CTFd/api/v1/tokens.py",
+   "line": 61,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-215",
+   "method": "POST",
+   "path": "/api/v1/tokens",
+   "handler_symbol": "CTFd.api.v1.tokens.TokenList.post",
+   "file": "CTFd/api/v1/tokens.py",
+   "line": 85,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-216",
+   "method": "GET",
+   "path": "/api/v1/tokens/<token_id>",
+   "handler_symbol": "CTFd.api.v1.tokens.TokenDetail.get",
+   "file": "CTFd/api/v1/tokens.py",
+   "line": 122,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-217",
+   "method": "DELETE",
+   "path": "/api/v1/tokens/<token_id>",
+   "handler_symbol": "CTFd.api.v1.tokens.TokenDetail.delete",
+   "file": "CTFd/api/v1/tokens.py",
+   "line": 145,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-218",
+   "method": "GET",
+   "path": "/api/v1/topics",
+   "handler_symbol": "CTFd.api.v1.topics.TopicList.get",
+   "file": "CTFd/api/v1/topics.py",
+   "line": 61,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-219",
+   "method": "POST",
+   "path": "/api/v1/topics",
+   "handler_symbol": "CTFd.api.v1.topics.TopicList.post",
+   "file": "CTFd/api/v1/topics.py",
+   "line": 86,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-220",
+   "method": "DELETE",
+   "path": "/api/v1/topics",
+   "handler_symbol": "CTFd.api.v1.topics.TopicList.delete",
+   "file": "CTFd/api/v1/topics.py",
+   "line": 131,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-221",
+   "method": "GET",
+   "path": "/api/v1/topics/<topic_id>",
+   "handler_symbol": "CTFd.api.v1.topics.Topic.get",
+   "file": "CTFd/api/v1/topics.py",
+   "line": 161,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-222",
+   "method": "DELETE",
+   "path": "/api/v1/topics/<topic_id>",
+   "handler_symbol": "CTFd.api.v1.topics.Topic.delete",
+   "file": "CTFd/api/v1/topics.py",
+   "line": 175,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-223",
+   "method": "GET",
+   "path": "/api/v1/unlocks",
+   "handler_symbol": "CTFd.api.v1.unlocks.UnlockList.get",
+   "file": "CTFd/api/v1/unlocks.py",
+   "line": 87,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-224",
+   "method": "POST",
+   "path": "/api/v1/unlocks",
+   "handler_symbol": "CTFd.api.v1.unlocks.UnlockList.post",
+   "file": "CTFd/api/v1/unlocks.py",
+   "line": 115,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-225",
+   "method": "GET",
+   "path": "/api/v1/users",
+   "handler_symbol": "CTFd.api.v1.users.UserList.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 105,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-226",
+   "method": "POST",
+   "path": "/api/v1/users",
+   "handler_symbol": "CTFd.api.v1.users.UserList.post",
+   "file": "CTFd/api/v1/users.py",
+   "line": 165,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-227",
+   "method": "GET",
+   "path": "/api/v1/users/<int:user_id>",
+   "handler_symbol": "CTFd.api.v1.users.UserPublic.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 205,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-228",
+   "method": "PATCH",
+   "path": "/api/v1/users/<int:user_id>",
+   "handler_symbol": "CTFd.api.v1.users.UserPublic.patch",
+   "file": "CTFd/api/v1/users.py",
+   "line": 233,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-229",
+   "method": "DELETE",
+   "path": "/api/v1/users/<int:user_id>",
+   "handler_symbol": "CTFd.api.v1.users.UserPublic.delete",
+   "file": "CTFd/api/v1/users.py",
+   "line": 271,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-230",
+   "method": "GET",
+   "path": "/api/v1/users/me",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivate.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 309,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-231",
+   "method": "PATCH",
+   "path": "/api/v1/users/me",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivate.patch",
+   "file": "CTFd/api/v1/users.py",
+   "line": 332,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-232",
+   "method": "GET",
+   "path": "/api/v1/users/me/submissions",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivateSubmissions.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 357,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-233",
+   "method": "GET",
+   "path": "/api/v1/users/me/solves",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivateSolves.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 377,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-234",
+   "method": "GET",
+   "path": "/api/v1/users/me/fails",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivateFails.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 394,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-235",
+   "method": "GET",
+   "path": "/api/v1/users/me/awards",
+   "handler_symbol": "CTFd.api.v1.users.UserPrivateAwards.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 420,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-236",
+   "method": "GET",
+   "path": "/api/v1/users/<user_id>/solves",
+   "handler_symbol": "CTFd.api.v1.users.UserPublicSolves.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 439,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-237",
+   "method": "GET",
+   "path": "/api/v1/users/<user_id>/fails",
+   "handler_symbol": "CTFd.api.v1.users.UserPublicFails.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 462,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-238",
+   "method": "GET",
+   "path": "/api/v1/users/<user_id>/awards",
+   "handler_symbol": "CTFd.api.v1.users.UserPublicAwards.get",
+   "file": "CTFd/api/v1/users.py",
+   "line": 492,
+   "auth_expected": false
+  },
+  {
+   "id": "RT-239",
+   "method": "POST",
+   "path": "/api/v1/users/<int:user_id>/email",
+   "handler_symbol": "CTFd.api.v1.users.UserEmails.post",
+   "file": "CTFd/api/v1/users.py",
+   "line": 518,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-240",
+   "method": "GET",
+   "path": "/api/v1/statistics/challenges/<column>",
+   "handler_symbol": "CTFd.api.v1.statistics.challenges.ChallengePropertyCounts.get",
+   "file": "CTFd/api/v1/statistics/challenges.py",
+   "line": 16,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-241",
+   "method": "GET",
+   "path": "/api/v1/statistics/challenges/solves",
+   "handler_symbol": "CTFd.api.v1.statistics.challenges.ChallengeSolveStatistics.get",
+   "file": "CTFd/api/v1/statistics/challenges.py",
+   "line": 43,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-242",
+   "method": "GET",
+   "path": "/api/v1/statistics/challenges/solves/percentages",
+   "handler_symbol": "CTFd.api.v1.statistics.challenges.ChallengeSolvePercentages.get",
+   "file": "CTFd/api/v1/statistics/challenges.py",
+   "line": 93,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-243",
+   "method": "GET",
+   "path": "/api/v1/statistics/progression/matrix",
+   "handler_symbol": "CTFd.api.v1.statistics.progression.ProgressionMatrix.get",
+   "file": "CTFd/api/v1/statistics/progression.py",
+   "line": 15,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-244",
+   "method": "GET",
+   "path": "/api/v1/statistics/scores/distribution",
+   "handler_symbol": "CTFd.api.v1.statistics.scores.ScoresDistribution.get",
+   "file": "CTFd/api/v1/statistics/scores.py",
+   "line": 14,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-245",
+   "method": "GET",
+   "path": "/api/v1/statistics/submissions/<column>",
+   "handler_symbol": "CTFd.api.v1.statistics.submissions.SubmissionPropertyCounts.get",
+   "file": "CTFd/api/v1/statistics/submissions.py",
+   "line": 12,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-246",
+   "method": "GET",
+   "path": "/api/v1/statistics/teams",
+   "handler_symbol": "CTFd.api.v1.statistics.teams.TeamStatistics.get",
+   "file": "CTFd/api/v1/statistics/teams.py",
+   "line": 11,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-247",
+   "method": "GET",
+   "path": "/api/v1/statistics/users",
+   "handler_symbol": "CTFd.api.v1.statistics.users.UserStatistics.get",
+   "file": "CTFd/api/v1/statistics/users.py",
+   "line": 12,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-248",
+   "method": "GET",
+   "path": "/api/v1/statistics/users/<column>",
+   "handler_symbol": "CTFd.api.v1.statistics.users.UserPropertyCounts.get",
+   "file": "CTFd/api/v1/statistics/users.py",
+   "line": 22,
+   "auth_expected": true
+  },
+  {
+   "id": "RT-249",
+   "method": "GET",
+   "path": "/plugins/challenges/assets/<path:path>",
+   "handler_symbol": "CTFd.plugins.register_plugin_assets_directory.assets_handler",
+   "file": "CTFd/plugins/__init__.py",
+   "line": 38,
+   "auth_expected": false,
+   "note": "Closure registered via app.add_url_rule (plugins/__init__.py:42), called from CTFd/plugins/challenges/__init__.py:372 during init_plugins"
+  },
+  {
+   "id": "RT-250",
+   "method": "GET",
+   "path": "/plugins/dynamic_challenges/assets/<path:path>",
+   "handler_symbol": "CTFd.plugins.register_plugin_assets_directory.assets_handler",
+   "file": "CTFd/plugins/__init__.py",
+   "line": 38,
+   "auth_expected": false,
+   "note": "Closure registered via app.add_url_rule (plugins/__init__.py:42), called from CTFd/plugins/dynamic_challenges/__init__.py:156 during init_plugins"
+  },
+  {
+   "id": "RT-251",
+   "method": "GET",
+   "path": "/plugins/flags/assets/<path:path>",
+   "handler_symbol": "CTFd.plugins.register_plugin_assets_directory.assets_handler",
+   "file": "CTFd/plugins/__init__.py",
+   "line": 38,
+   "auth_expected": false,
+   "note": "Closure registered via app.add_url_rule (plugins/__init__.py:42), called from CTFd/plugins/flags/__init__.py:83 during init_plugins"
+  }
+ ],
+ "data_stores": [
+  {
+   "id": "DS-01",
+   "canonical": "sql",
+   "boundary_kind": "sql",
+   "file": "CTFd/models/__init__.py",
+   "line": 12,
+   "note": "Flask-SQLAlchemy db; engine from DATABASE_URL (mysql/postgres/sqlite; config.py:109-123)"
+  },
+  {
+   "id": "DS-02",
+   "canonical": "sqlite",
+   "boundary_kind": "sql",
+   "file": "CTFd/config.py",
+   "line": 123,
+   "note": "default sqlite file when DATABASE_URL unset"
+  },
+  {
+   "id": "DS-03",
+   "canonical": "redis",
+   "boundary_kind": "kv",
+   "file": "CTFd/config.py",
+   "line": 147,
+   "note": "CACHE_TYPE='redis' when REDIS_URL set; flask-caching"
+  },
+  {
+   "id": "DS-04",
+   "canonical": "redis",
+   "boundary_kind": "pubsub",
+   "file": "CTFd/utils/events/__init__.py",
+   "line": 73,
+   "note": "RedisEventManager uses cache write client for pub/sub"
+  },
+  {
+   "id": "DS-05",
+   "canonical": "s3",
+   "boundary_kind": "object_store",
+   "file": "CTFd/utils/uploads/uploaders.py",
+   "line": 148,
+   "note": "boto3.client('s3'); upload_fileobj at 167"
+  },
+  {
+   "id": "DS-06",
+   "canonical": "filesystem",
+   "boundary_kind": "file",
+   "file": "CTFd/utils/uploads/uploaders.py",
+   "line": 80,
+   "note": "FilesystemUploader writes uploads to disk"
+  }
+ ],
+ "external_sinks": [
+  {
+   "id": "EXT-01",
+   "canonical": "smtp",
+   "file": "CTFd/utils/email/providers/smtp.py",
+   "line": 80
+  },
+  {
+   "id": "EXT-02",
+   "canonical": "http",
+   "file": "CTFd/utils/email/providers/mailgun.py",
+   "line": 26,
+   "note": "Mailgun API requests.post"
+  },
+  {
+   "id": "EXT-03",
+   "canonical": "ext:versioning.ctfd.io:*",
+   "file": "CTFd/utils/updates/__init__.py",
+   "line": 58
+  },
+  {
+   "id": "EXT-04",
+   "canonical": "ext:auth.majorleaguecyber.org:*",
+   "file": "CTFd/auth.py",
+   "line": 571,
+   "note": "OAuth token exchange (URL overridable via config, default at auth.py:557)"
+  },
+  {
+   "id": "EXT-05",
+   "canonical": "ext:api.majorleaguecyber.org:*",
+   "file": "CTFd/auth.py",
+   "line": 585
+  },
+  {
+   "id": "EXT-06",
+   "canonical": "ext:api.github.com:*",
+   "file": "CTFd/utils/git/github.py",
+   "line": 52
+  },
+  {
+   "id": "EXT-07",
+   "canonical": "ext:gitlab.com:*",
+   "file": "CTFd/utils/git/gitlab.py",
+   "line": 36
+  },
+  {
+   "id": "EXT-08",
+   "canonical": "s3",
+   "file": "CTFd/utils/uploads/uploaders.py",
+   "line": 167
+  }
+ ],
+ "entrypoints": [
+  {
+   "id": "EP-01",
+   "kind": "main",
+   "symbol": "manage",
+   "file": "manage.py",
+   "line": 10,
+   "note": "__main__ -> FlaskGroup(app)() exposing flask CLI incl. CTFd custom commands and flask-migrate `db`"
+  },
+  {
+   "id": "EP-02",
+   "kind": "main",
+   "symbol": "wsgi",
+   "file": "wsgi.py",
+   "line": 13,
+   "note": "__main__ dev server app.run (wsgi.py:14); module-level `app` is gunicorn target alternative to 'CTFd:create_app()' (docker-entrypoint.sh)"
+  },
+  {
+   "id": "EP-03",
+   "kind": "cli",
+   "symbol": "serve",
+   "file": "serve.py",
+   "line": 43,
+   "note": "Module-level argparse dev-server script, app.run at line 43; no named function"
+  },
+  {
+   "id": "EP-04",
+   "kind": "cli",
+   "symbol": "ping",
+   "file": "ping.py",
+   "line": 13,
+   "note": "Module-level DB wait script run by docker-entrypoint.sh (`python ping.py`); no named function"
+  },
+  {
+   "id": "EP-05",
+   "kind": "cli",
+   "symbol": "populate",
+   "file": "populate.py",
+   "line": 146,
+   "note": "__main__ block generating demo data"
+  },
+  {
+   "id": "EP-06",
+   "kind": "cli",
+   "symbol": "export",
+   "file": "export.py",
+   "line": 10,
+   "note": "Deprecated module-level export script (prints 'will be deleted in CTFd v4.0')"
+  },
+  {
+   "id": "EP-07",
+   "kind": "cli",
+   "symbol": "import",
+   "file": "import.py",
+   "line": 11,
+   "note": "Deprecated module-level import script"
+  },
+  {
+   "id": "EP-08",
+   "kind": "cli",
+   "symbol": "CTFd.cli.get_config",
+   "file": "CTFd/cli/__init__.py",
+   "line": 36,
+   "note": "@_cli.cli.command('get_config'); blueprint registered with cli_group=None (utils/initialization/__init__.py:57)"
+  },
+  {
+   "id": "EP-09",
+   "kind": "cli",
+   "symbol": "CTFd.cli.set_config",
+   "file": "CTFd/cli/__init__.py",
+   "line": 43,
+   "note": "@_cli.cli.command('set_config'); blueprint registered with cli_group=None (utils/initialization/__init__.py:57)"
+  },
+  {
+   "id": "EP-10",
+   "kind": "cli",
+   "symbol": "CTFd.cli.build",
+   "file": "CTFd/cli/__init__.py",
+   "line": 49,
+   "note": "@_cli.cli.command('build'); blueprint registered with cli_group=None (utils/initialization/__init__.py:57)"
+  },
+  {
+   "id": "EP-11",
+   "kind": "cli",
+   "symbol": "CTFd.cli.export_ctf",
+   "file": "CTFd/cli/__init__.py",
+   "line": 56,
+   "note": "@_cli.cli.command('export_ctf'); blueprint registered with cli_group=None (utils/initialization/__init__.py:57)"
+  },
+  {
+   "id": "EP-12",
+   "kind": "cli",
+   "symbol": "CTFd.cli.import_ctf",
+   "file": "CTFd/cli/__init__.py",
+   "line": 81,
+   "note": "@_cli.cli.command('import_ctf'); blueprint registered with cli_group=None (utils/initialization/__init__.py:57)"
+  },
+  {
+   "id": "EP-13",
+   "kind": "queue_consumer",
+   "symbol": "CTFd.utils.events.RedisEventManager.listen",
+   "file": "CTFd/utils/events/__init__.py",
+   "line": 81,
+   "note": "Redis pub/sub subscriber spawned as background greenlet (_listen at line 83, spawn at 100); started at app init by init_events -> events_manager.listen() (utils/initialization/__init__.py:205). Only when Redis cache configured; otherwise in-process EventManager.listen (line 50)."
+  }
+ ],
+ "negative_controls": [
+  {
+   "id": "NC-01",
+   "kind": "not_dead_module",
+   "target": "mod:CTFd.plugins.dynamic_challenges",
+   "reason": "Loaded dynamically by init_plugins (plugins/__init__.py) via plugin directory scan; load() at dynamic_challenges/__init__.py:153"
+  },
+  {
+   "id": "NC-02",
+   "kind": "not_dead_module",
+   "target": "mod:CTFd.git",
+   "reason": "Blueprint nested under views via views.register_blueprint(git) (views.py:75)"
+  },
+  {
+   "id": "NC-03",
+   "kind": "not_dead_module",
+   "target": "mod:CTFd.api.v1.statistics.users",
+   "reason": "Imported for side-effect route registration in api/v1/statistics/__init__.py"
+  },
+  {
+   "id": "NC-04",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/login",
+   "reason": "Intentional public login (auth.py:440)"
+  },
+  {
+   "id": "NC-05",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/register",
+   "reason": "Intentional public registration (auth.py:236)"
+  },
+  {
+   "id": "NC-06",
+   "kind": "not_unprotected_route",
+   "method": "POST",
+   "path": "/reset_password",
+   "reason": "Intentional public password reset request (auth.py:119)"
+  }
+ ],
+ "adjudicated": [],
+ "reach_queries": [
+  {
+   "id": "RC-01",
+   "target_symbol": "CTFd.utils.uploads.upload_file",
+   "expected_entrypoint_path": "/api/v1/files",
+   "min_hops": 1,
+   "note": "FilesList.post files.py:128"
+  },
+  {
+   "id": "RC-02",
+   "target_symbol": "CTFd.utils.email.sendmail",
+   "expected_entrypoint_path": "/api/v1/users/<int:user_id>/email",
+   "min_hops": 1,
+   "note": "UserEmails.post users.py:537"
+  },
+  {
+   "id": "RC-03",
+   "target_symbol": "CTFd.utils.email.forgot_password",
+   "expected_entrypoint_path": "/reset_password",
+   "min_hops": 1,
+   "note": "auth.py:220"
+  },
+  {
+   "id": "RC-04",
+   "target_symbol": "CTFd.plugins.challenges.BaseChallenge.attempt",
+   "expected_entrypoint_path": "/api/v1/challenges/attempt",
+   "min_hops": 1,
+   "note": "chal_class.attempt via CHALLENGE_CLASSES dynamic dispatch (challenges.py:681); target defined plugins/challenges/__init__.py:220. Dynamic dispatch - resolvable only through class registry."
+  },
+  {
+   "id": "RC-05",
+   "target_symbol": "CTFd.utils.exports.export_ctf",
+   "expected_entrypoint_symbol": "CTFd.cli.export_ctf",
+   "min_hops": 1,
+   "note": "cli/__init__.py:57"
+  }
+ ]
+}

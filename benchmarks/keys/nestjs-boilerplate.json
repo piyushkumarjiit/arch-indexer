@@ -1,0 +1,428 @@
+{
+  "schema_version": "2.1",
+  "slug": "nestjs-boilerplate",
+  "repo": "brocoders/nestjs-boilerplate",
+  "sha": "9620f159eefe38f47747d02ab162852367c5472c",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/",
+      "handler_symbol": "home.home.controller.HomeController.appInfo",
+      "file": "src/home/home.controller.ts",
+      "line": 11,
+      "auth_expected": false,
+      "note": "@Controller() without version; global prefix excludes '/' (src/main.ts:40)."
+    },
+    {
+      "id": "RT-02",
+      "method": "POST",
+      "path": "/api/v1/auth/email/login",
+      "handler_symbol": "AuthController.login",
+      "file": "src/auth/auth.controller.ts",
+      "line": 42,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-03",
+      "method": "POST",
+      "path": "/api/v1/auth/email/register",
+      "handler_symbol": "AuthController.register",
+      "file": "src/auth/auth.controller.ts",
+      "line": 51,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/api/v1/auth/email/confirm",
+      "handler_symbol": "AuthController.confirmEmail",
+      "file": "src/auth/auth.controller.ts",
+      "line": 57,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-05",
+      "method": "POST",
+      "path": "/api/v1/auth/email/confirm/new",
+      "handler_symbol": "AuthController.confirmNewEmail",
+      "file": "src/auth/auth.controller.ts",
+      "line": 65,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/api/v1/auth/forgot/password",
+      "handler_symbol": "AuthController.forgotPassword",
+      "file": "src/auth/auth.controller.ts",
+      "line": 73,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-07",
+      "method": "POST",
+      "path": "/api/v1/auth/reset/password",
+      "handler_symbol": "AuthController.resetPassword",
+      "file": "src/auth/auth.controller.ts",
+      "line": 81,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-08",
+      "method": "GET",
+      "path": "/api/v1/auth/me",
+      "handler_symbol": "AuthController.me",
+      "file": "src/auth/auth.controller.ts",
+      "line": 94,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "POST",
+      "path": "/api/v1/auth/refresh",
+      "handler_symbol": "AuthController.refresh",
+      "file": "src/auth/auth.controller.ts",
+      "line": 113,
+      "auth_expected": true,
+      "note": "Guarded by AuthGuard('jwt-refresh')."
+    },
+    {
+      "id": "RT-10",
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "handler_symbol": "AuthController.logout",
+      "file": "src/auth/auth.controller.ts",
+      "line": 126,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-11",
+      "method": "PATCH",
+      "path": "/api/v1/auth/me",
+      "handler_symbol": "AuthController.update",
+      "file": "src/auth/auth.controller.ts",
+      "line": 141,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-12",
+      "method": "DELETE",
+      "path": "/api/v1/auth/me",
+      "handler_symbol": "AuthController.delete",
+      "file": "src/auth/auth.controller.ts",
+      "line": 155,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-13",
+      "method": "POST",
+      "path": "/api/v1/auth/apple/login",
+      "handler_symbol": "AuthAppleController.login",
+      "file": "src/auth-apple/auth-apple.controller.ts",
+      "line": 32,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-14",
+      "method": "POST",
+      "path": "/api/v1/auth/facebook/login",
+      "handler_symbol": "AuthFacebookController.login",
+      "file": "src/auth-facebook/auth-facebook.controller.ts",
+      "line": 32,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-15",
+      "method": "POST",
+      "path": "/api/v1/auth/google/login",
+      "handler_symbol": "AuthGoogleController.login",
+      "file": "src/auth-google/auth-google.controller.ts",
+      "line": 32,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-16",
+      "method": "POST",
+      "path": "/api/v1/users",
+      "handler_symbol": "UsersController.create",
+      "file": "src/users/users.controller.ts",
+      "line": 56,
+      "auth_expected": true,
+      "note": "Class-level @Roles(admin) + AuthGuard('jwt'), RolesGuard (lines 40-41)."
+    },
+    {
+      "id": "RT-17",
+      "method": "GET",
+      "path": "/api/v1/users",
+      "handler_symbol": "UsersController.findAll",
+      "file": "src/users/users.controller.ts",
+      "line": 68,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-18",
+      "method": "GET",
+      "path": "/api/v1/users/:id",
+      "handler_symbol": "UsersController.findOne",
+      "file": "src/users/users.controller.ts",
+      "line": 98,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "PATCH",
+      "path": "/api/v1/users/:id",
+      "handler_symbol": "UsersController.update",
+      "file": "src/users/users.controller.ts",
+      "line": 115,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-20",
+      "method": "DELETE",
+      "path": "/api/v1/users/:id",
+      "handler_symbol": "UsersController.remove",
+      "file": "src/users/users.controller.ts",
+      "line": 129,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-21",
+      "method": "POST",
+      "path": "/api/v1/files/upload",
+      "handler_symbol": "FilesLocalController.uploadFile",
+      "file": "src/files/infrastructure/uploader/local/files.controller.ts",
+      "line": 38,
+      "auth_expected": true,
+      "note": "Uploader controller is chosen at module-load by FILE_DRIVER (src/files/files.module.ts:24-29; default 'local' at src/files/config/file.config.ts:41). Same method+path exists as FilesS3Controller.uploadFile (s3/files.controller.ts:33) and FilesS3PresignedController.uploadFile (s3-presigned/files.controller.ts:21); exactly one is registered at runtime."
+    },
+    {
+      "id": "RT-22",
+      "method": "GET",
+      "path": "/api/v1/files/:path",
+      "handler_symbol": "FilesLocalController.download",
+      "file": "src/files/infrastructure/uploader/local/files.controller.ts",
+      "line": 58,
+      "auth_expected": false,
+      "note": "Only registered when FILE_DRIVER=local (the default and the value in both env-example files). Public, @ApiExcludeEndpoint (hidden from Swagger)."
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/database/typeorm-config.service.ts",
+      "line": 10,
+      "note": "TypeORM; DATABASE_TYPE=postgres in env-example-relational. Selected when DATABASE_TYPE != mongodb (src/app.module.ts:32)."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/users/infrastructure/persistence/relational/repositories/user.repository.ts",
+      "line": 22
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/session/infrastructure/persistence/relational/repositories/session.repository.ts",
+      "line": 32
+    },
+    {
+      "id": "DS-04",
+      "canonical": "mongodb",
+      "boundary_kind": "document",
+      "file": "src/database/mongoose-config.service.ts",
+      "line": 14,
+      "note": "Mongoose; selected when DATABASE_TYPE=mongodb."
+    },
+    {
+      "id": "DS-05",
+      "canonical": "mongodb",
+      "boundary_kind": "document",
+      "file": "src/users/infrastructure/persistence/document/repositories/user.repository.ts",
+      "line": 20
+    },
+    {
+      "id": "DS-06",
+      "canonical": "filesystem",
+      "boundary_kind": "file",
+      "file": "src/files/infrastructure/uploader/local/files.module.ts",
+      "line": 50,
+      "note": "multer diskStorage for FILE_DRIVER=local."
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "smtp",
+      "file": "src/mailer/mailer.service.ts",
+      "line": 41,
+      "note": "nodemailer transport created at line 12."
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "s3",
+      "file": "src/files/infrastructure/uploader/s3/files.module.ts",
+      "line": 63,
+      "note": "multer-s3 storage; S3Client at line 35."
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "s3",
+      "file": "src/files/infrastructure/uploader/s3-presigned/files.service.ts",
+      "line": 77,
+      "note": "PutObjectCommand presigned URL; S3Client at line 25."
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "ext:graph.facebook.com",
+      "file": "src/auth-facebook/auth-facebook.service.ts",
+      "line": 34
+    },
+    {
+      "id": "EXT-05",
+      "canonical": "ext:google-oauth",
+      "file": "src/auth-google/auth-google.service.ts",
+      "line": 26,
+      "note": "google-auth-library OAuth2Client.verifyIdToken."
+    },
+    {
+      "id": "EXT-06",
+      "canonical": "ext:apple-signin",
+      "file": "src/auth-apple/auth-apple.service.ts",
+      "line": 19,
+      "note": "apple-signin-auth verifyIdToken (fetches Apple public keys)."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "main.bootstrap",
+      "file": "src/main.ts",
+      "line": 17
+    },
+    {
+      "id": "EP-02",
+      "kind": "cli",
+      "symbol": "database.seeds.relational.run-seed.runSeed",
+      "file": "src/database/seeds/relational/run-seed.ts",
+      "line": 7,
+      "note": "npm script seed:run:relational"
+    },
+    {
+      "id": "EP-03",
+      "kind": "cli",
+      "symbol": "database.seeds.document.run-seed.runSeed",
+      "file": "src/database/seeds/document/run-seed.ts",
+      "line": 6,
+      "note": "npm script seed:run:document"
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "database.data-source.AppDataSource",
+      "file": "src/database/data-source.ts",
+      "line": 4,
+      "note": "Uncertain kind: TypeORM CLI data source for npm scripts migration:run/revert/generate and schema:drop (package.json:10-15); loads src/database/migrations/*. Not a function entrypoint; the CLI is node_modules/typeorm/cli.js."
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": ".install-scripts.index",
+      "file": ".install-scripts/index.ts",
+      "line": 15,
+      "note": "Uncertain: one-shot project configurator run by npm script app:config (package.json:32); anonymous async IIFE. Not part of the deployed app."
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/auth/email/login",
+      "reason": "Intentional public login."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/auth/email/register",
+      "reason": "Intentional public signup."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/auth/reset/password",
+      "reason": "Intentional public password reset (hash-token based)."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/v1/auth/forgot/password",
+      "reason": "Intentional public forgot-password."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:src.files.infrastructure.uploader.s3.files.module",
+      "reason": "Selected at runtime by FILE_DRIVER=s3 (src/files/files.module.ts:27-28); config-conditional, not dead."
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_dead_module",
+      "target": "mod:src.users.infrastructure.persistence.document.document-persistence.module",
+      "reason": "Selected when DATABASE_TYPE=mongodb (src/users/users.module.ts database-block); config-conditional, not dead."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "MailerService.sendMail",
+      "expected_entrypoint_path": "/api/v1/auth/email/register",
+      "min_hops": 3,
+      "note": "AuthController.register -> AuthService.register (auth.service.ts:226) -> MailService.userSignUp (mail.service.ts:41) -> MailerService.sendMail."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "MailService.forgotPassword",
+      "expected_entrypoint_path": "/api/v1/auth/forgot/password",
+      "min_hops": 2
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "UsersRelationalRepository.create",
+      "expected_entrypoint_path": "/api/v1/users",
+      "min_hops": 2,
+      "note": "UsersController.create -> UsersService.create -> UserRepository (abstract) bound to UsersRelationalRepository via DI; requires resolving abstract-class provider binding."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "SessionRelationalRepository.deleteById",
+      "expected_entrypoint_path": "/api/v1/auth/logout",
+      "min_hops": 3,
+      "note": "AuthController.logout -> AuthService.logout (auth.service.ts:567) -> SessionService.deleteById -> SessionRepository impl."
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "AuthFacebookService.getProfileByToken",
+      "expected_entrypoint_path": "/api/v1/auth/facebook/login",
+      "min_hops": 1
+    }
+  ]
+}

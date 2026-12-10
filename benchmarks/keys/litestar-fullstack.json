@@ -1,0 +1,899 @@
+{
+  "schema_version": "2.1",
+  "slug": "litestar-fullstack",
+  "repo": "litestar-org/litestar-fullstack",
+  "sha": "da67c098bf482cfe4c30afa74f7f465432d15c53",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/api/me/api-keys",
+      "handler_symbol": "app.domain.accounts.controllers._api_key.ApiKeyController.list_api_keys",
+      "file": "src/py/app/domain/accounts/controllers/_api_key.py",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-02",
+      "method": "POST",
+      "path": "/api/me/api-keys",
+      "handler_symbol": "app.domain.accounts.controllers._api_key.ApiKeyController.create_api_key",
+      "file": "src/py/app/domain/accounts/controllers/_api_key.py",
+      "line": 44,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-03",
+      "method": "POST",
+      "path": "/api/me/api-keys/{key_id:str}/rotate",
+      "handler_symbol": "app.domain.accounts.controllers._api_key.ApiKeyController.rotate_api_key",
+      "file": "src/py/app/domain/accounts/controllers/_api_key.py",
+      "line": 68,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-04",
+      "method": "DELETE",
+      "path": "/api/me/api-keys/{key_id:str}",
+      "handler_symbol": "app.domain.accounts.controllers._api_key.ApiKeyController.revoke_api_key",
+      "file": "src/py/app/domain/accounts/controllers/_api_key.py",
+      "line": 112,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/api/me",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.get_profile",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 51,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-06",
+      "method": "PATCH",
+      "path": "/api/me",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.update_profile",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 63,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "PATCH",
+      "path": "/api/me/password",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.update_password",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 78,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "DELETE",
+      "path": "/api/me",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.remove_account",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 99,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "POST",
+      "path": "/api/me/avatar",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.upload_avatar",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 120,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/api/me/avatar",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.get_avatar",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 147,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-11",
+      "method": "DELETE",
+      "path": "/api/me/avatar",
+      "handler_symbol": "app.domain.accounts.controllers._profile.ProfileController.delete_avatar",
+      "file": "src/py/app/domain/accounts/controllers/_profile.py",
+      "line": 182,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-12",
+      "method": "GET",
+      "path": "/api/roles",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.list_roles",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 42,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-13",
+      "method": "GET",
+      "path": "/api/roles/{role_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.get_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 56,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "POST",
+      "path": "/api/roles",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.create_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 70,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-15",
+      "method": "PATCH",
+      "path": "/api/roles/{role_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.update_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 80,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-16",
+      "method": "DELETE",
+      "path": "/api/roles/{role_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.delete_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 101,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-17",
+      "method": "POST",
+      "path": "/api/roles/{role_slug:str}/assign",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.assign_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 117,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-18",
+      "method": "POST",
+      "path": "/api/roles/{role_slug:str}/revoke",
+      "handler_symbol": "app.domain.accounts.controllers._role.RoleController.revoke_role",
+      "file": "src/py/app/domain/accounts/controllers/_role.py",
+      "line": 136,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-19",
+      "method": "GET",
+      "path": "/api/users",
+      "handler_symbol": "app.domain.accounts.controllers._user.UserController.list_users",
+      "file": "src/py/app/domain/accounts/controllers/_user.py",
+      "line": 31,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-20",
+      "method": "GET",
+      "path": "/api/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._user.UserController.get_user",
+      "file": "src/py/app/domain/accounts/controllers/_user.py",
+      "line": 45,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-21",
+      "method": "POST",
+      "path": "/api/users",
+      "handler_symbol": "app.domain.accounts.controllers._user.UserController.create_user",
+      "file": "src/py/app/domain/accounts/controllers/_user.py",
+      "line": 59,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-22",
+      "method": "PATCH",
+      "path": "/api/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._user.UserController.update_user",
+      "file": "src/py/app/domain/accounts/controllers/_user.py",
+      "line": 69,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-23",
+      "method": "DELETE",
+      "path": "/api/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.accounts.controllers._user.UserController.delete_user",
+      "file": "src/py/app/domain/accounts/controllers/_user.py",
+      "line": 92,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-24",
+      "method": "GET",
+      "path": "/api/admin/audit",
+      "handler_symbol": "app.domain.admin.controllers._audit.AuditController.list_logs",
+      "file": "src/py/app/domain/admin/controllers/_audit.py",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-25",
+      "method": "GET",
+      "path": "/api/admin/audit/{log_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._audit.AuditController.get_log",
+      "file": "src/py/app/domain/admin/controllers/_audit.py",
+      "line": 48,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-26",
+      "method": "GET",
+      "path": "/api/admin/audit/user/{user_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._audit.AuditController.get_user_logs",
+      "file": "src/py/app/domain/admin/controllers/_audit.py",
+      "line": 62,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-27",
+      "method": "GET",
+      "path": "/api/admin/audit/target/{target_type:str}/{target_id:str}",
+      "handler_symbol": "app.domain.admin.controllers._audit.AuditController.get_target_logs",
+      "file": "src/py/app/domain/admin/controllers/_audit.py",
+      "line": 84,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-28",
+      "method": "GET",
+      "path": "/api/admin/dashboard/stats",
+      "handler_symbol": "app.domain.admin.controllers._dashboard.DashboardController.get_stats",
+      "file": "src/py/app/domain/admin/controllers/_dashboard.py",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-29",
+      "method": "GET",
+      "path": "/api/admin/dashboard/activity",
+      "handler_symbol": "app.domain.admin.controllers._dashboard.DashboardController.get_activity",
+      "file": "src/py/app/domain/admin/controllers/_dashboard.py",
+      "line": 38,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-30",
+      "method": "GET",
+      "path": "/api/admin/queues/tasks",
+      "handler_symbol": "app.domain.admin.controllers._queue.AdminQueueController.list_tasks",
+      "file": "src/py/app/domain/admin/controllers/_queue.py",
+      "line": 30,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-31",
+      "method": "POST",
+      "path": "/api/admin/queues/tasks/{task_id:str}/cancel",
+      "handler_symbol": "app.domain.admin.controllers._queue.AdminQueueController.cancel_task",
+      "file": "src/py/app/domain/admin/controllers/_queue.py",
+      "line": 68,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-32",
+      "method": "GET",
+      "path": "/api/admin/teams",
+      "handler_symbol": "app.domain.admin.controllers._team.AdminTeamsController.list_teams",
+      "file": "src/py/app/domain/admin/controllers/_team.py",
+      "line": 35,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-33",
+      "method": "GET",
+      "path": "/api/admin/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._team.AdminTeamsController.get_team",
+      "file": "src/py/app/domain/admin/controllers/_team.py",
+      "line": 49,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-34",
+      "method": "PATCH",
+      "path": "/api/admin/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._team.AdminTeamsController.update_team",
+      "file": "src/py/app/domain/admin/controllers/_team.py",
+      "line": 63,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-35",
+      "method": "DELETE",
+      "path": "/api/admin/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._team.AdminTeamsController.delete_team",
+      "file": "src/py/app/domain/admin/controllers/_team.py",
+      "line": 91,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-36",
+      "method": "GET",
+      "path": "/api/admin/users",
+      "handler_symbol": "app.domain.admin.controllers._user.AdminUsersController.list_users",
+      "file": "src/py/app/domain/admin/controllers/_user.py",
+      "line": 37,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-37",
+      "method": "GET",
+      "path": "/api/admin/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._user.AdminUsersController.get_user",
+      "file": "src/py/app/domain/admin/controllers/_user.py",
+      "line": 51,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-38",
+      "method": "PATCH",
+      "path": "/api/admin/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._user.AdminUsersController.update_user",
+      "file": "src/py/app/domain/admin/controllers/_user.py",
+      "line": 68,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-39",
+      "method": "DELETE",
+      "path": "/api/admin/users/{user_id:uuid}",
+      "handler_symbol": "app.domain.admin.controllers._user.AdminUsersController.delete_user",
+      "file": "src/py/app/domain/admin/controllers/_user.py",
+      "line": 100,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-40",
+      "method": "GET",
+      "path": "/api/queues/tasks",
+      "handler_symbol": "app.domain.system.controllers._queue.UserQueueController.list_my_tasks",
+      "file": "src/py/app/domain/system/controllers/_queue.py",
+      "line": 34,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-41",
+      "method": "POST",
+      "path": "/api/queues/reports/team-summary/{team_id:uuid}",
+      "handler_symbol": "app.domain.system.controllers._queue.UserQueueController.enqueue_team_report",
+      "file": "src/py/app/domain/system/controllers/_queue.py",
+      "line": 61,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-42",
+      "method": "GET",
+      "path": "/health",
+      "handler_symbol": "app.domain.system.controllers._system.SystemController.check_system_health",
+      "file": "src/py/app/domain/system/controllers/_system.py",
+      "line": 36,
+      "auth_expected": false,
+      "note": "PublicController; intentionally unauthenticated health check."
+    },
+    {
+      "id": "RT-43",
+      "method": "GET",
+      "path": "/api/config/auth",
+      "handler_symbol": "app.domain.system.controllers._system.SystemController.get_auth_config",
+      "file": "src/py/app/domain/system/controllers/_system.py",
+      "line": 71,
+      "auth_expected": false,
+      "note": "PublicController; intentionally unauthenticated read-only auth capability config."
+    },
+    {
+      "id": "RT-44",
+      "method": "GET",
+      "path": "/api/tags",
+      "handler_symbol": "app.domain.tags.controllers._tag.TagController.list_tags",
+      "file": "src/py/app/domain/tags/controllers/_tag.py",
+      "line": 72,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-45",
+      "method": "GET",
+      "path": "/api/tags/{tag_id:uuid}",
+      "handler_symbol": "app.domain.tags.controllers._tag.TagController.get_tag",
+      "file": "src/py/app/domain/tags/controllers/_tag.py",
+      "line": 88,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-46",
+      "method": "POST",
+      "path": "/api/tags",
+      "handler_symbol": "app.domain.tags.controllers._tag.TagController.create_tag",
+      "file": "src/py/app/domain/tags/controllers/_tag.py",
+      "line": 110,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-47",
+      "method": "PATCH",
+      "path": "/api/tags/{tag_id:uuid}",
+      "handler_symbol": "app.domain.tags.controllers._tag.TagController.update_tag",
+      "file": "src/py/app/domain/tags/controllers/_tag.py",
+      "line": 130,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-48",
+      "method": "DELETE",
+      "path": "/api/tags/{tag_id:uuid}",
+      "handler_symbol": "app.domain.tags.controllers._tag.TagController.delete_tag",
+      "file": "src/py/app/domain/tags/controllers/_tag.py",
+      "line": 150,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-49",
+      "method": "GET",
+      "path": "/api/teams",
+      "handler_symbol": "app.domain.teams.controllers._team.TeamController.list_teams",
+      "file": "src/py/app/domain/teams/controllers/_team.py",
+      "line": 36,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-50",
+      "method": "POST",
+      "path": "/api/teams",
+      "handler_symbol": "app.domain.teams.controllers._team.TeamController.create_team",
+      "file": "src/py/app/domain/teams/controllers/_team.py",
+      "line": 51,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-51",
+      "method": "GET",
+      "path": "/api/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.teams.controllers._team.TeamController.get_team",
+      "file": "src/py/app/domain/teams/controllers/_team.py",
+      "line": 76,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-52",
+      "method": "PATCH",
+      "path": "/api/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.teams.controllers._team.TeamController.update_team",
+      "file": "src/py/app/domain/teams/controllers/_team.py",
+      "line": 94,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-53",
+      "method": "DELETE",
+      "path": "/api/teams/{team_id:uuid}",
+      "handler_symbol": "app.domain.teams.controllers._team.TeamController.delete_team",
+      "file": "src/py/app/domain/teams/controllers/_team.py",
+      "line": 118,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-54",
+      "method": "POST",
+      "path": "/api/teams/{team_id:uuid}/invitations",
+      "handler_symbol": "app.domain.teams.controllers._team_invitation.TeamInvitationController.create_team_invitation",
+      "file": "src/py/app/domain/teams/controllers/_team_invitation.py",
+      "line": 47,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-55",
+      "method": "GET",
+      "path": "/api/teams/{team_id:uuid}/invitations",
+      "handler_symbol": "app.domain.teams.controllers._team_invitation.TeamInvitationController.list_team_invitations",
+      "file": "src/py/app/domain/teams/controllers/_team_invitation.py",
+      "line": 86,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-56",
+      "method": "DELETE",
+      "path": "/api/teams/{team_id:uuid}/invitations/{invitation_id:uuid}",
+      "handler_symbol": "app.domain.teams.controllers._team_invitation.TeamInvitationController.delete_team_invitation",
+      "file": "src/py/app/domain/teams/controllers/_team_invitation.py",
+      "line": 108,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-57",
+      "method": "POST",
+      "path": "/api/teams/{team_id:uuid}/invitations/{invitation_id:uuid}/accept",
+      "handler_symbol": "app.domain.teams.controllers._team_invitation.TeamInvitationController.accept_team_invitation",
+      "file": "src/py/app/domain/teams/controllers/_team_invitation.py",
+      "line": 119,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-58",
+      "method": "POST",
+      "path": "/api/teams/{team_id:uuid}/invitations/{invitation_id:uuid}/reject",
+      "handler_symbol": "app.domain.teams.controllers._team_invitation.TeamInvitationController.reject_team_invitation",
+      "file": "src/py/app/domain/teams/controllers/_team_invitation.py",
+      "line": 135,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-59",
+      "method": "POST",
+      "path": "/api/teams/{team_id:uuid}/members",
+      "handler_symbol": "app.domain.teams.controllers._team_member.TeamMemberController.add_member_to_team",
+      "file": "src/py/app/domain/teams/controllers/_team_member.py",
+      "line": 34,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-60",
+      "method": "DELETE",
+      "path": "/api/teams/{team_id:uuid}/members",
+      "handler_symbol": "app.domain.teams.controllers._team_member.TeamMemberController.remove_member_from_team",
+      "file": "src/py/app/domain/teams/controllers/_team_member.py",
+      "line": 53,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-61",
+      "method": "PATCH",
+      "path": "/api/teams/{team_id:uuid}/members/{user_id:uuid}",
+      "handler_symbol": "app.domain.teams.controllers._team_member.TeamMemberController.update_team_member",
+      "file": "src/py/app/domain/teams/controllers/_team_member.py",
+      "line": 72,
+      "auth_expected": true
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/py/app/lib/settings.py",
+      "line": 147,
+      "note": "SQLAlchemyAsyncConfig; default DATABASE_URL postgresql+asyncpg (settings.py:96)."
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/py/app/domain/system/jobs/_maintenance.py",
+      "line": 93,
+      "note": "db_session.execute(delete(...)) expired-token cleanup."
+    },
+    {
+      "id": "DS-03",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/py/app/domain/accounts/security/_config.py",
+      "line": 128,
+      "note": "SQLAlchemyStore server-side session store (m.AppStore table)."
+    },
+    {
+      "id": "DS-04",
+      "canonical": "postgres",
+      "boundary_kind": "queue",
+      "file": "src/py/app/lib/settings.py",
+      "line": 238,
+      "note": "litestar_queues SQLAlchemyBackendConfig: task queue persisted in the SQL DB (no Redis/SAQ at this SHA)."
+    },
+    {
+      "id": "DS-05",
+      "canonical": "s3",
+      "boundary_kind": "object_storage",
+      "file": "src/py/app/lib/storage.py",
+      "line": 40,
+      "note": "obstore S3Store for avatar uploads; registered via storages.register_backend (line 63)."
+    }
+  ],
+  "external_sinks": [
+    {
+      "id": "EXT-01",
+      "canonical": "smtp",
+      "file": "src/py/app/lib/settings.py",
+      "line": 521,
+      "note": "SMTPConfig when EMAIL_BACKEND=smtp."
+    },
+    {
+      "id": "EXT-02",
+      "canonical": "resend",
+      "file": "src/py/app/lib/settings.py",
+      "line": 531,
+      "note": "ResendConfig (Resend HTTP email API) when EMAIL_BACKEND=resend."
+    },
+    {
+      "id": "EXT-03",
+      "canonical": "email",
+      "file": "src/py/app/lib/email/service.py",
+      "line": 98,
+      "note": "AppEmailService.send_email -> mailer.send_message (backend-agnostic delivery)."
+    },
+    {
+      "id": "EXT-04",
+      "canonical": "ext:host:github.com",
+      "file": "src/py/app/domain/accounts/jobs/_oauth_refresh.py",
+      "line": 147,
+      "note": "httpx POST to https://github.com/login/oauth/access_token (URL at line 37)."
+    }
+  ],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "app.__main__.run_cli",
+      "file": "src/py/app/__main__.py",
+      "line": 37,
+      "note": "[project.scripts] app = \"app.__main__:run_cli\" (pyproject.toml:48); also python -m app (line 54-55)."
+    },
+    {
+      "id": "EP-02",
+      "kind": "main",
+      "symbol": "manage.start_app",
+      "file": "manage.py",
+      "line": 4,
+      "note": "python manage.py convenience wrapper -> run_cli."
+    },
+    {
+      "id": "EP-03",
+      "kind": "asgi_app",
+      "symbol": "app.server.asgi.create_app",
+      "file": "src/py/app/server/asgi.py",
+      "line": 9,
+      "note": "LITESTAR_APP=app.server.asgi:create_app (__main__.py:25). Not a classic main; include as app factory entry."
+    },
+    {
+      "id": "EP-04",
+      "kind": "cli",
+      "symbol": "app.cli.commands.user_management_group",
+      "file": "src/py/app/cli/commands.py",
+      "line": 29,
+      "note": "click group \"users\", added via ApplicationCore.on_cli_init (server/core.py:182)."
+    },
+    {
+      "id": "EP-05",
+      "kind": "cli",
+      "symbol": "app.cli.commands.create_user",
+      "file": "src/py/app/cli/commands.py",
+      "line": 57,
+      "note": "users create-user"
+    },
+    {
+      "id": "EP-06",
+      "kind": "cli",
+      "symbol": "app.cli.commands.promote_to_superuser",
+      "file": "src/py/app/cli/commands.py",
+      "line": 95,
+      "note": "users promote-to-superuser"
+    },
+    {
+      "id": "EP-07",
+      "kind": "cli",
+      "symbol": "app.cli.commands.create_default_roles",
+      "file": "src/py/app/cli/commands.py",
+      "line": 113,
+      "note": "users create-roles"
+    },
+    {
+      "id": "EP-08",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.accounts.jobs._email.send_verification_email_task",
+      "file": "src/py/app/domain/accounts/jobs/_email.py",
+      "line": 30,
+      "note": "litestar_queues @task(\"email.send_verification\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-09",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.accounts.jobs._email.send_password_reset_email_task",
+      "file": "src/py/app/domain/accounts/jobs/_email.py",
+      "line": 60,
+      "note": "litestar_queues @task(\"email.send_password_reset\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-10",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.accounts.jobs._email.send_password_reset_confirmation_email_task",
+      "file": "src/py/app/domain/accounts/jobs/_email.py",
+      "line": 95,
+      "note": "litestar_queues @task(\"email.send_password_reset_confirmation\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-11",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.accounts.jobs._email.send_welcome_email_task",
+      "file": "src/py/app/domain/accounts/jobs/_email.py",
+      "line": 125,
+      "note": "litestar_queues @task(\"email.send_welcome\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-12",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.accounts.jobs._email.send_team_invitation_email_task",
+      "file": "src/py/app/domain/accounts/jobs/_email.py",
+      "line": 151,
+      "note": "litestar_queues @task(\"email.send_team_invitation\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-13",
+      "kind": "cron",
+      "symbol": "app.domain.accounts.jobs._oauth_refresh.refresh_oauth_tokens",
+      "file": "src/py/app/domain/accounts/jobs/_oauth_refresh.py",
+      "line": 99,
+      "note": "litestar_queues @task(\"accounts.refresh_oauth_tokens\") cron=\"*/15 * * * *\"; discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-14",
+      "kind": "cron",
+      "symbol": "app.domain.system.jobs._maintenance.cleanup_auth_tokens",
+      "file": "src/py/app/domain/system/jobs/_maintenance.py",
+      "line": 51,
+      "note": "litestar_queues @task(\"system.cleanup_auth_tokens\") cron=\"0 * * * *\"; discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-15",
+      "kind": "cron",
+      "symbol": "app.domain.system.jobs._maintenance.scheduler_canary",
+      "file": "src/py/app/domain/system/jobs/_maintenance.py",
+      "line": 68,
+      "note": "litestar_queues @task(\"system.scheduler_canary\") cron=\"*/5 * * * *\"; discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-16",
+      "kind": "queue_consumer",
+      "symbol": "app.domain.system.jobs._report.export_team_summary",
+      "file": "src/py/app/domain/system/jobs/_report.py",
+      "line": 74,
+      "note": "litestar_queues @task(\"reports.export_team_summary\"); discovered by AutowireConfig(integrations=[\"queues\"]) (config.py:71-75)."
+    },
+    {
+      "id": "EP-17",
+      "kind": "main",
+      "symbol": "tools.build_docs.main",
+      "file": "tools/build_docs.py",
+      "line": 39,
+      "note": "Dev/docs tooling script (if __name__ == \"__main__\" line 53); not part of the runtime app."
+    },
+    {
+      "id": "EP-18",
+      "kind": "main",
+      "symbol": "tools.manage_assets",
+      "file": "tools/manage_assets.py",
+      "line": 44,
+      "note": "Dev tooling; anonymous __main__ block."
+    },
+    {
+      "id": "EP-19",
+      "kind": "main",
+      "symbol": "tools.post_builds",
+      "file": "tools/post_builds.py",
+      "line": 107,
+      "note": "Build tooling; anonymous __main__ block."
+    },
+    {
+      "id": "EP-20",
+      "kind": "cli",
+      "symbol": "tools.deploy.k8s.deploy.cli",
+      "file": "tools/deploy/k8s/deploy.py",
+      "line": 463,
+      "note": "k8s deploy click group; __main__ at line 686."
+    },
+    {
+      "id": "EP-21",
+      "kind": "cli",
+      "symbol": "tools.deploy.k8s.deploy.deploy",
+      "file": "tools/deploy/k8s/deploy.py",
+      "line": 501
+    },
+    {
+      "id": "EP-22",
+      "kind": "cli",
+      "symbol": "tools.deploy.k8s.deploy.delete",
+      "file": "tools/deploy/k8s/deploy.py",
+      "line": 585
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:app.domain.accounts.controllers",
+      "reason": "Never imported explicitly; discovered at runtime by AutowirePlugin(domain_packages=[\"app.domain\"]) (config.py:71-75, server/plugins.py:67)."
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:app.domain.teams.controllers",
+      "reason": "Autowire-discovered controllers serving /api/teams/*."
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:app.domain.system.jobs",
+      "reason": "Queue tasks discovered via AutowireConfig integrations=[\"queues\"]; also imported by config.py:18."
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:app.cli.commands",
+      "reason": "Lazily imported in ApplicationCore.on_cli_init (server/core.py:179)."
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:app.domain.accounts.jobs",
+      "reason": "Email + OAuth refresh tasks enqueued by name (security/_config.py:101-110) and cron."
+    },
+    {
+      "id": "NC-06",
+      "kind": "not_unprotected_route",
+      "method": "GET",
+      "path": "/health",
+      "reason": "Intentionally public health check (PublicController, system/controllers/_system.py:22)."
+    },
+    {
+      "id": "NC-07",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/access/login",
+      "reason": "Intentional public login. Registered at runtime by litestar_security LocalAuth (route_prefix \"/api/access\", register_routes=True; domain/accounts/security/_config.py:96,263-264), not by repo source; FE caller src/js/web/src/lib/api-client.ts:10.",
+      "note": "Library-registered route; deliberately excluded from http_routes (see report)."
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "app.domain.accounts.services._user.UserService.upload_avatar",
+      "expected_entrypoint_path": "/api/me/avatar",
+      "min_hops": 1,
+      "note": "ProfileController.upload_avatar -> users_service.upload_avatar (_profile.py:137)."
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "app.domain.teams.services._team.TeamService.to_model_on_create",
+      "expected_entrypoint_path": "/api/teams",
+      "min_hops": 1,
+      "note": "POST /api/teams -> teams_service.create (inherited advanced_alchemy) -> to_model_on_create hook; conservative min_hops."
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "app.domain.accounts.jobs._oauth_refresh._refresh_account",
+      "expected_entrypoint_path": "app.domain.accounts.jobs._oauth_refresh.refresh_oauth_tokens",
+      "min_hops": 2,
+      "note": "cron task -> run_refresh_oauth_tokens -> _refresh_account (httpx POST to GitHub)."
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "app.domain.system.jobs._maintenance._delete_expired_rows",
+      "expected_entrypoint_path": "app.domain.system.jobs._maintenance.cleanup_auth_tokens",
+      "min_hops": 2
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "app.lib.email.service.AppEmailService.send_email",
+      "expected_entrypoint_path": "app.domain.accounts.jobs._email.send_welcome_email_task",
+      "min_hops": 2,
+      "note": "send_welcome_email_task -> AppEmailService.send_welcome_email -> send_email (service.py:151)."
+    }
+  ]
+}
