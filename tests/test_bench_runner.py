@@ -378,7 +378,9 @@ def test_compare_scores_are_fractions_reported_in_percentage_points() -> None:
     assert "imports.recall dropped 3.00 pp" in report
 
 
-def test_subset_compare_ignores_unselected_baseline_repos(tmp_path: Path) -> None:
+def test_subset_compare_ignores_unselected_baseline_repos(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     bare, sha = _create_bare_repo(tmp_path)
     corpus = tmp_path / "corpus.toml"
     entry_tmpl = """
@@ -397,12 +399,20 @@ key_sha256 = ""
     corpus.write_text(
         'schema_version = "2.1"\n'
         + entry_tmpl.format(slug="mini-py", repo=bare, sha=sha)
-        + entry_tmpl.format(slug="other-repo", repo=tmp_path / "absent.git", sha="f" * 40),
+        + entry_tmpl.format(slug="other-repo", repo=bare, sha=sha),
         encoding="utf-8",
     )
     baseline_path = tmp_path / "baseline.json"
     baseline_path.write_text(
-        json.dumps({"repos": {"mini-py": {"status": "PASS"}, "other-repo": {"status": "PASS"}}}),
+        json.dumps(
+            {
+                "repos": {
+                    "mini-py": {"status": "PASS"},
+                    "other-repo": {"status": "PASS"},
+                    "retired-repo": {"status": "PASS"},
+                }
+            }
+        ),
         encoding="utf-8",
     )
     common = [
@@ -413,7 +423,13 @@ key_sha256 = ""
     ]
 
     subset_rc = run_main([*common, "--out", str(tmp_path / "subset.json"), "--repos", "mini-py"])
+    subset_report = capsys.readouterr().out
     assert subset_rc == 0
+    assert "MISSING" not in subset_report
 
     full_rc = run_main([*common, "--out", str(tmp_path / "full.json")])
+    full_report = capsys.readouterr().out
     assert full_rc == 1
+    full_payload = json.loads((tmp_path / "full.json").read_text(encoding="utf-8"))
+    assert full_payload["summary"]["failed"] == 0
+    assert "retired-repo: PASS -> MISSING" in full_report
