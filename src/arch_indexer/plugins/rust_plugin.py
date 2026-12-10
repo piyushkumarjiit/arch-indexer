@@ -184,6 +184,49 @@ def _rel_to(path: Path, root: Path) -> str:
         return str(path)
 
 
+def _collect_external_macro_calls(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    crate_name: str,
+    ws_crates: dict[str, str],
+    explicit_imports: dict[str, str],
+    unresolved_refs: list[dict[str, Any]],
+) -> None:
+    """Emit call-site unresolved refs for external macro invocations (e.g. ``sqlx::query!``)."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "macro_invocation":
+            macro_node = node.child_by_field_name("macro")
+            macro_text = _node_text(macro_node, source_bytes)
+            if "::" in macro_text:
+                target_sym = macro_text.replace("::", ".").strip(".")
+            elif macro_text in explicit_imports:
+                target_sym = explicit_imports[macro_text]
+            else:
+                target_sym = ""
+            if target_sym:
+                head = target_sym.split(".", 1)[0]
+                if (
+                    head
+                    and head not in _STD_CRATES
+                    and head not in ("crate", "self", "super", crate_name)
+                    and head not in ws_crates
+                ):
+                    unresolved_refs.append(
+                        {
+                            "file_path": rel_path,
+                            "line": node.start_point[0] + 1,
+                            "raw_symbol": target_sym,
+                            "language": "rust",
+                            "ref_kind": "call",
+                            "ref_role": "method_call",
+                        }
+                    )
+        stack.extend(reversed(node.children))
+
+
 class _RustRouteCollector:
     """Collects CLI ``main`` and Axum/Actix-web HTTP route entrypoints across a Rust unit."""
 
@@ -987,18 +1030,55 @@ class RustPlugin(LanguagePlugin):
             )
             facts.extend(file_facts)
             for fact in file_facts:
-                if fact.get("kind") == "call" and fact.get("name_fqname") in known_fqnames:
+                if fact.get("kind") != "call":
+                    continue
+                fq = fact.get("name_fqname")
+                if fq and fq in known_fqnames:
                     references.append(
                         {
                             "file_path": rel_path,
                             "line": int(fact.get("line") or 1),
                             "col": int(fact.get("col") or 0),
-                            "symbol_fqname": fact["name_fqname"],
+                            "symbol_fqname": fq,
                             "ref_kind": "call",
                             "enclosing_fqname": fact.get("enclosing_fqname") or module_name,
                             "ref_role": "method_call",
                         }
                     )
+                    continue
+                raw_text = str(fact.get("name_text") or "")
+                if fq:
+                    ext_sym = fq
+                elif "::" in raw_text:
+                    ext_sym = raw_text.split("(", 1)[0].replace("::", ".").strip(".")
+                else:
+                    continue
+                head = ext_sym.split(".", 1)[0]
+                if (
+                    head
+                    and head not in _STD_CRATES
+                    and head not in ("crate", "self", "super", crate_name)
+                    and head not in ws_crates
+                ):
+                    unresolved_refs.append(
+                        {
+                            "file_path": rel_path,
+                            "line": int(fact.get("line") or 1),
+                            "raw_symbol": ext_sym,
+                            "language": "rust",
+                            "ref_kind": "call",
+                            "ref_role": "method_call",
+                        }
+                    )
+            _collect_external_macro_calls(
+                tree.root_node,
+                source_bytes,
+                rel_path,
+                crate_name,
+                ws_crates,
+                explicit_imports,
+                unresolved_refs,
+            )
             if include_tests or not is_test_path(rel_path):
                 route_collector.collect_file(
                     tree.root_node, module_name, rel_path, source_bytes, explicit_imports

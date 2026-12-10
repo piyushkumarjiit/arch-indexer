@@ -426,7 +426,7 @@ _DECL_REF_KINDS = ("type", "read")
 # scip-java gives every method/constructor occurrence a ``().`` descriptor, so a Java
 # reference that is not ``call`` (field/param/return type, annotation, qualifier,
 # instanceof) never issues a boundary request and emits evidence only.
-_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go")
+_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go", ".rs")
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",

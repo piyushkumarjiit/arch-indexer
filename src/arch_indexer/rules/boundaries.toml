@@ -1826,3 +1826,115 @@ match = { package = "github.com/google/go-github", anchor = "root" }
 ecosystems = ["go"]
 confidence = "exact"
 examples = { positive = ["github.com/google/go-github/v60/github.NewClient"], negative = ["github.com/acme/github_helper"] }
+
+# --- Rust (cargo) ecosystem rules ---
+
+[[rule]]
+id = "builtin:cargo.sqlx"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::PgPool::connect", "sqlx::query!"], negative = ["my_sqlx_helper::run"] }
+
+[[rule]]
+id = "builtin:cargo.sea_orm"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sea_orm"
+label = "SQL database (SeaORM)"
+match = { package = "sea_orm", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sea_orm::Database::connect"], negative = ["my_sea_orm_helper::run"] }
+
+[[rule]]
+id = "builtin:cargo.reqwest"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "reqwest", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["reqwest::Client::new"], negative = ["my_reqwest_helper::get"] }
+
+[[rule]]
+id = "builtin:cargo.redis"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "redis"
+label = "Redis"
+match = { package = "redis", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["redis::Client::open"], negative = ["my_redis_helper::open"] }
+
+[[rule]]
+id = "builtin:cargo.aws_sdk_s3"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "s3"
+label = "Amazon S3"
+match = { package = "aws_sdk_s3", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["aws_sdk_s3::Client::new"], negative = ["my_s3_helper::get"] }
+
+[[rule]]
+id = "builtin:cargo.aws_sdk_dynamodb"
+kind = "data_store"
+boundary_kind = "nosql"
+canonical = "dynamodb"
+label = "Amazon DynamoDB"
+match = { package = "aws_sdk_dynamodb", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["aws_sdk_dynamodb::Client::new"], negative = ["my_dynamodb_helper::put"] }
+
+[[rule]]
+id = "builtin:cargo.aws_sdk_sqs"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "sqs"
+label = "Amazon SQS"
+match = { package = "aws_sdk_sqs", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["aws_sdk_sqs::Client::new"], negative = ["my_sqs_helper::send"] }
+
+[[rule]]
+id = "builtin:cargo.mongodb"
+kind = "data_store"
+boundary_kind = "nosql"
+canonical = "mongodb"
+label = "MongoDB"
+match = { package = "mongodb", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["mongodb::Client::with_uri_str"], negative = ["my_mongodb_helper::find"] }
+
+[[rule]]
+id = "builtin:cargo.lapin"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "rabbitmq"
+label = "RabbitMQ"
+match = { package = "lapin", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["lapin::Connection::connect"], negative = ["my_lapin_helper::publish"] }
+
+[[rule]]
+id = "builtin:cargo.lettre"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail"
+match = { package = "lettre", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["lettre::SmtpTransport::relay"], negative = ["my_lettre_helper::send"] }
