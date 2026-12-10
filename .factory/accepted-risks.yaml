@@ -1,0 +1,47 @@
+version: 1
+risks:
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/core/store.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants or internal identifiers
+      and all query values are bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/mcp/flow_handler.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/mcp/handlers.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query
+    tool: sast
+    scope: src/arch_indexer/query.py
+    reason: >-
+      False positive: sqlite3 conn.execute calls (not SQLAlchemy) where any
+      interpolated SQL fragments are module constants and all query values are
+      bound via ? parameters.
+    approved_by: captain
+    expires: 2027-12-09
+  - id: generic-api-key
+    tool: secrets
+    scope: benchmarks/corpus.toml
+    reason: >-
+      False positive: key_sha256 entries in benchmarks/corpus.toml are public
+      SHA-256 checksums of benchmark answer-key JSON files, not API keys or
+      credentials.
+    approved_by: captain
+    expires: 2027-12-09

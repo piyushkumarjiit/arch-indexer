@@ -58,6 +58,13 @@ scope:
     - "**/uv.lock"
     - "requirements/**"
     - "changelog.d/**"
+    - "tests/**"
+    - "viewer-app/test/**"
+    - "**/*.test.ts"
+    - "**/*.test.tsx"
+    - "**/*.test.js"
+    - "**/*.test.jsx"
+    - "benchmarks/keys/**"
   approval_paths:
     - "**/pom.xml"
     - "**/build.gradle"
