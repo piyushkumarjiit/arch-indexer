@@ -18,6 +18,8 @@ from typing import Any
 
 from arch_indexer.bench.compare import compare_runs
 from arch_indexer.bench.fetch import CorpusEntry, fetch_repo, load_corpus
+from arch_indexer.bench.reach_bench import benchmark_reach
+from arch_indexer.bench.score import score_repo, verify_key_sha256
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.source_scope import is_test_path, is_tool_config_file
 from arch_indexer.core.toolchain import get_repo_files
@@ -201,7 +203,12 @@ def _check_edit_equivalence(
 
 
 def benchmark_repo(
-    entry: CorpusEntry, scratch_dir: Path, timeout_sec: int, cmd_prefix: list[str] | None = None
+    entry: CorpusEntry,
+    scratch_dir: Path,
+    timeout_sec: int,
+    cmd_prefix: list[str] | None = None,
+    *,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run the full deterministic Tier-2 benchmark pipeline for a single repo."""
     prefix = cmd_prefix or [sys.executable, "-m", "arch_indexer.cli"]
@@ -259,14 +266,16 @@ def benchmark_repo(
     ]
     a_rc, _, _, a_out, _, a_to = run_timed_cmd(audit_cmd, timeout_sec)
     audit_info: dict[str, Any] = {"exit_code": a_rc, "timed_out": a_to}
+    audit_payload: dict[str, Any] | None = None
     if a_out.strip().startswith("{"):
         try:
-            audit_payload = json.loads(a_out)
+            parsed = json.loads(a_out)
         except json.JSONDecodeError:
             audit_info["parse_error"] = True
         else:
-            if isinstance(audit_payload, dict):
-                audit_info["ai_audit_keys"] = sorted(audit_payload.get("ai_audit", {}).keys())
+            if isinstance(parsed, dict):
+                audit_payload = parsed
+                audit_info["ai_audit_keys"] = sorted(parsed.get("ai_audit", {}).keys())
 
     failures: list[str] = []
     if not noop_ok:
@@ -276,7 +285,7 @@ def benchmark_repo(
     if a_to or a_rc != 0:
         failures.append(f"check-arch failed (rc={a_rc})")
 
-    return {
+    result: dict[str, Any] = {
         "slug": entry.slug,
         "track": entry.track,
         "status": "FAIL" if failures else "PASS",
@@ -286,6 +295,27 @@ def benchmark_repo(
         "edit_equivalence": edit_eq,
         "ai_audit": audit_info,
     }
+
+    if entry.key_path:
+        base = repo_root or Path.cwd()
+        key_file = (
+            Path(entry.key_path) if Path(entry.key_path).is_absolute() else base / entry.key_path
+        )
+        if entry.key_sha256 or key_file.exists():
+            key_data = verify_key_sha256(key_file, entry.key_sha256)
+            db_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_db
+            result.update(
+                score_repo(key_data, graph=graph, db_path=db_path, audit_payload=audit_payload)
+            )
+            result["reach"] = benchmark_reach(
+                db_path,
+                key_data.get("reach_queries", []),
+                repo_dir=repo_dir,
+                cli_prefix=prefix,
+                run_cli=True,
+            )
+
+    return result
 
 
 def run_benchmark(
@@ -300,10 +330,16 @@ def run_benchmark(
 ) -> dict[str, Any]:
     """Execute benchmark over selected corpus entries and write schema v2.1 JSON."""
     entries = load_corpus(corpus_path, track=track, repos=repos)
+    resolved_corpus = corpus_path.resolve()
+    repo_root = (
+        resolved_corpus.parent.parent if resolved_corpus.parent.name == "benchmarks" else Path.cwd()
+    )
     results: dict[str, dict[str, Any]] = {}
     for e in entries:
         try:
-            results[e.slug] = benchmark_repo(e, scratch_dir, timeout_sec, cmd_prefix)
+            results[e.slug] = benchmark_repo(
+                e, scratch_dir, timeout_sec, cmd_prefix, repo_root=repo_root
+            )
         except Exception as exc:
             results[e.slug] = {
                 "slug": e.slug,
@@ -312,6 +348,7 @@ def run_benchmark(
                 "failure_reason": f"{type(exc).__name__}: {exc}",
             }
     passed_count = sum(1 for r in results.values() if r["status"] == "PASS")
+    key_changelog_total = sum(int(r.get("key_changelog_count", 0)) for r in results.values())
     payload: dict[str, Any] = {
         "schema_version": "2.1",
         "tier": "2-only",
@@ -321,7 +358,7 @@ def run_benchmark(
             "platform": platform.platform(),
             "runner_label": os.environ.get("RUNNER_LABEL", platform.node()),
         },
-        "key_changelog_total": 0,
+        "key_changelog_total": key_changelog_total,
         "repos": results,
         "summary": {
             "total": len(results),
