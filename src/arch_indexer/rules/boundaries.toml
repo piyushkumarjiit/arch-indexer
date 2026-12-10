@@ -1833,12 +1833,177 @@ examples = { positive = ["github.com/google/go-github/v60/github.NewClient"], ne
 id = "builtin:cargo.sqlx"
 kind = "data_store"
 boundary_kind = "sql"
-canonical = "postgres"
-label = "PostgreSQL"
+canonical = "sql"
+label = "SQL database (sqlx)"
 match = { package = "sqlx", anchor = "root" }
 ecosystems = ["cargo"]
 confidence = "exact"
-examples = { positive = ["sqlx::PgPool::connect", "sqlx::query!"], negative = ["my_sqlx_helper::run"] }
+examples = { positive = ["sqlx::query!", "sqlx::Pool::connect"], negative = ["my_sqlx_helper::run"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.postgres"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx.postgres", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::postgres::PgPool"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.pgpool"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx.PgPool", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::PgPool::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.pgpooloptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx.PgPoolOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::PgPoolOptions::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.pgconnection"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx.PgConnection", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::PgConnection::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.pgconnectoptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "sqlx.PgConnectOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::PgConnectOptions::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.mysql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "sqlx.mysql", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::mysql::MySqlPool"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.mysqlpool"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "sqlx.MySqlPool", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::MySqlPool::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.mysqlpooloptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "sqlx.MySqlPoolOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::MySqlPoolOptions::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.mysqlconnection"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "sqlx.MySqlConnection", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::MySqlConnection::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.mysqlconnectoptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "sqlx.MySqlConnectOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::MySqlConnectOptions::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "sqlx.sqlite", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::sqlite::SqlitePool"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.sqlitepool"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "sqlx.SqlitePool", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::SqlitePool::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.sqlitepooloptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "sqlx.SqlitePoolOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::SqlitePoolOptions::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.sqliteconnection"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "sqlx.SqliteConnection", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::SqliteConnection::connect"], negative = ["sqlx::query!"] }
+
+[[rule]]
+id = "builtin:cargo.sqlx.sqliteconnectoptions"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "sqlx.SqliteConnectOptions", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["sqlx::SqliteConnectOptions::connect"], negative = ["sqlx::query!"] }
 
 [[rule]]
 id = "builtin:cargo.sea_orm"

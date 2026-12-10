@@ -32,6 +32,8 @@ from arch_indexer.plugins.base import (
 
 _RUST_LANGUAGE = Language(tsrust.language())
 _STD_CRATES = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+_SQLX_BACKENDS = ("postgres", "mysql", "sqlite")
+_SQLX_BACKEND_PREFIXES = ("pg", "postgres", "mysql", "sqlite")
 _HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "any"})
 _AXUM_PARAM_RE = re.compile(r"(?<=/):([A-Za-z_][A-Za-z0-9_]*)")
 _AXUM_WILD_RE = re.compile(r"(?<=/)\*([A-Za-z_][A-Za-z0-9_]*)")
@@ -113,8 +115,8 @@ def _visibility_for_rust_node(node: Node, source_bytes: bytes) -> str:
     return "internal"
 
 
-def _cargo_dependency_idents(data: dict[str, Any]) -> list[str]:
-    """Return the crate identifiers a manifest declares as dependencies (``-`` -> ``_``)."""
+def _cargo_dependencies(data: dict[str, Any]) -> dict[str, list[str]]:
+    """Map each declared dependency's crate identifier (``-`` -> ``_``) to its features."""
     tables: list[Any] = []
     sections = ("dependencies", "dev-dependencies", "build-dependencies")
     tables.extend(data.get(sec) for sec in sections)
@@ -123,22 +125,37 @@ def _cargo_dependency_idents(data: dict[str, Any]) -> list[str]:
         for cfg in target.values():
             if isinstance(cfg, dict):
                 tables.extend(cfg.get(sec) for sec in sections)
-    return sorted(
-        {
-            str(name).strip().replace("-", "_")
-            for table in tables
-            if isinstance(table, dict)
-            for name in table
-        }
-    )
+    deps: dict[str, set[str]] = {}
+    for table in tables:
+        if not isinstance(table, dict):
+            continue
+        for name, spec in table.items():
+            features = deps.setdefault(str(name).strip().replace("-", "_"), set())
+            if isinstance(spec, dict) and isinstance(spec.get("features"), list):
+                features.update(f for f in spec["features"] if isinstance(f, str))
+    return {name: sorted(features) for name, features in sorted(deps.items())}
 
 
-def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], list[str]]:
-    """Return ``(crate_ident, workspace_members, dependency_idents)`` from a ``Cargo.toml``."""
+def _external_call_symbol(sym: str, external_crates: set[str], sqlx_backend: str) -> str | None:
+    """Return the boundary symbol for an external call, or ``None`` when ``sym`` is not external.
+
+    A ``sqlx`` call that names no backend is qualified with the crate's single enabled
+    sqlx backend feature so it classifies as that database.
+    """
+    head, _, rest = sym.partition(".")
+    if head not in external_crates:
+        return None
+    if head == "sqlx" and sqlx_backend and not rest.lower().startswith(_SQLX_BACKEND_PREFIXES):
+        return f"sqlx.{sqlx_backend}.{rest}" if rest else f"sqlx.{sqlx_backend}"
+    return sym
+
+
+def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], dict[str, list[str]]]:
+    """Return ``(crate_ident, workspace_members, dependencies)`` from a ``Cargo.toml``."""
     try:
         data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
     except Exception:
-        return "", [], []
+        return "", [], {}
     pkg = data.get("package")
     crate_name = (
         pkg["name"].strip().replace("-", "_")
@@ -151,7 +168,7 @@ def _parse_cargo_manifest(cargo_path: Path) -> tuple[str, list[str], list[str]]:
         if isinstance(ws, dict) and isinstance(ws.get("members"), list)
         else []
     )
-    return crate_name, members, _cargo_dependency_idents(data)
+    return crate_name, members, _cargo_dependencies(data)
 
 
 def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> str:
@@ -209,6 +226,7 @@ def _collect_external_macro_calls(
     source_bytes: bytes,
     rel_path: str,
     external_crates: set[str],
+    sqlx_backend: str,
     explicit_imports: dict[str, str],
     unresolved_refs: list[dict[str, Any]],
 ) -> None:
@@ -225,12 +243,13 @@ def _collect_external_macro_calls(
                 target_sym = explicit_imports[macro_text]
             else:
                 target_sym = ""
-            if target_sym and target_sym.split(".", 1)[0] in external_crates:
+            ext_sym = _external_call_symbol(target_sym, external_crates, sqlx_backend)
+            if ext_sym:
                 unresolved_refs.append(
                     {
                         "file_path": rel_path,
                         "line": node.start_point[0] + 1,
-                        "raw_symbol": target_sym,
+                        "raw_symbol": ext_sym,
                         "language": "rust",
                         "ref_kind": "call",
                         "ref_role": "method_call",
@@ -688,7 +707,7 @@ class RustPlugin(LanguagePlugin):
             and "target" not in Path(rel).parts
             and not any(ex in Path(rel).parts for ex in EXCLUDED_DIR_NAMES)
         ]
-        manifests: dict[Path, tuple[str, list[str], list[str]]] = {
+        manifests: dict[Path, tuple[str, list[str], dict[str, list[str]]]] = {
             ct: _parse_cargo_manifest(ct) for ct in cargo_tomls
         }
         for ct, (_cname, members, _deps) in list(manifests.items()):
@@ -1005,11 +1024,14 @@ class RustPlugin(LanguagePlugin):
         unit_dir_rel = str(unit.metadata.get("unit_dir") or ".")
         crate_name = str(unit.metadata.get("crate_name") or "crate")
         ws_crates = dict(unit.metadata.get("workspace_crates") or {})
+        cargo_deps = dict(unit.metadata.get("cargo_dependencies") or {})
         external_crates = {
             dep
-            for dep in unit.metadata.get("cargo_dependencies") or ()
+            for dep in cargo_deps
             if dep not in ws_crates and dep not in _STD_CRATES and dep != crate_name
         }
+        sqlx_backends = [b for b in _SQLX_BACKENDS if b in cargo_deps.get("sqlx", ())]
+        sqlx_backend = sqlx_backends[0] if len(sqlx_backends) == 1 else ""
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
@@ -1066,12 +1088,13 @@ class RustPlugin(LanguagePlugin):
                     continue
                 raw_text = str(fact.get("name_text") or "")
                 if fq:
-                    ext_sym = fq
+                    call_sym = fq
                 elif "::" in raw_text:
-                    ext_sym = raw_text.split("(", 1)[0].replace("::", ".").strip(".")
+                    call_sym = raw_text.split("(", 1)[0].replace("::", ".").strip(".")
                 else:
                     continue
-                if ext_sym.split(".", 1)[0] in external_crates:
+                ext_sym = _external_call_symbol(call_sym, external_crates, sqlx_backend)
+                if ext_sym:
                     unresolved_refs.append(
                         {
                             "file_path": rel_path,
@@ -1087,6 +1110,7 @@ class RustPlugin(LanguagePlugin):
                 source_bytes,
                 rel_path,
                 external_crates,
+                sqlx_backend,
                 explicit_imports,
                 unresolved_refs,
             )

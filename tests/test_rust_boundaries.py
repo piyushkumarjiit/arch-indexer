@@ -13,7 +13,7 @@ from arch_indexer.indexer import run_index
 
 
 def _index_crate(root: Path, name: str, deps: list[str], files: dict[str, str]) -> dict:
-    dep_lines = "\n".join(f'{d} = "1.0"' for d in deps)
+    dep_lines = "\n".join(d if "=" in d else f'{d} = "1.0"' for d in deps)
     (root / "Cargo.toml").write_text(
         f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n[dependencies]\n{dep_lines}\n',
         encoding="utf-8",
@@ -74,7 +74,7 @@ def test_sqlx_query_macro_and_pgpool_emit_postgres_edge(tmp_path: Path) -> None:
     graph = _index_crate(
         tmp_path,
         "sqlx-app",
-        ["sqlx"],
+        ['sqlx = { version = "0.7", features = ["runtime-tokio", "postgres"] }'],
         {
             "src/lib.rs": (
                 "use sqlx::PgPool;\n\n"
@@ -186,3 +186,66 @@ def test_declared_dependency_with_dash_still_emits_boundary(tmp_path: Path) -> N
         },
     )
     assert ("sym:s3_app.put", "ds:s3") in _boundary_edges(graph)
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("sqlx::PgPool::connect", "postgres"),
+        ("sqlx::postgres::PgPoolOptions::new", "postgres"),
+        ("sqlx::PgConnection::connect", "postgres"),
+        ("sqlx::MySqlPool::connect", "mysql"),
+        ("sqlx::mysql::MySqlPoolOptions::new", "mysql"),
+        ("sqlx::SqlitePool::connect", "sqlite"),
+        ("sqlx::sqlite::SqliteConnectOptions::new", "sqlite"),
+        ("sqlx::query!", "sql"),
+        ("sqlx::Pool::connect", "sql"),
+    ],
+)
+def test_sqlx_rules_label_each_backend(token: str, expected: str) -> None:
+    hit = BoundaryRuleIndex().classify_token_rule(token, ecosystem="cargo")
+    assert hit is not None
+    assert (hit[0], hit[2]) == ("datastore", expected)
+
+
+def _sqlx_targets(tmp_path: Path, dep: str, body: str) -> set[str]:
+    graph = _index_crate(tmp_path, "db-app", [dep], {"src/lib.rs": body})
+    return {t for s, t in _boundary_edges(graph) if s.startswith("sym:db_app.")}
+
+
+_QUERY_ONLY = 'pub async fn q() {\n    let _ = sqlx::query!("SELECT 1");\n}\n'
+
+
+def test_sqlx_query_without_backend_feature_is_neutral_sql(tmp_path: Path) -> None:
+    assert _sqlx_targets(tmp_path, "sqlx", _QUERY_ONLY) == {"ds:sql"}
+
+
+def test_sqlx_mysql_and_sqlite_pools_are_not_labelled_postgres(tmp_path: Path) -> None:
+    body = (
+        "pub async fn m(url: &str) {\n    let _ = sqlx::MySqlPool::connect(url).await;\n}\n"
+        "pub async fn s(url: &str) {\n    let _ = sqlx::SqlitePool::connect(url).await;\n}\n"
+    )
+    assert _sqlx_targets(tmp_path, "sqlx", body) == {"ds:mysql", "ds:sqlite"}
+
+
+@pytest.mark.parametrize(
+    ("features", "expected"),
+    [
+        ('["runtime-tokio", "sqlite"]', "ds:sqlite"),
+        ('["mysql"]', "ds:mysql"),
+        ('["postgres"]', "ds:postgres"),
+        ('["postgres", "mysql"]', "ds:sql"),
+        ('["runtime-tokio"]', "ds:sql"),
+    ],
+)
+def test_sqlx_query_uses_single_enabled_backend_feature(
+    tmp_path: Path, features: str, expected: str
+) -> None:
+    dep = f'sqlx = {{ version = "0.7", features = {features} }}'
+    assert _sqlx_targets(tmp_path, dep, _QUERY_ONLY) == {expected}
+
+
+def test_sqlx_explicit_backend_type_wins_over_feature(tmp_path: Path) -> None:
+    dep = 'sqlx = { version = "0.7", features = ["postgres", "sqlite"] }'
+    body = "pub async fn s(url: &str) {\n    let _ = sqlx::SqlitePool::connect(url).await;\n}\n"
+    assert _sqlx_targets(tmp_path, dep, body) == {"ds:sqlite"}

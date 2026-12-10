@@ -224,6 +224,8 @@ class BoundaryRuleIndex:
     def _classify_uncached(
         self, token: str, ecosystem: str | None
     ) -> tuple[str, str, str, str, str] | None:
+        if (ecosystem or "").lower() == "cargo":
+            token = token.replace("::", ".")
         lowered = token.lower()
         lang = "go" if (ecosystem or "").lower() == "go" else None
         root = canonical_root(token, language=lang)
