@@ -24,7 +24,7 @@ def _chain_matches_query(chain: dict[str, Any], expected_ep: str, min_hops: int)
     sym = str(ep.get("symbol_fqname") or "")
     if expected_ep.startswith("/"):
         return bool(route and normalize_route_path(route) == normalize_route_path(expected_ep))
-    return _symbols_match(expected_ep, sym) or (route == expected_ep)
+    return bool(sym and _symbols_match(expected_ep, sym)) or (route == expected_ep)
 
 
 def benchmark_reach(

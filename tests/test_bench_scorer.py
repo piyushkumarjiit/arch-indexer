@@ -268,9 +268,7 @@ def test_ci_workflow_has_key_guard_and_nightly_job() -> None:
 
 def _run_key_guard(tmp_path: Path, changed_files: list[str]) -> int:
     script = next(
-        step["run"]
-        for step in _load_ci_workflow()["jobs"]["key-guard"]["steps"]
-        if "run" in step
+        step["run"] for step in _load_ci_workflow()["jobs"]["key-guard"]["steps"] if "run" in step
     )
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -359,4 +357,93 @@ def test_exhaustive_boundaries_ignore_fileless_graph_records(tmp_path: Path) -> 
     res = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")
     for cat in ("data_stores", "external_sinks"):
         s = res["scores"][cat]
+        assert (s["tp"], s["fp"], s["fn"], s["precision"]) == (1, 0, 0, 1.0)
+
+
+def test_qualified_key_symbol_requires_qualified_suffix() -> None:
+    from arch_indexer.bench.reach_bench import _chain_matches_query
+    from arch_indexer.bench.score import _symbols_match
+
+    assert not _symbols_match("rg::main", "other::main")
+    assert _symbols_match("rg::main", "crates.rg.main")
+    assert _symbols_match("main", "rg::main")
+    chain = {"edges": [{}], "entrypoint": {"symbol_fqname": "other.main"}}
+    assert not _chain_matches_query(chain, "rg::main", 1)
+    chain_ok = {"edges": [{}], "entrypoint": {"symbol_fqname": "rg.main"}}
+    assert _chain_matches_query(chain_ok, "rg::main", 1)
+
+
+def test_out_of_scope_emissions_are_neutral(tmp_path: Path) -> None:
+    from arch_indexer.bench.score import _score_entrypoints, _score_http_routes
+
+    key_routes = [
+        {"method": "GET", "path": "/opt", "note": "default false"},
+        {"method": "GET", "path": "/a"},
+    ]
+    emitted = [
+        {"method": "GET", "route_or_trigger": "/opt", "file_path": "app/r.py"},
+        {"method": "GET", "route_or_trigger": "/a", "file_path": "app/r.py"},
+        {"method": "GET", "route_or_trigger": "/demo", "file_path": "examples/demo.py"},
+    ]
+    r = _score_http_routes(key_routes, emitted)
+    assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)
+
+    key_eps = [
+        {"kind": "cli", "symbol": "rg::main", "file": "crates/rg/main.rs"},
+        {"kind": "cli", "symbol": "demo::main", "file": "examples/demo.rs"},
+    ]
+    eeps = [
+        {"kind": "cli", "symbol_fqname": "rg.main", "file_path": "crates/rg/main.rs"},
+        {"kind": "cli", "symbol_fqname": "demo.main", "file_path": "examples/demo.rs"},
+        {"kind": "cli", "symbol_fqname": "tool.main", "file_path": "tools/tool.rs"},
+    ]
+    e = _score_entrypoints(key_eps, eeps)
+    assert (e["tp"], e["fp"], e["fn"]) == (1, 1, 0)
+
+    key_data = {
+        "exhaustive": {"data_stores": True},
+        "data_stores": [
+            {"id": "DS-1", "canonical": "redis", "file": "app/api.py"},
+            {"id": "DS-2", "canonical": "sqlite", "file": "app/dev.py", "note": "default false"},
+        ],
+    }
+    graph = {
+        "files": [],
+        "nodes": [],
+        "edges": [
+            {"source": "fn:a", "target": "ds:redis", "file": "app/api.py"},
+            {"source": "fn:b", "target": "ds:sqlite", "file": "app/dev.py"},
+            {"source": "fn:c", "target": "ds:postgres", "file": "examples/x.py"},
+        ],
+    }
+    ds = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")["scores"]["data_stores"]
+    assert (ds["tp"], ds["fp"], ds["fn"], ds["precision"]) == (1, 0, 0, 1.0)
+
+
+def test_boundary_records_scored_from_evidence(tmp_path: Path) -> None:
+    key_data = {
+        "exhaustive": {"data_stores": True, "external_sinks": True},
+        "data_stores": [{"id": "DS-1", "canonical": "redis", "file": "app/api.py"}],
+        "external_sinks": [{"id": "EXT-1", "canonical": "stripe", "file": "app/billing.py"}],
+    }
+    graph = {
+        "files": [{"path": "app/api.py", "module_id": "mod:app/api"}],
+        "nodes": [{"id": "fn:a", "module_id": "mod:app.api.other", "file": "app/api.py"}],
+        "edges": [{"source": "fn:a", "target": "ds:redis"}],
+        "data_stores": [
+            {"id": "ds:redis", "kind": "cache", "label": "redis", "evidence": ["app/api.py:3"]}
+        ],
+        "external_sinks": [],
+        "unlinked_external_sinks": [
+            {
+                "id": "ext:stripe",
+                "kind": "pay",
+                "label": "stripe",
+                "evidence": ["app/billing.py:10"],
+            }
+        ],
+    }
+    scores = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")["scores"]
+    for cat in ("data_stores", "external_sinks"):
+        s = scores[cat]
         assert (s["tp"], s["fp"], s["fn"], s["precision"]) == (1, 0, 0, 1.0)

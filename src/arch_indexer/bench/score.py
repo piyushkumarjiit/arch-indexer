@@ -88,21 +88,27 @@ def _norm_sym(sym: str | None) -> str:
 
 def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
     ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
-    if not ks or not es or ks == es or ks.endswith("." + es) or es.endswith("." + ks):
+    if not ks or not es:
         return True
-    return ks.rsplit(".", 1)[-1] == es.rsplit(".", 1)[-1]
+    if "." in ks:
+        return es == ks or es.endswith("." + ks)
+    return es.rsplit(".", 1)[-1] == ks
 
 
 def _norm_file(path: str | None) -> str:
     return (path or "").replace("\\", "/").lstrip("./").lower()
 
 
+def _is_example_path(path: str | None) -> bool:
+    fp = _norm_file(path)
+    return fp.startswith(("examples/", "example/")) or "/examples/" in fp or "/example/" in fp
+
+
 def _in_scope(item: dict[str, Any]) -> bool:
     note = item.get("note")
     if isinstance(note, str) and "default false" in note.lower():
         return False
-    fp = _norm_file(item.get("file"))
-    return not (fp.startswith(("examples/", "example/")) or "/examples/" in fp or "/example/" in fp)
+    return not _is_example_path(item.get("file"))
 
 
 def _norm_mod(target: str | None) -> str:
@@ -149,12 +155,15 @@ def _score_http_routes(
     key_routes: list[dict[str, Any]], emitted_routes: list[dict[str, Any]]
 ) -> dict[str, Any]:
     deduped, seen = [], set()
+    out_of_scope = []
     for r in key_routes:
-        if _in_scope(r):
-            pair = (_norm_method(r.get("method")), normalize_route_path(str(r.get("path") or "")))
-            if pair not in seen:
-                seen.add(pair)
-                deduped.append({**r, "_m": pair[0], "_p": pair[1]})
+        pair = (_norm_method(r.get("method")), normalize_route_path(str(r.get("path") or "")))
+        norm = {**r, "_m": pair[0], "_p": pair[1]}
+        if not _in_scope(r):
+            out_of_scope.append(norm)
+        elif pair not in seen:
+            seen.add(pair)
+            deduped.append(norm)
     emitted = [
         {
             **e,
@@ -164,6 +173,17 @@ def _score_http_routes(
         }
         for e in emitted_routes
     ]
+
+    def _route_match(kr: dict[str, Any], er: dict[str, Any], exact: bool) -> bool:
+        if kr["_p"] != er["_p"]:
+            return False
+        m_ok = (
+            kr["_m"] == er["_m"]
+            if exact
+            else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
+        )
+        return m_ok and _symbols_match(kr.get("handler_symbol"), er["_s"])
+
     mk: set[int] = set()
     me: set[int] = set()
     for exact in (True, False):
@@ -171,48 +191,61 @@ def _score_http_routes(
             if ki in mk:
                 continue
             for ei, er in enumerate(emitted):
-                if ei in me or kr["_p"] != er["_p"]:
-                    continue
-                m_ok = (
-                    kr["_m"] == er["_m"]
-                    if exact
-                    else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
-                )
-                if m_ok and _symbols_match(kr.get("handler_symbol"), er["_s"]):
+                if ei not in me and _route_match(kr, er, exact):
                     mk.add(ki)
                     me.add(ei)
                     break
-    return _pr(len(mk), len(emitted) - len(me), len(deduped) - len(mk))
+    neutral = {
+        ei
+        for ei, er in enumerate(emitted)
+        if ei not in me
+        and (
+            _is_example_path(er.get("file_path") or er.get("file"))
+            or any(_route_match(kr, er, False) for kr in out_of_scope)
+        )
+    }
+    return _pr(len(mk), len(emitted) - len(me) - len(neutral), len(deduped) - len(mk))
 
 
 def _score_entrypoints(
     key_eps: list[dict[str, Any]], emitted_eps: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    filtered = [
-        e
-        for e in key_eps
-        if _in_scope(e) and str(e.get("kind") or "").strip().lower() != "build_script"
-    ]
+    def _ep_match(ke: dict[str, Any], ee: dict[str, Any]) -> bool:
+        if str(ee.get("kind") or "").strip().lower() != str(ke.get("kind") or "").strip().lower():
+            return False
+        kfile, kline, ksym = _norm_file(ke.get("file")), int(ke.get("line") or 0), ke.get("symbol")
+        esym = ee.get("symbol_fqname") or ee.get("symbol")
+        sym_ok = bool(_norm_sym(ksym) and _norm_sym(esym) and _symbols_match(ksym, esym))
+        efile, eline = (
+            _norm_file(ee.get("file_path") or ee.get("file")),
+            int(ee.get("line") or 0),
+        )
+        return sym_ok or bool(kfile and efile == kfile and kline > 0 and abs(kline - eline) <= 8)
+
+    runtime = [e for e in key_eps if str(e.get("kind") or "").strip().lower() != "build_script"]
+    filtered = [e for e in runtime if _in_scope(e)]
+    out_of_scope = [e for e in runtime if not _in_scope(e)]
     me: set[int] = set()
     for ke in filtered:
-        kkind = str(ke.get("kind") or "").strip().lower()
-        kfile, kline, ksym = _norm_file(ke.get("file")), int(ke.get("line") or 0), ke.get("symbol")
         for ei, ee in enumerate(emitted_eps):
-            if ei in me or str(ee.get("kind") or "").strip().lower() != kkind:
-                continue
-            esym = ee.get("symbol_fqname") or ee.get("symbol")
-            sym_ok = bool(_norm_sym(ksym) and _norm_sym(esym) and _symbols_match(ksym, esym))
-            efile, eline = (
-                _norm_file(ee.get("file_path") or ee.get("file")),
-                int(ee.get("line") or 0),
-            )
-            if sym_ok or (kfile and efile == kfile and kline > 0 and abs(kline - eline) <= 8):
+            if ei not in me and _ep_match(ke, ee):
                 me.add(ei)
                 break
-    return _pr(len(me), len(emitted_eps) - len(me), len(filtered) - len(me))
+    neutral = {
+        ei
+        for ei, ee in enumerate(emitted_eps)
+        if ei not in me
+        and (
+            _is_example_path(ee.get("file_path") or ee.get("file"))
+            or any(_ep_match(ke, ee) for ke in out_of_scope)
+        )
+    }
+    return _pr(len(me), len(emitted_eps) - len(me) - len(neutral), len(filtered) - len(me))
 
 
-def _extract_boundaries(graph: dict[str, Any], prefix: str) -> list[tuple[str, str, str]]:
+def _extract_boundaries(
+    graph: dict[str, Any], prefix: str, graph_keys: tuple[str, ...]
+) -> list[tuple[str, str, str]]:
     f2m = {
         _norm_file(f.get("path")): _norm_mod(f.get("module_id"))
         for f in graph.get("files", ())
@@ -231,6 +264,19 @@ def _extract_boundaries(graph: dict[str, Any], prefix: str) -> list[tuple[str, s
             nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
             fp = _norm_file(edge.get("file")) or nfile
             out.append((canon, fp, f2m.get(fp, "") or nmod))
+    located = {(c, f) for c, f, _ in out}
+    for gk in graph_keys:
+        for rec in graph.get(gk, ()):
+            if not isinstance(rec, dict):
+                continue
+            canon = str(rec.get("canonical") or rec.get("id") or "").lower()
+            if canon.startswith(prefix) and not canon.startswith("ext:host:"):
+                canon = canon[len(prefix) :]
+            for ev in rec.get("evidence") or ():
+                path, _, line = str(ev).rpartition(":")
+                fp = _norm_file(path if path and line.isdigit() else str(ev))
+                if fp and (canon, fp) not in located:
+                    out.append((canon, fp, f2m.get(fp, "")))
     return out
 
 
@@ -242,6 +288,7 @@ def _score_boundaries(
     exhaustive: bool,
 ) -> dict[str, Any]:
     filtered = [i for i in key_items if _in_scope(i)]
+    out_of_scope = [i for i in key_items if not _in_scope(i)]
     distinct = set(emitted)
 
     def _matches(i: dict[str, Any], ec: str, ef: str, em: str) -> bool:
@@ -253,7 +300,13 @@ def _score_boundaries(
 
     tp = sum(1 for i in filtered if any(_matches(i, *e) for e in distinct))
     fp = (
-        sum(1 for e in distinct if not any(_matches(i, *e) for i in filtered))
+        sum(
+            1
+            for e in distinct
+            if (e[1] or e[2])
+            and not _is_example_path(e[1])
+            and not any(_matches(i, *e) for i in (*filtered, *out_of_scope))
+        )
         if exhaustive
         else 0
     )
@@ -371,13 +424,13 @@ def score_repo(
             "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
             "data_stores": _score_boundaries(
                 key_data.get("data_stores", []),
-                _extract_boundaries(graph, "ds:"),
+                _extract_boundaries(graph, "ds:", ("data_stores",)),
                 f2m=f2m,
                 exhaustive=bool(ex.get("data_stores", False)),
             ),
             "external_sinks": _score_boundaries(
                 key_data.get("external_sinks", []),
-                _extract_boundaries(graph, "ext:"),
+                _extract_boundaries(graph, "ext:", ("external_sinks", "unlinked_external_sinks")),
                 f2m=f2m,
                 exhaustive=bool(ex.get("external_sinks", False)),
             ),
