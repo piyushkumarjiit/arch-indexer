@@ -33,14 +33,16 @@ _EDIT_SNIPPETS: dict[str, str] = {
 
 
 _TIME_BIN = "/usr/bin/time"
-_TIME_VALUE_FLAGS = frozenset({"-f", "--format", "-o", "--output"})
-_TIME_BOOL_FLAGS = frozenset({"-p", "--portability", "-v", "--verbose", "-a", "--append", "-q", "--quiet"})
 
 
-def _parse_inner_cmd(cmd: list[str]) -> tuple[str, list[str]]:
-    """Validate an inner command against the closed allowlist.
+def _parse_allowed_cmd(cmd: list[str]) -> tuple[str, list[str]]:
+    """Validate ``cmd`` against the closed benchmark allowlist.
 
-    Returns ``("git", args)`` or ``("python", [module, *args])``.
+    Allowed forms:
+    - ``["git", ...]`` -> ``("git", args)``
+    - ``[sys.executable, "-m", "arch_indexer" | "arch_indexer.*", ...]`` ->
+      ``("python", [module, *args])``
+
     Raises ``ValueError`` for any other executable or invocation form.
     """
     if not cmd:
@@ -57,46 +59,13 @@ def _parse_inner_cmd(cmd: list[str]) -> tuple[str, list[str]]:
     raise ValueError(f"Disallowed benchmark command: {cmd[0]!r}")
 
 
-def _parse_allowed_cmd(cmd: list[str]) -> tuple[list[str] | None, str, list[str]]:
-    """Parse and validate ``cmd`` against the closed benchmark allowlist.
-
-    Allowed forms:
-    - ``["git", ...]``
-    - ``[sys.executable, "-m", "arch_indexer" | "arch_indexer.*", ...]``
-    - ``["/usr/bin/time", <safe time flags>, <one of the above>]``
-    """
-    if not cmd:
-        raise ValueError("Command must not be empty")
-    if cmd[0] != _TIME_BIN:
-        kind, args = _parse_inner_cmd(cmd)
-        return None, kind, args
-
-    idx = 1
-    while idx < len(cmd):
-        tok = cmd[idx]
-        if tok in _TIME_VALUE_FLAGS:
-            if idx + 1 >= len(cmd):
-                raise ValueError(f"Missing value for {_TIME_BIN} option {tok!r}")
-            idx += 2
-        elif tok in _TIME_BOOL_FLAGS or tok.startswith(("--format=", "--output=")):
-            idx += 1
-        else:
-            break
-    time_args = cmd[1:idx]
-    kind, args = _parse_inner_cmd(cmd[idx:])
-    return time_args, kind, args
-
-
 def run_timed_cmd(
     cmd: list[str], timeout_sec: int, rss_file: Path | None = None
 ) -> tuple[int, float, float | None, str, str, bool]:
     """Run an allowlisted cmd under wall-clock timeout and optional /usr/bin/time RSS capture."""
-    time_args, kind, inner_args = _parse_allowed_cmd(cmd)
-    time_bin = Path(_TIME_BIN)
-    use_time = time_args is not None or (rss_file is not None and time_bin.exists())
-    if time_args is not None and rss_file is not None:
-        raise ValueError("Cannot pass rss_file when cmd already invokes /usr/bin/time")
-    if rss_file is not None and time_bin.exists():
+    kind, inner_args = _parse_allowed_cmd(cmd)
+    time_args: list[str] | None = None
+    if rss_file is not None and Path(_TIME_BIN).exists():
         rss_file.parent.mkdir(parents=True, exist_ok=True)
         time_args = ["-f", "%M", "-o", str(rss_file)]
 
@@ -148,7 +117,7 @@ def run_timed_cmd(
         return -1, time.monotonic() - t0, None, "", "timeout", True
 
     peak_rss_mb: float | None = None
-    if use_time and rss_file is not None and rss_file.exists():
+    if time_args is not None and rss_file is not None and rss_file.exists():
         for line in reversed(rss_file.read_text(encoding="utf-8").splitlines()):
             if line.strip().isdigit():
                 peak_rss_mb = round(int(line.strip()) / 1024.0, 2)
@@ -411,7 +380,14 @@ def main(argv: list[str] | None = None) -> int:
         timeout_sec=args.timeout_sec,
     )
     if args.compare:
-        ok, report = compare_runs(json.loads(args.compare.read_text(encoding="utf-8")), payload)
+        baseline = json.loads(args.compare.read_text(encoding="utf-8"))
+        if repo_list or (args.track and args.track != "all"):
+            baseline["repos"] = {
+                slug: res
+                for slug, res in baseline.get("repos", {}).items()
+                if slug in payload["repos"]
+            }
+        ok, report = compare_runs(baseline, payload)
         print(report)
         return 0 if (ok and payload["summary"]["failed"] == 0) else 1
     return 0 if payload["summary"]["failed"] == 0 else 1

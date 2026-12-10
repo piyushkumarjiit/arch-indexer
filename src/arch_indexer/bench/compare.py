@@ -14,9 +14,8 @@ def _is_number(val: Any) -> bool:
 
 
 def _metric_drop_pp(base_val: float, cand_val: float) -> float:
-    """Return drop in percentage points (supports 0-1 or 0-100 scales)."""
-    scale = 100.0 if (base_val <= 1.0 and cand_val <= 1.0) else 1.0
-    return (base_val - cand_val) * scale
+    """Return drop in percentage points for scores on the 0-1 fraction scale."""
+    return (base_val - cand_val) * 100.0
 
 
 def compare_runs(

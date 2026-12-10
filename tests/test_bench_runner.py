@@ -13,6 +13,7 @@ import pytest
 from arch_indexer.bench.compare import compare_runs
 from arch_indexer.bench.compare import main as compare_main
 from arch_indexer.bench.fetch import CorpusEntry, fetch_repo, load_corpus
+from arch_indexer.bench.run import main as run_main
 from arch_indexer.bench.run import run_benchmark, run_timed_cmd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -169,12 +170,18 @@ def test_run_timed_cmd_allowlist_and_rejection(tmp_path: Path) -> None:
     assert "git version" in out
 
     with patch("arch_indexer.bench.run.subprocess.Popen") as mock_popen:
+        with pytest.raises(ValueError):
+            run_timed_cmd(["/usr/bin/time", "-p", "git", "status"], timeout_sec=5)
+        with pytest.raises(ValueError):
+            run_timed_cmd(
+                ["/usr/bin/time", "-o", str(tmp_path / "x"), "git", "status"], timeout_sec=5
+            )
         proc = mock_popen.return_value
         proc.returncode = 0
         proc.communicate.return_value = ("ok", "")
-        rc_t, *_ = run_timed_cmd(["/usr/bin/time", "-p", "git", "status"], timeout_sec=5)
+        rc_t, *_ = run_timed_cmd(["git", "status"], timeout_sec=5)
     assert rc_t == 0
-    assert mock_popen.call_args.args[0] == ["/usr/bin/time", "-p", "git", "status"]
+    assert mock_popen.call_args.args[0] == ["git", "status"]
     assert mock_popen.call_args.kwargs["shell"] is False
 
     baseline = {
@@ -353,3 +360,60 @@ key_sha256 = ""
     assert broken["track"] == "core"
     assert broken["failure_reason"]
     assert payload["repos"]["mini-py"]["status"] == "PASS"
+
+
+def test_compare_scores_are_fractions_reported_in_percentage_points() -> None:
+    def run_with_recall(recall: float) -> dict:
+        scores = {"imports": {"recall": recall, "precision": 0.95}}
+        return {"repos": {"repo-a": {"status": "PASS", "scores": scores}}}
+
+    baseline = run_with_recall(0.95)
+    within = run_with_recall(0.94)
+    ok_within, _ = compare_runs(baseline, within)
+    assert ok_within is True
+
+    beyond = run_with_recall(0.92)
+    ok_beyond, report = compare_runs(baseline, beyond)
+    assert ok_beyond is False
+    assert "imports.recall dropped 3.00 pp" in report
+
+
+def test_subset_compare_ignores_unselected_baseline_repos(tmp_path: Path) -> None:
+    bare, sha = _create_bare_repo(tmp_path)
+    corpus = tmp_path / "corpus.toml"
+    entry_tmpl = """
+[[repos]]
+slug = "{slug}"
+repo = "{repo}"
+sha = "{sha}"
+track = "core"
+size_class = "small"
+languages = ["python"]
+framework_versions = {{}}
+license = "MIT"
+key_path = "benchmarks/keys/{slug}.json"
+key_sha256 = ""
+"""
+    corpus.write_text(
+        'schema_version = "2.1"\n'
+        + entry_tmpl.format(slug="mini-py", repo=bare, sha=sha)
+        + entry_tmpl.format(slug="other-repo", repo=tmp_path / "absent.git", sha="f" * 40),
+        encoding="utf-8",
+    )
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text(
+        json.dumps({"repos": {"mini-py": {"status": "PASS"}, "other-repo": {"status": "PASS"}}}),
+        encoding="utf-8",
+    )
+    common = [
+        "--corpus", str(corpus),
+        "--scratch", str(tmp_path / "scratch"),
+        "--timeout-sec", "60",
+        "--compare", str(baseline_path),
+    ]
+
+    subset_rc = run_main([*common, "--out", str(tmp_path / "subset.json"), "--repos", "mini-py"])
+    assert subset_rc == 0
+
+    full_rc = run_main([*common, "--out", str(tmp_path / "full.json")])
+    assert full_rc == 1
