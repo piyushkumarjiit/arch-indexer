@@ -128,7 +128,7 @@ def run_timed_cmd(
             shell=False,
         )
     else:
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv is restricted by the closed executable allowlist above; dev-only benchmark code, never reached from user input
             [sys.executable, "-m", inner_args[0], *inner_args[1:]],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
