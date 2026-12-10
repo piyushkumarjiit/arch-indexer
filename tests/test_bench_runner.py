@@ -126,9 +126,7 @@ def test_timeout_and_compare_gate(tmp_path: Path) -> None:
         proc = mock_popen.return_value
         proc.pid = 12345
         proc.communicate.side_effect = [
-            subprocess.TimeoutExpired(
-                cmd=[sys.executable, "-m", "arch_indexer.cli"], timeout=1
-            ),
+            subprocess.TimeoutExpired(cmd=[sys.executable, "-m", "arch_indexer.cli"], timeout=1),
             ("", ""),
         ]
         rc, _wall, _rss, _out, err, timed_out = run_timed_cmd(
@@ -226,11 +224,17 @@ def test_compare_runs_missing_and_bool_metrics_fail() -> None:
             }
         }
     }
-    missing_reach = {"repos": {"repo-a": {"status": "PASS", "scores": {"imports": {"recall": 0.9, "precision": 0.95}}}}}
+    missing_reach = {
+        "repos": {
+            "repo-a": {"status": "PASS", "scores": {"imports": {"recall": 0.9, "precision": 0.95}}}
+        }
+    }
     ok_reach, _ = compare_runs(baseline, missing_reach)
     assert ok_reach is False
 
-    missing_score = {"repos": {"repo-a": {"status": "PASS", "reach": {"passed": True}, "scores": {}}}}
+    missing_score = {
+        "repos": {"repo-a": {"status": "PASS", "reach": {"passed": True}, "scores": {}}}
+    }
     ok_score, _ = compare_runs(baseline, missing_score)
     assert ok_score is False
 
@@ -296,7 +300,9 @@ def test_benchmark_repo_empty_delta_and_malformed_audit_fail(tmp_path: Path) -> 
     def fake_run_timed_cmd(cmd: list[str], timeout_sec: int, rss_file: Path | None = None):
         if "index" in cmd:
             docs_dir.mkdir(parents=True, exist_ok=True)
-            (docs_dir / "graph.json").write_text(json.dumps({"files": [], "nodes": [], "edges": []}), encoding="utf-8")
+            (docs_dir / "graph.json").write_text(
+                json.dumps({"files": [], "nodes": [], "edges": []}), encoding="utf-8"
+            )
             delta_p = RepoCachePaths.from_repo(repo_dir, cache_dir).index_delta_json
             delta_p.parent.mkdir(parents=True, exist_ok=True)
             delta_p.write_text(json.dumps({"counts": {}}), encoding="utf-8")
@@ -325,7 +331,7 @@ def test_run_benchmark_records_fail_when_repo_fetch_raises(tmp_path: Path) -> No
         f'''schema_version = "2.1"
 [[repos]]
 slug = "broken"
-repo = "{tmp_path / 'does-not-exist.git'}"
+repo = "{tmp_path / "does-not-exist.git"}"
 sha = "{missing_sha}"
 track = "core"
 size_class = "small"
@@ -416,10 +422,14 @@ key_sha256 = ""
         encoding="utf-8",
     )
     common = [
-        "--corpus", str(corpus),
-        "--scratch", str(tmp_path / "scratch"),
-        "--timeout-sec", "60",
-        "--compare", str(baseline_path),
+        "--corpus",
+        str(corpus),
+        "--scratch",
+        str(tmp_path / "scratch"),
+        "--timeout-sec",
+        "60",
+        "--compare",
+        str(baseline_path),
     ]
 
     subset_rc = run_main([*common, "--out", str(tmp_path / "subset.json"), "--repos", "mini-py"])
@@ -441,7 +451,7 @@ def test_compare_exit_treats_fail_to_fail_as_parity(tmp_path: Path) -> None:
         f'''schema_version = "2.1"
 [[repos]]
 slug = "broken"
-repo = "{tmp_path / 'does-not-exist.git'}"
+repo = "{tmp_path / "does-not-exist.git"}"
 sha = "{"f" * 40}"
 track = "core"
 size_class = "small"

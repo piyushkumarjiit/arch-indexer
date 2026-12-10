@@ -74,7 +74,7 @@ def run_timed_cmd(
         argv = [_TIME_BIN, *time_args, *argv]
 
     t0 = time.monotonic()
-    proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv is restricted by the closed executable allowlist above; dev-only benchmark code, never reached from user input
+    proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv is restricted by the closed executable allowlist above; dev-only benchmark code, never reached from user input  # noqa: E501
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
