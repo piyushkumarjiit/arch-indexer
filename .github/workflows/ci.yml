@@ -149,6 +149,8 @@ jobs:
         run: |
           set -o pipefail
           pytest -v -rs -m engine tests/test_dataflow_cli.py | tee /tmp/pytest-dataflow.log
+          grep -q " passed" /tmp/pytest-dataflow.log
+          ! grep -q " skipped" /tmp/pytest-dataflow.log
 
   key-guard:
     name: blind-key anti-tampering guard
@@ -202,5 +204,3 @@ jobs:
         with:
           name: benchmark-nightly-core
           path: benchmarks/results/nightly.json
-          grep -q " passed" /tmp/pytest-dataflow.log
-          ! grep -q " skipped" /tmp/pytest-dataflow.log

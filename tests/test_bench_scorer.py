@@ -242,9 +242,94 @@ def test_real_key_checksum_verification_and_mismatch(tmp_path: Path) -> None:
     assert "key_sha256 mismatch" in payload["repos"]["t"]["failure_reason"]
 
 
+def _load_ci_workflow() -> dict:
+    import yaml
+
+    data = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
 def test_ci_workflow_has_key_guard_and_nightly_job() -> None:
-    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "key-guard:" in ci_text
-    assert "benchmark-nightly:" in ci_text
-    assert "workflow_dispatch:" in ci_text
-    assert "^src/" in ci_text and "^benchmarks/keys/" in ci_text
+    wf = _load_ci_workflow()
+    triggers = wf.get("on", wf.get(True))
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= set(triggers)
+    jobs = wf["jobs"]
+    assert jobs["key-guard"]["if"] == "github.event_name == 'pull_request'"
+    nightly_if = jobs["benchmark-nightly"]["if"]
+    assert "'schedule'" in nightly_if and "'workflow_dispatch'" in nightly_if
+    assert "'pull_request'" not in nightly_if
+    dataflow_run = jobs["dataflow"]["steps"][-1]["run"].strip().splitlines()
+    assert dataflow_run[-2:] == [
+        'grep -q " passed" /tmp/pytest-dataflow.log',
+        '! grep -q " skipped" /tmp/pytest-dataflow.log',
+    ]
+
+
+def _run_key_guard(tmp_path: Path, changed_files: list[str]) -> int:
+    script = next(
+        step["run"]
+        for step in _load_ci_workflow()["jobs"]["key-guard"]["steps"]
+        if "run" in step
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    for rel in changed_files:
+        f = repo / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("change\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "change")
+    return subprocess.run(["bash", "-e", "-c", script], cwd=repo, capture_output=True).returncode
+
+
+def test_key_guard_rejects_src_plus_keys_change(tmp_path: Path) -> None:
+    assert _run_key_guard(tmp_path, ["src/pkg/mod.py", "benchmarks/keys/x.json"]) != 0
+
+
+@pytest.mark.parametrize(
+    "changed", [["src/pkg/mod.py"], ["benchmarks/keys/x.json"], ["docs/readme.md"]]
+)
+def test_key_guard_allows_single_side_change(tmp_path: Path, changed: list[str]) -> None:
+    assert _run_key_guard(tmp_path, changed) == 0
+
+
+def test_exhaustive_boundaries_count_unmatched_emissions_as_fp(tmp_path: Path) -> None:
+    key_data = {
+        "exhaustive": {"data_stores": True, "external_sinks": False},
+        "data_stores": [{"id": "DS-1", "canonical": "redis", "file": "app/api.py", "line": 3}],
+        "external_sinks": [{"id": "EXT-1", "canonical": "stripe", "file": "app/api.py"}],
+    }
+    graph = {
+        "files": [{"path": "app/api.py", "module_id": "mod:app/api"}],
+        "nodes": [],
+        "edges": [
+            {"source": "fn:a", "target": "ds:redis", "file": "app/api.py"},
+            {"source": "fn:b", "target": "ds:redis", "file": "app/api.py"},
+            {"source": "fn:c", "target": "ds:postgres", "file": "app/db.py"},
+            {"source": "fn:d", "target": "ds:mongodb", "file": "app/db.py"},
+            {"source": "fn:e", "target": "ds:s3", "file": "app/blob.py"},
+            {"source": "fn:f", "target": "ds:redis", "file": "app/cache.py"},
+            {"source": "fn:g", "target": "ext:stripe", "file": "app/api.py"},
+            {"source": "fn:h", "target": "ext:twilio", "file": "app/sms.py"},
+        ],
+    }
+    res = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")
+    ds = res["scores"]["data_stores"]
+    assert (ds["tp"], ds["fp"], ds["fn"]) == (1, 4, 0)
+    assert ds["precision"] == pytest.approx(0.2)
+    ext = res["scores"]["external_sinks"]
+    assert (ext["tp"], ext["fp"], ext["precision"]) == (1, 0, None)

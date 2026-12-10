@@ -252,22 +252,22 @@ def _score_boundaries(
     exhaustive: bool,
 ) -> dict[str, Any]:
     filtered = [i for i in key_items if _in_scope(i)]
-    tp = sum(
-        1
-        for i in filtered
-        if any(
-            ec in _canonical_candidates(str(i.get("canonical") or ""))
-            and (
-                (_norm_file(i.get("file")) and ef == _norm_file(i.get("file")))
-                or (
-                    f2m.get(_norm_file(i.get("file")), "")
-                    and em == f2m.get(_norm_file(i.get("file")), "")
-                )
-            )
-            for ec, ef, em in emitted
+    distinct = set(emitted)
+
+    def _matches(i: dict[str, Any], ec: str, ef: str, em: str) -> bool:
+        kf = _norm_file(i.get("file"))
+        km = f2m.get(kf, "")
+        return ec in _canonical_candidates(str(i.get("canonical") or "")) and (
+            (bool(kf) and ef == kf) or (bool(km) and em == km)
         )
+
+    tp = sum(1 for i in filtered if any(_matches(i, *e) for e in distinct))
+    fp = (
+        sum(1 for e in distinct if not any(_matches(i, *e) for i in filtered))
+        if exhaustive
+        else 0
     )
-    return _pr(tp, 0, len(filtered) - tp, with_precision=exhaustive)
+    return _pr(tp, fp, len(filtered) - tp, with_precision=exhaustive)
 
 
 def _score_audit(
