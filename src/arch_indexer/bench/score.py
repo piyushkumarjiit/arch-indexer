@@ -90,6 +90,10 @@ def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
     ks, es = _norm_sym(k_sym), _norm_sym(e_sym)
     if not ks or not es:
         return True
+    if "(" in ks:
+        outer = ks[: ks.index("(")]
+        inner = ks[ks.rindex("(") + 1 :].split(")", 1)[0]
+        return any(_symbols_match(c, es) for c in (inner, outer) if c.strip("."))
     e_leaf = es.rsplit(".", 1)[-1]
     if "." not in ks or ks == "main.main":
         return e_leaf == ks.rsplit(".", 1)[-1]

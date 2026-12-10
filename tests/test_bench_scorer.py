@@ -479,3 +479,21 @@ def test_go_import_path_keys_match_shorter_emitted_symbols(tmp_path: Path) -> No
         "github.com/usememos/memos/server/api.APIService.Transcribe", "Transcribe"
     )
     assert not _symbols_match("rg::main", "main")
+
+
+def test_call_wrapped_key_symbols_match_callee_or_argument() -> None:
+    from arch_indexer.bench.score import _score_http_routes, _symbols_match
+
+    key = "nativeapi.rx(rest.GetAll)"
+    assert _symbols_match(key, "server.nativeapi.rest.GetAll")
+    assert _symbols_match(key, "rest.GetAll")
+    assert _symbols_match(key, "nativeapi.rx")
+    assert not _symbols_match(key, "rest.Delete")
+    assert _symbols_match("rx(rest.Get)", "rest.Get")
+    assert not _symbols_match("rx(rest.Get)", "rest.Delete")
+
+    r = _score_http_routes(
+        [{"method": "GET", "path": "/api/song", "handler_symbol": key}],
+        [{"method": "GET", "route_or_trigger": "/api/song", "symbol_fqname": "rest.GetAll"}],
+    )
+    assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)
