@@ -1020,8 +1020,6 @@ class RustPlugin(LanguagePlugin):
         references: list[dict[str, Any]],
         unresolved_refs: list[dict[str, Any]],
         reexports: list[dict[str, Any]],
-        *,
-        include_tests: bool = False,
     ) -> None:
         local_submods = {
             _node_text(c.child_by_field_name("name"), source_bytes)
@@ -1111,10 +1109,6 @@ class RustPlugin(LanguagePlugin):
                 body = child.child_by_field_name("body")
                 if body is not None:
                     next_mod = f"{current_module}.{submod}" if submod else current_module
-                    is_cfg_test = any(
-                        "cfg(test)" in _node_text(a, source_bytes).replace(" ", "")
-                        for a in _preceding_attributes(child)
-                    )
                     self._collect_container_imports(
                         body,
                         next_mod,
@@ -1125,8 +1119,7 @@ class RustPlugin(LanguagePlugin):
                         explicit_imports,
                         references,
                         unresolved_refs,
-                        reexports if (include_tests or not is_cfg_test) else [],
-                        include_tests=include_tests,
+                        reexports,
                     )
                 elif submod:
                     references.append(
@@ -1199,7 +1192,6 @@ class RustPlugin(LanguagePlugin):
                 references,
                 unresolved_refs,
                 reexports,
-                include_tests=include_tests,
             )
 
             file_facts = extract_facts(
