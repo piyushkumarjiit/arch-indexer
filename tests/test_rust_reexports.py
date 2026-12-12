@@ -201,6 +201,30 @@ def test_private_relative_use_keeps_import_classification(tmp_path: Path) -> Non
             query_def(conn, "app::http::Error")
 
 
+def test_cfg_gated_variants_return_every_target(tmp_path: Path) -> None:
+    """``#[cfg(unix)] pub use unix::X; #[cfg(windows)] pub use windows::X;`` yields both defs."""
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "pager"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "src" / "lib.rs").write_text(
+        "mod unix;\nmod windows;\n"
+        "#[cfg(unix)]\npub use crate::unix::Pager;\n"
+        "#[cfg(windows)]\npub use crate::windows::Pager;\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "unix.rs").write_text("pub struct Pager;\n", encoding="utf-8")
+    (tmp_path / "src" / "windows.rs").write_text("pub struct Pager;\n", encoding="utf-8")
+
+    db_path = _index_repo(tmp_path, tmp_path / ".cache")
+    with _connect(db_path) as conn:
+        resolution = resolve_symbol(conn, "pager::Pager")
+        assert resolution.match_kind == "reexport"
+        assert resolution.fqnames == ["pager.unix.Pager", "pager.windows.Pager"]
+        defs = query_def(conn, "pager::Pager")
+        assert sorted(d["fqname"] for d in defs) == ["pager.unix.Pager", "pager.windows.Pager"]
+
+
 def test_external_ignored_cycle_safe_and_no_fuzzy_fallback(tmp_path: Path) -> None:
     """External re-exports are ignored; cycles terminate; missing members raise."""
     (tmp_path / "src").mkdir(parents=True)

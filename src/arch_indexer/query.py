@@ -435,56 +435,67 @@ def _resolve_reexport(
     if "symbol_relations" not in tables:
         return None
 
-    queue: deque[tuple[str, int]] = deque([(normalised, 0)])
+    frontier: list[str] = [normalised]
     visited: set[str] = {normalised}
 
-    while queue:
-        current, depth = queue.popleft()
-        if depth >= max_hops:
-            continue
-        parts = current.split(".")
-        prefixes = [(".".join(parts[:k]), ".".join(parts[k:])) for k in range(len(parts), 0, -1)]
-        prefix_names = [p for p, _ in prefixes]
-        placeholders = ",".join("?" for _ in prefix_names)
-        rel_rows = conn.execute(
-            f"SELECT source_fqname, target_fqname FROM symbol_relations "
-            f"WHERE kind = 'reexports' AND source_fqname IN ({placeholders}) "
-            f"ORDER BY source_fqname, target_fqname",
-            prefix_names,
-        ).fetchall()
-        if not rel_rows:
-            continue
-
-        hits_by_source: dict[str, list[str]] = {}
-        for rel_row in rel_rows:
-            hits_by_source.setdefault(rel_row["source_fqname"], []).append(rel_row["target_fqname"])
-
-        rewritten_candidates: list[str] = []
-        for prefix, rest in prefixes:
-            if prefix in hits_by_source:
-                for target in hits_by_source[prefix]:
-                    nxt = f"{target}.{rest}" if rest else target
-                    if nxt not in visited:
-                        rewritten_candidates.append(nxt)
-                break
-
-        for cand in rewritten_candidates:
-            visited.add(cand)
-            sym_rows = conn.execute(
-                f"{_SYMBOL_SELECT} WHERE fqname = ?{_SYMBOL_ORDER}", (cand,)
+    for _ in range(max_hops):
+        next_frontier: list[str] = []
+        defs: list[dict[str, Any]] = []
+        for current in frontier:
+            parts = current.split(".")
+            prefixes = [
+                (".".join(parts[:k]), ".".join(parts[k:])) for k in range(len(parts), 0, -1)
+            ]
+            prefix_names = [p for p, _ in prefixes]
+            placeholders = ",".join("?" for _ in prefix_names)
+            rel_rows = conn.execute(
+                f"SELECT source_fqname, target_fqname FROM symbol_relations "
+                f"WHERE kind = 'reexports' AND source_fqname IN ({placeholders}) "
+                f"ORDER BY source_fqname, target_fqname",
+                prefix_names,
             ).fetchall()
-            if sym_rows:
-                defs = [_symbol_dict(row) for row in sym_rows]
-                fqnames = sorted({d["fqname"] for d in defs})
-                return Resolution(
-                    query=text,
-                    normalised=normalised,
-                    signature_hint=signature_hint,
-                    definitions=defs,
-                    fqnames=fqnames,
-                    match_kind="reexport",
+            if not rel_rows:
+                continue
+
+            hits_by_source: dict[str, list[str]] = {}
+            for rel_row in rel_rows:
+                hits_by_source.setdefault(rel_row["source_fqname"], []).append(
+                    rel_row["target_fqname"]
                 )
-            queue.append((cand, depth + 1))
+
+            rewritten_candidates: list[str] = []
+            for prefix, rest in prefixes:
+                if prefix in hits_by_source:
+                    for target in hits_by_source[prefix]:
+                        nxt = f"{target}.{rest}" if rest else target
+                        if nxt not in visited:
+                            rewritten_candidates.append(nxt)
+                    break
+
+            for cand in rewritten_candidates:
+                if cand in visited:
+                    continue
+                visited.add(cand)
+                sym_rows = conn.execute(
+                    f"{_SYMBOL_SELECT} WHERE fqname = ?{_SYMBOL_ORDER}", (cand,)
+                ).fetchall()
+                if sym_rows:
+                    defs.extend(_symbol_dict(row) for row in sym_rows)
+                else:
+                    next_frontier.append(cand)
+
+        if defs:
+            return Resolution(
+                query=text,
+                normalised=normalised,
+                signature_hint=signature_hint,
+                definitions=defs,
+                fqnames=sorted({d["fqname"] for d in defs}),
+                match_kind="reexport",
+            )
+        if not next_frontier:
+            break
+        frontier = next_frontier
 
     return None
 
