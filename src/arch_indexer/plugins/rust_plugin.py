@@ -249,7 +249,11 @@ def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> 
 
 
 def _resolve_rust_use(
-    path: str, current_module: str, crate_name: str, workspace_crates: dict[str, str]
+    path: str,
+    current_module: str,
+    crate_name: str,
+    workspace_crates: dict[str, str],
+    local_submods: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[str | None, bool]:
     """Resolve a Rust ``use`` path to ``(dotted_target, is_internal)``."""
     segs = [s for s in path.split("::") if s and s != "*"]
@@ -273,6 +277,8 @@ def _resolve_rust_use(
     if head in workspace_crates:
         base = workspace_crates[head]
         return (".".join([base, *tail]) if tail else base), True
+    if head in local_submods:
+        return ".".join([current_module, head, *tail]), True
     return ".".join(segs), False
 
 
@@ -1019,16 +1025,25 @@ class RustPlugin(LanguagePlugin):
         explicit_imports: dict[str, str],
         references: list[dict[str, Any]],
         unresolved_refs: list[dict[str, Any]],
+        reexports: list[dict[str, Any]],
+        *,
+        include_tests: bool = False,
     ) -> None:
+        local_submods = {
+            _node_text(c.child_by_field_name("name"), source_bytes)
+            for c in container.children
+            if c.type == "mod_item"
+        } - {""}
         for child in container.children:
             if child.type == "use_declaration":
                 arg = child.child_by_field_name("argument")
                 if arg is None:
                     continue
+                is_pub = any(c.type == "visibility_modifier" for c in child.children)
                 line, col = child.start_point[0] + 1, child.start_point[1]
                 for path, alias in _rust_use_paths(arg, source_bytes):
                     target, is_internal = _resolve_rust_use(
-                        path, current_module, crate_name, ws_crates
+                        path, current_module, crate_name, ws_crates, local_submods
                     )
                     if not target:
                         continue
@@ -1047,6 +1062,19 @@ class RustPlugin(LanguagePlugin):
                                 "ref_role": "import",
                             }
                         )
+                        if is_pub and alias != "_" and local and local != "*":
+                            source_fqname = f"{current_module}.{local}"
+                            if source_fqname != target:
+                                reexports.append(
+                                    {
+                                        "source_fqname": source_fqname,
+                                        "target_fqname": target,
+                                        "kind": "reexports",
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "tier": IndexingTier.TIER2.value,
+                                    }
+                                )
                     elif target.split(".", 1)[0] not in _STD_CRATES:
                         unresolved_refs.append(
                             {
@@ -1058,11 +1086,38 @@ class RustPlugin(LanguagePlugin):
                                 "ref_role": "import",
                             }
                         )
+            elif child.type == "extern_crate_declaration":
+                if not any(c.type == "visibility_modifier" for c in child.children):
+                    continue
+                name = _node_text(child.child_by_field_name("name"), source_bytes)
+                if not name or name not in ws_crates:
+                    continue
+                alias = _node_text(child.child_by_field_name("alias"), source_bytes)
+                if alias == "_":
+                    continue
+                local = alias or name
+                target = ws_crates[name]
+                source_fqname = f"{current_module}.{local}"
+                if source_fqname != target:
+                    reexports.append(
+                        {
+                            "source_fqname": source_fqname,
+                            "target_fqname": target,
+                            "kind": "reexports",
+                            "file_path": rel_path,
+                            "line": child.start_point[0] + 1,
+                            "tier": IndexingTier.TIER2.value,
+                        }
+                    )
             elif child.type == "mod_item":
                 submod = _node_text(child.child_by_field_name("name"), source_bytes)
                 body = child.child_by_field_name("body")
                 if body is not None:
                     next_mod = f"{current_module}.{submod}" if submod else current_module
+                    is_cfg_test = any(
+                        "cfg(test)" in _node_text(a, source_bytes).replace(" ", "")
+                        for a in _preceding_attributes(child)
+                    )
                     self._collect_container_imports(
                         body,
                         next_mod,
@@ -1073,6 +1128,8 @@ class RustPlugin(LanguagePlugin):
                         explicit_imports,
                         references,
                         unresolved_refs,
+                        reexports if (include_tests or not is_cfg_test) else [],
+                        include_tests=include_tests,
                     )
                 elif submod:
                     references.append(
@@ -1121,6 +1178,7 @@ class RustPlugin(LanguagePlugin):
         sqlx_backend = sqlx_backends[0] if len(sqlx_backends) == 1 else ""
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
+        reexports: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
         route_collector = _RustRouteCollector(crate_name, ws_crates, known_fqnames, known_names)
 
@@ -1143,6 +1201,8 @@ class RustPlugin(LanguagePlugin):
                 explicit_imports,
                 references,
                 unresolved_refs,
+                reexports,
+                include_tests=include_tests,
             )
 
             file_facts = extract_facts(
@@ -1199,6 +1259,15 @@ class RustPlugin(LanguagePlugin):
                     tree.root_node, module_name, rel_path, source_bytes, explicit_imports
                 )
 
+        relations = relations_from_inherits_facts(facts) + reexports
+        seen_rels: set[tuple[str, str, str]] = set()
+        deduped_rels: list[dict[str, Any]] = []
+        for rel in relations:
+            key = (rel["source_fqname"], rel["target_fqname"], rel["kind"])
+            if key not in seen_rels:
+                seen_rels.add(key)
+                deduped_rels.append(rel)
+
         return IndexResult(
             unit_id=unit.unit_id,
             tier=IndexingTier.TIER2,
@@ -1213,5 +1282,5 @@ class RustPlugin(LanguagePlugin):
             entrypoints=route_collector.finalize(),
             infra_artifacts=[],
             facts=facts,
-            symbol_relations=relations_from_inherits_facts(facts),
+            symbol_relations=deduped_rels,
         )
