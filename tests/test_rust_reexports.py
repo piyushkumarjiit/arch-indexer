@@ -166,6 +166,41 @@ def test_relative_submodule_reexport(tmp_path: Path) -> None:
         assert [d["fqname"] for d in defs_ext] == ["app.http.error.ResultExt"]
 
 
+def test_private_relative_use_keeps_import_classification(tmp_path: Path) -> None:
+    """A non-``pub`` relative ``use`` next to ``mod`` is not turned into an internal import."""
+    (tmp_path / "src" / "http").mkdir(parents=True)
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "src" / "lib.rs").write_text("pub mod http;\n", encoding="utf-8")
+    (tmp_path / "src" / "http" / "mod.rs").write_text(
+        "mod error;\nuse error::Error;\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "http" / "error.rs").write_text(
+        "pub struct Error;\n",
+        encoding="utf-8",
+    )
+
+    db_path = _index_repo(tmp_path, tmp_path / ".cache")
+    with _connect(db_path) as conn:
+        import_targets = {
+            row["symbol_fqname"]
+            for row in conn.execute(
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'import'"
+            )
+        }
+        assert "app.http.error.Error" not in import_targets
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM symbol_relations WHERE kind = 'reexports'"
+            ).fetchone()[0]
+            == 0
+        )
+        with pytest.raises(SymbolNotFoundError):
+            query_def(conn, "app::http::Error")
+
+
 def test_external_ignored_cycle_safe_and_no_fuzzy_fallback(tmp_path: Path) -> None:
     """External re-exports are ignored; cycles terminate; missing members raise."""
     (tmp_path / "src").mkdir(parents=True)

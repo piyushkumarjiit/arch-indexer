@@ -249,11 +249,7 @@ def _module_for_rust_file(rel_path: str, unit_dir_rel: str, crate_name: str) -> 
 
 
 def _resolve_rust_use(
-    path: str,
-    current_module: str,
-    crate_name: str,
-    workspace_crates: dict[str, str],
-    local_submods: set[str] | frozenset[str] = frozenset(),
+    path: str, current_module: str, crate_name: str, workspace_crates: dict[str, str]
 ) -> tuple[str | None, bool]:
     """Resolve a Rust ``use`` path to ``(dotted_target, is_internal)``."""
     segs = [s for s in path.split("::") if s and s != "*"]
@@ -277,8 +273,6 @@ def _resolve_rust_use(
     if head in workspace_crates:
         base = workspace_crates[head]
         return (".".join([base, *tail]) if tail else base), True
-    if head in local_submods:
-        return ".".join([current_module, head, *tail]), True
     return ".".join(segs), False
 
 
@@ -1043,13 +1037,29 @@ class RustPlugin(LanguagePlugin):
                 line, col = child.start_point[0] + 1, child.start_point[1]
                 for path, alias in _rust_use_paths(arg, source_bytes):
                     target, is_internal = _resolve_rust_use(
-                        path, current_module, crate_name, ws_crates, local_submods
+                        path, current_module, crate_name, ws_crates
                     )
                     if not target:
                         continue
                     local = alias or path.rsplit("::", 1)[-1]
                     if local and local != "*":
                         explicit_imports[local] = target
+                    reexport_target = target if is_internal else None
+                    if not is_internal and target.split(".", 1)[0] in local_submods:
+                        reexport_target = f"{current_module}.{target}"
+                    if is_pub and reexport_target and alias != "_" and local and local != "*":
+                        source_fqname = f"{current_module}.{local}"
+                        if source_fqname != reexport_target:
+                            reexports.append(
+                                {
+                                    "source_fqname": source_fqname,
+                                    "target_fqname": reexport_target,
+                                    "kind": "reexports",
+                                    "file_path": rel_path,
+                                    "line": line,
+                                    "tier": IndexingTier.TIER2.value,
+                                }
+                            )
                     if is_internal:
                         references.append(
                             {
@@ -1062,19 +1072,6 @@ class RustPlugin(LanguagePlugin):
                                 "ref_role": "import",
                             }
                         )
-                        if is_pub and alias != "_" and local and local != "*":
-                            source_fqname = f"{current_module}.{local}"
-                            if source_fqname != target:
-                                reexports.append(
-                                    {
-                                        "source_fqname": source_fqname,
-                                        "target_fqname": target,
-                                        "kind": "reexports",
-                                        "file_path": rel_path,
-                                        "line": line,
-                                        "tier": IndexingTier.TIER2.value,
-                                    }
-                                )
                     elif target.split(".", 1)[0] not in _STD_CRATES:
                         unresolved_refs.append(
                             {
