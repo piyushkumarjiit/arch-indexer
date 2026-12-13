@@ -1000,12 +1000,7 @@ def _gather_module_facts(
                             callee_root, _, callee_rest = callee.partition(".")
                             bound = facts.bindings.get(callee_root, callee_root)
                             resolved_callee = f"{bound}.{callee_rest}" if callee_rest else bound
-                            if resolved_callee in (
-                                "flask_restx.Namespace",
-                                "flask_restx.namespace.Namespace",
-                                "flask_restplus.Namespace",
-                                "flask_restplus.namespace.Namespace",
-                            ):
+                            if FRAMEWORK_FACTORIES.get(resolved_callee) == "flask_restx_ns":
                                 ns_path_node = _get_call_kwarg(right, source_bytes, ("path",))
                                 if ns_path_node is not None:
                                     ns_path = _extract_string_literal(ns_path_node, source_bytes)
