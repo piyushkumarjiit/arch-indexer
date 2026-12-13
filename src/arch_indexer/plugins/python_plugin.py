@@ -473,24 +473,10 @@ _DJANGO_INCLUDE_TARGETS = frozenset(
 )
 _DJANGO_BASE_COMMAND_TARGETS = frozenset(
     {
+        "django.core.management.BaseCommand",
         "django.core.management.base.BaseCommand",
         "django.core.management.base.LabelCommand",
         "django.core.management.base.AppCommand",
-    }
-)
-_DJANGO_VIEW_WRAPPERS = frozenset(
-    {
-        "login_required",
-        "csrf_exempt",
-        "never_cache",
-        "permission_required",
-        "staff_member_required",
-        "user_passes_test",
-        "cache_page",
-        "require_http_methods",
-        "require_GET",
-        "require_POST",
-        "require_safe",
     }
 )
 _DJANGO_AUTH_WRAPPERS = frozenset(
@@ -1949,7 +1935,7 @@ def _resolve_django_view(
     """Resolve a Django view function or ``CBV.as_view()`` to ``(name, fqname, auth_symbols)``."""
     curr = view_node
     auth_symbols: list[str] = []
-    for _ in range(3):
+    for _ in range(6):
         if curr.type != "call":
             break
         fn_node = curr.child_by_field_name("function")
@@ -1971,13 +1957,15 @@ def _resolve_django_view(
             if name_node is None:
                 break
         fn_short = _get_node_text(name_node, source_bytes).rsplit(".", 1)[-1]
-        if fn_short not in _DJANGO_VIEW_WRAPPERS:
+        args_node = curr.child_by_field_name("arguments")
+        call_args = (
+            [c for c in args_node.named_children if c.type != "comment"] if args_node else []
+        )
+        if len(call_args) != 1 or call_args[0].type == "keyword_argument":
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
             auth_symbols.append(fn_short)
-        inner = _nth_positional_arg(curr, 0)
-        if inner is None:
-            break
+        inner = call_args[0]
         curr = inner
 
     if curr.type not in ("identifier", "attribute"):
@@ -3686,7 +3674,7 @@ class PythonPlugin(LanguagePlugin):
                             cmd_name = Path(rel_path).stem
                             add_entrypoint(
                                 {
-                                    "kind": "management_command",
+                                    "kind": "cli",
                                     "name": cmd_name,
                                     "method": None,
                                     "route_or_trigger": cmd_name,

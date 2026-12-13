@@ -518,3 +518,29 @@ def test_nextjs_route_group_symbols_are_not_treated_as_calls() -> None:
         ],
     )
     assert (r["tp"], r["fp"], r["fn"]) == (1, 0, 0)
+
+
+def test_management_command_key_kind_matches_emitted_cli() -> None:
+    """Benchmark keys label Django commands ``management_command``; the indexer emits ``cli``."""
+    from arch_indexer.bench.score import _score_entrypoints
+
+    key_eps = [
+        {
+            "kind": "management_command",
+            "symbol": "hc.api.management.commands.sendalerts.Command.handle",
+            "file": "hc/api/management/commands/sendalerts.py",
+            "line": 40,
+        },
+        {"kind": "worker", "symbol": "app.tasks.run", "file": "app/tasks.py", "line": 3},
+    ]
+    eeps = [
+        {
+            "kind": "cli",
+            "symbol_fqname": "hc.api.management.commands.sendalerts.Command.handle",
+            "file_path": "hc/api/management/commands/sendalerts.py",
+            "line": 40,
+        },
+        {"kind": "cli", "symbol_fqname": "app.tasks.run", "file_path": "app/tasks.py", "line": 3},
+    ]
+    e = _score_entrypoints(key_eps, eeps)
+    assert (e["tp"], e["fp"], e["fn"]) == (1, 1, 1)

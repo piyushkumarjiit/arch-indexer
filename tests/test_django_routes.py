@@ -407,12 +407,12 @@ class Command(BaseCommand):
         encoding="utf-8",
     )
     eps = _index_django_files(tmp_path, [*inits, base, cleanup])
-    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "management_command"}
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
     assert cli == {("cleanup", "ops.management.commands.cleanup.Command.handle")}
 
 
 def test_django_management_command_cli_entrypoint(tmp_path: Path) -> None:
-    """BaseCommand subclasses in management/commands emit management_command entrypoints."""
+    """BaseCommand subclasses in management/commands emit cli entrypoints."""
     cmd_dir = tmp_path / "hc" / "api" / "management" / "commands"
     cmd_dir.mkdir(parents=True)
     for d in (
@@ -471,7 +471,7 @@ class Command(BaseCommand):
         outside,
     ]
     eps = _index_django_files(tmp_path, files)
-    cli_eps = [e for e in eps if e["kind"] == "management_command"]
+    cli_eps = [e for e in eps if e["kind"] == "cli"]
 
     assert len(cli_eps) == 1
     assert cli_eps[0]["name"] == "sendalerts"
@@ -552,7 +552,7 @@ class Command(OpsCommand):
         encoding="utf-8",
     )
     eps = _index_django_files(tmp_path, [*inits, base, purge, rotate])
-    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "management_command"}
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
     assert cli == {
         ("purge", "ops.management.commands.purge.Command.handle_label"),
         ("rotate", "ops.management.commands.rotate.Command"),
@@ -657,3 +657,98 @@ urlpatterns = [
     eps = _index_django_files(tmp_path, [init, views_py, urls])
     got = {(e["route_or_trigger"], e["auth_symbols_json"]) for e in eps if e["kind"] == "http"}
     assert got == {("/comments/", "[]"), ("/drafts/", '["login_required"]')}
+
+
+def test_django_command_via_management_reexport(tmp_path: Path) -> None:
+    """``BaseCommand`` imported from ``django.core.management`` (name or module) is recognized."""
+    cmd_dir = tmp_path / "jobs" / "management" / "commands"
+    cmd_dir.mkdir(parents=True)
+    inits = []
+    for d in (tmp_path / "jobs", tmp_path / "jobs" / "management", cmd_dir):
+        f = d / "__init__.py"
+        f.write_text("", encoding="utf-8")
+        inits.append(f)
+    by_name = cmd_dir / "sync.py"
+    by_name.write_text(
+        """\
+from django.core.management import BaseCommand
+
+
+class Command(BaseCommand):
+    def handle(self, *args, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    by_module = cmd_dir / "purge.py"
+    by_module.write_text(
+        """\
+from django.core import management
+
+
+class Command(management.BaseCommand):
+    def handle(self, *args, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [*inits, by_name, by_module])
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
+    assert cli == {
+        ("sync", "jobs.management.commands.sync.Command.handle"),
+        ("purge", "jobs.management.commands.purge.Command.handle"),
+    }
+
+
+def test_django_unlisted_and_deep_wrappers_keep_route(tmp_path: Path) -> None:
+    """Unknown wrappers and four nested wrappers around ``.as_view()`` still resolve the view."""
+    app = tmp_path / "portal"
+    app.mkdir()
+    init = app / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = app / "views.py"
+    views_py.write_text(
+        """\
+from django.views import View
+
+
+def foo(request):
+    return None
+
+
+class PanelView(View):
+    pass
+""",
+        encoding="utf-8",
+    )
+    urls = app / "urls.py"
+    urls.write_text(
+        """\
+from django.contrib.auth.decorators import login_required
+from django.urls import path
+from django.views.decorators.cache import cache_page
+from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.gzip import gzip_page
+from portal import views
+
+urlpatterns = [
+    path("foo/", csrf_protect(views.foo)),
+    path(
+        "panel/",
+        gzip_page(xframe_options_exempt(login_required(cache_page(30)(views.PanelView.as_view())))),
+    ),
+]
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [init, views_py, urls])
+    got = {
+        (e["route_or_trigger"], e["symbol_fqname"], e["auth_symbols_json"])
+        for e in eps
+        if e["kind"] == "http"
+    }
+    assert got == {
+        ("/foo/", "portal.views.foo", "[]"),
+        ("/panel/", "portal.views.PanelView", '["login_required"]'),
+    }
