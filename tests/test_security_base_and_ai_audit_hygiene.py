@@ -195,3 +195,62 @@ def test_potential_secrets_detection_redaction_and_exclusions(
     assert "POTENTIAL_SECRET (advisory): private_key (src/config.py:4)" in text_out
     for literal in (aws_key, stripe_pub, gh_test_token, pem_body):
         assert literal not in text_out
+
+
+def test_public_password_reset_and_recovery_allowlist_precision(tmp_path: Path) -> None:
+    """Password-reset/recovery compound segments and adjacent pairs are allowlisted without
+    exempting /admin/reset, password-change routes, or unrelated compound suffixes."""
+    repo, cache_dir = _init_repo_with_files(
+        tmp_path,
+        "reset_allowlist_repo",
+        {
+            "routes.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from fastapi.security import HTTPBearer\n\n"
+                "app = FastAPI()\n"
+                "bearer = HTTPBearer()\n\n"
+                "@app.get('/api/v1/items')\n"
+                "async def list_items(t=Depends(bearer)):\n"
+                "    return []\n\n"
+                "@app.post('/api/v1/reset-password/')\n"
+                "async def reset_password():\n"
+                "    return {}\n\n"
+                "@app.post('/api/v1/password-recovery/{email}')\n"
+                "async def password_recovery(email: str):\n"
+                "    return {}\n\n"
+                "@app.post('/reset_password')\n"
+                "async def reset_password_snake():\n"
+                "    return {}\n\n"
+                "@app.post('/api/forgotPassword')\n"
+                "async def forgot_password_camel():\n"
+                "    return {}\n\n"
+                "@app.post('/accounts/password/reset/')\n"
+                "async def accounts_password_reset():\n"
+                "    return {}\n\n"
+                "@app.post('/admin/reset')\n"
+                "async def admin_reset():\n"
+                "    return {}\n\n"
+                "@app.patch('/api/v1/users/me/password')\n"
+                "async def change_own_password():\n"
+                "    return {}\n\n"
+                "@app.post('/api/v1/users/{id}/change-password')\n"
+                "async def admin_change_password(id: str):\n"
+                "    return {}\n\n"
+                "@app.post('/api/v1/password-recovery-html-content/{email}')\n"
+                "async def password_recovery_html(email: str):\n"
+                "    return {}\n"
+            ),
+        },
+    )
+
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    graph = json.loads((repo / "docs" / "graph.json").read_text(encoding="utf-8"))
+    audit = run_ai_audit(graph, repo, cache_dir=cache_dir)
+
+    flagged = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
+    assert flagged == {
+        ("POST", "/admin/reset"),
+        ("PATCH", "/api/v1/users/me/password"),
+        ("POST", "/api/v1/users/{id}/change-password"),
+        ("POST", "/api/v1/password-recovery-html-content/{email}"),
+    }
