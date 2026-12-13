@@ -89,6 +89,16 @@ def compare_runs(
                         cv = c_cat_dict.get(metric)
                         if _is_number(bv):
                             if not _is_number(cv):
+                                # 0 adjudicated findings in baseline (vacuous 1.0) -> None with
+                                # unadjudicated findings is not a regression.
+                                if (
+                                    cat == "audit_hygiene"
+                                    and b_cat.get("tp") == 0
+                                    and b_cat.get("fp") == 0
+                                    and _is_number(c_cat_dict.get("unadjudicated_count"))
+                                    and float(c_cat_dict["unadjudicated_count"]) > 0
+                                ):
+                                    continue
                                 regressions.append(f"{slug}: {cat}.{metric} missing in candidate")
                                 notes.append(f"{cat}.{metric} missing")
                             else:

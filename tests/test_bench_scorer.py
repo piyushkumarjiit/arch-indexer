@@ -544,3 +544,46 @@ def test_management_command_key_kind_matches_emitted_cli() -> None:
     ]
     e = _score_entrypoints(key_eps, eeps)
     assert (e["tp"], e["fp"], e["fn"]) == (1, 1, 1)
+
+
+def test_directory_index_elision_matches_and_preserves_guards() -> None:
+    from arch_indexer.bench.score import _score_http_routes, _symbols_match
+
+    # Positive directory-index segment elision (key or emitted)
+    assert _symbols_match("routes.api.tasks.index.plugin", "src.routes.api.tasks.plugin")
+    assert _symbols_match("routes.api.index.default", "src.routes.api.default")
+    assert _symbols_match("src.routes.api.tasks.plugin", "routes.api.tasks.index.plugin")
+    assert _symbols_match("pkg.sub.__init__.handler", "pkg.sub.handler")
+    assert _symbols_match("http::articles::mod::create", "crate.http.articles.create")
+
+    # Negative guards: 2-segment symbols, leaf index, mismatched parents, empty parent
+    assert not _symbols_match("index.plugin", "other.plugin")
+    assert not _symbols_match("hc.front.views.index", "hc.front.views.other")
+    assert not _symbols_match("routes.api.auth.index.plugin", "src.routes.api.tasks.plugin")
+    assert not _symbols_match("index.index.plugin", "other.plugin")
+    assert not _symbols_match("rg::main", "other::main")
+    assert not _symbols_match("rg::main", "main")
+
+    r = _score_http_routes(
+        [
+            {"method": "GET", "path": "/api", "handler_symbol": "routes.api.index.default"},
+            {
+                "method": "POST",
+                "path": "/api/tasks",
+                "handler_symbol": "routes.api.tasks.index.plugin",
+            },
+        ],
+        [
+            {
+                "method": "GET",
+                "route_or_trigger": "/api",
+                "symbol_fqname": "src.routes.api.default",
+            },
+            {
+                "method": "POST",
+                "route_or_trigger": "/api/tasks",
+                "symbol_fqname": "src.routes.api.tasks.plugin",
+            },
+        ],
+    )
+    assert (r["tp"], r["fp"], r["fn"]) == (2, 0, 0)

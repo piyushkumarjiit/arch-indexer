@@ -478,3 +478,82 @@ key_sha256 = ""
     assert payload["repos"]["broken"]["status"] == "FAIL"
 
     assert run_main([*common, "--out", str(tmp_path / "plain.json")]) == 1
+
+
+def test_compare_runs_audit_hygiene_vacuous_baseline_to_unadjudicated_passes() -> None:
+    vacuous_base = {
+        "repos": {
+            "fastify-demo": {
+                "status": "PASS",
+                "scores": {
+                    "audit_hygiene": {
+                        "tp": 0,
+                        "fp": 0,
+                        "fn": 0,
+                        "recall": 1.0,
+                        "precision": 1.0,
+                        "unadjudicated_count": 0,
+                    }
+                },
+            }
+        }
+    }
+    unadj_cand = {
+        "repos": {
+            "fastify-demo": {
+                "status": "PASS",
+                "scores": {
+                    "audit_hygiene": {
+                        "tp": 0,
+                        "fp": 0,
+                        "fn": 0,
+                        "recall": None,
+                        "precision": None,
+                        "unadjudicated_count": 3,
+                    }
+                },
+            }
+        }
+    }
+    ok, _ = compare_runs(vacuous_base, unadj_cand)
+    assert ok is True
+
+    adjudicated_base = {
+        "repos": {
+            "fastify-demo": {
+                "status": "PASS",
+                "scores": {
+                    "audit_hygiene": {
+                        "tp": 1,
+                        "fp": 0,
+                        "fn": 0,
+                        "recall": 1.0,
+                        "precision": 1.0,
+                        "unadjudicated_count": 0,
+                    }
+                },
+            }
+        }
+    }
+    ok_adj, _ = compare_runs(adjudicated_base, unadj_cand)
+    assert ok_adj is False
+
+    zero_unadj_cand = {
+        "repos": {
+            "fastify-demo": {
+                "status": "PASS",
+                "scores": {
+                    "audit_hygiene": {
+                        "tp": 0,
+                        "fp": 0,
+                        "fn": 0,
+                        "recall": None,
+                        "precision": None,
+                        "unadjudicated_count": 0,
+                    }
+                },
+            }
+        }
+    }
+    ok_zero, _ = compare_runs(vacuous_base, zero_unadj_cand)
+    assert ok_zero is False
