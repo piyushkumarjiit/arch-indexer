@@ -590,6 +590,35 @@ def _add_django_pattern_calls(
             stack.extend(inner_calls)
 
 
+def _decorator_wrapper_names(definition: Node, source_bytes: bytes) -> list[str]:
+    """Short names of a definition's decorators, unwrapping ``method_decorator(x, ...)``."""
+    parent = definition.parent
+    if parent is None or parent.type != "decorated_definition":
+        return []
+    names: list[str] = []
+    for dec in parent.children:
+        if dec.type != "decorator":
+            continue
+        expr = next((c for c in dec.named_children if c.type != "comment"), None)
+        items = [expr]
+        if expr is not None and expr.type == "call":
+            fn = expr.child_by_field_name("function")
+            if fn is not None and _get_node_text(fn, source_bytes).endswith("method_decorator"):
+                arg0 = _nth_positional_arg(expr, 0)
+                if arg0 is None:
+                    arg0 = _get_call_kwarg(expr, source_bytes, ("decorator",))
+                if arg0 is not None and arg0.type in ("list", "tuple"):
+                    items = list(arg0.named_children)
+                else:
+                    items = [arg0]
+        for item in items:
+            if item is not None and item.type == "call":
+                item = item.child_by_field_name("function")
+            if item is not None and item.type in ("identifier", "attribute"):
+                names.append(_get_node_text(item, source_bytes).rsplit(".", 1)[-1])
+    return names
+
+
 def _replace_named_regex_groups(pattern: str) -> str:
     """Replace balanced ``(?P<name>...)`` regex groups with ``{name}``."""
     out: list[str] = []
@@ -743,6 +772,8 @@ class _ModuleFacts:
     other_names: set[str] = field(default_factory=set)
     # module-level class name -> base class texts (security scheme subclass detection)
     classes: dict[str, list[str]] = field(default_factory=dict)
+    # module-level class name -> wrapper names from class and ``dispatch`` decorators
+    class_decorators: dict[str, list[str]] = field(default_factory=dict)
     # ``router = APIRouter(prefix=...)`` -> literal prefix (``url_prefix`` for Flask)
     router_prefixes: dict[str, str] = field(default_factory=dict)
     # ``router = APIRouter(prefix=<expr>)`` AST nodes for non-literal prefixes
@@ -1064,6 +1095,18 @@ def _gather_module_facts(
                             bases.append(_get_node_text(c, source_bytes))
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
+                cls_decs = _decorator_wrapper_names(node, source_bytes)
+                for member in body.named_children if body is not None else ():
+                    member_def = member.child_by_field_name("definition")
+                    if member.type == "decorated_definition" and member_def is not None:
+                        member_name = member_def.child_by_field_name("name")
+                        if (
+                            member_name is not None
+                            and _get_node_text(member_name, source_bytes) == "dispatch"
+                        ):
+                            cls_decs.extend(_decorator_wrapper_names(member_def, source_bytes))
+                if cls_decs:
+                    facts.class_decorators[cls_name] = cls_decs
                 if body is not None:
                     stack.append((body, False, cls_name))
                 continue
@@ -1944,6 +1987,9 @@ def _resolve_django_view(
         if cls_key in seen_classes or cls_facts is None:
             continue
         seen_classes.add(cls_key)
+        for dec_name in cls_facts.class_decorators.get(cls_key[1], ()):
+            if dec_name in _DJANGO_AUTH_WRAPPERS and dec_name not in auth_symbols:
+                auth_symbols.append(dec_name)
         for base in cls_facts.classes.get(cls_key[1], ()):
             base_short = base.rsplit(".", 1)[-1]
             if base_short in _DJANGO_AUTH_MIXINS:
@@ -3584,7 +3630,6 @@ class PythonPlugin(LanguagePlugin):
                 if name_node is not None:
                     child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
                     if node.type == "function_definition":
-                        fn_name_text = _get_node_text(name_node, source_bytes)
                         child_lexical_scopes = (child_scope, *lexical_scopes)
                         child_func_fq = child_scope
                         child_func_line = node.start_point[0] + 1
@@ -3595,14 +3640,34 @@ class PythonPlugin(LanguagePlugin):
                             child_lexical_scopes,
                             enclosing_class_fq if enclosing_func_fq is None else None,
                         )
+                    else:
+                        child_func_fq = None
+                        child_func_line = 1
+                        child_class_fq = child_scope
                         if (
                             not is_test
-                            and fn_name_text == "handle"
                             and enclosing_func_fq is None
-                            and enclosing_class_fq == f"{module_name}.Command"
+                            and child_scope == f"{module_name}.Command"
                             and _is_management_command_path(rel_path)
                             and resolver.is_django_command_class(module_name, "Command")
                         ):
+                            cmd_symbol = child_scope
+                            cmd_line = node.start_point[0] + 1
+                            cmd_body = node.child_by_field_name("body")
+                            cmd_methods: dict[str, Node] = {}
+                            for member in cmd_body.named_children if cmd_body else ():
+                                if member.type == "decorated_definition":
+                                    member = member.child_by_field_name("definition") or member
+                                member_name = member.child_by_field_name("name")
+                                if member.type == "function_definition" and member_name:
+                                    cmd_methods.setdefault(
+                                        _get_node_text(member_name, source_bytes), member
+                                    )
+                            for handler in ("handle", "handle_label", "handle_app_config"):
+                                if handler in cmd_methods:
+                                    cmd_symbol = f"{child_scope}.{handler}"
+                                    cmd_line = cmd_methods[handler].start_point[0] + 1
+                                    break
                             cmd_name = Path(rel_path).stem
                             add_entrypoint(
                                 {
@@ -3611,15 +3676,11 @@ class PythonPlugin(LanguagePlugin):
                                     "method": None,
                                     "route_or_trigger": cmd_name,
                                     "file_path": rel_path,
-                                    "line": child_func_line,
-                                    "symbol_fqname": child_scope,
+                                    "line": cmd_line,
+                                    "symbol_fqname": cmd_symbol,
                                     "auth_symbols_json": "[]",
                                 }
                             )
-                    else:
-                        child_func_fq = None
-                        child_func_line = 1
-                        child_class_fq = child_scope
                         class_attr_types[child_class_fq] = collect_class_attrs(
                             node, child_class_fq, (child_class_fq, *lexical_scopes)
                         )

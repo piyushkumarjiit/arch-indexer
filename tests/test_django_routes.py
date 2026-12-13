@@ -505,3 +505,108 @@ urlpatterns = [
 
     eps = _index_django_files(tmp_path, [app_dir / "__init__.py", mod])
     assert [e for e in eps if e["kind"] == "http"] == []
+
+
+def test_django_command_with_inherited_handle(tmp_path: Path) -> None:
+    """``Command`` classes inheriting ``handle`` (LabelCommand, project bases) are commands."""
+    cmd_dir = tmp_path / "ops" / "management" / "commands"
+    cmd_dir.mkdir(parents=True)
+    inits = []
+    for d in (tmp_path / "ops", tmp_path / "ops" / "management", cmd_dir):
+        f = d / "__init__.py"
+        f.write_text("", encoding="utf-8")
+        inits.append(f)
+    base = cmd_dir / "_base.py"
+    base.write_text(
+        """\
+from django.core.management.base import BaseCommand
+
+
+class OpsCommand(BaseCommand):
+    def handle(self, *args, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    purge = cmd_dir / "purge.py"
+    purge.write_text(
+        """\
+from django.core.management.base import LabelCommand
+
+
+class Command(LabelCommand):
+    def handle_label(self, label, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    rotate = cmd_dir / "rotate.py"
+    rotate.write_text(
+        """\
+from ops.management.commands._base import OpsCommand
+
+
+class Command(OpsCommand):
+    help = "Rotate keys"
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [*inits, base, purge, rotate])
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
+    assert cli == {
+        ("purge", "ops.management.commands.purge.Command.handle_label"),
+        ("rotate", "ops.management.commands.rotate.Command"),
+    }
+
+
+def test_django_cbv_method_decorator_auth(tmp_path: Path) -> None:
+    """``method_decorator(login_required)`` on a CBV class or its ``dispatch`` records auth."""
+    app = tmp_path / "desk"
+    app.mkdir()
+    init = app / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = app / "views.py"
+    views_py.write_text(
+        """\
+from django.contrib.auth.decorators import login_required, permission_required
+from django.utils.decorators import method_decorator
+from django.views import View
+
+
+@method_decorator(login_required, name="dispatch")
+class InboxView(View):
+    pass
+
+
+class TicketView(View):
+    @method_decorator([permission_required("desk.view_ticket")])
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
+
+
+class PublicView(View):
+    pass
+""",
+        encoding="utf-8",
+    )
+    urls = app / "urls.py"
+    urls.write_text(
+        """\
+from django.urls import path
+from desk import views
+
+urlpatterns = [
+    path("inbox/", views.InboxView.as_view()),
+    path("ticket/", views.TicketView.as_view()),
+    path("public/", views.PublicView.as_view()),
+]
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [init, views_py, urls])
+    got = {(e["route_or_trigger"], e["auth_symbols_json"]) for e in eps if e["kind"] == "http"}
+    assert got == {
+        ("/inbox/", '["login_required"]'),
+        ("/ticket/", '["permission_required"]'),
+        ("/public/", "[]"),
+    }
