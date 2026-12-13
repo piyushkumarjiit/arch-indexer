@@ -513,8 +513,15 @@ def _resolve_nestjs_global_prefix_arg(
 
 def _extract_nestjs_bootstrap_config(
     parsed_files: list[tuple[str, str, bytes, Any]],
+    *,
+    include_tests: bool = False,
 ) -> _NestBootstrapConfig:
     """Scan bootstrap files in a unit for ``setGlobalPrefix`` and ``enableVersioning``."""
+    parsed_files = [
+        entry
+        for entry in parsed_files
+        if include_tests or not is_test_path_for_entrypoints(entry[0])
+    ]
     config_defaults = _extract_nestjs_register_as_defaults(parsed_files)
     global_prefix = ""
     exclude_paths: set[str] = set()
@@ -640,12 +647,42 @@ def _decorator_name_and_args(dec_node: Node, source_bytes: bytes) -> tuple[str, 
     return name, []
 
 
-def _extract_string_or_list(node: Node | None, source_bytes: bytes) -> list[str]:
-    """Extract string route path(s) from a literal or array-of-literals AST node."""
+def _collect_module_const_strings(root_node: Node, source_bytes: bytes) -> dict[str, str]:
+    """Collect module-scope ``const NAME = <string>`` bindings."""
+    const_values: dict[str, str] = {}
+    for child in root_node.children:
+        decl = child
+        if child.type == "export_statement":
+            decl = next((c for c in child.children if c.type == "lexical_declaration"), child)
+        if decl.type != "lexical_declaration" or not decl.children:
+            continue
+        if decl.children[0].type != "const":
+            continue
+        for declarator in decl.children:
+            if declarator.type != "variable_declarator":
+                continue
+            name_node = declarator.child_by_field_name("name")
+            if name_node is None or name_node.type != "identifier":
+                continue
+            lit = _extract_literal_or_default_string(
+                declarator.child_by_field_name("value"), const_values, source_bytes
+            )
+            if lit is not None:
+                const_values[_get_node_text(name_node, source_bytes)] = lit
+    return const_values
+
+
+def _extract_string_or_list(
+    node: Node | None, const_values: dict[str, str], source_bytes: bytes
+) -> list[str]:
+    """Extract route path(s) from a string, module const, or array of them.
+
+    A missing node means the root path; an unresolvable node yields ``[]``.
+    """
     node = _unwrap_ts_value(node)
     if node is None:
         return [""]
-    val = _string_value(node, source_bytes)
+    val = _extract_literal_or_default_string(node, const_values, source_bytes)
     if val is not None:
         return [val]
     if node.type == "array":
@@ -653,7 +690,7 @@ def _extract_string_or_list(node: Node | None, source_bytes: bytes) -> list[str]
         for elem in node.children:
             if elem.type in ("[", "]", ",", "comment"):
                 continue
-            s_val = _string_value(elem, source_bytes)
+            s_val = _extract_literal_or_default_string(elem, const_values, source_bytes)
             if s_val is not None:
                 out.append(s_val)
         return out
@@ -684,7 +721,7 @@ def _extract_version_values(node: Node | None, source_bytes: bytes) -> list[str]
 
 
 def _extract_nestjs_controller_meta(
-    dec_nodes: list[Node], source_bytes: bytes
+    dec_nodes: list[Node], const_values: dict[str, str], source_bytes: bytes
 ) -> tuple[list[str], list[str] | None] | None:
     """Return ``(paths, versions)`` if ``dec_nodes`` includes ``@Controller``, else None."""
     found = False
@@ -700,12 +737,12 @@ def _extract_nestjs_controller_meta(
                 first = _unwrap_ts_value(args[0])
                 if first is not None and first.type == "object":
                     path_node = _object_property(first, "path", source_bytes)
-                    paths = _extract_string_or_list(path_node, source_bytes) or [""]
+                    paths = _extract_string_or_list(path_node, const_values, source_bytes)
                     ver_node = _object_property(first, "version", source_bytes)
                     if ver_node is not None:
                         versions = _extract_version_values(ver_node, source_bytes)
                 else:
-                    paths = _extract_string_or_list(first, source_bytes)
+                    paths = _extract_string_or_list(first, const_values, source_bytes)
         elif name == "Version" and args:
             versions = _extract_version_values(args[0], source_bytes)
     if not found:
@@ -760,8 +797,9 @@ def _extract_nestjs_routes(
     if b"Controller" not in source_bytes:
         return []
     out: list[dict[str, Any]] = []
+    const_values = _collect_module_const_strings(root_node, source_bytes)
     for class_node, class_decs in _collect_nestjs_classes(root_node):
-        meta = _extract_nestjs_controller_meta(class_decs, source_bytes)
+        meta = _extract_nestjs_controller_meta(class_decs, const_values, source_bytes)
         if meta is None:
             continue
         ctrl_paths, ctrl_versions = meta
@@ -800,7 +838,7 @@ def _extract_nestjs_routes(
                     if d_name in _NESTJS_HTTP_DECORATORS:
                         http_method = _NESTJS_HTTP_DECORATORS[d_name]
                         m_paths = _extract_string_or_list(
-                            d_args[0] if d_args else None, source_bytes
+                            d_args[0] if d_args else None, const_values, source_bytes
                         )
                         for mp in m_paths:
                             route_specs.append((http_method, mp))
@@ -2551,7 +2589,7 @@ class TypeScriptPlugin(LanguagePlugin):
         def _barrel_resolver(r_path: str, m_key: str, s_name: str) -> str | None:
             return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
 
-        nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files)
+        nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(

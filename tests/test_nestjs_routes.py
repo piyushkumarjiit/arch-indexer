@@ -251,3 +251,83 @@ def test_nestjs_global_prefix_from_register_as_config_default(tmp_path: Path) ->
     by_path = {(r["method"], r["route_or_trigger"]): r for r in routes}
     assert ("GET", "/") in by_path
     assert ("GET", "/api/v1/orders/:id") in by_path
+
+
+def test_nestjs_controller_and_method_paths_resolve_module_consts(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "async function bootstrap() {\n"
+        "  app.setGlobalPrefix('api');\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "const USERS_PATH = 'users';\n"
+        "export const BY_ID = ':id';\n"
+        "@Controller({ path: USERS_PATH, version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get(BY_ID)\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    (src_dir / "teams.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "const TEAMS = 'teams';\n"
+        "@Controller(TEAMS)\n"
+        "export class TeamsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/api/v1/users/:id"), ("GET", "/api/teams")}
+
+
+def test_nestjs_unresolvable_object_path_is_not_treated_as_root(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { USERS_PATH } from './paths';\n"
+        "@Controller({ path: USERS_PATH, version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    assert not any(r["route_or_trigger"] in ("/:id", "/v1/:id") for r in routes)
+
+
+def test_nestjs_e2e_bootstrap_does_not_override_app_prefix(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "async function bootstrap() {\n  app.setGlobalPrefix('api');\n}\nbootstrap();\n"
+    )
+    (src_dir / "orders.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller('orders')\n"
+        "export class OrdersController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    (test_dir / "app.e2e-spec.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "beforeAll(async () => {\n"
+        "  app.setGlobalPrefix('test-api');\n"
+        "  app.enableVersioning({ type: VersioningType.URI, defaultVersion: '9' });\n"
+        "});\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/api/orders")}
