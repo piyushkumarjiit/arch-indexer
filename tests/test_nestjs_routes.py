@@ -716,3 +716,55 @@ def test_nestjs_incremental_reindex_keeps_routes_consistent_with_bootstrap(
         ("GET", "/api/users/:id"),
         ("GET", "/api/orgs/list"),
     }
+
+
+def test_nestjs_incremental_reindex_after_deleting_files_matches_full_index(
+    tmp_path: Path,
+) -> None:
+    # Oracle: an incremental index must store the same routes as a fresh full index of the
+    # same sources. Deleting a helper an unchanged controller imports must not strip the
+    # global prefix from that controller's re-extracted routes, and deleting the bootstrap
+    # file must strip the prefix/version from every unchanged controller.
+    src_dir = tmp_path / "src"
+    (src_dir / "users").mkdir(parents=True)
+    (src_dir / "orgs").mkdir(parents=True)
+    _write_incremental_nest_app(src_dir, versioning="URI")
+    (src_dir / "users" / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller({ path: 'users', version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    helper = src_dir / "orgs" / "orgs.util.ts"
+    helper.write_text("export function formatOrg(x: string) { return x; }\n")
+    (src_dir / "orgs" / "orgs.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { formatOrg } from './orgs.util';\n"
+        "\n"
+        "@Controller('orgs')\n"
+        "export class OrgsController {\n"
+        "  @Get('list')\n"
+        "  list() { return formatOrg('x'); }\n"
+        "}\n"
+    )
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+
+    helper.unlink()
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    assert _indexed_http_routes(tmp_path, cache_dir) == {
+        ("GET", "/api/v1/users/:id"),
+        ("GET", "/api/orgs/list"),
+    }
+
+    (src_dir / "main.ts").unlink()
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    incremental = _indexed_http_routes(tmp_path, cache_dir)
+    assert incremental == {("GET", "/users/:id"), ("GET", "/orgs/list")}
+
+    full_cache = tmp_path / ".cache-full"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=full_cache)
+    assert incremental == _indexed_http_routes(tmp_path, full_cache)

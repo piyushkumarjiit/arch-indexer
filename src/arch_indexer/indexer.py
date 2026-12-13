@@ -562,10 +562,10 @@ def _query_impacted_files(
     removed_fqs: set[str],
     added_fqs: set[str],
     *,
-    python_router_mount_changed: bool,
+    http_route_config_changed: bool,
 ) -> set[str]:
     """Find previously indexed files whose references/unresolved refs depend on changed fqnames."""
-    if not removed_fqs and not added_fqs and not python_router_mount_changed:
+    if not removed_fqs and not added_fqs and not http_route_config_changed:
         return set()
     impacted: set[str] = set()
     with IndexStore(db_path) as store:
@@ -596,7 +596,7 @@ def _query_impacted_files(
                     batch,
                 ).fetchall()
                 impacted.update(row[0] for row in rows)
-        if python_router_mount_changed:
+        if http_route_config_changed:
             impacted.update(list_entrypoint_files(store.conn, kind="http"))
     return impacted
 
@@ -612,7 +612,7 @@ def _promote_impacted_dependents(
     removed_fqs: set[str] = set()
     added_fqs: set[str] = set()
     reindexed_paths: set[str] = set()
-    python_router_mount_changed = False
+    http_route_config_changed = False
 
     # A file purged from the index (deleted, moved out of its unit, or gone with its unit)
     # still owns symbols dependents referenced, and a removed Python file may have unmounted
@@ -620,8 +620,10 @@ def _promote_impacted_dependents(
     indexed_paths = {f["path"] for plan in plans for f in plan.file_records}
     for rel in sorted(set(prev_files) - indexed_paths):
         removed_fqs.update(s["fqname"] for s in prev_symbols.get(rel, ()))
-        if prev_files[rel].get("language") == "python":
-            python_router_mount_changed = True
+        # A removed TypeScript file may have been a NestJS bootstrap (global prefix,
+        # versioning) that every controller route in its unit depends on.
+        if prev_files[rel].get("language") in ("python", "typescript"):
+            http_route_config_changed = True
 
     for plan in plans:
         if plan.action == "skip":
@@ -641,7 +643,7 @@ def _promote_impacted_dependents(
                 try:
                     raw = plan.path_by_rel[rel].read_bytes()
                     if b"include_router" in raw or b"register_blueprint" in raw:
-                        python_router_mount_changed = True
+                        http_route_config_changed = True
                 except OSError:
                     pass
 
@@ -649,7 +651,7 @@ def _promote_impacted_dependents(
         db_path,
         removed_fqs,
         added_fqs,
-        python_router_mount_changed=python_router_mount_changed,
+        http_route_config_changed=http_route_config_changed,
     )
     impacted -= reindexed_paths
     if not impacted:
@@ -659,6 +661,7 @@ def _promote_impacted_dependents(
         matching = sorted(rel for rel in plan.path_by_rel if rel in impacted)
         if not matching:
             continue
+        matching = plan.plugin.partial_reindex_paths(plan.path_by_rel, matching)
         prev_u = prev_units.get(plan.unit.unit_id)
         if plan.action == "skip":
             if (
