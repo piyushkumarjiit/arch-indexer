@@ -482,3 +482,136 @@ func direct(r chi.Router) {
     assert ("GET", "/const") not in routes
     assert ("POST", "/const") not in routes
     assert ("PUT", "/const") in routes
+
+
+def _write_main(tmp_path: Path, name: str, body: str) -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    header = 'package main\n\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n\n'
+    header += "func h(w http.ResponseWriter, r *http.Request) {}\n\n"
+    (repo / "main.go").write_text(header + body, encoding="utf-8")
+    return repo
+
+
+def _routes(repo: Path) -> set[tuple[str, str]]:
+    return {(ep["method"], ep["route_or_trigger"]) for ep in _index_go_repo(repo)}
+
+
+def test_chi_mount_factory_assigned_to_variable(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_factory_var",
+        """func newAdmin() http.Handler {
+\tr := chi.NewRouter()
+\tr.Get("/x", h)
+\treturn r
+}
+
+func main() {
+\tr := chi.NewRouter()
+\ta := newAdmin()
+\tr.Mount("/admin", a)
+\thttp.ListenAndServe(":8080", r)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/admin/x") in routes
+    assert ("GET", "/x") not in routes
+
+
+def test_chi_mount_wrapper_with_factory_variable(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_wrapper_factory_var",
+        """type Server struct{ router chi.Router }
+
+func (s *Server) MountRouter(desc, urlPath string, sub http.Handler) {
+\ts.router.Mount(urlPath, sub)
+}
+
+func CreateAPIRouter() http.Handler {
+\tr := chi.NewRouter()
+\tr.Get("/ping", h)
+\treturn r
+}
+
+func NewServer() *Server { return &Server{router: chi.NewRouter()} }
+
+func main() {
+\ts := NewServer()
+\ta := CreateAPIRouter()
+\ts.MountRouter("API", "/api", a)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/api/ping") in routes
+    assert ("GET", "/ping") not in routes
+
+
+def test_chi_mount_inside_route_closure_of_mounted_router(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_closure_mounted_var",
+        """func main() {
+\tr := chi.NewRouter()
+\tv1 := chi.NewRouter()
+\tu := chi.NewRouter()
+\tu.Get("/l", h)
+\tv1.Route("/a", func(sr chi.Router) {
+\t\tsr.Mount("/b", u)
+\t})
+\tr.Mount("/v1", v1)
+\tr.Get("/top", h)
+\thttp.ListenAndServe(":8080", r)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/v1/a/b/l") in routes
+    assert ("GET", "/a/b/l") not in routes
+    assert ("GET", "/top") in routes
+
+
+def test_chi_combined_closures_nested_mounts_and_factories(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_combined",
+        """func newUsers() chi.Router {
+\tr := chi.NewRouter()
+\tr.Get("/list", h)
+\treturn r
+}
+
+func newAdmin() http.Handler {
+\tr := chi.NewRouter()
+\tr.Post("/reset", h)
+\treturn r
+}
+
+func main() {
+\tr := chi.NewRouter()
+\tapi := chi.NewRouter()
+\tv1 := chi.NewRouter()
+\tadmin := newAdmin()
+\tr.Route("/svc", func(r chi.Router) {
+\t\tr.Mount("/api", api)
+\t})
+\tapi.Mount("/v1", v1)
+\tv1.Group(func(g chi.Router) {
+\t\tg.Mount("/users", newUsers())
+\t\tg.Mount("/admin", admin)
+\t})
+\tr.Get("/health", h)
+\thttp.ListenAndServe(":8080", r)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/svc/api/v1/users/list") in routes
+    assert ("POST", "/svc/api/v1/admin/reset") in routes
+    assert ("GET", "/health") in routes
+    assert ("GET", "/list") not in routes
+    assert ("POST", "/reset") not in routes

@@ -949,13 +949,17 @@ class GoPlugin(LanguagePlugin):
                     if len(args) >= 2 and args[0] in params and args[1] in params:
                         wrappers[fq] = (params.index(args[0]), params.index(args[1]))
 
-        # Pass 2: mount edges `(caller, prefix, target)` and locally mounted router variables.
+        # Pass 2: per-function router graph. Each router node (a local variable, a Route/Group
+        # closure parameter, or a mounted factory call) maps to `(parent_node, prefix)`.
+        fn_fqs = {f[0] for f in fns}
         edges: list[tuple[str, str, str]] = []
         local_mounts: dict[tuple[str, str], str] = {}
         for fq, decl, src, mod, imports in fns:
             ltypes: dict[str, str] = {}
             names = _go_local_names(decl, src)
-            rel: dict[str, tuple[str, str]] = {}
+            parent: dict[str, tuple[str, str]] = {}
+            factory: dict[str, str] = {}
+            inits: dict[str, str] = {}
             for group in (
                 decl.child_by_field_name("receiver"),
                 decl.child_by_field_name("parameters"),
@@ -968,14 +972,15 @@ class GoPlugin(LanguagePlugin):
 
             def walk(
                 node: Node,
-                pfx: str,
-                fq: str = fq,
+                scope: dict[str, str],
                 src: bytes = src,
                 mod: str = mod,
                 imports: dict[str, str] = imports,
                 ltypes: dict[str, str] = ltypes,
                 names: frozenset[str] = names,
-                rel: dict[str, tuple[str, str]] = rel,
+                parent: dict[str, tuple[str, str]] = parent,
+                factory: dict[str, str] = factory,
+                inits: dict[str, str] = inits,
             ) -> None:
                 def ev(n: Node) -> str | None:
                     return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
@@ -988,40 +993,58 @@ class GoPlugin(LanguagePlugin):
                     for ln, rn in zip(left.named_children, right.named_children, strict=False):
                         if t := callee(rn, src, mod, imports, ltypes):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
+                            if t in fn_fqs:
+                                inits[scope.get(text(ln, src), text(ln, src))] = t
                 elif node.type == "call_expression":
                     recv, _, mname = text(node.child_by_field_name("function"), src).rpartition(".")
+                    recv = scope.get(recv, recv)
                     args = _arg_nodes(node.child_by_field_name("arguments"))
                     if mname in ("Route", "Group") and args and args[-1].type == "func_literal":
                         sub = ev(args[0]) if mname == "Route" and len(args) >= 2 else ""
-                        walk(args[-1], _join_route(pfx, sub or ""))
+                        params = args[-1].child_by_field_name("parameters")
+                        pnames = [
+                            text(c, src)
+                            for pd in (params.named_children if params else ())
+                            for c in pd.named_children
+                            if c.type == "identifier"
+                        ]
+                        inner = dict(scope)
+                        if pnames:
+                            key = inner[pnames[0]] = f"{pnames[0]}@{args[-1].start_byte}"
+                            parent[key] = (recv, sub or "")
+                        walk(args[-1], inner)
                         return
                     pair = (0, 1) if mname == "Mount" else None
                     pair = pair or wrappers.get(callee(node, src, mod, imports, ltypes) or "")
                     if pair and max(pair) < len(args) and (p := ev(args[pair[0]])) is not None:
                         handler = args[pair[1]]
                         if handler.type == "identifier":
-                            rel[text(handler, src)] = (
-                                recv if mname == "Mount" else "",
-                                _join_route(pfx, p),
-                            )
-                        elif t := callee(handler, src, mod, imports, ltypes):
-                            edges.append((fq, _join_route(pfx, p), t))
+                            key = scope.get(text(handler, src), text(handler, src))
+                            if key in inits:
+                                factory[key] = inits[key]
+                        else:
+                            key = f"@{handler.start_byte}"
+                            if (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
+                                factory[key] = t
+                        parent[key] = (recv if mname == "Mount" else "", p)
                 for c in node.named_children:
-                    walk(c, pfx)
+                    walk(c, scope)
 
-            walk(decl, "")
+            walk(decl, {})
 
-            def full(var: str, seen: frozenset[str], rel: dict[str, tuple[str, str]] = rel) -> str:
-                recv, p = rel[var]
-                if recv in rel and recv not in seen:
-                    return _join_route(full(recv, seen | {recv}), p)
+            def full(
+                key: str, seen: frozenset[str], parent: dict[str, tuple[str, str]] = parent
+            ) -> str:
+                up, p = parent[key]
+                if up in parent and up not in seen:
+                    return _join_route(full(up, seen | {up}), p)
                 return p
 
-            for var in rel:
-                local_mounts[(fq, var)] = full(var, frozenset((var,)))
+            for key in parent:
+                local_mounts[(fq, key)] = full(key, frozenset((key,)))
+            edges.extend((fq, local_mounts[(fq, key)], t) for key, t in factory.items())
 
         # Pass 3: propagate prefixes from unmounted callers along mount edges, cycle-safe.
-        fn_fqs = {f[0] for f in fns}
 
         def targets(t: str) -> list[str]:
             routes = [f"{ret_types.get(t)}.{m}" for m in ("Routes", "routes")]
