@@ -264,6 +264,33 @@ def test_boto3_session_client_dispatch(tmp_path: Path) -> None:
     assert any("enqueue" in s and t == "ds:sqs" and k == "publishes" for s, t, k in edges)
 
 
+def test_boto3_chained_session_client_dispatch(tmp_path: Path) -> None:
+    # A literal service on an inline ``Session()`` must resolve like the
+    # two-line ``session = boto3.Session(); session.client(...)`` form.
+    graph = _index(
+        tmp_path,
+        {
+            "app.py": (
+                "import boto3\n"
+                "\n"
+                "def upload(buf):\n"
+                '    s3 = boto3.Session().client("s3")\n'
+                '    s3.upload_fileobj(buf, "bucket", "key")\n'
+                "\n"
+                "def enqueue():\n"
+                '    sqs = boto3.session.Session().client("sqs")\n'
+                '    sqs.send_message(QueueUrl="q", MessageBody="hi")\n'
+            )
+        },
+    )
+    edges = _boundary_edges(graph)
+    targets = {t for _, t, _ in edges}
+
+    assert "ds:aws" not in targets
+    assert any("upload" in s and t == "ds:s3" for s, t, _ in edges)
+    assert any("enqueue" in s and t == "ds:sqs" and k == "publishes" for s, t, k in edges)
+
+
 def test_call_arg_override_does_not_relabel_same_line_boundaries(tmp_path: Path) -> None:
     graph = _index(
         tmp_path,

@@ -1227,7 +1227,9 @@ def match_call_arg_rule(
         return False
     if ecosystem and rule.ecosystems and ecosystem.lower() not in rule.ecosystems:
         return False
-    callee_l = callee.strip().lower()
+    # Chained factories (``boto3.Session().client``) carry empty call parens in
+    # the callee path; drop them so they match ``boto3.Session.client``.
+    callee_l = callee.strip().lower().replace("()", "")
     if rule_excludes(rule, callee_l):
         return False
     if arg0_value.strip().lower() != rule.arg0.lower():
