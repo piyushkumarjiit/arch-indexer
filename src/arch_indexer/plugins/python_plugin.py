@@ -28,6 +28,7 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -1189,6 +1190,52 @@ class _Resolver:
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
 
+    def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
+        """Return raw ``(is_class_factory, type_text)`` annotation for ``fqname``."""
+        mod_name, sep, local_qual = fqname.rpartition(".")
+        if not sep:
+            return None
+        if mod_name not in self.paths and "." in mod_name:
+            mod2, sep2, cls_name = mod_name.rpartition(".")
+            if sep2 and mod2 in self.paths:
+                mod_name = mod2
+                local_qual = f"{cls_name}.{local_qual}"
+        facts = self.facts(mod_name)
+        return facts.return_types.get(local_qual) if facts is not None else None
+
+    def resolve_class_attr_class(
+        self, class_fq: str, attr: str, known_fqnames: set[str]
+    ) -> str | None:
+        """Resolve a class attribute assigned a constructor call (e.g. ``objects = Mgr()``)."""
+        visited: set[str] = set()
+        queue = [class_fq]
+        for _ in range(6):
+            if not queue:
+                break
+            next_queue: list[str] = []
+            for cur_fq in queue:
+                if cur_fq in visited:
+                    continue
+                visited.add(cur_fq)
+                m_name, sep, c_name = cur_fq.rpartition(".")
+                if not sep:
+                    continue
+                facts = self.facts(m_name)
+                if facts is not None and (c_name, attr) in facts.class_attr_nodes:
+                    attr_node = facts.class_attr_nodes[(c_name, attr)]
+                    if attr_node.type == "call":
+                        fn_n = attr_node.child_by_field_name("function")
+                        if fn_n is not None and fn_n.type in ("identifier", "attribute"):
+                            fn_text = _get_node_text(fn_n, facts.source_bytes).strip()
+                            target = self.resolve(m_name, fn_text)
+                            cls_fq = self.fqname(target, "")
+                            if cls_fq and cls_fq in known_fqnames and self.is_class(cls_fq):
+                                return cls_fq
+                    return None
+                next_queue.extend(b for b in self.class_bases(cur_fq) if b not in visited)
+            queue = next_queue
+        return None
+
     def resolve_return_type(self, fqname: str, known_fqnames: set[str]) -> tuple[bool, str] | None:
         """Resolve ``fqname``'s return annotation to ``(is_class_factory, class_fq)``."""
         if fqname in self._return_type_cache:
@@ -1850,21 +1897,29 @@ class _VarScope:
 
     def __init__(self, parent: _VarScope | None = None) -> None:
         self.parent = parent
-        self.bindings: dict[str, list[tuple[int, str | None, bool]]] = {}
+        self.bindings: dict[str, list[tuple[int, str | None, bool, bool]]] = {}
 
     def bind(
-        self, name: str, class_fq: str | None, effective_byte: int, *, is_factory: bool = False
+        self,
+        name: str,
+        class_fq: str | None,
+        effective_byte: int,
+        *,
+        is_factory: bool = False,
+        is_queryset: bool = False,
     ) -> None:
         if name:
-            self.bindings.setdefault(name, []).append((effective_byte, class_fq, is_factory))
+            self.bindings.setdefault(name, []).append(
+                (effective_byte, class_fq, is_factory, is_queryset)
+            )
 
     def lookup_local_entry(self, name: str, at_byte: int) -> tuple[bool, int, str | None]:
         entries = self.bindings.get(name)
         if entries:
-            matched = [(b, cls_fq, is_f) for b, cls_fq, is_f in entries if b <= at_byte]
+            matched = [e for e in entries if e[0] <= at_byte]
             if matched:
-                b, cls_fq, is_f = matched[-1]
-                return True, b, (None if is_f else cls_fq)
+                b, cls_fq, is_f, is_qs = matched[-1]
+                return True, b, (None if (is_f or is_qs) else cls_fq)
         return False, -1, None
 
     def lookup_local(self, name: str, at_byte: int) -> tuple[bool, str | None]:
@@ -1883,12 +1938,24 @@ class _VarScope:
         """Look up a class-factory (``Type[Cls]``) variable binding."""
         entries = self.bindings.get(name)
         if entries:
-            matched = [(b, cls_fq, is_f) for b, cls_fq, is_f in entries if b <= at_byte]
+            matched = [e for e in entries if e[0] <= at_byte]
             if matched:
-                _, cls_fq, is_f = matched[-1]
+                _, cls_fq, is_f, _ = matched[-1]
                 return True, (cls_fq if is_f else None)
         if self.parent is not None:
             return self.parent.lookup_factory(name, at_byte)
+        return False, None
+
+    def lookup_queryset(self, name: str, at_byte: int) -> tuple[bool, str | None]:
+        """Look up a Django ``QuerySet[Model]`` variable binding."""
+        entries = self.bindings.get(name)
+        if entries:
+            matched = [e for e in entries if e[0] <= at_byte]
+            if matched:
+                _, cls_fq, _, is_qs = matched[-1]
+                return True, (cls_fq if is_qs else None)
+        if self.parent is not None:
+            return self.parent.lookup_queryset(name, at_byte)
         return False, None
 
 
@@ -3159,6 +3226,36 @@ class PythonPlugin(LanguagePlugin):
                     return cls_fq
             return None
 
+        def resolve_orm_binding(
+            rhs_node: Node | None,
+            scopes: tuple[str, ...],
+            var_scope: _VarScope | None,
+            at_byte: int,
+        ) -> OrmBinding | None:
+            return resolve_django_orm_rhs(
+                rhs_node,
+                source_bytes,
+                resolve_symbol_fn=lambda t: resolve_symbol_fqname(t, scopes, default=t),
+                is_known_class_fn=is_known_class,
+                class_bases_fn=resolver.class_bases,
+                resolve_manager_class_fn=lambda m, a: resolver.resolve_class_attr_class(
+                    m, a, known_fqnames
+                ),
+                resolve_class_member_fn=lambda c, a: resolver.resolve_class_member(
+                    c, a, known_fqnames
+                ),
+                resolve_return_type_fn=lambda fq: resolver.resolve_return_type(fq, known_fqnames),
+                raw_return_type_fn=resolver.raw_return_type,
+                lookup_queryset_fn=(
+                    (lambda name: var_scope.lookup_queryset(name, at_byte)[1])
+                    if var_scope is not None
+                    else (lambda _name: None)
+                ),
+                resolve_external_symbol_fn=lambda t: resolver.fqname(
+                    resolver.resolve(module_name, t), t
+                ),
+            )
+
         def resolve_rhs_binding(
             rhs_node: Node | None,
             scopes: tuple[str, ...],
@@ -3464,6 +3561,7 @@ class PythonPlugin(LanguagePlugin):
                             is_factory, cls_fq = resolve_type_binding(
                                 node.child_by_field_name("type"), lookup_scopes
                             )
+                            is_queryset = False
                             if cls_fq is None:
                                 is_factory, cls_fq = resolve_rhs_binding(
                                     right,
@@ -3472,11 +3570,29 @@ class PythonPlugin(LanguagePlugin):
                                     var_scope,
                                     node.start_byte,
                                 )
-                            var_scope.bind(tgt, cls_fq, node.end_byte, is_factory=is_factory)
+                            if cls_fq is None:
+                                orm = resolve_orm_binding(
+                                    right, lookup_scopes, var_scope, node.start_byte
+                                )
+                                if orm is not None and orm.kind == "instance":
+                                    cls_fq = orm.model_fq
+                                elif orm is not None and orm.kind == "queryset":
+                                    cls_fq, is_queryset = orm.model_fq, True
+                            var_scope.bind(
+                                tgt,
+                                cls_fq,
+                                node.end_byte,
+                                is_factory=is_factory,
+                                is_queryset=is_queryset,
+                            )
                     else:
-                        for tgt in targets:
+                        orm = resolve_orm_binding(right, lookup_scopes, var_scope, node.start_byte)
+                        first_cls = (
+                            orm.model_fq if orm is not None and orm.kind == "tuple0" else None
+                        )
+                        for idx, tgt in enumerate(targets):
                             if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
-                                var_scope.bind(tgt, None, node.end_byte)
+                                var_scope.bind(tgt, first_cls if idx == 0 else None, node.end_byte)
                 if right is not None and right.type == "call":
                     fn_node = right.child_by_field_name("function")
                     if fn_node is not None and fn_node.type in ("identifier", "attribute"):
@@ -3823,9 +3939,20 @@ class PythonPlugin(LanguagePlugin):
             ):
                 left_n = node.child_by_field_name("left")
                 if left_n is not None:
-                    for tgt in python_target_names(left_n, source_bytes):
+                    targets = python_target_names(left_n, source_bytes)
+                    iter_cls: str | None = None
+                    if len(targets) == 1 and "." not in targets[0]:
+                        orm = resolve_orm_binding(
+                            node.child_by_field_name("right"),
+                            lookup_scopes,
+                            var_scope,
+                            node.start_byte,
+                        )
+                        if orm is not None and orm.kind == "queryset":
+                            iter_cls = orm.model_fq
+                    for idx, tgt in enumerate(targets):
                         if "." not in tgt:
-                            var_scope.bind(tgt, None, left_n.end_byte)
+                            var_scope.bind(tgt, iter_cls if idx == 0 else None, left_n.end_byte)
 
             elif (
                 node.type == "except_clause"

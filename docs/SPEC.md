@@ -49,6 +49,7 @@ arch-indexer/
 │   │   ├── module_identity.py       # Module naming, budget-driven subpackage split & overrides
 │   │   ├── boundaries.py            # Data-store/sink collection, repository-store inference & Java send-wrapper attribution
 │   │   ├── receiver_types.py        # Intra-file receiver-type propagation for unmatched Tree-sitter call facts
+│   │   ├── django_orm.py            # Pure-AST Django ORM manager/QuerySet receiver typing for Python Tier-2 calls
 │   │   ├── parts.py                 # Deployable parts (part:<slug>) from modules, manifests, entries & infra
 │   │   ├── bundle.py                # Summary-plus-detail bundle: overview.json, chunks/*.js, search & vendor
 │   │   ├── mermaid_gen.py           # Deterministic Mermaid diagram generator
