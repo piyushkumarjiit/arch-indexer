@@ -4,6 +4,8 @@
 commands:
   # Runs every component's lint command from the trusted .factory/gates.yaml.
   lint: "/opt/factory/bin/fg lint"
+  # Runs the Python test suite via the frozen uv environment (system pytest lacks xdist).
+  test: "uv run --frozen --extra dev pytest -q -n auto"
 
 document:
   instructions: |
