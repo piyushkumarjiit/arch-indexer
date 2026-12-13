@@ -3270,16 +3270,17 @@ class TypeScriptPlugin(LanguagePlugin):
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
-        module_consts = _collect_module_const_strings(root, source_bytes) if not is_test else {}
+        scan_fastify = not is_test and b"astify" in source_bytes
+        module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
         fastify_prefix = (
             _resolve_fastify_file_prefix(
                 rel_path, fastify_autoload, root, module_consts, source_bytes
             )
-            if not is_test
+            if scan_fastify
             else ""
         )
         fastify_receivers, fastify_fp_ids = (
-            _collect_fastify_file_context(root, source_bytes) if not is_test else (set(), set())
+            _collect_fastify_file_context(root, source_bytes) if scan_fastify else (set(), set())
         )
 
         def record_ts_call(call_site: Node, fn_node: Node) -> str:
@@ -3627,7 +3628,7 @@ class TypeScriptPlugin(LanguagePlugin):
                             fastify_fp_ids,
                             source_bytes,
                         )
-                        if not is_test and args_node is not None
+                        if scan_fastify and args_node is not None
                         else None
                     )
                     if fastify_eps is not None:
