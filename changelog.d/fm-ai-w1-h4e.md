@@ -1,0 +1,3 @@
+type: added
+
+NestJS decorator-based HTTP routes (`@Controller` with string, array, or `{ path, version }` object arguments joined with `@Get`, `@Post`, `@Put`, `@Patch`, `@Delete`, `@All`, `@Head`, and `@Options` method decorators) are now detected as HTTP entrypoints in the TypeScript plugin, including `setGlobalPrefix` (literal, local `const`, `||`/`??` fallback, or `@nestjs/config` `registerAs` default via `configService.get`/`getOrThrow`, with `exclude`) and URI `enableVersioning` from bootstrap files and guard/auth metadata from class- or method-level `@UseGuards(...)` and `@ApiBearerAuth()`.

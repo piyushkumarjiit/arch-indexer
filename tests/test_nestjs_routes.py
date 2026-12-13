@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for NestJS decorator-based HTTP routes and auth guard metadata."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
+
+
+def _index_nestjs_files(tmp_path: Path) -> list[dict]:
+    files = sorted(
+        p for p in tmp_path.rglob("*") if p.is_file() and p.suffix in {".ts", ".tsx", ".js", ".jsx"}
+    )
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:nestjs",
+        name="nestjs",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    return [ep for ep in res.entrypoints if ep["kind"] == "http"]
+
+
+def test_nestjs_controller_string_path_and_method_decorator(tmp_path: Path) -> None:
+    ctrl_dir = tmp_path / "src" / "articles"
+    ctrl_dir.mkdir(parents=True)
+    (ctrl_dir / "articles.controller.ts").write_text(
+        "import { Controller, Get, Post, Put, Patch, Delete, All, Head, Options }"
+        " from '@nestjs/common';\n"
+        "\n"
+        "@Controller('articles')\n"
+        "export class ArticlesController {\n"
+        "  @Get()\n"
+        "  findAll() {}\n"
+        "\n"
+        "  @Post(':slug/comments')\n"
+        "  createComment() {}\n"
+        "\n"
+        "  @Put(':slug')\n"
+        "  replace() {}\n"
+        "\n"
+        "  @Patch(':slug')\n"
+        "  update() {}\n"
+        "\n"
+        "  @Delete(':slug')\n"
+        "  remove() {}\n"
+        "\n"
+        "  @All('catch')\n"
+        "  catchAll() {}\n"
+        "\n"
+        "  @Head(':slug')\n"
+        "  headOne() {}\n"
+        "\n"
+        "  @Options(':slug')\n"
+        "  optionsOne() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    by_method = {r["method"]: r for r in routes}
+
+    assert set(by_method) == {"GET", "POST", "PUT", "PATCH", "DELETE", "ALL", "HEAD", "OPTIONS"}
+    assert by_method["GET"]["route_or_trigger"] == "/articles"
+    assert by_method["POST"]["route_or_trigger"] == "/articles/:slug/comments"
+    assert by_method["POST"]["symbol_fqname"] == (
+        "src.articles.articles.controller.ArticlesController.createComment"
+    )
+    assert by_method["POST"]["name"] == "createComment"
+    assert by_method["POST"]["file_path"] == "src/articles/articles.controller.ts"
+    assert by_method["POST"]["line"] == 9
+    assert by_method["PUT"]["route_or_trigger"] == "/articles/:slug"
+    assert by_method["PATCH"]["route_or_trigger"] == "/articles/:slug"
+    assert by_method["DELETE"]["route_or_trigger"] == "/articles/:slug"
+    assert by_method["ALL"]["route_or_trigger"] == "/articles/catch"
+    assert by_method["HEAD"]["route_or_trigger"] == "/articles/:slug"
+    assert by_method["OPTIONS"]["route_or_trigger"] == "/articles/:slug"
+
+
+def test_nestjs_object_controller_with_version_and_global_prefix(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "import { NestFactory } from '@nestjs/core';\n"
+        "import { AppModule } from './app.module';\n"
+        "\n"
+        "async function bootstrap() {\n"
+        "  const app = await NestFactory.create(AppModule);\n"
+        "  app.setGlobalPrefix('api', { exclude: ['/'] });\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "  await app.listen(3000);\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+
+    home_dir = src_dir / "home"
+    home_dir.mkdir()
+    (home_dir / "home.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller()\n"
+        "export class HomeController {\n"
+        "  @Get()\n"
+        "  appInfo() {}\n"
+        "}\n"
+    )
+
+    auth_dir = src_dir / "auth"
+    auth_dir.mkdir()
+    (auth_dir / "auth.controller.ts").write_text(
+        "import { Controller, Post } from '@nestjs/common';\n"
+        "\n"
+        "@Controller({ path: 'auth', version: '1' })\n"
+        "export class AuthController {\n"
+        "  @Post('email/login')\n"
+        "  login() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    by_path = {(r["method"], r["route_or_trigger"]): r for r in routes}
+
+    assert ("GET", "/") in by_path
+    assert ("POST", "/api/v1/auth/email/login") in by_path
+    assert by_path[("POST", "/api/v1/auth/email/login")]["symbol_fqname"] == (
+        "src.auth.auth.controller.AuthController.login"
+    )
+
+
+def test_nestjs_use_guards_and_api_bearer_auth_metadata(tmp_path: Path) -> None:
+    users_dir = tmp_path / "src" / "users"
+    users_dir.mkdir(parents=True)
+    (users_dir / "users.controller.ts").write_text(
+        "import { Controller, Get, Post, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "import { ApiBearerAuth } from '@nestjs/swagger';\n"
+        "\n"
+        "@ApiBearerAuth()\n"
+        "@UseGuards(AuthGuard('jwt'), RolesGuard)\n"
+        "@Controller('users')\n"
+        "export class UsersController {\n"
+        "  @Get()\n"
+        "  findAll() {}\n"
+        "\n"
+        "  @Post()\n"
+        "  @UseGuards(ThrottlerGuard, RolesGuard)\n"
+        "  create() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    by_method = {r["method"]: r for r in routes}
+
+    assert json.loads(by_method["GET"]["auth_symbols_json"]) == [
+        "ApiBearerAuth",
+        "AuthGuard('jwt')",
+        "RolesGuard",
+    ]
+    assert json.loads(by_method["POST"]["auth_symbols_json"]) == [
+        "ApiBearerAuth",
+        "AuthGuard('jwt')",
+        "RolesGuard",
+        "ThrottlerGuard",
+    ]
+
+
+def test_nestjs_non_exported_class_and_ignores_non_controllers_and_specs(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "health.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller('health')\n"
+        "class HealthController {\n"
+        "  @Get()\n"
+        "  check() {}\n"
+        "}\n"
+    )
+    (src_dir / "health.service.ts").write_text(
+        "import { Injectable, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Injectable()\n"
+        "export class HealthService {\n"
+        "  @Get()\n"
+        "  notARoute() {}\n"
+        "}\n"
+    )
+    (src_dir / "health.controller.spec.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller('spec')\n"
+        "export class SpecController {\n"
+        "  @Get()\n"
+        "  ignored() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    assert len(routes) == 1
+    assert routes[0]["method"] == "GET"
+    assert routes[0]["route_or_trigger"] == "/health"
+
+
+def test_nestjs_global_prefix_from_register_as_config_default(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    cfg_dir = src_dir / "config"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "app.config.ts").write_text(
+        "import { registerAs } from '@nestjs/config';\n"
+        "export default registerAs('app', () => {\n"
+        "  return {\n"
+        "    apiPrefix: process.env.API_PREFIX || 'api',\n"
+        "  };\n"
+        "});\n"
+    )
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "import { NestFactory } from '@nestjs/core';\n"
+        "async function bootstrap() {\n"
+        "  const app = await NestFactory.create({});\n"
+        "  app.setGlobalPrefix(configService.getOrThrow('app.apiPrefix', { infer: true }), {\n"
+        "    exclude: ['/'],\n"
+        "  });\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "orders.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller({ path: 'orders', version: '1' })\n"
+        "export class OrdersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    (src_dir / "root.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller()\n"
+        "export class RootController {\n"
+        "  @Get()\n"
+        "  root() {}\n"
+        "}\n"
+    )
+
+    routes = _index_nestjs_files(tmp_path)
+    by_path = {(r["method"], r["route_or_trigger"]): r for r in routes}
+    assert ("GET", "/") in by_path
+    assert ("GET", "/api/v1/orders/:id") in by_path
