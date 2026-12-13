@@ -1521,7 +1521,22 @@ class GoPlugin(LanguagePlugin):
                 stmts = [c for c in body.named_children if c.type != "comment"] if body else []
                 if len(stmts) == 1 and stmts[0].type == "expression_statement":
                     expr = stmts[0].named_children[0] if stmts[0].named_children else None
-                    if expr is not None and expr.type == "call_expression":
+                    params_node = arg_node.child_by_field_name("parameters")
+                    params = {
+                        _get_node_text(n, source_bytes)
+                        for decl in (params_node.named_children if params_node else [])
+                        for n in decl.children_by_field_name("name")
+                    }
+                    call_args = (
+                        _arg_nodes(expr.child_by_field_name("arguments"))
+                        if expr is not None and expr.type == "call_expression"
+                        else []
+                    )
+                    forwards = bool(call_args) and all(
+                        a.type == "identifier" and _get_node_text(a, source_bytes) in params
+                        for a in call_args
+                    )
+                    if forwards and expr is not None:
                         target = expr.child_by_field_name("function")
                         if target is not None and target.type == "call_expression":
                             return resolve_handler(

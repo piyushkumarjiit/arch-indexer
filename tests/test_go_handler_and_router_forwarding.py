@@ -275,3 +275,35 @@ func ChiRoutes() http.Handler {
     assert ("HEAD", "/image/*filepath") in routes
     assert ("OPTIONS", "/*any") in routes
     assert ("PUT", "/chi-item") in routes
+
+
+def test_single_call_inline_closure_not_treated_as_wrapper(tmp_path: Path) -> None:
+    repo = tmp_path / "inline_closure"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+\t"github.com/go-chi/chi/v5"
+)
+
+func main() {
+\tg := gin.Default()
+\tg.GET("/ping", func(c *gin.Context) { c.JSON(200, gin.H{}) })
+\tg.GET("/old", func(c *gin.Context) { c.Redirect(302, "/new") })
+\tr := chi.NewRouter()
+\tr.Get("/raw", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep["symbol_fqname"] for ep in eps}
+    assert by_route[("GET", "/ping")] == "main.main"
+    assert by_route[("GET", "/old")] == "main.main"
+    assert by_route[("GET", "/raw")] == "main.main"
