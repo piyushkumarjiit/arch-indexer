@@ -177,9 +177,9 @@ def resolve_django_orm_rhs(
             return None
         attr = _node_text(attr_n, source_bytes)
         mgr_cls = resolve_manager_class_fn(obj_fq, attr)
-        if mgr_cls is not None and not is_django_manager(mgr_cls, class_bases_fn):
-            mgr_cls = None
-        if attr == "objects" or mgr_cls is not None:
+        if attr == "objects":
+            return obj_fq, mgr_cls
+        if mgr_cls is not None and is_django_manager(mgr_cls, class_bases_fn):
             return obj_fq, mgr_cls
         return None
 

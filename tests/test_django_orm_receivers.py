@@ -512,3 +512,46 @@ def from_manager() -> None:
     assert ("pkg.views.from_settings", "pkg.models.Book.ping") not in edges
     assert ("pkg.views.loop_settings", "pkg.models.Book.ping") not in edges
     assert ("pkg.views.from_manager", "pkg.models.Book.ping") in edges
+
+
+def test_from_queryset_manager_on_objects_resolves_custom_method(tmp_path: Path) -> None:
+    """A ``Manager.from_queryset(...)`` manager on ``objects`` keeps custom-method typing."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "models.py").write_text(
+        """\
+from django.db import models
+
+
+class BookQuerySet(models.QuerySet):
+    pass
+
+
+class BookManager(models.Manager.from_queryset(BookQuerySet)):
+    def recent(self) -> "Book":
+        return self.first()
+
+
+class Book(models.Model):
+    objects = BookManager()
+
+    def ping(self) -> None:
+        pass
+""",
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "views.py").write_text(
+        """\
+from pkg.models import Book
+
+
+def from_custom() -> None:
+    b = Book.objects.recent()
+    b.ping()
+""",
+        encoding="utf-8",
+    )
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("pkg.views.from_custom", "pkg.models.Book.ping") in edges
