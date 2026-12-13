@@ -78,6 +78,8 @@ _RENDER_ROOT_CALLEES = frozenset(
 )
 _NEXT_PAGES_RE = re.compile(r"^(?:.*/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
 _NEXT_APP_PAGE_RE = re.compile(r"^(?:.*/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_ROUTE_RE = re.compile(r"^(?:.*/)?(?:src/)?app(?:/(.*))?/route\.(?:[tj]sx?)$")
+_NEXT_PAGES_API_RE = re.compile(r"^(?:.*/)?(?:src/)?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
@@ -199,6 +201,127 @@ def _nextjs_spa_route(
         "symbol_fqname": fqname,
         "auth_symbols_json": "[]",
     }
+
+
+def _normalize_nextjs_route_segments(sub: str) -> list[str]:
+    """Strip Next.js route groups/parallel slots and normalize dynamic segments."""
+    segs: list[str] = []
+    for seg in sub.split("/"):
+        if not seg:
+            continue
+        if (seg.startswith("(") and seg.endswith(")")) or seg.startswith("@"):
+            continue
+        if seg.startswith("[[...") and seg.endswith("]]"):
+            segs.append(f"{{{seg[5:-2]}}}")
+        elif seg.startswith("[...") and seg.endswith("]"):
+            segs.append(f"{{{seg[4:-1]}}}")
+        elif seg.startswith("[") and seg.endswith("]"):
+            segs.append(f"{{{seg[1:-1]}}}")
+        else:
+            segs.append(seg)
+    return segs
+
+
+def _nextjs_app_api_routes(
+    rel_path: str,
+    root_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    repo_root: Path | None = None,
+    nextjs_cache: dict[Path, bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Emit ``http`` entrypoints for Next.js App Router ``route.*`` and ``pages/api/*`` files."""
+    norm = rel_path.replace("\\", "/")
+    app_m = _NEXT_APP_ROUTE_RE.match(norm)
+    pages_api_m = None if app_m else _NEXT_PAGES_API_RE.match(norm)
+    if not app_m and not pages_api_m:
+        return []
+
+    if repo_root is not None and not _is_nextjs_project_for_file(
+        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
+    ):
+        return []
+
+    if pages_api_m:
+        sub = pages_api_m.group(1) or ""
+        segs = _normalize_nextjs_route_segments(sub)
+        if segs and segs[-1] == "index":
+            segs.pop()
+        route_path = "/api/" + "/".join(segs) if segs else "/api"
+        fqname, line = _default_export_fqname(root_node, module_name, source_bytes)
+        if fqname is None:
+            return []
+        handler_name = fqname.rsplit(".", 1)[-1]
+        return [
+            {
+                "kind": "http",
+                "name": handler_name or route_path,
+                "method": "ANY",
+                "route_or_trigger": route_path,
+                "file_path": rel_path,
+                "line": line,
+                "symbol_fqname": fqname,
+                "auth_symbols_json": "[]",
+            }
+        ]
+
+    assert app_m is not None
+    sub = app_m.group(1) or ""
+    segs = _normalize_nextjs_route_segments(sub)
+    route_path = "/" + "/".join(segs) if segs else "/"
+
+    out: list[dict[str, Any]] = []
+    seen_methods: set[str] = set()
+
+    def _emit(method: str, local_name: str, line: int) -> None:
+        if method not in _HTTP_VERBS or method in seen_methods:
+            return
+        seen_methods.add(method)
+        out.append(
+            {
+                "kind": "http",
+                "name": local_name or route_path,
+                "method": method,
+                "route_or_trigger": route_path,
+                "file_path": rel_path,
+                "line": line,
+                "symbol_fqname": f"{module_name}.{local_name}",
+                "auth_symbols_json": "[]",
+            }
+        )
+
+    for child in root_node.children:
+        if child.type != "export_statement":
+            continue
+        if any(c.type == "type" for c in child.children):
+            continue
+        line = child.start_point[0] + 1
+        for sub_node in child.children:
+            if sub_node.type in ("function_declaration", "generator_function_declaration"):
+                name_node = sub_node.child_by_field_name("name")
+                if name_node is not None:
+                    name = _get_node_text(name_node, source_bytes)
+                    _emit(name, name, line)
+            elif sub_node.type in ("lexical_declaration", "variable_declaration"):
+                for decl in sub_node.children:
+                    if decl.type != "variable_declarator":
+                        continue
+                    name_node = decl.child_by_field_name("name")
+                    if name_node is not None and name_node.type == "identifier":
+                        name = _get_node_text(name_node, source_bytes)
+                        _emit(name, name, line)
+            elif sub_node.type == "export_clause":
+                for spec in sub_node.children:
+                    if spec.type != "export_specifier":
+                        continue
+                    name_node = spec.child_by_field_name("name")
+                    if name_node is None:
+                        continue
+                    alias_node = spec.child_by_field_name("alias")
+                    local = _get_node_text(name_node, source_bytes)
+                    exported = _get_node_text(alias_node, source_bytes) if alias_node else local
+                    _emit(exported, local, line)
+    return out
 
 
 def _first_jsx_component(node: Node, source_bytes: bytes) -> str | None:
@@ -2051,6 +2174,16 @@ class TypeScriptPlugin(LanguagePlugin):
             )
             if next_ep is not None:
                 entrypoints.append(next_ep)
+            entrypoints.extend(
+                _nextjs_app_api_routes(
+                    rel_path,
+                    root,
+                    module_name,
+                    source_bytes,
+                    repo_root=repo_root,
+                    nextjs_cache=nextjs_cache,
+                )
+            )
 
         stack: list[Node] = [root]
         while stack:
