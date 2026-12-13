@@ -75,12 +75,41 @@ def _unquote_go_string(node: Node | None, source_bytes: bytes) -> str | None:
     return None
 
 
+def _go_local_names(fn_node: Node, src: bytes) -> frozenset[str]:
+    """Names bound inside a Go function (receiver, parameters, ``:=``, ``var``, ``const``)."""
+    names: set[str] = set()
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        bound = node
+        if node.type in ("short_var_declaration", "range_clause"):
+            bound = node.child_by_field_name("left")
+        elif node.type not in (
+            "parameter_declaration",
+            "variadic_parameter_declaration",
+            "var_spec",
+            "const_spec",
+        ):
+            continue
+        for c in bound.named_children if bound is not None else ():
+            if c.type == "identifier":
+                names.add(_get_node_text(c, src).strip())
+    return frozenset(names)
+
+
 def _eval_go_string_expr(
-    node: Node | None, src: bytes, module: str, imports: dict[str, str], lookup: Any
+    node: Node | None,
+    src: bytes,
+    module: str,
+    imports: dict[str, str],
+    lookup: Any,
+    local: frozenset[str] = frozenset(),
 ) -> str | None:
     """Evaluate a Go string literal, package ``const`` reference, or ``+`` concatenation.
 
-    ``lookup`` maps a ``(package, const_name)`` key to its string value or ``None``.
+    ``lookup`` maps a ``(package, const_name)`` key to its string value or ``None``. Names in
+    ``local`` are bound in the enclosing function and never resolve to package consts.
     """
     if node is None:
         return None
@@ -91,15 +120,19 @@ def _eval_go_string_expr(
         if op is None or _get_node_text(op, src).strip() != "+":
             return None
         parts = [
-            _eval_go_string_expr(node.child_by_field_name(side), src, module, imports, lookup)
+            _eval_go_string_expr(
+                node.child_by_field_name(side), src, module, imports, lookup, local
+            )
             for side in ("left", "right")
         ]
         return None if None in parts else "".join(p for p in parts if p is not None)
     if node.type == "identifier":
-        return lookup((module, _get_node_text(node, src).strip()))
+        name = _get_node_text(node, src).strip()
+        return None if name in local else lookup((module, name))
     if node.type == "selector_expression":
         op, fld = node.child_by_field_name("operand"), node.child_by_field_name("field")
-        if op is not None and fld is not None and (pkg := imports.get(_get_node_text(op, src))):
+        op_txt = _get_node_text(op, src) if op is not None else ""
+        if fld is not None and op_txt not in local and (pkg := imports.get(op_txt)):
             return lookup((pkg, _get_node_text(fld, src).strip()))
     return None
 
@@ -921,6 +954,8 @@ class GoPlugin(LanguagePlugin):
         local_mounts: dict[tuple[str, str], str] = {}
         for fq, decl, src, mod, imports in fns:
             ltypes: dict[str, str] = {}
+            names = _go_local_names(decl, src)
+            rel: dict[str, tuple[str, str]] = {}
             for group in (
                 decl.child_by_field_name("receiver"),
                 decl.child_by_field_name("parameters"),
@@ -939,9 +974,11 @@ class GoPlugin(LanguagePlugin):
                 mod: str = mod,
                 imports: dict[str, str] = imports,
                 ltypes: dict[str, str] = ltypes,
+                names: frozenset[str] = names,
+                rel: dict[str, tuple[str, str]] = rel,
             ) -> None:
                 def ev(n: Node) -> str | None:
-                    return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get)
+                    return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
 
                 if node.type == "short_var_declaration":
                     left, right = (
@@ -952,7 +989,7 @@ class GoPlugin(LanguagePlugin):
                         if t := callee(rn, src, mod, imports, ltypes):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                 elif node.type == "call_expression":
-                    mname = text(node.child_by_field_name("function"), src).rpartition(".")[2]
+                    recv, _, mname = text(node.child_by_field_name("function"), src).rpartition(".")
                     args = _arg_nodes(node.child_by_field_name("arguments"))
                     if mname in ("Route", "Group") and args and args[-1].type == "func_literal":
                         sub = ev(args[0]) if mname == "Route" and len(args) >= 2 else ""
@@ -963,13 +1000,25 @@ class GoPlugin(LanguagePlugin):
                     if pair and max(pair) < len(args) and (p := ev(args[pair[0]])) is not None:
                         handler = args[pair[1]]
                         if handler.type == "identifier":
-                            local_mounts[(fq, text(handler, src))] = _join_route(pfx, p)
+                            rel[text(handler, src)] = (
+                                recv if mname == "Mount" else "",
+                                _join_route(pfx, p),
+                            )
                         elif t := callee(handler, src, mod, imports, ltypes):
                             edges.append((fq, _join_route(pfx, p), t))
                 for c in node.named_children:
                     walk(c, pfx)
 
             walk(decl, "")
+
+            def full(var: str, seen: frozenset[str], rel: dict[str, tuple[str, str]] = rel) -> str:
+                recv, p = rel[var]
+                if recv in rel and recv not in seen:
+                    return _join_route(full(recv, seen | {recv}), p)
+                return p
+
+            for var in rel:
+                local_mounts[(fq, var)] = full(var, frozenset((var,)))
 
         # Pass 3: propagate prefixes from unmounted callers along mount edges, cycle-safe.
         fn_fqs = {f[0] for f in fns}
@@ -1057,6 +1106,7 @@ class GoPlugin(LanguagePlugin):
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
         mount_prefix = [""]  # chi Mount prefix of the function being visited
+        fn_locals = [frozenset[str]()]  # names bound in the function being visited
         pkg_name = _extract_go_package(root, source_bytes)
         imported_pkgs = collect_imported_packages(root, "go", source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
@@ -1187,7 +1237,9 @@ class GoPlugin(LanguagePlugin):
 
         def eval_str(node: Node | None) -> str | None:
             consts = pkg_consts or {}
-            return _eval_go_string_expr(node, source_bytes, module_name, file_imports, consts.get)
+            return _eval_go_string_expr(
+                node, source_bytes, module_name, file_imports, consts.get, fn_locals[0]
+            )
 
         def resolve_chain(
             node: Node | None, routers: dict[str, tuple[str, str]], auth: dict[str, list[str]]
@@ -1591,6 +1643,7 @@ class GoPlugin(LanguagePlugin):
                             if (module_name and fn_name)
                             else (fn_name or None)
                         )
+                    fn_locals[0] = _go_local_names(child, source_bytes)
                     for mount_prefix[0] in fn_mounts.get(child_fq or "", [""]):
                         fn_types = dict(local_types)
                         fn_routers = dict(routers)
@@ -1604,7 +1657,7 @@ class GoPlugin(LanguagePlugin):
                         body = child.child_by_field_name("body")
                         if body is not None:
                             visit_block(body, child_fq, child_struct, fn_types, fn_routers, fn_auth)
-                    mount_prefix[0] = ""
+                    mount_prefix[0], fn_locals[0] = "", frozenset()
                 else:
                     visit_block(
                         child, enclosing_fq, recv_struct_fq, local_types, routers, router_auth

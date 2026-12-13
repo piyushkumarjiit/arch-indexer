@@ -411,3 +411,74 @@ func routerB() chi.Router {
 
     eps = _index_go_repo(repo)
     assert {ep["method"] for ep in eps} == {"GET"}
+
+
+def test_chi_nested_local_mounts_compose_prefixes(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_nested_local_mount"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func list(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tr := chi.NewRouter()
+\tv1 := chi.NewRouter()
+\tusers := chi.NewRouter()
+\tusers.Get("/list", list)
+\tv1.Mount("/users", users)
+\tr.Mount("/v1", v1)
+\thttp.ListenAndServe(":8080", r)
+}
+""",
+        encoding="utf-8",
+    )
+
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in _index_go_repo(repo)}
+    assert ("GET", "/v1/users/list") in routes
+    assert ("GET", "/users/list") not in routes
+
+
+def test_parameter_shadowing_package_const_is_not_resolved(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_const_shadow"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+const path = "/const"
+
+func h(w http.ResponseWriter, r *http.Request) {}
+
+func reg(r chi.Router, path string) {
+\tr.Get(path, h)
+}
+
+func local(r chi.Router) {
+\tpath := "/dynamic" + "/x"
+\t_ = path
+\tr.Post(path, h)
+}
+
+func direct(r chi.Router) {
+\tr.Put(path, h)
+}
+""",
+        encoding="utf-8",
+    )
+
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in _index_go_repo(repo)}
+    assert ("GET", "/const") not in routes
+    assert ("POST", "/const") not in routes
+    assert ("PUT", "/const") in routes
