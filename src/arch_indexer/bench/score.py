@@ -88,13 +88,27 @@ def _norm_sym(sym: str | None) -> str:
 
 
 _CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
+_DIR_INDEX_SEGMENTS = frozenset({"index", "__init__", "mod"})
+
+
+def _strip_dir_index_segments(sym: str) -> str:
+    parts = sym.split(".")
+    if len(parts) < 3:
+        return sym
+    parent = [p for p in parts[:-1] if p not in _DIR_INDEX_SEGMENTS]
+    return ".".join([*parent, parts[-1]]) if parent else sym
 
 
 def _segments_match(ks: str, es: str) -> bool:
     e_leaf = es.rsplit(".", 1)[-1]
     if "." not in ks or ks == "main.main":
         return e_leaf == ks.rsplit(".", 1)[-1]
-    return es == ks or es.endswith("." + ks) or ("." in es and ks.endswith("." + es))
+    if es == ks or es.endswith("." + ks) or ("." in es and ks.endswith("." + es)):
+        return True
+    ks_s, es_s = _strip_dir_index_segments(ks), _strip_dir_index_segments(es)
+    if ks_s == ks and es_s == es:
+        return False
+    return es_s == ks_s or es_s.endswith("." + ks_s) or ("." in es_s and ks_s.endswith("." + es_s))
 
 
 def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
