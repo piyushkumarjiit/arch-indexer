@@ -215,6 +215,16 @@ class LanguagePlugin(abc.ABC):
         """Pre-extract file and symbol records for a unit."""
         return [], []
 
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Return the unit files to re-extract in a partial Tier 2 run.
+
+        Plugins whose per-file output depends on other files in the unit (for example
+        a framework bootstrap file that prefixes every route) widen ``changed_rels``.
+        """
+        return changed_rels
+
     def prepare_tier1(self, units: list[IndexUnit], limits: dict[str, Any]) -> None:
         """Optional hook run once before any unit's Tier 1 attempt (e.g. shared builds)."""
         return None

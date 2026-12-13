@@ -10,6 +10,7 @@ import subprocess
 import threading
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -352,6 +353,603 @@ def _nextjs_app_api_routes(
                     local = _get_node_text(name_node, source_bytes)
                     exported = _get_node_text(alias_node, source_bytes) if alias_node else local
                     _emit(exported, local, line)
+    return out
+
+
+_NESTJS_HTTP_DECORATORS = {
+    "Get": "GET",
+    "Post": "POST",
+    "Put": "PUT",
+    "Patch": "PATCH",
+    "Delete": "DELETE",
+    "All": "ALL",
+    "Head": "HEAD",
+    "Options": "OPTIONS",
+}
+
+
+@dataclass(frozen=True)
+class _NestBootstrapConfig:
+    global_prefix: str | None = ""
+    exclude_paths: frozenset[str] = frozenset()
+    exclude_path_methods: frozenset[tuple[str, str]] = frozenset()
+    uri_versioning: bool | None = False
+    version_prefix: str | None = "v"
+    default_version: tuple[str | None, ...] = ("",)
+
+
+def _normalize_route_path(*parts: str) -> str:
+    """Join route path segments into a normalized leading-slash path."""
+    cleaned: list[str] = []
+    for part in parts:
+        for seg in part.replace("\\", "/").split("/"):
+            if seg:
+                cleaned.append(seg)
+    return "/" + "/".join(cleaned) if cleaned else "/"
+
+
+def _extract_literal_or_default_string(
+    node: Node | None,
+    const_values: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    """Extract a literal string, local const string, or ``||``/``??`` fallback literal."""
+    node = _unwrap_ts_value(node)
+    if node is None:
+        return None
+    val = _string_value(node, source_bytes)
+    if val is not None:
+        return val
+    if node.type in ("identifier", "shorthand_property_identifier"):
+        return const_values.get(_get_node_text(node, source_bytes))
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if op is not None and _get_node_text(op, source_bytes) in ("||", "??"):
+            return _extract_literal_or_default_string(
+                node.child_by_field_name("right"), const_values, source_bytes
+            )
+    return None
+
+
+# Byte markers for files whose content shapes every NestJS controller route in a unit:
+# the bootstrap calls themselves, plus the NestFactory/config imports that stay behind
+# when such a call is removed from a file.
+_NEST_BOOTSTRAP_MARKERS = (
+    b"setGlobalPrefix",
+    b"enableVersioning",
+    b"registerAs",
+    b"@nestjs/core",
+    b"@nestjs/config",
+)
+
+
+def _extract_nestjs_register_as_defaults(
+    parsed_files: list[tuple[str, str, bytes, Any]],
+) -> dict[str, str]:
+    """Collect ``namespace.key -> default`` strings from ``@nestjs/config`` ``registerAs(...)``."""
+    defaults: dict[str, str] = {}
+    for _rel_path, _module_name, source_bytes, tree in parsed_files:
+        if b"registerAs" not in source_bytes:
+            continue
+        const_values: dict[str, str] = {}
+        stack: list[Node] = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "variable_declarator":
+                name_node = node.child_by_field_name("name")
+                val_node = node.child_by_field_name("value")
+                if name_node is not None and name_node.type == "identifier":
+                    lit = _extract_literal_or_default_string(val_node, const_values, source_bytes)
+                    if lit is not None:
+                        const_values[_get_node_text(name_node, source_bytes)] = lit
+            elif node.type == "call_expression":
+                fn_node = node.child_by_field_name("function")
+                fn_name = (
+                    _get_node_text(fn_node, source_bytes).rsplit(".", 1)[-1].strip()
+                    if fn_node is not None
+                    else ""
+                )
+                if fn_name == "registerAs":
+                    args = _arg_nodes(node.child_by_field_name("arguments"))
+                    if len(args) >= 2:
+                        ns = _string_value(args[0], source_bytes)
+                        factory = _unwrap_ts_value(args[1])
+                        if (
+                            ns
+                            and factory is not None
+                            and factory.type
+                            in (
+                                "arrow_function",
+                                "function_expression",
+                            )
+                        ):
+                            body = _unwrap_ts_value(factory.child_by_field_name("body"))
+                            obj_nodes: list[Node] = []
+                            if body is not None and body.type == "object":
+                                obj_nodes.append(body)
+                            elif body is not None and body.type == "statement_block":
+                                for stmt in body.children:
+                                    if stmt.type == "return_statement":
+                                        for c in stmt.children:
+                                            u = _unwrap_ts_value(c)
+                                            if u is not None and u.type == "object":
+                                                obj_nodes.append(u)
+                            for obj in obj_nodes:
+                                for pair in obj.children:
+                                    if pair.type != "pair":
+                                        continue
+                                    key_node = pair.child_by_field_name("key")
+                                    val_node = pair.child_by_field_name("value")
+                                    if key_node is None or val_node is None:
+                                        continue
+                                    key = _get_node_text(key_node, source_bytes).strip("'\"`")
+                                    val = _extract_literal_or_default_string(
+                                        val_node, const_values, source_bytes
+                                    )
+                                    if key and val is not None:
+                                        defaults[f"{ns}.{key}"] = val
+            for child in reversed(node.children):
+                stack.append(child)
+    return defaults
+
+
+def _resolve_nestjs_global_prefix_arg(
+    node: Node | None,
+    const_values: dict[str, str],
+    config_defaults: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    """Resolve ``setGlobalPrefix`` arg from literals, consts, fallbacks, or ``config.get*``."""
+    lit = _extract_literal_or_default_string(node, const_values, source_bytes)
+    if lit is not None:
+        return lit
+    node = _unwrap_ts_value(node)
+    if node is not None and node.type == "call_expression":
+        fn_node = node.child_by_field_name("function")
+        if fn_node is not None and fn_node.type == "member_expression":
+            prop = fn_node.child_by_field_name("property")
+            if prop is not None and _get_node_text(prop, source_bytes) in ("get", "getOrThrow"):
+                args = _arg_nodes(node.child_by_field_name("arguments"))
+                if args:
+                    key = _string_value(args[0], source_bytes)
+                    if key and key in config_defaults:
+                        return config_defaults[key]
+                    if len(args) >= 2:
+                        fallback = _extract_literal_or_default_string(
+                            args[1], const_values, source_bytes
+                        )
+                        if fallback is not None:
+                            return fallback
+    return None
+
+
+def _extract_nestjs_bootstrap_config(
+    parsed_files: list[tuple[str, str, bytes, Any]],
+    *,
+    include_tests: bool = False,
+) -> _NestBootstrapConfig:
+    """Scan bootstrap files in a unit for ``setGlobalPrefix`` and ``enableVersioning``."""
+    parsed_files = [
+        entry
+        for entry in parsed_files
+        if include_tests or not is_test_path_for_entrypoints(entry[0])
+    ]
+    config_defaults = _extract_nestjs_register_as_defaults(parsed_files)
+    global_prefix: str | None = ""
+    exclude_paths: set[str] = set()
+    exclude_path_methods: set[tuple[str, str]] = set()
+    uri_versioning: bool | None = False
+    version_prefix: str | None = "v"
+    default_version: tuple[str | None, ...] = ("",)
+
+    for _rel_path, _module_name, source_bytes, tree in parsed_files:
+        if b"setGlobalPrefix" not in source_bytes and b"enableVersioning" not in source_bytes:
+            continue
+        const_values: dict[str, str] = {}
+        const_symbols: dict[str, str] = {}
+        stack: list[Node] = [tree.root_node]
+        calls: list[tuple[str, list[Node]]] = []
+        while stack:
+            node = stack.pop()
+            if node.type == "variable_declarator":
+                name_node = node.child_by_field_name("name")
+                val_node = node.child_by_field_name("value")
+                if name_node is not None and name_node.type == "identifier":
+                    var_name = _get_node_text(name_node, source_bytes)
+                    lit = _extract_literal_or_default_string(val_node, const_values, source_bytes)
+                    if lit is not None:
+                        const_values[var_name] = lit
+                    sym = _unwrap_ts_value(val_node)
+                    if sym is not None and sym.type == "member_expression":
+                        const_symbols[var_name] = _get_node_text(sym, source_bytes)
+            elif node.type == "call_expression":
+                fn_node = node.child_by_field_name("function")
+                if fn_node is not None and fn_node.type == "member_expression":
+                    prop = fn_node.child_by_field_name("property")
+                    if prop is not None:
+                        prop_name = _get_node_text(prop, source_bytes)
+                        if prop_name in ("setGlobalPrefix", "enableVersioning"):
+                            args = _arg_nodes(node.child_by_field_name("arguments"))
+                            calls.append((prop_name, args))
+            for child in reversed(node.children):
+                stack.append(child)
+
+        for prop_name, args in calls:
+            if prop_name == "setGlobalPrefix" and args:
+                prefix = _resolve_nestjs_global_prefix_arg(
+                    args[0], const_values, config_defaults, source_bytes
+                )
+                global_prefix = prefix.strip("/") if prefix is not None else None
+                if len(args) > 1 and args[1].type == "object":
+                    excl = _object_property(args[1], "exclude", source_bytes)
+                    if excl is not None and excl.type == "array":
+                        for elem in excl.children:
+                            if elem.type in ("[", "]", ",", "comment"):
+                                continue
+                            s_val = _extract_literal_or_default_string(
+                                elem, const_values, source_bytes
+                            )
+                            if s_val is not None:
+                                exclude_paths.add(_normalize_route_path(s_val))
+                            elif elem.type == "object":
+                                p_val = _extract_literal_or_default_string(
+                                    _object_property(elem, "path", source_bytes),
+                                    const_values,
+                                    source_bytes,
+                                )
+                                if p_val is None:
+                                    continue
+                                norm_p = _normalize_route_path(p_val)
+                                m_node = _object_property(elem, "method", source_bytes)
+                                if m_node is None:
+                                    exclude_paths.add(norm_p)
+                                else:
+                                    m_text = _nest_symbol_text(
+                                        m_node, const_symbols, source_bytes
+                                    ).rsplit(".", 1)[-1]
+                                    if m_text == "ALL":
+                                        exclude_paths.add(norm_p)
+                                    elif m_text.isupper():
+                                        exclude_path_methods.add((m_text, norm_p))
+            elif prop_name == "enableVersioning":
+                if not args:
+                    uri_versioning = True
+                    continue
+                opts = _unwrap_ts_value(args[0])
+                if opts is not None and opts.type == "object":
+                    type_node = _object_property(opts, "type", source_bytes)
+                    if type_node is None:
+                        uri_versioning = True
+                    else:
+                        type_text = _extract_literal_or_default_string(
+                            type_node, const_values, source_bytes
+                        ) or _nest_symbol_text(type_node, const_symbols, source_bytes)
+                        type_kind = type_text.rsplit(".", 1)[-1].upper()
+                        if type_kind == "URI":
+                            uri_versioning = True
+                        elif type_kind in ("HEADER", "MEDIA_TYPE", "CUSTOM"):
+                            uri_versioning = False
+                        else:
+                            uri_versioning = None
+                    vp_node = _object_property(opts, "prefix", source_bytes)
+                    if vp_node is not None:
+                        version_prefix = (
+                            ""
+                            if vp_node.type == "false"
+                            else _extract_literal_or_default_string(
+                                vp_node, const_values, source_bytes
+                            )
+                        )
+                    dv_node = _object_property(opts, "defaultVersion", source_bytes)
+                    if dv_node is not None:
+                        dv_vals = _extract_version_values(dv_node, const_values, source_bytes)
+                        default_version = tuple(dv_vals or [""]) if dv_vals is not None else (None,)
+
+    return _NestBootstrapConfig(
+        global_prefix=global_prefix,
+        exclude_paths=frozenset(exclude_paths),
+        exclude_path_methods=frozenset(exclude_path_methods),
+        uri_versioning=uri_versioning,
+        version_prefix=version_prefix,
+        default_version=default_version,
+    )
+
+
+def _nest_symbol_text(node: Node, const_symbols: dict[str, str], source_bytes: bytes) -> str:
+    """Return enum-member text for ``node``, following same-file ``const`` aliases."""
+    node = _unwrap_ts_value(node) or node
+    text = _get_node_text(node, source_bytes).strip()
+    if node.type in ("identifier", "shorthand_property_identifier"):
+        return const_symbols.get(text, "")
+    return text if node.type == "member_expression" else ""
+
+
+def _decorator_name_and_args(dec_node: Node, source_bytes: bytes) -> tuple[str, list[Node]]:
+    """Return ``(decorator_name, arg_nodes)`` for a TS ``decorator`` node."""
+    expr = next(
+        (c for c in dec_node.children if c.type not in ("@", "comment")),
+        None,
+    )
+    if expr is None:
+        return "", []
+    if expr.type == "call_expression":
+        fn_node = expr.child_by_field_name("function")
+        args = _arg_nodes(expr.child_by_field_name("arguments"))
+        if fn_node is None:
+            return "", args
+        name = _get_node_text(fn_node, source_bytes).rsplit(".", 1)[-1].strip()
+        return name, args
+    name = _get_node_text(expr, source_bytes).rsplit(".", 1)[-1].strip()
+    return name, []
+
+
+def _collect_module_const_strings(root_node: Node, source_bytes: bytes) -> dict[str, str]:
+    """Collect module-scope ``const NAME = <string>`` bindings."""
+    const_values: dict[str, str] = {}
+    for child in root_node.children:
+        decl = child
+        if child.type == "export_statement":
+            decl = next((c for c in child.children if c.type == "lexical_declaration"), child)
+        if decl.type != "lexical_declaration" or not decl.children:
+            continue
+        if decl.children[0].type != "const":
+            continue
+        for declarator in decl.children:
+            if declarator.type != "variable_declarator":
+                continue
+            name_node = declarator.child_by_field_name("name")
+            if name_node is None or name_node.type != "identifier":
+                continue
+            lit = _extract_literal_or_default_string(
+                declarator.child_by_field_name("value"), const_values, source_bytes
+            )
+            if lit is not None:
+                const_values[_get_node_text(name_node, source_bytes)] = lit
+    return const_values
+
+
+def _extract_string_or_list(
+    node: Node | None, const_values: dict[str, str], source_bytes: bytes
+) -> list[str]:
+    """Extract route path(s) from a string, module const, or array of them.
+
+    A missing node means the root path; an unresolvable node yields ``[]``.
+    """
+    node = _unwrap_ts_value(node)
+    if node is None:
+        return [""]
+    val = _extract_literal_or_default_string(node, const_values, source_bytes)
+    if val is not None:
+        return [val]
+    if node.type == "array":
+        out: list[str] = []
+        for elem in node.children:
+            if elem.type in ("[", "]", ",", "comment"):
+                continue
+            s_val = _extract_literal_or_default_string(elem, const_values, source_bytes)
+            if s_val is not None:
+                out.append(s_val)
+        return out
+    return []
+
+
+def _extract_version_values(
+    node: Node | None, const_values: dict[str, str], source_bytes: bytes
+) -> list[str] | None:
+    """Extract NestJS version string(s), mapping ``VERSION_NEUTRAL`` to ``""``.
+
+    Returns None when the version cannot be resolved.
+    """
+    node = _unwrap_ts_value(node)
+    if node is None:
+        return None
+    val = _extract_literal_or_default_string(node, const_values, source_bytes)
+    if val is not None:
+        return [val]
+    if (
+        node.type in ("identifier", "member_expression")
+        and _get_node_text(node, source_bytes).rsplit(".", 1)[-1] == "VERSION_NEUTRAL"
+    ):
+        return [""]
+    if node.type == "array":
+        out: list[str] = []
+        for elem in node.children:
+            if elem.type in ("[", "]", ",", "comment"):
+                continue
+            elem_vals = _extract_version_values(elem, const_values, source_bytes)
+            if elem_vals is None:
+                return None
+            out.extend(elem_vals)
+        return out
+    return None
+
+
+def _extract_nestjs_controller_meta(
+    dec_nodes: list[Node], const_values: dict[str, str], source_bytes: bytes
+) -> tuple[list[str], list[str | None] | None] | None:
+    """Return ``(paths, versions)`` if ``dec_nodes`` includes ``@Controller``, else None.
+
+    An unresolvable version is reported as ``[None]``.
+    """
+    found = False
+    paths: list[str] = [""]
+    versions: list[str | None] | None = None
+    for dec in dec_nodes:
+        name, args = _decorator_name_and_args(dec, source_bytes)
+        if name == "Controller":
+            found = True
+            if not args:
+                paths = [""]
+            else:
+                first = _unwrap_ts_value(args[0])
+                if first is not None and first.type == "object":
+                    path_node = _object_property(first, "path", source_bytes)
+                    paths = _extract_string_or_list(path_node, const_values, source_bytes)
+                    ver_node = _object_property(first, "version", source_bytes)
+                    if ver_node is not None:
+                        versions = _version_list_or_unknown(ver_node, const_values, source_bytes)
+                else:
+                    paths = _extract_string_or_list(first, const_values, source_bytes)
+        elif name == "Version" and args:
+            versions = _version_list_or_unknown(args[0], const_values, source_bytes)
+    if not found:
+        return None
+    return paths, versions
+
+
+def _version_list_or_unknown(
+    node: Node, const_values: dict[str, str], source_bytes: bytes
+) -> list[str | None]:
+    """Return resolved version values, or ``[None]`` when the version is unresolvable."""
+    vals = _extract_version_values(node, const_values, source_bytes)
+    return [None] if vals is None else list(vals)
+
+
+def _extract_nestjs_auth_symbols(dec_nodes: list[Node], source_bytes: bytes) -> list[str]:
+    """Extract guard and bearer-auth symbols from ``@UseGuards`` / ``@ApiBearerAuth``."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for dec in dec_nodes:
+        name, args = _decorator_name_and_args(dec, source_bytes)
+        if name == "UseGuards":
+            for arg in args:
+                text = _get_node_text(arg, source_bytes).strip()
+                if text and text not in seen:
+                    seen.add(text)
+                    out.append(text)
+        elif name == "ApiBearerAuth" and "ApiBearerAuth" not in seen:
+            seen.add("ApiBearerAuth")
+            out.append("ApiBearerAuth")
+    return out
+
+
+def _collect_nestjs_classes(root_node: Node) -> list[tuple[Node, list[Node]]]:
+    """Collect ``(class_node, decorator_nodes)`` pairs at module scope."""
+    results: list[tuple[Node, list[Node]]] = []
+    for child in root_node.children:
+        if child.type == "export_statement":
+            export_decs: list[Node] = []
+            for sub in child.children:
+                if sub.type == "decorator":
+                    export_decs.append(sub)
+                elif sub.type in ("class_declaration", "abstract_class_declaration"):
+                    class_decs = export_decs + [c for c in sub.children if c.type == "decorator"]
+                    results.append((sub, class_decs))
+        elif child.type in ("class_declaration", "abstract_class_declaration"):
+            class_decs = [c for c in child.children if c.type == "decorator"]
+            results.append((child, class_decs))
+    return results
+
+
+def _extract_nestjs_routes(
+    rel_path: str,
+    root_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    bootstrap: _NestBootstrapConfig,
+) -> list[dict[str, Any]]:
+    """Emit ``http`` entrypoints for NestJS ``@Controller`` classes and route decorators."""
+    if b"Controller" not in source_bytes:
+        return []
+    out: list[dict[str, Any]] = []
+    const_values = _collect_module_const_strings(root_node, source_bytes)
+    for class_node, class_decs in _collect_nestjs_classes(root_node):
+        meta = _extract_nestjs_controller_meta(class_decs, const_values, source_bytes)
+        if meta is None:
+            continue
+        ctrl_paths, ctrl_versions = meta
+        name_node = class_node.child_by_field_name("name")
+        class_name = _get_node_text(name_node, source_bytes) if name_node else ""
+        class_auth = _extract_nestjs_auth_symbols(class_decs, source_bytes)
+        body = class_node.child_by_field_name("body")
+        if body is None:
+            continue
+
+        pending_decs: list[Node] = []
+        for member in body.children:
+            if member.type == "comment":
+                continue
+            if member.type == "decorator":
+                pending_decs.append(member)
+                continue
+            if member.type == "method_definition" and pending_decs:
+                method_decs = pending_decs
+                pending_decs = []
+                m_name_node = member.child_by_field_name("name")
+                if m_name_node is None:
+                    continue
+                handler_name = _get_node_text(m_name_node, source_bytes)
+                fqname = (
+                    f"{module_name}.{class_name}.{handler_name}"
+                    if class_name
+                    else f"{module_name}.{handler_name}"
+                )
+                line = member.start_point[0] + 1
+
+                method_versions: list[str | None] | None = None
+                route_specs: list[tuple[str, str]] = []
+                for dec in method_decs:
+                    d_name, d_args = _decorator_name_and_args(dec, source_bytes)
+                    if d_name in _NESTJS_HTTP_DECORATORS:
+                        http_method = _NESTJS_HTTP_DECORATORS[d_name]
+                        m_paths = _extract_string_or_list(
+                            d_args[0] if d_args else None, const_values, source_bytes
+                        )
+                        for mp in m_paths:
+                            route_specs.append((http_method, mp))
+                    elif d_name == "Version" and d_args:
+                        method_versions = _version_list_or_unknown(
+                            d_args[0], const_values, source_bytes
+                        )
+
+                if not route_specs:
+                    continue
+
+                method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
+                auth_symbols = list(dict.fromkeys(class_auth + method_auth))
+                auth_json = json.dumps(auth_symbols)
+
+                eff_versions: list[str | None]
+                if method_versions is not None:
+                    eff_versions = method_versions or [""]
+                elif ctrl_versions is not None:
+                    eff_versions = ctrl_versions or [""]
+                else:
+                    eff_versions = list(bootstrap.default_version)
+
+                for http_method, mp in route_specs:
+                    for cp in ctrl_paths:
+                        base_route = _normalize_route_path(cp, mp)
+                        excluded = (
+                            base_route in bootstrap.exclude_paths
+                            or (http_method, base_route) in bootstrap.exclude_path_methods
+                        )
+                        prefix = "" if excluded else bootstrap.global_prefix
+                        if prefix is None:
+                            continue
+                        for ver in eff_versions:
+                            ver_seg = ""
+                            if ver != "" and bootstrap.uri_versioning is not False:
+                                if ver is None or bootstrap.uri_versioning is None:
+                                    continue
+                                if bootstrap.version_prefix is None:
+                                    continue
+                                ver_seg = f"{bootstrap.version_prefix}{ver}"
+                            full_route = _normalize_route_path(prefix, ver_seg, cp, mp)
+                            out.append(
+                                {
+                                    "kind": "http",
+                                    "name": handler_name or full_route,
+                                    "method": http_method,
+                                    "route_or_trigger": full_route,
+                                    "file_path": rel_path,
+                                    "line": line,
+                                    "symbol_fqname": fqname,
+                                    "auth_symbols_json": auth_json,
+                                }
+                            )
+            else:
+                pending_decs = []
     return out
 
 
@@ -1229,6 +1827,10 @@ def _object_property(node: Node | None, key: str, source_bytes: bytes) -> Node |
     if node is None or node.type != "object":
         return None
     for pair in node.children:
+        if pair.type == "shorthand_property_identifier":
+            if _get_node_text(pair, source_bytes) == key:
+                return pair
+            continue
         if pair.type != "pair":
             continue
         key_node = pair.child_by_field_name("key")
@@ -1483,6 +2085,40 @@ class TypeScriptPlugin(LanguagePlugin):
     @property
     def name(self) -> str:
         return "typescript"
+
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Widen a partial re-index so NestJS routes see the unit's bootstrap config.
+
+        Controller routes depend on ``setGlobalPrefix``/``enableVersioning`` (and
+        ``registerAs`` defaults) in other files of the unit. A changed controller needs
+        those bootstrap files re-parsed; a changed bootstrap file needs every controller
+        re-extracted so their stored routes do not go stale.
+        """
+        cache: dict[str, bytes] = {}
+
+        def _read(rel: str) -> bytes:
+            if rel not in cache:
+                try:
+                    cache[rel] = path_by_rel[rel].read_bytes()
+                except OSError:
+                    cache[rel] = b""
+            return cache[rel]
+
+        def _is_bootstrap(data: bytes) -> bool:
+            return any(marker in data for marker in _NEST_BOOTSTRAP_MARKERS)
+
+        changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
+        changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
+        if not changed_bootstrap and not changed_controller:
+            return changed_rels
+        widened = set(changed_rels)
+        for rel in path_by_rel:
+            data = _read(rel)
+            if _is_bootstrap(data) or (changed_bootstrap and b"Controller" in data):
+                widened.add(rel)
+        return sorted(widened)
 
     def _get_parser_for_path(self, path_str: str) -> Parser:
         if path_str.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")):
@@ -2050,6 +2686,8 @@ class TypeScriptPlugin(LanguagePlugin):
         def _barrel_resolver(r_path: str, m_key: str, s_name: str) -> str | None:
             return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
 
+        nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
+
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
                 tree.root_node,
@@ -2066,6 +2704,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 facts,
                 include_tests=include_tests,
                 nextjs_cache=nextjs_cache,
+                nest_bootstrap=nest_bootstrap,
                 singleton_classes=singleton_classes,
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
@@ -2114,6 +2753,7 @@ class TypeScriptPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
         nextjs_cache: dict[Path, Path | None] | None = None,
+        nest_bootstrap: _NestBootstrapConfig | None = None,
         singleton_classes: dict[str, str] | None = None,
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
@@ -2213,6 +2853,15 @@ class TypeScriptPlugin(LanguagePlugin):
                     source_bytes,
                     repo_root=repo_root,
                     nextjs_cache=nextjs_cache,
+                )
+            )
+            entrypoints.extend(
+                _extract_nestjs_routes(
+                    rel_path,
+                    root,
+                    module_name,
+                    source_bytes,
+                    bootstrap=nest_bootstrap or _NestBootstrapConfig(),
                 )
             )
 
