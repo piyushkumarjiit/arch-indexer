@@ -1537,6 +1537,21 @@ class GoPlugin(LanguagePlugin):
                     return ""
             return ""
 
+        def wrapped_handler(
+            call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            for arg in _arg_nodes(call_node.child_by_field_name("arguments")):
+                if arg.type in ("identifier", "selector_expression"):
+                    txt = re.sub(r"\s+", "", _get_node_text(arg, source_bytes))
+                    fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                    if _is_indexed_callable(fq, is_int):
+                        return txt.rsplit(".", 1)[-1], fq
+                elif arg.type == "call_expression" and (
+                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
+                ):
+                    return inner
+            return None
+
         def resolve_handler(
             arg_node: Node | None,
             enclosing_fq: str | None,
@@ -1587,6 +1602,8 @@ class GoPlugin(LanguagePlugin):
                 c_args = _arg_nodes(arg_node.child_by_field_name("arguments"))
                 if _is_handler_adapter(fn_txt) and len(c_args) == 1:
                     return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
+                if (wrapped := wrapped_handler(arg_node, local_types, recv_struct_fq)) is not None:
+                    return wrapped
                 fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
                 if _is_indexed_callable(fq, is_int):
                     return fn_txt.rsplit(".", 1)[-1], fq

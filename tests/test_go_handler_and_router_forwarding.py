@@ -461,3 +461,42 @@ func Create() *gin.Engine {
     by_route = {ep["route_or_trigger"]: ep["symbol_fqname"] for ep in eps}
     assert by_route["/a"] == "api.A.Handle"
     assert by_route["/b"] == "api.B.Handle"
+
+
+def test_middleware_wrapper_resolves_to_wrapped_handler(tmp_path: Path) -> None:
+    repo = tmp_path / "mw_wrap"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"database/sql"
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func list(w http.ResponseWriter, r *http.Request) {}
+func withAuth(h http.HandlerFunc) http.HandlerFunc { return h }
+func withLog(h http.HandlerFunc) http.HandlerFunc { return h }
+func NewHandler(db *sql.DB) http.HandlerFunc { return nil }
+
+func main() {
+\tvar db *sql.DB
+\tr := chi.NewRouter()
+\tr.Get("/x", withAuth(list))
+\thttp.HandleFunc("/y", withAuth(list))
+\tr.Get("/nested", withAuth(withLog(list)))
+\tr.Get("/closure", func(w http.ResponseWriter, r *http.Request) { withAuth(list)(w, r) })
+\tr.Get("/factory", NewHandler(db))
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {ep["route_or_trigger"]: ep["symbol_fqname"] for ep in eps}
+    for route in ("/x", "/y", "/nested", "/closure"):
+        assert by_route[route] == "main.list", route
+    assert by_route["/factory"] == "main.NewHandler"
