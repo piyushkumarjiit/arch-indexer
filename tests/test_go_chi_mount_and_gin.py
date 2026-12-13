@@ -615,3 +615,174 @@ func main() {
     assert ("GET", "/health") in routes
     assert ("GET", "/list") not in routes
     assert ("POST", "/reset") not in routes
+
+
+def test_gin_group_chain_assigned_to_variable_keeps_prefix_and_auth(tmp_path: Path) -> None:
+    repo = tmp_path / "gin_chain_var"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/gotify\n", encoding="utf-8")
+    (repo / "router.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+func requireAdmin() gin.HandlerFunc { return nil }
+func h(c *gin.Context) {}
+
+func Create() {
+\tr := gin.Default()
+\tauthAdmin := r.Group("/user").Use(requireAdmin())
+\tauthAdmin.GET("/x", h)
+\tv := r.Group("/a").Group("/b")
+\tv.POST("/c", h)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/user/x") in routes
+    assert ("GET", "/x") not in routes
+    assert ("POST", "/a/b/c") in routes
+    admin_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/user/x")
+    assert "requireAdmin" in admin_ep["auth_symbols_json"]
+    c_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/a/b/c")
+    assert "requireAdmin" not in c_ep["auth_symbols_json"]
+
+
+def test_chi_same_router_name_in_sibling_route_closures(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_sibling_closures",
+        """func main() {
+\tr := chi.NewRouter()
+\tr.Route("/a", func(sr chi.Router) {
+\t\tapi := chi.NewRouter()
+\t\tapi.Get("/x", h)
+\t\tsr.Mount("/m", api)
+\t})
+\tr.Route("/b", func(sr chi.Router) {
+\t\tapi := chi.NewRouter()
+\t\tapi.Get("/y", h)
+\t\tsr.Mount("/n", api)
+\t})
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/a/m/x") in routes
+    assert ("GET", "/b/n/y") in routes
+    assert ("GET", "/b/n/x") not in routes
+
+
+def test_chi_same_router_name_in_sibling_blocks(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_sibling_blocks",
+        """func main() {
+\tr := chi.NewRouter()
+\t{
+\t\tapi := chi.NewRouter()
+\t\tapi.Get("/x", h)
+\t\tr.Mount("/a", api)
+\t}
+\t{
+\t\tapi := chi.NewRouter()
+\t\tapi.Get("/y", h)
+\t}
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/a/x") in routes
+    assert ("GET", "/y") in routes
+    assert ("GET", "/a/y") not in routes
+
+
+def test_chi_router_mounted_at_multiple_prefixes(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_multi_mount",
+        """func main() {
+\tr := chi.NewRouter()
+\tapi := chi.NewRouter()
+\tapi.Get("/x", h)
+\tapi.Route("/sub", func(sr chi.Router) {
+\t\tsr.Get("/y", h)
+\t})
+\tr.Mount("/a", api)
+\tr.Mount("/b", api)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert {("GET", "/a/x"), ("GET", "/b/x"), ("GET", "/a/sub/y"), ("GET", "/b/sub/y")} <= routes
+    assert ("GET", "/x") not in routes
+
+
+def test_chi_mount_on_unrelated_router_inside_route_closure(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_closure_unrelated",
+        """func main() {
+\tr := chi.NewRouter()
+\tother := chi.NewRouter()
+\tv1 := chi.NewRouter()
+\tu := chi.NewRouter()
+\tu.Get("/l", h)
+\tv1.Route("/a", func(sr chi.Router) {
+\t\tother.Mount("/b", u)
+\t})
+\tr.Mount("/v1", v1)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/b/l") in routes
+    assert ("GET", "/a/b/l") not in routes
+    assert ("GET", "/v1/a/b/l") not in routes
+
+
+def test_local_bindings_shadow_package_consts_everywhere(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_shadow_all",
+        """const path = "/const"
+const grp = "/grp"
+const mnt = "/mnt"
+
+func shortVar(r chi.Router) {
+\tpath := "/" + "dyn"
+\tr.Get(path, h)
+}
+
+func varDecl(r chi.Router) {
+\tvar grp string
+\tr.Route(grp, func(sr chi.Router) { sr.Get("/g", h) })
+}
+
+func rangeVar(r chi.Router, xs []string) {
+\tfor _, mnt := range xs {
+\t\tsub := chi.NewRouter()
+\t\tsub.Get("/m", h)
+\t\tr.Mount(mnt, sub)
+\t}
+}
+
+func direct(r chi.Router) {
+\tr.Put(path, h)
+\tr.Route(grp, func(sr chi.Router) { sr.Delete("/g", h) })
+\tsub := chi.NewRouter()
+\tsub.Patch("/m", h)
+\tr.Mount(mnt, sub)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/const") not in routes
+    assert ("GET", "/grp/g") not in routes
+    assert ("GET", "/mnt/m") not in routes
+    assert ("PUT", "/const") in routes
+    assert ("DELETE", "/grp/g") in routes
+    assert ("PATCH", "/mnt/m") in routes
