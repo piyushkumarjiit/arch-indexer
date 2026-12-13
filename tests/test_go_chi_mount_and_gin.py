@@ -1,0 +1,303 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for Go chi r.Mount, mount wrappers, const prefixes, and Gin chained Group/Match."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from arch_indexer.plugins.go_plugin import GoPlugin
+
+
+def _index_go_repo(repo: Path) -> list[dict]:
+    plugin = GoPlugin()
+    units = plugin.detect(repo)
+    assert len(units) == 1
+    result = plugin.index_unit_tier2(units[0])
+    assert result.success
+    return [ep for ep in result.entrypoints if ep["kind"] == "http"]
+
+
+def test_chi_mount_direct_and_factory(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_mount"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func newSubRouter() chi.Router {
+\tr := chi.NewRouter()
+\tr.Get("/users", listUsers)
+\tr.Post("/users", createUser)
+\treturn r
+}
+
+func listUsers(w http.ResponseWriter, r *http.Request) {}
+func createUser(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tr := chi.NewRouter()
+\tr.Mount("/api", newSubRouter())
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/api/users") in routes
+    assert ("POST", "/api/users") in routes
+    assert ("GET", "/users") not in routes
+    assert ("POST", "/users") not in routes
+
+
+def test_chi_mount_wrapper_const_concat_and_routes_method(tmp_path: Path) -> None:
+    repo = tmp_path / "navidrome_like"
+    (repo / "consts").mkdir(parents=True)
+    (repo / "nativeapi").mkdir(parents=True)
+    (repo / "server").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/nd\n", encoding="utf-8")
+
+    (repo / "consts" / "consts.go").write_text(
+        """package consts
+
+const (
+\tURLPathNativeAPI = "/api"
+\tURLPathRest      = "/rest"
+)
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "nativeapi" / "nativeapi.go").write_text(
+        """package nativeapi
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Router struct{}
+
+func New() *Router {
+\treturn &Router{}
+}
+
+func (api *Router) Routes() http.Handler {
+\tr := chi.NewRouter()
+\tr.Route("/album", func(r chi.Router) {
+\t\tr.Get("/", api.getAlbums)
+\t\tr.Get("/{id}", api.getAlbum)
+\t})
+\treturn r
+}
+
+func (api *Router) getAlbums(w http.ResponseWriter, r *http.Request) {}
+func (api *Router) getAlbum(w http.ResponseWriter, r *http.Request) {}
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "server" / "server.go").write_text(
+        """package server
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+\t"example.com/nd/consts"
+\t"example.com/nd/nativeapi"
+)
+
+type Server struct {
+\trouter chi.Router
+}
+
+func (s *Server) MountRouter(desc string, urlPath string, sub http.Handler) {
+\ts.router.Mount(urlPath, sub)
+}
+
+func (s *Server) InitRoutes() {
+\ts.MountRouter("Native API", consts.URLPathNativeAPI+"/v1", nativeapi.New().Routes())
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/api/v1/album") in routes
+    assert ("GET", "/api/v1/album/{id}") in routes
+    assert ("GET", "/album") not in routes
+    assert ("GET", "/album/{id}") not in routes
+
+
+def test_chi_mount_factory_struct_routes_without_explicit_routes_call(tmp_path: Path) -> None:
+    repo = tmp_path / "factory_routes"
+    (repo / "subsonic").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/sub\n", encoding="utf-8")
+
+    (repo / "subsonic" / "router.go").write_text(
+        """package subsonic
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Router struct{}
+
+func CreateSubRouter() *Router {
+\treturn &Router{}
+}
+
+func (s *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+
+func (s *Router) Routes() http.Handler {
+\tr := chi.NewRouter()
+\tr.Get("/ping", s.ping)
+\treturn r
+}
+
+func (s *Router) ping(w http.ResponseWriter, r *http.Request) {}
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"github.com/go-chi/chi/v5"
+\t"example.com/sub/subsonic"
+)
+
+func main() {
+\tr := chi.NewRouter()
+\tr.Mount("/rest", subsonic.CreateSubRouter())
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/rest/ping") in routes
+    assert ("GET", "/ping") not in routes
+
+
+def test_gin_chained_group_use_and_match_split(tmp_path: Path) -> None:
+    repo = tmp_path / "gotify_like"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/gotify\n", encoding="utf-8")
+    (repo / "router.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+func authRequired() gin.HandlerFunc { return nil }
+func createUser(c *gin.Context) {}
+func health(c *gin.Context) {}
+
+func Create(g *gin.Engine) {
+\tg.Group("/user").Use(authRequired()).POST("", createUser)
+\tg.Match([]string{"GET", "HEAD"}, "/health", health)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("POST", "/user") in routes
+    assert ("POST", "/") not in routes
+    assert ("GET", "/health") in routes
+    assert ("HEAD", "/health") in routes
+    assert ("GET,HEAD", "/health") not in routes
+
+    user_ep = next(ep for ep in eps if ep["method"] == "POST" and ep["route_or_trigger"] == "/user")
+    assert "authRequired" in user_ep["auth_symbols_json"]
+
+
+def test_chi_mount_wrapper_via_server_factory_var(tmp_path: Path) -> None:
+    repo = tmp_path / "factory_server"
+    (repo / "server").mkdir(parents=True)
+    (repo / "api").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/fsvc\n", encoding="utf-8")
+
+    (repo / "server" / "server.go").write_text(
+        """package server
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Server struct {
+\trouter chi.Router
+}
+
+func (s *Server) MountRouter(desc, urlPath string, sub http.Handler) {
+\ts.router.Group(func(r chi.Router) {
+\t\tr.Mount(urlPath, sub)
+\t})
+}
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "api" / "api.go").write_text(
+        """package api
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Router struct{}
+
+func (rt *Router) routes() http.Handler {
+\tr := chi.NewRouter()
+\tr.Get("/status", rt.status)
+\treturn r
+}
+
+func (rt *Router) status(w http.ResponseWriter, r *http.Request) {}
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"example.com/fsvc/api"
+\t"example.com/fsvc/server"
+)
+
+func CreateServer() *server.Server {
+\treturn nil
+}
+
+func CreateAPIRouter() *api.Router {
+\treturn nil
+}
+
+func startServer() func() error {
+\treturn func() error {
+\t\ta := CreateServer()
+\t\ta.MountRouter("API", "/api", CreateAPIRouter())
+\t\treturn nil
+\t}
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/api/status") in routes
+    assert ("GET", "/status") not in routes
