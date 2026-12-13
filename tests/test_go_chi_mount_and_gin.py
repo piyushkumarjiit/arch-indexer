@@ -786,3 +786,35 @@ func direct(r chi.Router) {
     assert ("PUT", "/const") in routes
     assert ("DELETE", "/grp/g") in routes
     assert ("PATCH", "/mnt/m") in routes
+
+
+def test_chi_mount_through_aliased_router_keeps_ancestor_prefix(tmp_path: Path) -> None:
+    repo = _write_main(
+        tmp_path,
+        "chi_alias_mount",
+        """func requireAuth(next http.Handler) http.Handler { return next }
+
+func main() {
+\tr := chi.NewRouter()
+\tv1 := chi.NewRouter()
+\ta := v1.With(requireAuth)
+\tadm := chi.NewRouter()
+\tadm.Get("/x", h)
+\ta.Mount("/admin", adm)
+\tb := v1
+\tpub := chi.NewRouter()
+\tpub.Get("/y", h)
+\tb.Mount("/pub", pub)
+\tvar c = v1.Use(requireAuth)
+\tops := chi.NewRouter()
+\tops.Get("/z", h)
+\tc.Mount("/ops", ops)
+\tr.Mount("/v1", v1)
+}
+""",
+    )
+    routes = _routes(repo)
+    assert ("GET", "/v1/admin/x") in routes
+    assert ("GET", "/v1/pub/y") in routes
+    assert ("GET", "/v1/ops/z") in routes
+    assert ("GET", "/admin/x") not in routes

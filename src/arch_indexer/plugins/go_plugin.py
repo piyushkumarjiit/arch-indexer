@@ -995,6 +995,17 @@ class GoPlugin(LanguagePlugin):
                     key = scope[text(ident, src)] = f"{text(ident, src)}@{ident.start_byte}"
                     return key
 
+                def router_of(n: Node | None) -> str | None:
+                    while n is not None and n.type == "call_expression":
+                        fn = n.child_by_field_name("function")
+                        fld = fn.child_by_field_name("field") if fn is not None else None
+                        if fld is None or text(fld, src) not in ("With", "Use", "Group"):
+                            return None
+                        n = fn.child_by_field_name("operand")
+                    if n is None or n.type not in ("identifier", "selector_expression"):
+                        return None
+                    return scope.get(text(n, src), text(n, src))
+
                 def link(child: str, up: str, p: str) -> None:
                     if (up, p) not in (lst := parents.setdefault(child, [])):
                         lst.append((up, p))
@@ -1020,16 +1031,19 @@ class GoPlugin(LanguagePlugin):
                         [c for c in lhs.named_children if c.type == "identifier"] if lhs else []
                     )
                     for ln, rn in zip(idents, values + [None] * len(idents), strict=False):
+                        alias_of = router_of(rn)
                         key = bind(ln)
+                        if alias_of is not None:
+                            link(key, alias_of, "")
                         if rn is not None and (t := callee(rn, src, mod, imports, ltypes)):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
                                 inits[key] = t
                     return
                 if node.type == "call_expression":
-                    recv, _, mname = text(node.child_by_field_name("function"), src).rpartition(".")
-                    head, _, rest = recv.partition(".")
-                    up = scope.get(head if rest.startswith(("With(", "Use(")) else recv, recv)
+                    fn_node = node.child_by_field_name("function")
+                    recv, _, mname = text(fn_node, src).rpartition(".")
+                    up = router_of(fn_node.child_by_field_name("operand")) or recv
                     args = _arg_nodes(node.child_by_field_name("arguments"))
                     if mname in ("Route", "Group") and args and args[-1].type == "func_literal":
                         sub = ev(args[0]) if mname == "Route" and len(args) >= 2 else ""
