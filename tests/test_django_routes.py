@@ -407,12 +407,12 @@ class Command(BaseCommand):
         encoding="utf-8",
     )
     eps = _index_django_files(tmp_path, [*inits, base, cleanup])
-    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "management_command"}
     assert cli == {("cleanup", "ops.management.commands.cleanup.Command.handle")}
 
 
 def test_django_management_command_cli_entrypoint(tmp_path: Path) -> None:
-    """BaseCommand subclasses with handle() in management/commands emit cli entrypoints."""
+    """BaseCommand subclasses in management/commands emit management_command entrypoints."""
     cmd_dir = tmp_path / "hc" / "api" / "management" / "commands"
     cmd_dir.mkdir(parents=True)
     for d in (
@@ -471,7 +471,7 @@ class Command(BaseCommand):
         outside,
     ]
     eps = _index_django_files(tmp_path, files)
-    cli_eps = [e for e in eps if e["kind"] == "cli"]
+    cli_eps = [e for e in eps if e["kind"] == "management_command"]
 
     assert len(cli_eps) == 1
     assert cli_eps[0]["name"] == "sendalerts"
@@ -552,7 +552,7 @@ class Command(OpsCommand):
         encoding="utf-8",
     )
     eps = _index_django_files(tmp_path, [*inits, base, purge, rotate])
-    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "management_command"}
     assert cli == {
         ("purge", "ops.management.commands.purge.Command.handle_label"),
         ("rotate", "ops.management.commands.rotate.Command"),
@@ -610,3 +610,50 @@ urlpatterns = [
         ("/ticket/", '["permission_required"]'),
         ("/public/", "[]"),
     }
+
+
+def test_django_class_method_decorator_scoped_to_named_method(tmp_path: Path) -> None:
+    """A class ``method_decorator`` guarding only ``post`` does not mark the ANY route as authed."""
+    app = tmp_path / "blog"
+    app.mkdir()
+    init = app / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = app / "views.py"
+    views_py.write_text(
+        """\
+from django.contrib.auth.decorators import login_required
+from django.utils.decorators import method_decorator
+from django.views import View
+
+
+@method_decorator(login_required, name="post")
+class CommentView(View):
+    def get(self, request):
+        return None
+
+    def post(self, request):
+        return None
+
+
+@method_decorator(login_required, "dispatch")
+class DraftView(View):
+    pass
+""",
+        encoding="utf-8",
+    )
+    urls = app / "urls.py"
+    urls.write_text(
+        """\
+from django.urls import path
+from blog import views
+
+urlpatterns = [
+    path("comments/", views.CommentView.as_view()),
+    path("drafts/", views.DraftView.as_view()),
+]
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [init, views_py, urls])
+    got = {(e["route_or_trigger"], e["auth_symbols_json"]) for e in eps if e["kind"] == "http"}
+    assert got == {("/comments/", "[]"), ("/drafts/", '["login_required"]')}

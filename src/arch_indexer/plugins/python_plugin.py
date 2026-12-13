@@ -590,8 +590,14 @@ def _add_django_pattern_calls(
             stack.extend(inner_calls)
 
 
-def _decorator_wrapper_names(definition: Node, source_bytes: bytes) -> list[str]:
-    """Short names of a definition's decorators, unwrapping ``method_decorator(x, ...)``."""
+def _decorator_wrapper_names(
+    definition: Node, source_bytes: bytes, *, class_level: bool = False
+) -> list[str]:
+    """Short names of a definition's decorators, unwrapping ``method_decorator(x, ...)``.
+
+    With ``class_level`` only ``method_decorator(x, name="dispatch")`` counts, since a
+    class decorator naming any other method does not guard the whole view.
+    """
     parent = definition.parent
     if parent is None or parent.type != "decorated_definition":
         return []
@@ -600,10 +606,19 @@ def _decorator_wrapper_names(definition: Node, source_bytes: bytes) -> list[str]
         if dec.type != "decorator":
             continue
         expr = next((c for c in dec.named_children if c.type != "comment"), None)
-        items = [expr]
+        items = [] if class_level else [expr]
         if expr is not None and expr.type == "call":
             fn = expr.child_by_field_name("function")
             if fn is not None and _get_node_text(fn, source_bytes).endswith("method_decorator"):
+                if class_level:
+                    name_arg = _get_call_kwarg(expr, source_bytes, ("name",))
+                    if name_arg is None:
+                        name_arg = _nth_positional_arg(expr, 1)
+                    if (
+                        name_arg is None
+                        or _extract_string_literal(name_arg, source_bytes) != "dispatch"
+                    ):
+                        continue
                 arg0 = _nth_positional_arg(expr, 0)
                 if arg0 is None:
                     arg0 = _get_call_kwarg(expr, source_bytes, ("decorator",))
@@ -1095,7 +1110,7 @@ def _gather_module_facts(
                             bases.append(_get_node_text(c, source_bytes))
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
-                cls_decs = _decorator_wrapper_names(node, source_bytes)
+                cls_decs = _decorator_wrapper_names(node, source_bytes, class_level=True)
                 for member in body.named_children if body is not None else ():
                     member_def = member.child_by_field_name("definition")
                     if member.type == "decorated_definition" and member_def is not None:
@@ -3671,7 +3686,7 @@ class PythonPlugin(LanguagePlugin):
                             cmd_name = Path(rel_path).stem
                             add_entrypoint(
                                 {
-                                    "kind": "cli",
+                                    "kind": "management_command",
                                     "name": cmd_name,
                                     "method": None,
                                     "route_or_trigger": cmd_name,
