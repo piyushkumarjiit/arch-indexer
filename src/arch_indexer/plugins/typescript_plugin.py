@@ -76,10 +76,10 @@ _RENDER_ROOT_CALLEES = frozenset(
         "ReactDOMClient.hydrateRoot",
     }
 )
-_NEXT_PAGES_RE = re.compile(r"^(?:.*/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
-_NEXT_APP_PAGE_RE = re.compile(r"^(?:.*/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
-_NEXT_APP_ROUTE_RE = re.compile(r"^(?:.*/)?(?:src/)?app(?:/(.*))?/route\.(?:[tj]sx?)$")
-_NEXT_PAGES_API_RE = re.compile(r"^(?:.*/)?(?:src/)?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
+_NEXT_PAGES_RE = re.compile(r"^(?:[^/]+/)*?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_PAGE_RE = re.compile(r"^(?:[^/]+/)*?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_ROUTE_RE = re.compile(r"^(?:[^/]+/)*?app(?:/(.*))?/route\.(?:[tj]sx?)$")
+_NEXT_PAGES_API_RE = re.compile(r"^(?:[^/]+/)*?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
@@ -170,6 +170,8 @@ def _nextjs_spa_route(
     if app_m:
         sub = app_m.group(1) or ""
         segs = [s for s in sub.split("/") if s and not (s.startswith("(") and s.endswith(")"))]
+        if any(s.startswith("_") for s in segs):
+            return None
         route_path = "/" + "/".join(segs) if segs else "/"
     else:
         pages_m = _NEXT_PAGES_RE.match(norm)
@@ -267,6 +269,8 @@ def _nextjs_app_api_routes(
 
     assert app_m is not None
     sub = app_m.group(1) or ""
+    if any(s.startswith("_") for s in sub.split("/")):
+        return []
     segs = _normalize_nextjs_route_segments(sub)
     route_path = "/" + "/".join(segs) if segs else "/"
 
@@ -307,9 +311,24 @@ def _nextjs_app_api_routes(
                     if decl.type != "variable_declarator":
                         continue
                     name_node = decl.child_by_field_name("name")
-                    if name_node is not None and name_node.type == "identifier":
+                    if name_node is None:
+                        continue
+                    if name_node.type == "identifier":
                         name = _get_node_text(name_node, source_bytes)
                         _emit(name, name, line)
+                    elif name_node.type == "object_pattern":
+                        for prop in name_node.children:
+                            target = prop
+                            if prop.type == "pair_pattern":
+                                target = prop.child_by_field_name("value")
+                            elif prop.type == "object_assignment_pattern":
+                                target = prop.child_by_field_name("left")
+                            if target is not None and target.type in (
+                                "identifier",
+                                "shorthand_property_identifier_pattern",
+                            ):
+                                name = _get_node_text(target, source_bytes)
+                                _emit(name, name, line)
             elif sub_node.type == "export_clause":
                 for spec in sub_node.children:
                     if spec.type != "export_specifier":

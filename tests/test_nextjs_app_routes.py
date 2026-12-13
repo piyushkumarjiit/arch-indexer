@@ -113,3 +113,66 @@ def test_non_nextjs_route_file_and_non_http_exports_ignored(tmp_path: Path) -> N
     )
 
     assert _index_nextjs_files(tmp_path) == []
+
+
+def test_nextjs_app_router_nested_app_segment_anchors_on_root(tmp_path: Path) -> None:
+    (tmp_path / "next.config.js").write_text("module.exports = {};\n")
+    nested = tmp_path / "app" / "(dash)" / "app" / "settings"
+    nested.mkdir(parents=True)
+    (nested / "route.ts").write_text("export function GET() { return null; }\n")
+    api_app = tmp_path / "app" / "api" / "app"
+    api_app.mkdir(parents=True)
+    (api_app / "route.ts").write_text("export function POST() { return null; }\n")
+    pages_nested = tmp_path / "pages" / "api" / "pages" / "api"
+    pages_nested.mkdir(parents=True)
+    (pages_nested / "x.ts").write_text("export default function handler() {}\n")
+
+    pairs = {(r["method"], r["route_or_trigger"]) for r in _index_nextjs_files(tmp_path)}
+
+    assert pairs == {
+        ("GET", "/app/settings"),
+        ("POST", "/api/app"),
+        ("ANY", "/api/pages/api/x"),
+    }
+
+
+def test_nextjs_app_router_destructured_handler_exports(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    route_dir = tmp_path / "app" / "api" / "auth" / "[...nextauth]"
+    route_dir.mkdir(parents=True)
+    (route_dir / "route.ts").write_text(
+        "import { handlers } from '@/auth';\nexport const { GET, POST } = handlers;\n"
+    )
+    other = tmp_path / "app" / "api" / "items"
+    other.mkdir(parents=True)
+    (other / "route.ts").write_text(
+        "const h = { get: () => null, misc: 1 };\nexport const { get: GET, misc } = h;\n"
+    )
+
+    pairs = {
+        (r["method"], r["route_or_trigger"], r["symbol_fqname"])
+        for r in _index_nextjs_files(tmp_path)
+    }
+
+    assert pairs == {
+        ("GET", "/api/auth/{nextauth}", "app.api.auth.[...nextauth].route.GET"),
+        ("POST", "/api/auth/{nextauth}", "app.api.auth.[...nextauth].route.POST"),
+        ("GET", "/api/items", "app.api.items.route.GET"),
+    }
+
+
+def test_nextjs_app_router_private_folders_not_routed(tmp_path: Path) -> None:
+    (tmp_path / "next.config.mjs").write_text("export default {};\n")
+    private = tmp_path / "app" / "_lib"
+    private.mkdir(parents=True)
+    (private / "route.ts").write_text("export function GET() { return null; }\n")
+    nested_private = tmp_path / "app" / "api" / "_internal" / "jobs"
+    nested_private.mkdir(parents=True)
+    (nested_private / "route.ts").write_text("export function POST() { return null; }\n")
+    public = tmp_path / "app" / "api" / "health"
+    public.mkdir(parents=True)
+    (public / "route.ts").write_text("export function GET() { return null; }\n")
+
+    pairs = {(r["method"], r["route_or_trigger"]) for r in _index_nextjs_files(tmp_path)}
+
+    assert pairs == {("GET", "/api/health")}
