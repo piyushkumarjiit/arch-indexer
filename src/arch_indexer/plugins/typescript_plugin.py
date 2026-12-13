@@ -968,7 +968,8 @@ def _extract_nestjs_routes(
 @dataclass(frozen=True)
 class _FastifyAutoloadMount:
     base_dir: str
-    prefix: str
+    register_prefix: str
+    options_prefix: str
     dir_name_route_prefix: bool = True
 
 
@@ -1109,13 +1110,25 @@ def _extract_fastify_autoload_config(
                 _object_property(opts, "dirNameRoutePrefix", source_bytes)
             )
             use_dir_prefix = not (dir_prefix_n is not None and dir_prefix_n.type == "false")
-            prefix_n = _object_property(opts, "prefix", source_bytes) or _object_property(
-                _object_property(opts, "options", source_bytes), "prefix", source_bytes
+            register_prefix = (
+                _extract_literal_or_default_string(
+                    _object_property(opts, "prefix", source_bytes), const_values, source_bytes
+                )
+                or ""
             )
-            mount_prefix = (
-                _extract_literal_or_default_string(prefix_n, const_values, source_bytes) or ""
+            options_prefix = (
+                _extract_literal_or_default_string(
+                    _object_property(
+                        _object_property(opts, "options", source_bytes), "prefix", source_bytes
+                    ),
+                    const_values,
+                    source_bytes,
+                )
+                or ""
             )
-            mounts.append(_FastifyAutoloadMount(base_dir, mount_prefix, use_dir_prefix))
+            mounts.append(
+                _FastifyAutoloadMount(base_dir, register_prefix, options_prefix, use_dir_prefix)
+            )
     return _FastifyAutoloadConfig(mounts=tuple(mounts))
 
 
@@ -1173,14 +1186,14 @@ def _resolve_fastify_file_prefix(
         root, ("autoPrefix", "prefixOverride"), const_values, source_bytes
     )
     if "prefixOverride" in exported:
-        parts = [best.prefix, exported["prefixOverride"]]
+        parts = [best.register_prefix, exported["prefixOverride"]]
     else:
         rel_sub = (
             (file_dir[len(best.base_dir) :].lstrip("/") if best.base_dir else file_dir)
             if best.dir_name_route_prefix
             else ""
         )
-        parts = [best.prefix, rel_sub, exported.get("autoPrefix", "")]
+        parts = [best.register_prefix, best.options_prefix, rel_sub, exported.get("autoPrefix", "")]
     parts = [p for p in parts if p]
     return _normalize_route_path(*parts) if parts else ""
 

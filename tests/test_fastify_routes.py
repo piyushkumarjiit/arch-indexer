@@ -198,8 +198,9 @@ def test_fastify_autoload_nested_routes_and_auto_prefix(tmp_path: Path) -> None:
 
 
 def test_fastify_autoload_prefix_override_and_exported_only(tmp_path: Path) -> None:
-    """@fastify/autoload README: ``prefixOverride`` replaces the folder prefix ('' drops it),
-    ``autoPrefix`` is appended to it, and only exported values are read by autoload."""
+    """@fastify/autoload README: ``prefixOverride`` overrides all other autoload prefix
+    options (``options.prefix`` and the folder prefix; '' drops them), ``autoPrefix`` is
+    appended to the folder prefix, and only exported values are read by autoload."""
     routes_dir = tmp_path / "src" / "routes"
     for sub in ("override", "dropped", "private", "cjs"):
         (routes_dir / sub).mkdir(parents=True)
@@ -252,12 +253,51 @@ def test_fastify_autoload_prefix_override_and_exported_only(tmp_path: Path) -> N
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_fastify_files(tmp_path)}
 
-    assert ("GET", "/api/custom/a") in routes
-    assert ("GET", "/api/b") in routes
+    assert ("GET", "/custom/a") in routes
+    assert ("GET", "/b") in routes
     assert ("GET", "/api/private/c") in routes
     assert ("GET", "/api/cjs/v3/d") in routes
     assert ("GET", "/e") in routes
     assert not any("ignored" in r or "not-autoloaded" in r for _, r in routes)
+
+
+def test_fastify_autoload_prefix_override_keeps_outer_register_prefix(tmp_path: Path) -> None:
+    """Fastify docs: a top-level ``register(AutoLoad, { prefix })`` prefixes the encapsulation
+    context autoload runs in, so it survives a plugin's ``prefixOverride``, while
+    ``options.prefix`` (forwarded to each plugin) is replaced by it."""
+    routes_dir = tmp_path / "src" / "routes"
+    for sub in ("override", "plain"):
+        (routes_dir / sub).mkdir(parents=True)
+    (tmp_path / "src" / "app.ts").write_text(
+        "import AutoLoad from '@fastify/autoload';\n"
+        "import { join } from 'node:path';\n"
+        "import { FastifyInstance } from 'fastify';\n"
+        "\n"
+        "export default async function app(fastify: FastifyInstance) {\n"
+        "  fastify.register(AutoLoad, {\n"
+        "    dir: join(__dirname, 'routes'),\n"
+        "    prefix: '/outer',\n"
+        "    options: { prefix: '/api' },\n"
+        "  });\n"
+        "}\n"
+    )
+    (routes_dir / "override" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "export const prefixOverride = '/custom';\n"
+        "export default async function plugin(fastify: FastifyInstance) {\n"
+        "  fastify.get('/a', async () => 'a');\n"
+        "}\n"
+    )
+    (routes_dir / "plain" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "export default async function plugin(fastify: FastifyInstance) {\n"
+        "  fastify.get('/b', async () => 'b');\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_fastify_files(tmp_path)}
+
+    assert routes == {("GET", "/outer/custom/a"), ("GET", "/outer/api/plain/b")}
 
 
 def test_fastify_inline_register_prefix_composes(tmp_path: Path) -> None:
