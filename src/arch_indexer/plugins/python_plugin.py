@@ -296,6 +296,27 @@ def _extract_string_literal(node: Node | None, source_bytes: bytes) -> str | Non
     return value if isinstance(value, str) else None
 
 
+def _string_content_value(node: Node, source_bytes: bytes, raw: bool) -> str | None:
+    """Return the literal text of an f-string ``string_content`` node with escapes applied."""
+    parts: list[str] = []
+    pos = node.start_byte
+    for child in node.children:
+        parts.append(source_bytes[pos : child.start_byte].decode("utf-8", errors="replace"))
+        text = _get_node_text(child, source_bytes)
+        if child.type == "escape_interpolation":
+            parts.append(text[0])
+        elif child.type == "escape_sequence" and not raw:
+            try:
+                parts.append(ast.literal_eval(f'"{text}"'))
+            except (SyntaxError, ValueError):
+                return None
+        else:
+            parts.append(text)
+        pos = child.end_byte
+    parts.append(source_bytes[pos : node.end_byte].decode("utf-8", errors="replace"))
+    return "".join(parts)
+
+
 def _get_call_kwarg(
     call_node: Node, source_bytes: bytes, kwarg_names: tuple[str, ...]
 ) -> Node | None:
@@ -1100,20 +1121,18 @@ class _Resolver:
 
         if node.type == "string":
             parts = []
+            raw = False
             for child in node.children:
                 if child.type == "string_start":
-                    if "b" in _get_node_text(child, source_bytes).lower():
+                    prefix = _get_node_text(child, source_bytes).lower()
+                    if "b" in prefix:
                         return None
+                    raw = "r" in prefix
                 elif child.type == "string_content":
-                    parts.append(_get_node_text(child, source_bytes))
-                elif child.type == "escape_sequence":
-                    esc = _get_node_text(child, source_bytes)
-                    if esc == "{{":
-                        parts.append("{")
-                    elif esc == "}}":
-                        parts.append("}")
-                    else:
-                        parts.append(esc)
+                    content = _string_content_value(child, source_bytes, raw)
+                    if content is None:
+                        return None
+                    parts.append(content)
                 elif child.type == "interpolation":
                     if any(
                         c.type in ("format_specifier", "type_conversion") for c in child.children

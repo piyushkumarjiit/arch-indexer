@@ -154,6 +154,46 @@ app.include_router(v2_router, prefix=f"{BASE}/internal")
     assert ("GET", "/api/internal/api/v2/ping", "ping_v2") in routes
 
 
+def test_fstring_prefix_unescapes_braces_and_escape_sequences(tmp_path: Path) -> None:
+    """f-string prefixes follow Python semantics: ``{{``/``}}`` become braces, escapes decode."""
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+
+    routes_py = app_dir / "routes.py"
+    routes_py.write_text(
+        """\
+from fastapi import APIRouter
+
+BASE = "/api"
+org_router = APIRouter(prefix=f"{BASE}/orgs/{{org_id}}")
+hex_router = APIRouter(prefix=f"{BASE}\\x2fhex")
+raw_router = APIRouter(prefix=rf"{BASE}/raw\\x2f")
+
+
+@org_router.get("/items")
+def org_items() -> list:
+    return []
+
+
+@hex_router.get("/items")
+def hex_items() -> list:
+    return []
+
+
+@raw_router.get("/items")
+def raw_items() -> list:
+    return []
+""",
+        encoding="utf-8",
+    )
+
+    routes = _index_python_files(tmp_path, [app_dir / "__init__.py", routes_py])
+    assert ("GET", "/api/orgs/{org_id}/items", "org_items") in routes
+    assert ("GET", "/api/hex/items", "hex_items") in routes
+    assert ("GET", "/api/raw\\x2f/items", "raw_items") in routes
+
+
 def test_basesettings_instance_attribute_prefix(tmp_path: Path) -> None:
     """include_router resolves settings.API_V1_STR from imported and local BaseSettings."""
     app_dir = tmp_path / "app"
