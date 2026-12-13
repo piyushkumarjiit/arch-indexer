@@ -331,3 +331,36 @@ def test_nestjs_e2e_bootstrap_does_not_override_app_prefix(tmp_path: Path) -> No
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
     assert routes == {("GET", "/api/orders")}
+
+
+def test_nestjs_object_controller_shorthand_path(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "const path = 'users';\n"
+        "@Controller({ path, version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    (src_dir / "teams.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { path } from './paths';\n"
+        "@Controller({ path, version: '1' })\n"
+        "export class TeamsController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/v1/users/:id")}

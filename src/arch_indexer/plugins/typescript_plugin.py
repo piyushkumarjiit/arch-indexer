@@ -400,7 +400,7 @@ def _extract_literal_or_default_string(
     val = _string_value(node, source_bytes)
     if val is not None:
         return val
-    if node.type == "identifier":
+    if node.type in ("identifier", "shorthand_property_identifier"):
         return const_values.get(_get_node_text(node, source_bytes))
     if node.type == "binary_expression":
         op = node.child_by_field_name("operator")
@@ -1768,6 +1768,10 @@ def _object_property(node: Node | None, key: str, source_bytes: bytes) -> Node |
     if node is None or node.type != "object":
         return None
     for pair in node.children:
+        if pair.type == "shorthand_property_identifier":
+            if _get_node_text(pair, source_bytes) == key:
+                return pair
+            continue
         if pair.type != "pair":
             continue
         key_node = pair.child_by_field_name("key")
