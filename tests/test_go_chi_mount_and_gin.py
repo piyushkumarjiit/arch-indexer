@@ -301,3 +301,35 @@ func startServer() func() error {
     routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
     assert ("GET", "/api/status") in routes
     assert ("GET", "/status") not in routes
+
+
+def test_chi_mount_local_router_variable(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_local_mount"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func listUsers(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tr := chi.NewRouter()
+\tapi := chi.NewRouter()
+\tapi.Get("/users", listUsers)
+\tr.Mount("/api", api)
+\tr.Get("/health", listUsers)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/api/users") in routes
+    assert ("GET", "/users") not in routes
+    assert ("GET", "/health") in routes

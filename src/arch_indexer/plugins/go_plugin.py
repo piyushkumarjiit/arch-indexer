@@ -1145,7 +1145,7 @@ class GoPlugin(LanguagePlugin):
                 _ltypes: dict[str, str] = local_types,
                 _linits: dict[str, Node] = local_inits,
             ) -> None:
-                _src, _mod, _fimps, _, _ = _ctx
+                _src, _mod, _fimps, _rimps, _ = _ctx
                 if node.type == "short_var_declaration":
                     left, right = (
                         node.child_by_field_name("left"),
@@ -1199,11 +1199,24 @@ class GoPlugin(LanguagePlugin):
                                 if tfq is None and handler_arg.type == "identifier":
                                     hname = _get_node_text(handler_arg, _src).strip()
                                     init_node = _linits.get(hname)
-                                    if init_node is not None:
+                                    init_fn = (
+                                        init_node.child_by_field_name("function")
+                                        if init_node is not None
+                                        and init_node.type == "call_expression"
+                                        else None
+                                    )
+                                    ihead, _, itail = (
+                                        re.sub(r"\s+", "", _get_node_text(init_fn, _src))
+                                        if init_fn is not None
+                                        else ""
+                                    ).rpartition(".")
+                                    is_chi_router = itail == "NewRouter" and (
+                                        "go-chi/chi" in _rimps.get(ihead, "")
+                                    )
+                                    if init_node is not None and not is_chi_router:
                                         tfq = resolve_call(init_node, _ctx, _ltypes)
-                                    if tfq is None or tfq == "chi.NewRouter":
+                                    if tfq is None:
                                         local_router_mounts[(_fn_fq, hname)] = full_p
-                                        tfq = None
                                 if tfq:
                                     mount_edges.append((_fn_fq, full_p, tfq))
                 for sub in node.named_children:
