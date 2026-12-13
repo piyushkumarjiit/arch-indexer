@@ -453,3 +453,62 @@ def reassigned() -> None:
     paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
     edges = _call_edges(paths.index_db)
     assert ("pkg.views.reassigned", "pkg.models.Check.ping") not in edges
+
+
+def test_negative_control_non_manager_class_attribute_on_model(tmp_path: Path) -> None:
+    """Only manager-typed class attributes on a Django model yield ORM bindings."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "models.py").write_text(
+        """\
+from django.db import models
+
+
+class LocalSettings:
+    def get(self, key):
+        return key
+
+    def filter(self, key):
+        return [key]
+
+
+class PublishedManager(models.Manager):
+    pass
+
+
+class Book(models.Model):
+    cfg = LocalSettings()
+    published = PublishedManager()
+
+    def ping(self) -> None:
+        pass
+""",
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "views.py").write_text(
+        """\
+from pkg.models import Book
+
+
+def from_settings() -> None:
+    v = Book.cfg.get("k")
+    v.ping()
+
+
+def loop_settings() -> None:
+    for v in Book.cfg.filter("k"):
+        v.ping()
+
+
+def from_manager() -> None:
+    b = Book.published.get(id=1)
+    b.ping()
+""",
+        encoding="utf-8",
+    )
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("pkg.views.from_settings", "pkg.models.Book.ping") not in edges
+    assert ("pkg.views.loop_settings", "pkg.models.Book.ping") not in edges
+    assert ("pkg.views.from_manager", "pkg.models.Book.ping") in edges

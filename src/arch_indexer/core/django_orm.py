@@ -17,6 +17,17 @@ _DJANGO_MODEL_BASES: frozenset[str] = frozenset(
     }
 )
 
+_DJANGO_MANAGER_BASES: frozenset[str] = frozenset(
+    {
+        "django.db.models.Manager",
+        "django.db.models.manager.Manager",
+        "django.db.models.manager.BaseManager",
+        "django.contrib.auth.base_user.BaseUserManager",
+        "django.contrib.auth.models.BaseUserManager",
+        "django.contrib.auth.models.UserManager",
+    }
+)
+
 SINGLE_OBJECT_METHODS: frozenset[str] = frozenset(
     {"get", "first", "last", "create", "earliest", "latest"}
 )
@@ -89,8 +100,11 @@ def _first_positional_arg(call_node: Node) -> Node | None:
     return None
 
 
-def is_django_model(class_fq: str, class_bases_fn: Callable[[str], list[str]]) -> bool:
-    """Return True when ``class_fq`` inherits from a Django ``Model`` base class."""
+def _inherits_from(
+    class_fq: str,
+    class_bases_fn: Callable[[str], list[str]],
+    is_target_base: Callable[[str], bool],
+) -> bool:
     if not class_fq:
         return False
     visited: set[str] = {class_fq}
@@ -102,9 +116,7 @@ def is_django_model(class_fq: str, class_bases_fn: Callable[[str], list[str]]) -
         for base_fq in queue:
             if not base_fq:
                 continue
-            if base_fq in _DJANGO_MODEL_BASES or (
-                base_fq.endswith(".models.Model") and "django" in base_fq
-            ):
+            if is_target_base(base_fq):
                 return True
             if base_fq in visited:
                 continue
@@ -112,6 +124,20 @@ def is_django_model(class_fq: str, class_bases_fn: Callable[[str], list[str]]) -
             next_queue.extend(class_bases_fn(base_fq))
         queue = next_queue
     return False
+
+
+def is_django_model(class_fq: str, class_bases_fn: Callable[[str], list[str]]) -> bool:
+    """Return True when ``class_fq`` inherits from a Django ``Model`` base class."""
+    return _inherits_from(
+        class_fq,
+        class_bases_fn,
+        lambda b: b in _DJANGO_MODEL_BASES or (b.endswith(".models.Model") and "django" in b),
+    )
+
+
+def is_django_manager(class_fq: str, class_bases_fn: Callable[[str], list[str]]) -> bool:
+    """Return True when ``class_fq`` inherits from a Django manager base class."""
+    return _inherits_from(class_fq, class_bases_fn, _DJANGO_MANAGER_BASES.__contains__)
 
 
 def _is_queryset_annotation(raw_ret: tuple[bool, str] | None) -> bool:
@@ -151,6 +177,8 @@ def resolve_django_orm_rhs(
             return None
         attr = _node_text(attr_n, source_bytes)
         mgr_cls = resolve_manager_class_fn(obj_fq, attr)
+        if mgr_cls is not None and not is_django_manager(mgr_cls, class_bases_fn):
+            mgr_cls = None
         if attr == "objects" or mgr_cls is not None:
             return obj_fq, mgr_cls
         return None
