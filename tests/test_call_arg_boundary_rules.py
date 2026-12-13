@@ -262,3 +262,24 @@ def test_boto3_session_client_dispatch(tmp_path: Path) -> None:
     assert "ds:aws" not in targets
     assert any("upload" in s and t == "ds:s3" for s, t, _ in edges)
     assert any("enqueue" in s and t == "ds:sqs" and k == "publishes" for s, t, k in edges)
+
+
+def test_call_arg_override_does_not_relabel_same_line_boundaries(tmp_path: Path) -> None:
+    graph = _index(
+        tmp_path,
+        {
+            "app.py": (
+                "import boto3\n"
+                "import requests\n"
+                "\n"
+                "def share(url):\n"
+                '    requests.post(url, data=boto3.client("s3").generate_presigned_url("x"))\n'
+            )
+        },
+    )
+    edges = _boundary_edges(graph)
+    targets = {t for _, t, _ in edges}
+
+    assert "ds:s3" in targets
+    assert any(t.startswith("ext:") for t in targets), targets
+    assert "ds:aws" not in targets

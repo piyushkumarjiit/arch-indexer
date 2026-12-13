@@ -300,7 +300,9 @@ def _collect_boundaries(
         classify_as: str | None = None,
     ) -> None:
         override = site_overrides.get((file_path, int(line)))
-        if override is not None:
+        if override is not None and (
+            token == override[1] or token.startswith((f"{override[1]}.", f"{override[1]}("))
+        ):
             classified = override[0]
             seen_call_arg_sites.add((file_path, int(line)))
         else:
