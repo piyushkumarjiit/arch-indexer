@@ -1,0 +1,3 @@
+type: added
+
+The Python plugin now extracts Flask-RESTX and Flask-RESTPlus routes: it recognizes `Api(app_or_bp)` (and `api.init_app(app_or_bp)`) and `Namespace(name, path=...)`, tracks `api.add_namespace(ns, path=...)` mounts composing with the parent `Blueprint`'s `url_prefix` and `Api`'s `prefix` (with explicit `add_namespace` `path` overriding the namespace's default path or `/{name}`), and emits one `http` entrypoint per HTTP-verb method (`get`, `post`, `put`, `patch`, `delete`, `head`, `options`) defined on `@ns.route(...)`- or `@api.route(...)`-decorated `Resource` subclasses (including indirect subclasses, stacked decorators, multiple URL arguments, constant/expression paths, and `@login_required` auth markers).
