@@ -435,3 +435,57 @@ func Setup() http.Handler {
     by_route = {(ep["method"], ep["route_or_trigger"]): ep["symbol_fqname"] for ep in eps}
     assert by_route[("GET", "/x")] == "routes.H"
     assert by_route[("GET", "/static")] == "routes.H"
+
+
+def test_helper_nonbare_concrete_handlers_keep_symbol(tmp_path: Path) -> None:
+    repo = tmp_path / "nonbare_handler"
+    (repo / "routes").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "routes" / "routes.go").write_text(
+        """package routes
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Svc struct{}
+
+func NewSvc() *Svc { return &Svc{} }
+func (s *Svc) List(w http.ResponseWriter, r *http.Request) {}
+func H(w http.ResponseWriter, r *http.Request) {}
+
+func Register(r chi.Router, p string) {
+\tsvc := NewSvc()
+\tr.Get("/"+p, H)
+\tr.Get("/wrapped", http.HandlerFunc(H))
+\tr.Get("/local", svc.List)
+\tr.Get("/lit", func(w http.ResponseWriter, q *http.Request) { H(w, q) })
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "routes" / "setup.go").write_text(
+        """package routes
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func Setup() http.Handler {
+\tr := chi.NewRouter()
+\tRegister(r, "x")
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert by_route[("GET", "/x")]["symbol_fqname"] == "routes.H"
+    assert by_route[("GET", "/wrapped")]["symbol_fqname"] == "routes.H"
+    assert by_route[("GET", "/local")]["symbol_fqname"] == "routes.Svc.List"
+    assert by_route[("GET", "/local")]["name"] == "List"
+    assert by_route[("GET", "/lit")]["symbol_fqname"] == "routes.H"

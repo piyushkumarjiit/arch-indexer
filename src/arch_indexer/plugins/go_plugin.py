@@ -450,38 +450,11 @@ class _RouteTmplEntry(NamedTuple):
     prefix_tmpls: tuple[tuple[str | int, ...], ...]
     path_tmpl: tuple[str | int, ...]
     handler_param: int | None
-    handler_fqs: tuple[str, ...]
+    handler_enclosing_fq: str
+    handler_key: tuple[str, int, int] | None
     cond: tuple[int, bool] | None
     auth_mw: tuple[str, ...]
     variadic_param: int | None
-
-
-def _helper_handler_fq(
-    node: Node | None,
-    src: bytes,
-    mod: str,
-    imps: dict[str, str],
-    tys: dict[str, str],
-    loc: frozenset[str],
-) -> str | None:
-    if node is None:
-        return None
-    if node.type == "identifier":
-        nm = _get_node_text(node, src).strip()
-        if not nm or nm in loc:
-            return None
-        return f"{mod}.{nm}" if mod else nm
-    if node.type != "selector_expression":
-        return None
-    op, fld = node.child_by_field_name("operand"), node.child_by_field_name("field")
-    if op is None or fld is None or op.type != "identifier":
-        return None
-    head, tail = _get_node_text(op, src).strip(), _get_node_text(fld, src).strip()
-    if head in tys:
-        return f"{tys[head]}.{tail}"
-    if head in imps and head not in loc:
-        return f"{imps[head]}.{tail}"
-    return None
 
 
 class _RouteHelper(NamedTuple):
@@ -1110,6 +1083,8 @@ class GoPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]] = []
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
+        helper_handlers: dict[tuple[str, int, int], tuple[str, str]] = {}
+        pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] = []
 
         for rel_path, source_bytes, root, module_name in parsed_files:
             self._analyze_file(
@@ -1132,7 +1107,13 @@ class GoPlugin(LanguagePlugin):
                 ret_types=ret_types,
                 non_callable_fqnames=non_callable_fqnames,
                 route_helpers=route_helpers,
+                helper_handlers=helper_handlers,
+                pending_handlers=pending_handlers,
             )
+        for ep, hk in pending_handlers:
+            if (resolved := helper_handlers.get(hk)) is not None:
+                ep["name"] = resolved[0] or ep["route_or_trigger"]
+                ep["symbol_fqname"] = resolved[1]
 
         return IndexResult(
             unit_id=unit.unit_id,
@@ -1529,20 +1510,6 @@ class GoPlugin(LanguagePlugin):
                     pn = ch.child_by_field_name("parameters")
                     r_idx, r_name, r_fw, pidx = None, "", "", 0
                     pp, bp, op = {}, {}, {}
-                    tys: dict[str, str] = {}
-                    rv = ch.child_by_field_name("receiver")
-                    for pd in (
-                        *(rv.named_children if rv else ()),
-                        *(pn.named_children if pn else ()),
-                    ):
-                        if pd.type == "parameter_declaration" and (
-                            tt := _unwrap_type_name(pd.child_by_field_name("type"), src)
-                        ):
-                            for sub in pd.named_children:
-                                if sub.type == "identifier":
-                                    tys[_get_node_text(sub, src).strip()] = (
-                                        self._resolve_type_fqname(tt, mod, imps)
-                                    )
                     for pd in pn.named_children if pn else ():
                         if pd.type not in (
                             "parameter_declaration",
@@ -1580,7 +1547,7 @@ class GoPlugin(LanguagePlugin):
                                 pp,
                                 bp,
                                 op,
-                                tys,
+                                rel_path,
                                 _go_local_names(ch, src),
                             )
                         )
@@ -1601,7 +1568,7 @@ class GoPlugin(LanguagePlugin):
                 pp,
                 bp,
                 op,
-                tys,
+                rel,
                 loc,
             ) in cands:
                 if (body := decl.child_by_field_name("body")) is None:
@@ -1618,7 +1585,7 @@ class GoPlugin(LanguagePlugin):
                     pp,
                     bp,
                     op,
-                    tys,
+                    rel,
                     loc,
                     pkg_consts,
                     helpers,
@@ -1648,7 +1615,7 @@ class GoPlugin(LanguagePlugin):
         pp: dict[str, tuple[int, bool]],
         bp: dict[str, int],
         op: dict[str, int],
-        tys: dict[str, str],
+        rel: str,
         loc: frozenset[str],
         pkg_consts: dict[tuple[str, str], str],
         helpers: dict[str, _RouteHelper],
@@ -1658,9 +1625,8 @@ class GoPlugin(LanguagePlugin):
         def ev(n: Node | None, lv: dict[str, int]) -> tuple[str | int, ...] | None:
             return _eval_go_path_template(n, src, mod, imps, pkg_consts.get, loc, pp, lv)
 
-        def hfqs(hp: int | None, hn: Node | None) -> tuple[str, ...]:
-            cfq = None if hp is not None else _helper_handler_fq(hn, src, mod, imps, tys, loc)
-            return (cfq, fq) if cfq else (fq,)
+        def hkey(hp: int | None, hn: Node | None) -> tuple[str, int, int] | None:
+            return None if (hp is not None or hn is None) else (rel, hn.start_byte, hn.end_byte)
 
         def rchain(n: Node | None, ar: dict[str, Any], lv: dict[str, int]) -> Any:
             if n is None:
@@ -1790,7 +1756,8 @@ class GoPlugin(LanguagePlugin):
                                 fpfxs,
                                 mp,
                                 nhp,
-                                hfqs(nhp, harg) if se.handler_param is not None else se.handler_fqs,
+                                fq if se.handler_param is not None else se.handler_enclosing_fq,
+                                hkey(nhp, harg) if se.handler_param is not None else se.handler_key,
                                 nc,
                                 cmws + tuple(m for m in se.auth_mw if m not in cmws),
                                 vp if has_vp else None,
@@ -1825,7 +1792,8 @@ class GoPlugin(LanguagePlugin):
                                 pfx_t,
                                 path_t,
                                 hp,
-                                hfqs(hp, rc.handler),
+                                fq,
+                                hkey(hp, rc.handler),
                                 cond,
                                 bmws
                                 + tuple(m for m in _middleware_names(rc.mw, src) if m not in bmws),
@@ -1899,10 +1867,20 @@ class GoPlugin(LanguagePlugin):
         ret_types: dict[str, str] | None = None,
         non_callable_fqnames: frozenset[str] = frozenset(),
         route_helpers: dict[str, _RouteHelper] | None = None,
+        helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
+        pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] | None = None,
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
         ret_types = ret_types or {}
         route_helpers = route_helpers or {}
+        helper_handlers = {} if helper_handlers is None else helper_handlers
+        pending_handlers = [] if pending_handlers is None else pending_handlers
+        wanted_handler_keys = {
+            e.handler_key
+            for h in route_helpers.values()
+            for e in h.entries
+            if e.handler_key is not None and e.handler_key[0] == rel_path
+        }
         mount_prefix = [""]  # chi Mount prefix of the function being visited
         fn_locals = [frozenset[str]()]  # names bound in the function being visited
         pkg_name = _extract_go_package(root, source_bytes)
@@ -2315,9 +2293,8 @@ class GoPlugin(LanguagePlugin):
                     h_name, h_fq = resolve_handler(
                         args[e.handler_param], enclosing_fq, local_types, recv_struct_fq
                     )
-                elif h_fq := next(
-                    (f for f in e.handler_fqs if _is_indexed_callable(f, True)), None
-                ):
+                elif _is_indexed_callable(e.handler_enclosing_fq, True):
+                    h_fq = e.handler_enclosing_fq
                     h_name = h_fq.rsplit(".", 1)[-1]
                 else:
                     h_fq = enclosing_fq
@@ -2331,20 +2308,21 @@ class GoPlugin(LanguagePlugin):
                             cur = _join_route(cur, _render_tmpl(pt, subs))
                         route = _join_route(cur, _render_tmpl(e.path_tmpl, subs))
                         for method in methods:
-                            add_ep(
-                                {
-                                    "kind": "http",
-                                    "name": h_name or route,
-                                    "method": method,
-                                    "route_or_trigger": route,
-                                    "file_path": rel_path,
-                                    "line": line,
-                                    "col": col,
-                                    "symbol_fqname": h_fq,
-                                    "auth_symbols_json": json.dumps(auth_syms),
-                                    "confidence": "exact",
-                                }
-                            )
+                            ep = {
+                                "kind": "http",
+                                "name": h_name or route,
+                                "method": method,
+                                "route_or_trigger": route,
+                                "file_path": rel_path,
+                                "line": line,
+                                "col": col,
+                                "symbol_fqname": h_fq,
+                                "auth_symbols_json": json.dumps(auth_syms),
+                                "confidence": "exact",
+                            }
+                            add_ep(ep)
+                            if e.handler_param is None and e.handler_key is not None:
+                                pending_handlers.append((ep, e.handler_key))
 
         def visit_block(
             node: Node,
@@ -2554,7 +2532,16 @@ class GoPlugin(LanguagePlugin):
                     if fn_node.type == "selector_expression" and chain is not None:
                         routers = {**routers, recv: chain[:2]}
                         router_auth = {**router_auth, recv: chain[2]}
-                    if enclosing_fq not in route_helpers:
+                    if enclosing_fq in route_helpers:
+                        for a in args:
+                            hk = (rel_path, a.start_byte, a.end_byte)
+                            if hk in wanted_handler_keys:
+                                h_name, h_fq = resolve_handler(
+                                    a, enclosing_fq, local_types, recv_struct_fq
+                                )
+                                if h_fq is not None and _is_indexed_callable(h_fq, True):
+                                    helper_handlers[hk] = (h_name, h_fq)
+                    else:
                         if (helper := route_helpers.get(target_fq)) is not None:
                             instantiate_route_helper(
                                 helper,
