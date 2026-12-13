@@ -413,3 +413,51 @@ func main() {
         "/ext",
     ):
         assert by_route[route] == "main.main", route
+
+
+def test_multi_rhs_constructor_return_type_binding(tmp_path: Path) -> None:
+    repo = tmp_path / "multi_rhs"
+    (repo / "api").mkdir(parents=True)
+    (repo / "router").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+
+    (repo / "api" / "api.go").write_text(
+        """package api
+
+import "github.com/gin-gonic/gin"
+
+type A struct{}
+type B struct{}
+
+func NewA() *A { return &A{} }
+func NewB() *B { return &B{} }
+
+func (a *A) Handle(c *gin.Context) {}
+func (b *B) Handle(c *gin.Context) {}
+""",
+        encoding="utf-8",
+    )
+
+    (repo / "router" / "router.go").write_text(
+        """package router
+
+import (
+\t"example.com/app/api"
+\t"github.com/gin-gonic/gin"
+)
+
+func Create() *gin.Engine {
+\tg := gin.Default()
+\ta, b := api.NewA(), api.NewB()
+\tg.GET("/a", a.Handle)
+\tg.GET("/b", b.Handle)
+\treturn g
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {ep["route_or_trigger"]: ep["symbol_fqname"] for ep in eps}
+    assert by_route["/a"] == "api.A.Handle"
+    assert by_route["/b"] == "api.B.Handle"

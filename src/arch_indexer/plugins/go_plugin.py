@@ -1708,7 +1708,9 @@ class GoPlugin(LanguagePlugin):
                             if fn is not None:
                                 fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
                                 fq, _ = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                                local_types[lname] = ret_types.get(fq, fq) if idx == 0 else fq
+                                local_types[lname] = (
+                                    ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
+                                )
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
