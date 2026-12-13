@@ -75,6 +75,14 @@ FRAMEWORK_FACTORIES = {
     "flask.app.Flask": "flask",
     "flask.Blueprint": "flask",
     "flask.blueprints.Blueprint": "flask",
+    "flask_restx.Api": "flask_restx_api",
+    "flask_restx.api.Api": "flask_restx_api",
+    "flask_restx.Namespace": "flask_restx_ns",
+    "flask_restx.namespace.Namespace": "flask_restx_ns",
+    "flask_restplus.Api": "flask_restx_api",
+    "flask_restplus.api.Api": "flask_restx_api",
+    "flask_restplus.Namespace": "flask_restx_ns",
+    "flask_restplus.namespace.Namespace": "flask_restx_ns",
     "click.Group": "click",
     "click.core.Group": "click",
     "typer.Typer": "typer",
@@ -89,6 +97,8 @@ HTTP_VERB_ATTRS = frozenset({"get", "post", "put", "delete", "patch", "options",
 RECEIVER_ROUTE_ATTRS = {
     "fastapi": HTTP_VERB_ATTRS | {"route", "api_route"},
     "flask": HTTP_VERB_ATTRS | {"route"},
+    "flask_restx_api": frozenset({"route"}),
+    "flask_restx_ns": frozenset({"route"}),
 }
 RECEIVER_CLI_ATTRS = {
     CLICK_MODULE: frozenset({"command", "group"}),
@@ -98,7 +108,15 @@ RECEIVER_CLI_ATTRS = {
 ASGI_LIFECYCLE_KINDS = frozenset({"fastapi", "starlette"})
 LIFECYCLE_EVENTS = frozenset({"startup", "shutdown"})
 ROUTE_LIKE_ATTRS = HTTP_VERB_ATTRS | {"route", "api_route", "command", "group", "on_event"}
-ROUTER_MOUNT_ATTRS = frozenset({"include_router", "register_blueprint"})
+ROUTER_MOUNT_ATTRS = frozenset({"include_router", "register_blueprint", "add_namespace"})
+_FLASK_RESTX_RESOURCE_TARGETS = frozenset(
+    {
+        "flask_restx.Resource",
+        "flask_restx.resource.Resource",
+        "flask_restplus.Resource",
+        "flask_restplus.resource.Resource",
+    }
+)
 
 # FastAPI security scheme classes; ``Depends(x)`` is auth only when ``x`` resolves to one.
 FASTAPI_SECURITY_SCHEMES = frozenset(
@@ -978,6 +996,32 @@ def _gather_module_facts(
                                 facts.router_prefixes.setdefault(name, prefix)
                             else:
                                 facts.router_prefix_nodes.setdefault(name, prefix_node)
+                        elif callee is not None:
+                            callee_root, _, callee_rest = callee.partition(".")
+                            bound = facts.bindings.get(callee_root, callee_root)
+                            resolved_callee = f"{bound}.{callee_rest}" if callee_rest else bound
+                            if resolved_callee in (
+                                "flask_restx.Namespace",
+                                "flask_restx.namespace.Namespace",
+                                "flask_restplus.Namespace",
+                                "flask_restplus.namespace.Namespace",
+                            ):
+                                ns_path_node = _get_call_kwarg(right, source_bytes, ("path",))
+                                if ns_path_node is not None:
+                                    ns_path = _extract_string_literal(ns_path_node, source_bytes)
+                                    if ns_path is not None:
+                                        facts.router_prefixes.setdefault(name, ns_path)
+                                    else:
+                                        facts.router_prefix_nodes.setdefault(name, ns_path_node)
+                                else:
+                                    ns_name_node = _get_call_kwarg(
+                                        right, source_bytes, ("name",)
+                                    ) or _nth_positional_arg(right, 0)
+                                    ns_name = _extract_string_literal(ns_name_node, source_bytes)
+                                    if ns_name is not None:
+                                        facts.router_prefixes.setdefault(
+                                            name, f"/{ns_name.lstrip('/')}"
+                                        )
                         deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
                         if deps_val is not None:
                             deps = [
@@ -1559,7 +1603,7 @@ class _Resolver:
 
             for parent_prefixes, parent_deps in parent_variants:
                 prefixes = [*parent_prefixes]
-                if mount_kind == "register_blueprint":
+                if mount_kind in ("register_blueprint", "add_namespace"):
                     effective = def_prefix if mount_prefix is None else mount_prefix
                     if effective:
                         prefixes.append(effective)
@@ -1626,6 +1670,31 @@ class _Resolver:
             if base_target[0] == "external" and base_target[1] in _DJANGO_BASE_COMMAND_TARGETS:
                 return True
             if base_target[0] == "internal" and self.is_django_command_class(
+                base_target[1], base_target[2], seen | {key}
+            ):
+                return True
+        return False
+
+    def is_flask_restx_resource_class(
+        self,
+        module: str,
+        class_name: str,
+        seen: frozenset[tuple[str, str]] = frozenset(),
+    ) -> bool:
+        """Return True if ``module.class_name`` subclasses Flask-RESTX/RESTPlus ``Resource``."""
+        key = (module, class_name)
+        if key in seen:
+            return False
+        facts = self.facts(module)
+        if facts is None:
+            return False
+        for base in facts.classes.get(class_name, ()):
+            base_target = self.resolve(module, base)
+            if base_target is None:
+                continue
+            if base_target[0] == "external" and base_target[1] in _FLASK_RESTX_RESOURCE_TARGETS:
+                return True
+            if base_target[0] == "internal" and self.is_flask_restx_resource_class(
                 base_target[1], base_target[2], seen | {key}
             ):
                 return True
@@ -2451,6 +2520,9 @@ class PythonPlugin(LanguagePlugin):
                     if (
                         b"include_router" not in src_bytes
                         and b"register_blueprint" not in src_bytes
+                        and b"add_namespace" not in src_bytes
+                        and b"init_app" not in src_bytes
+                        and b"Api(" not in src_bytes
                         and not (
                             b"django" in src_bytes
                             and (b"urlpatterns" in src_bytes or b"include" in src_bytes)
@@ -2482,20 +2554,65 @@ class PythonPlugin(LanguagePlugin):
         stack = [root]
         while stack:
             node = stack.pop()
-            if node.type == "call":
+            if node.type == "assignment":
+                assigned = _assignment_call(node, source_bytes)
+                right = node.child_by_field_name("right")
+                if (
+                    assigned is not None
+                    and right is not None
+                    and right.type == "call"
+                    and assigned[2] is not None
+                    and resolver.factory_kind(module_name, assigned[2]) == "flask_restx_api"
+                ):
+                    app_arg = _first_argument(right, source_bytes, "app")
+                    if app_arg is not None and app_arg.type in ("identifier", "attribute"):
+                        parent_target = resolver.resolve(
+                            module_name, _get_node_text(app_arg, source_bytes)
+                        )
+                        if (
+                            parent_target is not None
+                            and parent_target[0] == "internal"
+                            and resolver.target_kind(parent_target) in ("flask", "flask_restx_api")
+                        ):
+                            api_target = ("internal", module_name, assigned[0])
+                            resolver.record_mount(parent_target, api_target, "api_attach", None, [])
+            elif node.type == "call":
                 fn_node = node.child_by_field_name("function")
                 if fn_node is not None:
                     fn_text = _get_node_text(fn_node, source_bytes).strip()
-                    self._record_router_mount(
-                        node,
-                        fn_text,
-                        source_bytes,
-                        rel_path,
-                        module_name,
-                        resolver,
-                        [],
-                        record_ref=False,
-                    )
+                    receiver, _, attr = fn_text.rpartition(".")
+                    if (
+                        attr == "init_app"
+                        and receiver
+                        and resolver.receiver_kind(module_name, receiver) == "flask_restx_api"
+                    ):
+                        app_arg = _first_argument(node, source_bytes, "app")
+                        if app_arg is not None and app_arg.type in ("identifier", "attribute"):
+                            parent_target = resolver.resolve(
+                                module_name, _get_node_text(app_arg, source_bytes)
+                            )
+                            api_target = resolver.resolve(module_name, receiver)
+                            if (
+                                parent_target is not None
+                                and parent_target[0] == "internal"
+                                and api_target is not None
+                                and api_target[0] == "internal"
+                                and resolver.target_kind(parent_target) == "flask"
+                            ):
+                                resolver.record_mount(
+                                    parent_target, api_target, "api_attach", None, []
+                                )
+                    else:
+                        self._record_router_mount(
+                            node,
+                            fn_text,
+                            source_bytes,
+                            rel_path,
+                            module_name,
+                            resolver,
+                            [],
+                            record_ref=False,
+                        )
             stack.extend(reversed(node.children))
         _scan_django_includes(module_name, resolver)
 
@@ -2645,6 +2762,38 @@ class PythonPlugin(LanguagePlugin):
             symbol_relations=relations_from_inherits_facts(facts),
         )
 
+    def _extract_route_urls(
+        self,
+        call_node: Node | None,
+        source_bytes: bytes,
+        resolver: _Resolver,
+        module_name: str,
+    ) -> list[str]:
+        """Extract one or more route URL arguments from a ``.route(...)`` call."""
+        if call_node is None:
+            return ["/"]
+        args = call_node.child_by_field_name("arguments")
+        if args is None:
+            return ["/"]
+        urls: list[str] = []
+        saw_keyword = False
+        for child in args.named_children:
+            if child.type == "comment":
+                continue
+            if child.type == "keyword_argument":
+                saw_keyword = True
+                kname = child.child_by_field_name("name")
+                if kname is not None and _get_node_text(kname, source_bytes) in ("path", "rule"):
+                    val = child.child_by_field_name("value")
+                    resolved = resolver.resolve_string_expr(module_name, val, source_bytes)
+                    if resolved is not None:
+                        urls.append(resolved)
+            elif not saw_keyword and child.type not in ("list_splat", "dictionary_splat"):
+                resolved = resolver.resolve_string_expr(module_name, child, source_bytes)
+                if resolved is not None:
+                    urls.append(resolved)
+        return urls or ["/"]
+
     def _route_entrypoints(
         self,
         func_node: Node,
@@ -2660,11 +2809,16 @@ class PythonPlugin(LanguagePlugin):
         resolver: _Resolver,
         references: list[dict[str, Any]],
         dependency_refs: set[tuple[int, int, str]],
+        *,
+        method_override: str | None = None,
+        raw_path_override: str | None = None,
     ) -> list[dict[str, Any]]:
         """Build ``http`` entrypoints for every mount path of a resolved route decorator."""
         raw_route_path = "/"
-        method_name = attr.upper()
-        if call_node is not None:
+        method_name = method_override or attr.upper()
+        if raw_path_override is not None:
+            raw_route_path = raw_path_override
+        elif call_node is not None:
             args = call_node.child_by_field_name("arguments")
             path_node: Node | None = None
             if args is not None:
@@ -2695,21 +2849,21 @@ class PythonPlugin(LanguagePlugin):
             if extracted_path is not None:
                 raw_route_path = extracted_path
 
+        if method_override is None and call_node is not None and attr in ("route", "api_route"):
             # ``.route``/``.api_route`` declare methods=['GET', 'POST'] (or tuple/set form)
-            if attr in ("route", "api_route"):
-                methods_node = _get_call_kwarg(call_node, source_bytes, ("methods",))
-                declared: list[str] = []
-                if methods_node is not None and methods_node.type in ("list", "tuple", "set"):
-                    for elem in methods_node.named_children:
-                        if elem.type == "comment":
-                            continue
-                        method_val = _extract_string_literal(elem, source_bytes)
-                        if method_val is not None:
-                            cleaned = method_val.strip()
-                            if cleaned and cleaned.isalpha():
-                                declared.append(cleaned.upper())
-                method_name = ",".join(declared) or "GET"
-        elif attr in ("route", "api_route"):
+            methods_node = _get_call_kwarg(call_node, source_bytes, ("methods",))
+            declared: list[str] = []
+            if methods_node is not None and methods_node.type in ("list", "tuple", "set"):
+                for elem in methods_node.named_children:
+                    if elem.type == "comment":
+                        continue
+                    method_val = _extract_string_literal(elem, source_bytes)
+                    if method_val is not None:
+                        cleaned = method_val.strip()
+                        if cleaned and cleaned.isalpha():
+                            declared.append(cleaned.upper())
+            method_name = ",".join(declared) or "GET"
+        elif method_override is None and attr in ("route", "api_route"):
             method_name = "GET"
 
         route_variants = resolver.get_effective_route_paths_and_deps(
@@ -2809,9 +2963,13 @@ class PythonPlugin(LanguagePlugin):
             return
         if resolver.receiver_kind(module_name, receiver) not in RECEIVER_ROUTE_ATTRS:
             return
-        arg = _first_argument(
-            call, source_bytes, "router" if attr == "include_router" else "blueprint"
-        )
+        if attr == "include_router":
+            first_arg_name = "router"
+        elif attr == "add_namespace":
+            first_arg_name = "ns"
+        else:
+            first_arg_name = "blueprint"
+        arg = _first_argument(call, source_bytes, first_arg_name)
         if arg is None or arg.type not in ("identifier", "attribute"):
             return
         target = resolver.resolve(module_name, _get_node_text(arg, source_bytes))
@@ -2832,7 +2990,12 @@ class PythonPlugin(LanguagePlugin):
             )
 
         parent_target = resolver.resolve(module_name, receiver)
-        prefix_node = _get_call_kwarg(call, source_bytes, ("prefix", "url_prefix"))
+        if attr == "add_namespace":
+            prefix_node = _get_call_kwarg(call, source_bytes, ("path",)) or _nth_positional_arg(
+                call, 1
+            )
+        else:
+            prefix_node = _get_call_kwarg(call, source_bytes, ("prefix", "url_prefix"))
         prefix = resolver.resolve_string_expr(module_name, prefix_node, source_bytes)
         mount_deps: list[tuple[str, str, str]] = []
         deps_val = _get_call_kwarg(call, source_bytes, ("dependencies",))
@@ -3460,12 +3623,76 @@ class PythonPlugin(LanguagePlugin):
             # framework factory; unresolvable receivers are recorded as unresolved refs.
             elif node.type == "decorated_definition" and not is_test:
                 func_node = None
+                class_node = None
                 decorator_nodes: list[Node] = []
                 for c in node.children:
                     if c.type == "decorator":
                         decorator_nodes.append(c)
                     elif c.type == "function_definition":
                         func_node = c
+                    elif c.type == "class_definition":
+                        class_node = c
+
+                if class_node:
+                    cls_name_node = class_node.child_by_field_name("name")
+                    cls_name = _get_node_text(cls_name_node, source_bytes) if cls_name_node else ""
+                    if cls_name and resolver.is_flask_restx_resource_class(module_name, cls_name):
+                        cls_body = class_node.child_by_field_name("body")
+                        cls_methods: list[tuple[str, Node, list[str]]] = []
+                        for member in cls_body.named_children if cls_body is not None else ():
+                            member_decs: list[str] = []
+                            member_def: Node | None = member
+                            if member.type == "decorated_definition":
+                                member_def = None
+                                for mc in member.children:
+                                    if mc.type == "decorator":
+                                        member_decs.append(_get_node_text(mc, source_bytes).strip())
+                                    elif mc.type == "function_definition":
+                                        member_def = mc
+                            if member_def is not None and member_def.type == "function_definition":
+                                mname_node = member_def.child_by_field_name("name")
+                                mname = (
+                                    _get_node_text(mname_node, source_bytes) if mname_node else ""
+                                )
+                                if mname in HTTP_VERB_ATTRS:
+                                    cls_methods.append((mname, member_def, member_decs))
+                        if cls_methods:
+                            cls_decorators = [
+                                _get_node_text(d, source_bytes).strip() for d in decorator_nodes
+                            ]
+                            cls_fqname = f"{scope}.{cls_name}" if scope else cls_name
+                            dependency_refs: set[tuple[int, int, str]] = set()
+                            for dec_node in decorator_nodes:
+                                split = _split_decorator(dec_node, source_bytes)
+                                if split is None or split[1] != "route":
+                                    continue
+                                receiver, attr, call_node = split
+                                kind = resolver.receiver_kind(module_name, receiver)
+                                if kind not in ("flask_restx_ns", "flask_restx_api"):
+                                    continue
+                                route_urls = self._extract_route_urls(
+                                    call_node, source_bytes, resolver, module_name
+                                )
+                                for route_url in route_urls:
+                                    for mname, mnode, mdecs in cls_methods:
+                                        for entry in self._route_entrypoints(
+                                            mnode,
+                                            call_node,
+                                            receiver,
+                                            attr,
+                                            [*cls_decorators, *mdecs],
+                                            source_bytes,
+                                            rel_path,
+                                            module_name,
+                                            f"{cls_name}.{mname}",
+                                            f"{cls_fqname}.{mname}",
+                                            resolver,
+                                            references,
+                                            dependency_refs,
+                                            method_override=mname.upper(),
+                                            raw_path_override=route_url,
+                                        ):
+                                            add_entrypoint(entry)
 
                 if func_node:
                     name_node = func_node.child_by_field_name("name")
