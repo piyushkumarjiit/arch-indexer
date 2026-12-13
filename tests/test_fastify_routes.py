@@ -291,6 +291,34 @@ def test_fastify_inline_register_prefix_composes(tmp_path: Path) -> None:
     }
 
 
+def test_fastify_inline_register_prefix_with_shadowed_instance_name(tmp_path: Path) -> None:
+    """Fastify docs example: ``fastify.register(function (fastify, opts, done) {...},
+    { prefix: '/v1' })`` serves routes under ``/v1`` even when the plugin parameter
+    reuses the outer instance name."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "server.ts").write_text(
+        "import Fastify from 'fastify';\n"
+        "\n"
+        "const fastify = Fastify();\n"
+        "fastify.get('/health', async () => 'ok');\n"
+        "fastify.register(function (fastify, opts, done) {\n"
+        "  fastify.get('/users', async () => []);\n"
+        "  fastify.register(async (fastify) => {\n"
+        "    fastify.post('/users', async () => null);\n"
+        "  }, { prefix: '/admin' });\n"
+        "  done();\n"
+        "}, { prefix: '/v1' });\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_fastify_files(tmp_path)}
+
+    assert routes == {
+        ("GET", "/health"),
+        ("GET", "/v1/users"),
+        ("POST", "/v1/admin/users"),
+    }
+
+
 def test_fastify_autoload_esm_url_and_mount_prefix(tmp_path: Path) -> None:
     (tmp_path / "src" / "routes" / "users").mkdir(parents=True)
     (tmp_path / "src" / "app.ts").write_text(

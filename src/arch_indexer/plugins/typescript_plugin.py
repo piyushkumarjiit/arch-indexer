@@ -1284,8 +1284,6 @@ def _fastify_receiver_prefix(
     source_bytes: bytes,
 ) -> str | None:
     """Return the inline ``register`` prefix if ``receiver`` is a Fastify instance, else None."""
-    if receiver in file_receivers:
-        return ""
     cur = call_node.parent
     fn_types = (
         "function_declaration",
@@ -1334,7 +1332,7 @@ def _fastify_receiver_prefix(
                     ):
                         return ""
         cur = cur.parent
-    return None
+    return "" if receiver in file_receivers else None
 
 
 def _fastify_enclosing_handler(
