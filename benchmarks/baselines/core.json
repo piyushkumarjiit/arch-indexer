@@ -1,0 +1,1439 @@
+{
+  "schema_version": "2.1",
+  "tier": "2-only",
+  "timestamp_utc": "2026-12-13T01:06:06.699849+00:00",
+  "host": {
+    "nproc": 16,
+    "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "runner_label": "agentic-dev"
+  },
+  "key_changelog_total": 0,
+  "repos": {
+    "fastapi-template": {
+      "slug": "fastapi-template",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 7.237,
+        "peak_rss_mb": 65.23,
+        "files": 153,
+        "nodes": 296,
+        "edges": 754
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "backend/app/__init__.py",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 23,
+          "fn": 23,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 7,
+          "fn": 2,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "recall": 0.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 7
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 7,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 1,
+        "max_median_ms": 15.166,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "app.crud.authenticate",
+            "passed": false,
+            "median_ms": 8.508,
+            "chains_found": 1,
+            "cli_wall_ms": 990.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "app.utils.send_email",
+            "passed": false,
+            "median_ms": 7.966,
+            "chains_found": 3,
+            "cli_wall_ms": 976.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "app.crud.create_user",
+            "passed": false,
+            "median_ms": 11.673,
+            "chains_found": 3,
+            "cli_wall_ms": 1271.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "app.crud.update_user",
+            "passed": false,
+            "median_ms": 11.818,
+            "chains_found": 2,
+            "cli_wall_ms": 1127.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "app.crud.create_user",
+            "passed": true,
+            "median_ms": 15.166,
+            "chains_found": 3,
+            "cli_wall_ms": 954.0
+          }
+        ]
+      }
+    },
+    "healthchecks": {
+      "slug": "healthchecks",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 23.965,
+        "peak_rss_mb": 196.71,
+        "files": 469,
+        "nodes": 627,
+        "edges": 1124
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "docker/fetchstatus.py",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 238,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 18,
+          "recall": 0.0526,
+          "precision": 1.0
+        },
+        "data_stores": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.1667,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 13,
+          "recall": 0.1333,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 11
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 11,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 6,
+        "queries_passed": 0,
+        "max_median_ms": 11.355,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "hc.api.models.Check.ping",
+            "passed": false,
+            "median_ms": 6.497,
+            "chains_found": 0,
+            "cli_wall_ms": 1142.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "hc.lib.s3.put_object",
+            "passed": false,
+            "median_ms": 11.355,
+            "chains_found": 0,
+            "cli_wall_ms": 461.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "hc.api.models.Channel.notify",
+            "passed": false,
+            "median_ms": 9.968,
+            "chains_found": 0,
+            "cli_wall_ms": 622.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "hc.api.models.Channel.notify",
+            "passed": false,
+            "median_ms": 10.908,
+            "chains_found": 0,
+            "cli_wall_ms": 927.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "hc.lib.emails.login",
+            "passed": false,
+            "median_ms": 4.381,
+            "chains_found": 0,
+            "cli_wall_ms": 936.0
+          },
+          {
+            "id": "RC-06",
+            "target_symbol": "hc.accounts.models.Profile.send_report",
+            "passed": false,
+            "median_ms": 10.024,
+            "chains_found": 0,
+            "cli_wall_ms": 439.0
+          }
+        ]
+      }
+    },
+    "ctfd": {
+      "slug": "ctfd",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 25.62,
+        "peak_rss_mb": 166.56,
+        "files": 400,
+        "nodes": 1020,
+        "edges": 2169
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "CTFd/__init__.py",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 58,
+          "fp": 20,
+          "fn": 193,
+          "recall": 0.2311,
+          "precision": 0.7436
+        },
+        "entrypoints": {
+          "tp": 2,
+          "fp": 4,
+          "fn": 11,
+          "recall": 0.1538,
+          "precision": 0.3333
+        },
+        "data_stores": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.1667,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 6,
+          "recall": 0.25,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 32
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 32,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 2,
+        "max_median_ms": 14.585,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "CTFd.utils.uploads.upload_file",
+            "passed": false,
+            "median_ms": 10.495,
+            "chains_found": 1,
+            "cli_wall_ms": 799.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "CTFd.utils.email.sendmail",
+            "passed": false,
+            "median_ms": 14.585,
+            "chains_found": 5,
+            "cli_wall_ms": 797.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "CTFd.utils.email.forgot_password",
+            "passed": true,
+            "median_ms": 9.362,
+            "chains_found": 2,
+            "cli_wall_ms": 482.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "CTFd.plugins.challenges.BaseChallenge.attempt",
+            "passed": false,
+            "median_ms": 8.837,
+            "chains_found": 0,
+            "cli_wall_ms": 497.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "CTFd.utils.exports.export_ctf",
+            "passed": true,
+            "median_ms": 12.315,
+            "chains_found": 1,
+            "cli_wall_ms": 531.0
+          }
+        ]
+      }
+    },
+    "umami": {
+      "slug": "umami",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 45.202,
+        "peak_rss_mb": 224.92,
+        "files": 1354,
+        "nodes": 1992,
+        "edges": 6285
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "docker/proxy.ts",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 217,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 9,
+          "fn": 18,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 4,
+          "recall": 0.3333,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "recall": 0.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 84
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 84,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 6,
+        "queries_passed": 0,
+        "max_median_ms": 14.235,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "saveEvent",
+            "passed": false,
+            "median_ms": 6.204,
+            "chains_found": 0,
+            "cli_wall_ms": 557.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "createWebsite",
+            "passed": false,
+            "median_ms": 14.235,
+            "chains_found": 1,
+            "cli_wall_ms": 506.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "getUserByUsername",
+            "passed": false,
+            "median_ms": 4.71,
+            "chains_found": 0,
+            "cli_wall_ms": 797.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "deleteUser",
+            "passed": false,
+            "median_ms": 9.219,
+            "chains_found": 0,
+            "cli_wall_ms": 1225.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "getWebsiteStats",
+            "passed": false,
+            "median_ms": 5.373,
+            "chains_found": 0,
+            "cli_wall_ms": 1319.0
+          },
+          {
+            "id": "RC-06",
+            "target_symbol": "saveEvent",
+            "passed": false,
+            "median_ms": 13.034,
+            "chains_found": 0,
+            "cli_wall_ms": 791.0
+          }
+        ]
+      }
+    },
+    "nestjs-boilerplate": {
+      "slug": "nestjs-boilerplate",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 7.737,
+        "peak_rss_mb": 64.22,
+        "files": 194,
+        "nodes": 111,
+        "edges": 138
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "commitlint.config.js",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 22,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 4,
+          "recall": 0.3333,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.1667,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0,
+          "unadjudicated_count": 0
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 0,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 10.468,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "MailerService.sendMail",
+            "passed": false,
+            "median_ms": 3.861,
+            "chains_found": 0,
+            "cli_wall_ms": 807.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "MailService.forgotPassword",
+            "passed": false,
+            "median_ms": 3.794,
+            "chains_found": 0,
+            "cli_wall_ms": 461.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "UsersRelationalRepository.create",
+            "passed": false,
+            "median_ms": 4.218,
+            "chains_found": 0,
+            "cli_wall_ms": 739.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "SessionRelationalRepository.deleteById",
+            "passed": false,
+            "median_ms": 10.468,
+            "chains_found": 0,
+            "cli_wall_ms": 1269.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "AuthFacebookService.getProfileByToken",
+            "passed": false,
+            "median_ms": 9.62,
+            "chains_found": 0,
+            "cli_wall_ms": 1006.0
+          }
+        ]
+      }
+    },
+    "fastify-demo": {
+      "slug": "fastify-demo",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 4.48,
+        "peak_rss_mb": 51.82,
+        "files": 49,
+        "nodes": 18,
+        "edges": 20
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "scripts/create-database.ts",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 14,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 4,
+          "recall": 0.2,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0,
+          "unadjudicated_count": 0
+        }
+      },
+      "negative_controls": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 0,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 0.0,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "createRepository.create",
+            "passed": false,
+            "median_ms": 0.0,
+            "chains_found": 0,
+            "error": "symbol not found: createRepository.create (normalised: createRepository.create)\nDid you mean:\n  scripts.create-database.createDB  (scripts/create-database.ts:25)",
+            "cli_wall_ms": 1029.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "createUsersRepository.updatePassword",
+            "passed": false,
+            "median_ms": 0.0,
+            "chains_found": 0,
+            "error": "symbol not found: createUsersRepository.updatePassword (normalised: createUsersRepository.updatePassword)",
+            "cli_wall_ms": 463.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "createUsersRepository.findByEmail",
+            "passed": false,
+            "median_ms": 0.0,
+            "chains_found": 0,
+            "error": "symbol not found: createUsersRepository.findByEmail (normalised: createUsersRepository.findByEmail)",
+            "cli_wall_ms": 482.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "createFileManager.upload",
+            "passed": false,
+            "median_ms": 0.0,
+            "chains_found": 0,
+            "error": "symbol not found: createFileManager.upload (normalised: createFileManager.upload)",
+            "cli_wall_ms": 522.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "createRepository.createStream",
+            "passed": false,
+            "median_ms": 0.0,
+            "chains_found": 0,
+            "error": "symbol not found: createRepository.createStream (normalised: createRepository.createStream)",
+            "cli_wall_ms": 543.0
+          }
+        ]
+      }
+    },
+    "navidrome": {
+      "slug": "navidrome",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 122.883,
+        "peak_rss_mb": 798.98,
+        "files": 1142,
+        "nodes": 5379,
+        "edges": 12577
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "adapters/deezer/client.go",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 1,
+          "fp": 161,
+          "fn": 269,
+          "recall": 0.0037,
+          "precision": 0.0062
+        },
+        "entrypoints": {
+          "tp": 43,
+          "fp": 22,
+          "fn": 17,
+          "recall": 0.7167,
+          "precision": 0.6615
+        },
+        "data_stores": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 4,
+          "recall": 0.2,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 7,
+          "recall": 0.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 81
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 81,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 22.626,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
+            "passed": false,
+            "median_ms": 17.214,
+            "chains_found": 0,
+            "cli_wall_ms": 1010.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "persistence.playQueueRepository.Store",
+            "passed": false,
+            "median_ms": 22.626,
+            "chains_found": 0,
+            "cli_wall_ms": 949.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "persistence.artistRepository.Put",
+            "passed": false,
+            "median_ms": 6.599,
+            "chains_found": 0,
+            "cli_wall_ms": 962.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "subsonic.Router.setStar",
+            "passed": false,
+            "median_ms": 21.065,
+            "chains_found": 0,
+            "cli_wall_ms": 1257.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
+            "passed": false,
+            "median_ms": 10.049,
+            "chains_found": 0,
+            "cli_wall_ms": 1032.0
+          }
+        ]
+      }
+    },
+    "gotify": {
+      "slug": "gotify",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 13.284,
+        "peak_rss_mb": 101.73,
+        "files": 149,
+        "nodes": 481,
+        "edges": 843
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "api/application.go",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 35,
+          "fp": 15,
+          "fn": 21,
+          "recall": 0.625,
+          "precision": 0.7
+        },
+        "entrypoints": {
+          "tp": 1,
+          "fp": 46,
+          "fn": 10,
+          "recall": 0.0909,
+          "precision": 0.0213
+        },
+        "data_stores": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "recall": 0.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 43
+        }
+      },
+      "negative_controls": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 43,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 9.352,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "database.GormDatabase.CreateMessage",
+            "passed": false,
+            "median_ms": 4.972,
+            "chains_found": 0,
+            "cli_wall_ms": 988.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "database.GormDatabase.GetUserByName",
+            "passed": false,
+            "median_ms": 8.358,
+            "chains_found": 1,
+            "cli_wall_ms": 829.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "database.GormDatabase.DeleteUserByID",
+            "passed": false,
+            "median_ms": 8.662,
+            "chains_found": 0,
+            "cli_wall_ms": 1039.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "database.GormDatabase.CreateApplication",
+            "passed": false,
+            "median_ms": 4.877,
+            "chains_found": 0,
+            "cli_wall_ms": 451.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "database.GormDatabase.DeleteMessagesByUser",
+            "passed": false,
+            "median_ms": 9.352,
+            "chains_found": 0,
+            "cli_wall_ms": 456.0
+          }
+        ]
+      }
+    },
+    "petclinic-ms": {
+      "slug": "petclinic-ms",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 13.437,
+        "peak_rss_mb": 55.82,
+        "files": 119,
+        "nodes": 103,
+        "edges": 88
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "spring-petclinic-admin-server/src/main/java/org/springframework/samples/petclinic/admin/SpringBootAdminApplication.java",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 14,
+          "fp": 1,
+          "fn": 7,
+          "recall": 0.6667,
+          "precision": 0.9333
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 9,
+          "fn": 9,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 7,
+          "recall": 0.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 6,
+          "recall": 0.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 31
+        }
+      },
+      "negative_controls": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 31,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 3,
+        "max_median_ms": 7.741,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypes",
+            "passed": false,
+            "median_ms": 4.111,
+            "chains_found": 0,
+            "cli_wall_ms": 456.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "org.springframework.samples.petclinic.visits.model.VisitRepository.findByPetIdIn",
+            "passed": true,
+            "median_ms": 7.568,
+            "chains_found": 2,
+            "cli_wall_ms": 487.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypeById",
+            "passed": false,
+            "median_ms": 4.48,
+            "chains_found": 0,
+            "cli_wall_ms": 1063.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "org.springframework.samples.petclinic.api.application.VisitsServiceClient.getVisitsForPets",
+            "passed": true,
+            "median_ms": 7.741,
+            "chains_found": 1,
+            "cli_wall_ms": 1020.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "org.springframework.samples.petclinic.api.application.CustomersServiceClient.getOwner",
+            "passed": true,
+            "median_ms": 4.203,
+            "chains_found": 1,
+            "cli_wall_ms": 456.0
+          }
+        ]
+      }
+    },
+    "spring-realworld": {
+      "slug": "spring-realworld",
+      "track": "core",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 5.001,
+        "peak_rss_mb": 61.82,
+        "files": 97,
+        "nodes": 211,
+        "edges": 319
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "src/main/java/io/spring/JacksonCustomizations.java",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 19,
+          "fp": 0,
+          "fn": 2,
+          "recall": 0.9048,
+          "precision": 1.0
+        },
+        "entrypoints": {
+          "tp": 0,
+          "fp": 1,
+          "fn": 1,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "data_stores": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "recall": 0.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 2
+        }
+      },
+      "negative_controls": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 2,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": true,
+        "queries_total": 5,
+        "queries_passed": 5,
+        "max_median_ms": 16.941,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "io.spring.infrastructure.mybatis.mapper.ArticleMapper.insert",
+            "passed": true,
+            "median_ms": 16.941,
+            "chains_found": 2,
+            "cli_wall_ms": 1105.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.insert",
+            "passed": true,
+            "median_ms": 6.179,
+            "chains_found": 2,
+            "cli_wall_ms": 1031.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.findByEmail",
+            "passed": true,
+            "median_ms": 12.756,
+            "chains_found": 1,
+            "cli_wall_ms": 983.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "io.spring.infrastructure.mybatis.readservice.TagReadService.all",
+            "passed": true,
+            "median_ms": 4.856,
+            "chains_found": 1,
+            "cli_wall_ms": 864.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "io.spring.infrastructure.mybatis.mapper.CommentMapper.delete",
+            "passed": true,
+            "median_ms": 5.679,
+            "chains_found": 1,
+            "cli_wall_ms": 544.0
+          }
+        ]
+      }
+    }
+  },
+  "summary": {
+    "total": 10,
+    "passed": 10,
+    "failed": 0
+  }
+}
