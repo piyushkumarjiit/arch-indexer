@@ -333,3 +333,81 @@ func main() {
     assert ("GET", "/api/users") in routes
     assert ("GET", "/users") not in routes
     assert ("GET", "/health") in routes
+
+
+def test_chi_self_mounting_router_terminates(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_self_mount"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Node struct {
+\tchildren []*Node
+}
+
+func NewNode() *Node { return &Node{} }
+
+func (n *Node) info(w http.ResponseWriter, r *http.Request) {}
+
+func (n *Node) Routes() http.Handler {
+\tr := chi.NewRouter()
+\tr.Get("/info", n.info)
+\tfor range n.children {
+\t\tr.Mount("/child", NewNode().Routes())
+\t}
+\treturn r
+}
+
+func main() {
+\troot := chi.NewRouter()
+\troot.Mount("/v1", NewNode().Routes())
+\thttp.ListenAndServe(":8080", root)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/v1/info") in routes
+
+
+def test_chi_mutually_mounting_factories_terminate(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_mutual_mount"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func ping(w http.ResponseWriter, r *http.Request) {}
+
+func routerA() chi.Router {
+\tr := chi.NewRouter()
+\tr.Get("/a", ping)
+\tr.Mount("/b", routerB())
+\treturn r
+}
+
+func routerB() chi.Router {
+\tr := chi.NewRouter()
+\tr.Get("/b", ping)
+\tr.Mount("/a", routerA())
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    assert {ep["method"] for ep in eps} == {"GET"}

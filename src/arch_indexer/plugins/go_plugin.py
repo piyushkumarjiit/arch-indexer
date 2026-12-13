@@ -1244,30 +1244,34 @@ class GoPlugin(LanguagePlugin):
             mounted_targets.update(expand_targets(tfq))
 
         mounted_prefixes_by_fn: dict[str, list[str]] = {}
-        queue: list[tuple[str, str]] = []
+        queue: list[tuple[str, str, frozenset[str]]] = []
         seen_states: set[tuple[str, str]] = set()
 
-        def enqueue(tfq: str, pfx: str) -> None:
-            for exp_tfq in expand_targets(tfq):
+        def enqueue(tfq: str, pfx: str, path: frozenset[str]) -> None:
+            targets = expand_targets(tfq)
+            if path.intersection(targets):
+                return
+            child_path = path.union(targets)
+            for exp_tfq in targets:
                 state = (exp_tfq, pfx)
                 if state not in seen_states:
                     seen_states.add(state)
-                    queue.append(state)
+                    queue.append((exp_tfq, pfx, child_path))
 
         for caller_fq, edges in edges_by_caller.items():
             if caller_fq not in mounted_targets:
                 for eprefix, tfq in edges:
-                    enqueue(tfq, eprefix)
+                    enqueue(tfq, eprefix, frozenset((caller_fq,)))
         if not queue:
-            for _, eprefix, tfq in mount_edges:
-                enqueue(tfq, eprefix)
+            for caller_fq, eprefix, tfq in mount_edges:
+                enqueue(tfq, eprefix, frozenset((caller_fq,)))
         while queue:
-            cur_fn, cur_prefix = queue.pop(0)
+            cur_fn, cur_prefix, cur_path = queue.pop(0)
             plist = mounted_prefixes_by_fn.setdefault(cur_fn, [])
             if cur_prefix not in plist:
                 plist.append(cur_prefix)
             for eprefix, tfq in edges_by_caller.get(cur_fn, ()):
-                enqueue(tfq, _join_route(cur_prefix, eprefix))
+                enqueue(tfq, _join_route(cur_prefix, eprefix), cur_path)
 
         return mounted_prefixes_by_fn, local_router_mounts
 
