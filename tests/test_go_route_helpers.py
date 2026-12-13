@@ -316,3 +316,122 @@ func Create() *gin.Engine {
     for fq in by_route.values():
         assert fq in callable_fqs
         assert ".func" not in fq
+
+
+def test_variadic_helper_with_fixed_prefix_param(tmp_path: Path) -> None:
+    repo = tmp_path / "variadic_prefix"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "app.go").write_text(
+        """package app
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {}
+
+func reg(r chi.Router, prefix string, paths ...string) {
+\tfor _, p := range paths {
+\t\tr.Get(prefix+"/"+p, H)
+\t}
+}
+
+func setup() http.Handler {
+\tr := chi.NewRouter()
+\treg(r, "/api", "a", "b")
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep["symbol_fqname"] for ep in eps}
+    assert by_route == {("GET", "/api/a"): "app.H", ("GET", "/api/b"): "app.H"}
+
+
+def test_helper_framework_specific_argument_rules(tmp_path: Path) -> None:
+    repo = tmp_path / "fw_rules"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "app.go").write_text(
+        """package app
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+\t"github.com/labstack/echo/v4"
+)
+
+func eh(c echo.Context) error { return nil }
+func authMW(next echo.HandlerFunc) echo.HandlerFunc { return next }
+func gh(c *gin.Context) {}
+func fn(w http.ResponseWriter, r *http.Request) {}
+
+func regEcho(e *echo.Echo, p string) {
+\te.GET("/"+p, eh, authMW)
+}
+
+func regGin(g *gin.Engine, p string) {
+\tg.Handle("POST", "/"+p, gh)
+}
+
+func regMux(m *http.ServeMux, p string) {
+\tm.HandleFunc("GET /"+p, fn)
+}
+
+func setup() {
+\te := echo.New()
+\tregEcho(e, "items")
+\tg := gin.New()
+\tregGin(g, "things")
+\tm := http.NewServeMux()
+\tregMux(m, "users")
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert set(by_route) == {("GET", "/items"), ("POST", "/things"), ("GET", "/users")}
+    assert by_route[("GET", "/items")]["symbol_fqname"] == "app.eh"
+    assert "authMW" in by_route[("GET", "/items")]["auth_symbols_json"]
+    assert by_route[("POST", "/things")]["symbol_fqname"] == "app.gh"
+    assert by_route[("GET", "/users")]["symbol_fqname"] == "app.fn"
+
+
+def test_helper_concrete_handler_keeps_symbol(tmp_path: Path) -> None:
+    repo = tmp_path / "concrete_handler"
+    (repo / "routes").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "routes" / "routes.go").write_text(
+        """package routes
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {}
+
+func Register(r chi.Router, p string) {
+\tr.Get("/"+p, H)
+\tr.Get("/static", H)
+}
+
+func Setup() http.Handler {
+\tr := chi.NewRouter()
+\tRegister(r, "x")
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep["symbol_fqname"] for ep in eps}
+    assert by_route[("GET", "/x")] == "routes.H"
+    assert by_route[("GET", "/static")] == "routes.H"
