@@ -493,6 +493,7 @@ def _build_unit_plans(
             or pf.get("unit_id") != unit.unit_id
         ]
         if changed_rels:
+            changed_rels = plugin.partial_reindex_paths(path_by_rel, changed_rels)
             sub_unit = IndexUnit(
                 unit_id=unit.unit_id,
                 name=unit.name,

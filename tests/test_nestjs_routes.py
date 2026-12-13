@@ -6,8 +6,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.indexer import run_index
 from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
+from arch_indexer.store import IndexStore
 
 
 def _index_nestjs_files(tmp_path: Path) -> list[dict]:
@@ -634,3 +638,81 @@ def test_nestjs_unresolvable_versions_skip_only_unknown_routes_with_uri_versioni
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
     assert routes == {("GET", "/teams")}
+
+
+def _write_incremental_nest_app(src_dir: Path, *, versioning: str) -> None:
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "import { NestFactory } from '@nestjs/core';\n"
+        "import { AppModule } from './app.module';\n"
+        "\n"
+        "async function bootstrap() {\n"
+        "  const app = await NestFactory.create(AppModule);\n"
+        "  app.setGlobalPrefix('api');\n"
+        f"  app.enableVersioning({{ type: VersioningType.{versioning} }});\n"
+        "  await app.listen(3000);\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+
+
+def _indexed_http_routes(repo: Path, cache_dir: Path) -> set[tuple[str, str]]:
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        return {
+            (ep["method"], ep["route_or_trigger"])
+            for ep in list_entrypoints(store.conn, kind="http")
+        }
+
+
+def test_nestjs_incremental_reindex_keeps_routes_consistent_with_bootstrap(
+    tmp_path: Path,
+) -> None:
+    # Oracle: a NestJS route is globalPrefix + (URI version segment) + controller + method
+    # path, regardless of which files changed since the last index; an incremental run must
+    # produce the same routes as a fresh full index of the same sources.
+    src_dir = tmp_path / "src"
+    (src_dir / "users").mkdir(parents=True)
+    (src_dir / "orgs").mkdir(parents=True)
+    _write_incremental_nest_app(src_dir, versioning="URI")
+    (src_dir / "users" / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller({ path: 'users', version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    orgs_ctrl = src_dir / "orgs" / "orgs.controller.ts"
+    orgs_ctrl.write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "\n"
+        "@Controller('orgs')\n"
+        "export class OrgsController {\n"
+        "  @Get('list')\n"
+        "  list() {}\n"
+        "}\n"
+    )
+    cache_dir = tmp_path / ".cache"
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    assert _indexed_http_routes(tmp_path, cache_dir) == {
+        ("GET", "/api/v1/users/:id"),
+        ("GET", "/api/orgs/list"),
+    }
+
+    # Editing only a controller must keep the global prefix from main.ts.
+    orgs_ctrl.write_text(orgs_ctrl.read_text() + "// touched\n")
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    assert _indexed_http_routes(tmp_path, cache_dir) == {
+        ("GET", "/api/v1/users/:id"),
+        ("GET", "/api/orgs/list"),
+    }
+
+    # Editing only main.ts must update routes of unchanged controllers.
+    _write_incremental_nest_app(src_dir, versioning="HEADER")
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    assert _indexed_http_routes(tmp_path, cache_dir) == {
+        ("GET", "/api/users/:id"),
+        ("GET", "/api/orgs/list"),
+    }

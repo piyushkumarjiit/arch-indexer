@@ -411,6 +411,18 @@ def _extract_literal_or_default_string(
     return None
 
 
+# Byte markers for files whose content shapes every NestJS controller route in a unit:
+# the bootstrap calls themselves, plus the NestFactory/config imports that stay behind
+# when such a call is removed from a file.
+_NEST_BOOTSTRAP_MARKERS = (
+    b"setGlobalPrefix",
+    b"enableVersioning",
+    b"registerAs",
+    b"@nestjs/core",
+    b"@nestjs/config",
+)
+
+
 def _extract_nestjs_register_as_defaults(
     parsed_files: list[tuple[str, str, bytes, Any]],
 ) -> dict[str, str]:
@@ -2073,6 +2085,40 @@ class TypeScriptPlugin(LanguagePlugin):
     @property
     def name(self) -> str:
         return "typescript"
+
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Widen a partial re-index so NestJS routes see the unit's bootstrap config.
+
+        Controller routes depend on ``setGlobalPrefix``/``enableVersioning`` (and
+        ``registerAs`` defaults) in other files of the unit. A changed controller needs
+        those bootstrap files re-parsed; a changed bootstrap file needs every controller
+        re-extracted so their stored routes do not go stale.
+        """
+        cache: dict[str, bytes] = {}
+
+        def _read(rel: str) -> bytes:
+            if rel not in cache:
+                try:
+                    cache[rel] = path_by_rel[rel].read_bytes()
+                except OSError:
+                    cache[rel] = b""
+            return cache[rel]
+
+        def _is_bootstrap(data: bytes) -> bool:
+            return any(marker in data for marker in _NEST_BOOTSTRAP_MARKERS)
+
+        changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
+        changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
+        if not changed_bootstrap and not changed_controller:
+            return changed_rels
+        widened = set(changed_rels)
+        for rel in path_by_rel:
+            data = _read(rel)
+            if _is_bootstrap(data) or (changed_bootstrap and b"Controller" in data):
+                widened.add(rel)
+        return sorted(widened)
 
     def _get_parser_for_path(self, path_str: str) -> Parser:
         if path_str.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")):
