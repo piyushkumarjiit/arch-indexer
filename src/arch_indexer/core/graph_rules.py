@@ -131,6 +131,10 @@ def _sort_pkg_rules(
     return tuple(_pkg_rule_entry(r) for r in ordered)
 
 
+def _repo_first_key(rule: BoundaryRule) -> tuple[int, str]:
+    return (0 if rule.source == "repo" else 1, rule.id)
+
+
 class BoundaryRuleIndex:
     """Pre-indexed, memoized boundary classifier shared across one graph/dependency pass."""
 
@@ -195,7 +199,7 @@ class BoundaryRuleIndex:
         self._call_arg: tuple[BoundaryRule, ...] = tuple(
             sorted(
                 (r for r in active_rules if r.match_type == "call_arg"),
-                key=lambda r: (0 if r.source == "repo" else 1, r.id),
+                key=_repo_first_key,
             )
         )
 
