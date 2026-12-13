@@ -565,3 +565,72 @@ def test_nestjs_unresolvable_global_prefix_skips_prefixed_routes(tmp_path: Path)
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
     assert routes == {("GET", "/health")}
+
+
+def _write_unresolved_version_controllers(src_dir: Path) -> None:
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get, Version } from '@nestjs/common';\n"
+        "import { API_V } from './versions';\n"
+        "@Controller('users')\n"
+        "export class UsersController {\n"
+        "  @Version(API_V)\n"
+        "  @Get('beta')\n"
+        "  beta() {}\n"
+        "}\n"
+        "@Controller({ path: 'orgs', version: API_V })\n"
+        "export class OrgsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+        "@Controller('teams')\n"
+        "export class TeamsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+
+
+def test_nestjs_unresolvable_versions_emit_paths_with_header_versioning(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "import { DEFAULT_V } from './versions';\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({\n"
+        "    type: VersioningType.HEADER, header: 'X-API-Version', defaultVersion: DEFAULT_V,\n"
+        "  });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    _write_unresolved_version_controllers(src_dir)
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/users/beta"), ("GET", "/orgs"), ("GET", "/teams")}
+
+
+def test_nestjs_unresolvable_versions_emit_paths_without_versioning(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    _write_unresolved_version_controllers(src_dir)
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/users/beta"), ("GET", "/orgs"), ("GET", "/teams")}
+
+
+def test_nestjs_unresolvable_versions_skip_only_unknown_routes_with_uri_versioning(
+    tmp_path: Path,
+) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    _write_unresolved_version_controllers(src_dir)
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/teams")}

@@ -375,7 +375,7 @@ class _NestBootstrapConfig:
     exclude_path_methods: frozenset[tuple[str, str]] = frozenset()
     uri_versioning: bool | None = False
     version_prefix: str | None = "v"
-    default_version: tuple[str, ...] | None = ("",)
+    default_version: tuple[str | None, ...] = ("",)
 
 
 def _normalize_route_path(*parts: str) -> str:
@@ -528,7 +528,7 @@ def _extract_nestjs_bootstrap_config(
     exclude_path_methods: set[tuple[str, str]] = set()
     uri_versioning: bool | None = False
     version_prefix: str | None = "v"
-    default_version: tuple[str, ...] | None = ("",)
+    default_version: tuple[str | None, ...] = ("",)
 
     for _rel_path, _module_name, source_bytes, tree in parsed_files:
         if b"setGlobalPrefix" not in source_bytes and b"enableVersioning" not in source_bytes:
@@ -631,7 +631,7 @@ def _extract_nestjs_bootstrap_config(
                     dv_node = _object_property(opts, "defaultVersion", source_bytes)
                     if dv_node is not None:
                         dv_vals = _extract_version_values(dv_node, const_values, source_bytes)
-                        default_version = tuple(dv_vals or [""]) if dv_vals is not None else None
+                        default_version = tuple(dv_vals or [""]) if dv_vals is not None else (None,)
 
     return _NestBootstrapConfig(
         global_prefix=global_prefix,
@@ -726,7 +726,7 @@ def _extract_version_values(
 ) -> list[str] | None:
     """Extract NestJS version string(s), mapping ``VERSION_NEUTRAL`` to ``""``.
 
-    Returns None when the version cannot be resolved; callers skip those routes.
+    Returns None when the version cannot be resolved.
     """
     node = _unwrap_ts_value(node)
     if node is None:
@@ -754,12 +754,14 @@ def _extract_version_values(
 
 def _extract_nestjs_controller_meta(
     dec_nodes: list[Node], const_values: dict[str, str], source_bytes: bytes
-) -> tuple[list[str], list[str] | None] | None:
-    """Return ``(paths, versions)`` if ``dec_nodes`` includes ``@Controller``, else None."""
+) -> tuple[list[str], list[str | None] | None] | None:
+    """Return ``(paths, versions)`` if ``dec_nodes`` includes ``@Controller``, else None.
+
+    An unresolvable version is reported as ``[None]``.
+    """
     found = False
-    version_unknown = False
     paths: list[str] = [""]
-    versions: list[str] | None = None
+    versions: list[str | None] | None = None
     for dec in dec_nodes:
         name, args = _decorator_name_and_args(dec, source_bytes)
         if name == "Controller":
@@ -773,16 +775,22 @@ def _extract_nestjs_controller_meta(
                     paths = _extract_string_or_list(path_node, const_values, source_bytes)
                     ver_node = _object_property(first, "version", source_bytes)
                     if ver_node is not None:
-                        versions = _extract_version_values(ver_node, const_values, source_bytes)
-                        version_unknown = versions is None
+                        versions = _version_list_or_unknown(ver_node, const_values, source_bytes)
                 else:
                     paths = _extract_string_or_list(first, const_values, source_bytes)
         elif name == "Version" and args:
-            versions = _extract_version_values(args[0], const_values, source_bytes)
-            version_unknown = versions is None
+            versions = _version_list_or_unknown(args[0], const_values, source_bytes)
     if not found:
         return None
-    return ([] if version_unknown else paths), versions
+    return paths, versions
+
+
+def _version_list_or_unknown(
+    node: Node, const_values: dict[str, str], source_bytes: bytes
+) -> list[str | None]:
+    """Return resolved version values, or ``[None]`` when the version is unresolvable."""
+    vals = _extract_version_values(node, const_values, source_bytes)
+    return [None] if vals is None else list(vals)
 
 
 def _extract_nestjs_auth_symbols(dec_nodes: list[Node], source_bytes: bytes) -> list[str]:
@@ -866,8 +874,7 @@ def _extract_nestjs_routes(
                 )
                 line = member.start_point[0] + 1
 
-                method_versions: list[str] | None = None
-                method_version_unknown = False
+                method_versions: list[str | None] | None = None
                 route_specs: list[tuple[str, str]] = []
                 for dec in method_decs:
                     d_name, d_args = _decorator_name_and_args(dec, source_bytes)
@@ -879,27 +886,24 @@ def _extract_nestjs_routes(
                         for mp in m_paths:
                             route_specs.append((http_method, mp))
                     elif d_name == "Version" and d_args:
-                        method_versions = _extract_version_values(
+                        method_versions = _version_list_or_unknown(
                             d_args[0], const_values, source_bytes
                         )
-                        method_version_unknown = method_versions is None
 
-                if not route_specs or method_version_unknown:
+                if not route_specs:
                     continue
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
 
-                eff_versions: list[str]
+                eff_versions: list[str | None]
                 if method_versions is not None:
                     eff_versions = method_versions or [""]
                 elif ctrl_versions is not None:
                     eff_versions = ctrl_versions or [""]
-                elif bootstrap.default_version is not None:
-                    eff_versions = list(bootstrap.default_version)
                 else:
-                    continue
+                    eff_versions = list(bootstrap.default_version)
 
                 for http_method, mp in route_specs:
                     for cp in ctrl_paths:
@@ -913,8 +917,8 @@ def _extract_nestjs_routes(
                             continue
                         for ver in eff_versions:
                             ver_seg = ""
-                            if ver and bootstrap.uri_versioning is not False:
-                                if bootstrap.uri_versioning is None:
+                            if ver != "" and bootstrap.uri_versioning is not False:
+                                if ver is None or bootstrap.uri_versioning is None:
                                     continue
                                 if bootstrap.version_prefix is None:
                                     continue
