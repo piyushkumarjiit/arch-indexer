@@ -346,12 +346,23 @@ examples = { positive = ["azure.storage.blob"], negative = ["acme.noop"] }
 [[rule]]
 id = "builtin:boto3"
 kind = "data_store"
-boundary_kind = "filesystem"
-canonical = "s3"
-label = "Amazon S3"
+boundary_kind = "cloud_service"
+canonical = "aws"
+label = "AWS SDK (boto3)"
 match = { token = "boto3" }
 confidence = "exact"
 examples = { positive = ["boto3.client"], negative = ["acme.noop"] }
+
+[[rule]]
+id = "builtin:aioboto3"
+kind = "data_store"
+boundary_kind = "cloud_service"
+canonical = "aws"
+label = "AWS SDK (aioboto3)"
+match = { token = "aioboto3" }
+request_calls = ["*.client", "*.resource"]
+confidence = "exact"
+examples = { positive = ["aioboto3.Session"], negative = ["acme.noop"] }
 
 [[rule]]
 id = "builtin:cassandra"
@@ -2103,3 +2114,139 @@ match = { package = "lettre", anchor = "root" }
 ecosystems = ["cargo"]
 confidence = "exact"
 examples = { positive = ["lettre::SmtpTransport::relay"], negative = ["my_lettre_helper::send"] }
+
+# --- call_arg rules (boto3 / aioboto3 service dispatch) ---
+
+[[rule]]
+id = "builtin:boto3.s3"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "s3"
+label = "Amazon S3"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "s3" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(s3)"], negative = ["boto3.client(dynamodb)"] }
+
+[[rule]]
+id = "builtin:boto3.dynamodb"
+kind = "data_store"
+boundary_kind = "nosql"
+canonical = "dynamodb"
+label = "Amazon DynamoDB"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "dynamodb" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(dynamodb)"], negative = ["boto3.client(s3)"] }
+
+[[rule]]
+id = "builtin:boto3.sqs"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "sqs"
+label = "Amazon SQS"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sqs" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(sqs)"], negative = ["boto3.client(sns)"] }
+
+[[rule]]
+id = "builtin:boto3.sns"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "sns"
+label = "Amazon SNS"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sns" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(sns)"], negative = ["boto3.client(sqs)"] }
+
+[[rule]]
+id = "builtin:boto3.kinesis"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "kinesis"
+label = "Amazon Kinesis"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "kinesis" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(kinesis)"], negative = ["boto3.client(sqs)"] }
+
+[[rule]]
+id = "builtin:boto3.ses"
+kind = "external"
+boundary_kind = "email"
+canonical = "ses"
+label = "Amazon SES"
+ecosystems = ["pypi"]
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "ses" } }
+confidence = "exact"
+examples = { positive = ["boto3.client(ses)"], negative = ["boto3.client(s3)"] }
+
+# --- Measured missing store / sink rules ---
+
+[[rule]]
+id = "builtin:npm.clickhouse"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "clickhouse"
+label = "ClickHouse"
+ecosystems = ["npm"]
+match = { package = "@clickhouse/client", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["@clickhouse/client.createClient"], negative = ["acme.clickhouse_helper.run"] }
+
+[[rule]]
+id = "builtin:pypi.clickhouse_connect"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "clickhouse"
+label = "ClickHouse"
+ecosystems = ["pypi"]
+match = { package = "clickhouse_connect", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["clickhouse_connect.get_client"], negative = ["acme.clickhouse_helper.run"] }
+
+[[rule]]
+id = "builtin:pypi.clickhouse_driver"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "clickhouse"
+label = "ClickHouse"
+ecosystems = ["pypi"]
+match = { package = "clickhouse_driver", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["clickhouse_driver.Client"], negative = ["acme.clickhouse_helper.run"] }
+
+[[rule]]
+id = "builtin:pypi.sentry_sdk"
+kind = "external"
+boundary_kind = "observability"
+canonical = "sentry"
+label = "Sentry"
+ecosystems = ["pypi"]
+match = { package = "sentry_sdk", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["sentry_sdk.init"], negative = ["acme.sentry_wrapper.noop"] }
+
+[[rule]]
+id = "builtin:pypi.emails"
+kind = "external"
+boundary_kind = "email"
+canonical = "smtp"
+label = "SMTP mail (emails)"
+ecosystems = ["pypi"]
+match = { package = "emails.message", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["emails.message.Message"], negative = ["acme.emails.send"] }
+
+[[rule]]
+id = "builtin:pypi.literalai"
+kind = "external"
+boundary_kind = "observability"
+canonical = "literalai"
+label = "Literal AI"
+ecosystems = ["pypi"]
+match = { package = "literalai", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["literalai.AsyncLiteralClient"], negative = ["acme.literalai_mock.call"] }

@@ -8,9 +8,11 @@ from pathlib import Path
 from arch_indexer.cli import main
 from arch_indexer.graph import load_graph
 from arch_indexer.graph_rules import (
+    classify_call_arg_rule,
     classify_image,
     classify_terraform,
     classify_token_rule,
+    parse_call_arg_example,
 )
 from arch_indexer.rule_engine import (
     load_builtin_boundary_rules,
@@ -42,6 +44,12 @@ def test_builtin_boundary_rule_ids_are_unique_and_examples_pass() -> None:
             elif rule.match_type == "image":
                 hit = classify_image(pos, rules=rules)
                 assert hit is not None and hit[1] == rule.canonical
+            elif rule.match_type == "call_arg":
+                parsed = parse_call_arg_example(pos)
+                assert parsed is not None, f"Rule {rule.id} invalid call_arg example {pos!r}"
+                hit = classify_call_arg_rule(parsed[0], parsed[1], rules=rules, ecosystem=eco)
+                assert hit is not None, f"Rule {rule.id} missed positive example {pos!r}"
+                assert hit[2] == rule.canonical
             else:
                 hit = classify_token_rule(pos, rules=rules, ecosystem=eco)
                 assert hit is not None, f"Rule {rule.id} missed positive example {pos!r}"
@@ -55,6 +63,13 @@ def test_builtin_boundary_rule_ids_are_unique_and_examples_pass() -> None:
             elif rule.match_type == "image":
                 hit = classify_image(neg, rules=rules)
                 assert hit is None or hit[1] != rule.canonical
+            elif rule.match_type == "call_arg":
+                parsed = parse_call_arg_example(neg)
+                assert parsed is not None, f"Rule {rule.id} invalid call_arg example {neg!r}"
+                hit = classify_call_arg_rule(parsed[0], parsed[1], rules=rules, ecosystem=eco)
+                assert hit is None or hit[4] != rule.id, (
+                    f"Rule {rule.id} unexpectedly matched negative example {neg!r}"
+                )
             else:
                 hit = classify_token_rule(neg, rules=rules, ecosystem=eco)
                 assert hit is None or hit[4] != rule.id, (
