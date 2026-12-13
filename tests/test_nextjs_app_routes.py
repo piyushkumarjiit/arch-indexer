@@ -204,3 +204,32 @@ def test_nextjs_routes_resolve_relative_to_nested_project_root(tmp_path: Path) -
         ("POST", "/api/x"),
         ("ANY", "/api/ping"),
     }
+
+
+def test_nextjs_private_folder_rule_skips_app_pages_but_not_pages_api(tmp_path: Path) -> None:
+    (tmp_path / "next.config.js").write_text("module.exports = {};\n")
+    (tmp_path / "app" / "_components" / "card").mkdir(parents=True)
+    (tmp_path / "app" / "_components" / "card" / "page.tsx").write_text(
+        "export default function Card() { return null; }\n"
+    )
+    (tmp_path / "app" / "about").mkdir(parents=True)
+    (tmp_path / "app" / "about" / "page.tsx").write_text(
+        "export default function About() { return null; }\n"
+    )
+    (tmp_path / "pages" / "api").mkdir(parents=True)
+    (tmp_path / "pages" / "api" / "_health.ts").write_text("export default function health() {}\n")
+
+    files = sorted(p for p in tmp_path.rglob("*") if p.is_file() and p.suffix in {".ts", ".tsx"})
+    unit = IndexUnit(
+        unit_id="ts:next-private",
+        name="next-private",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    eps = TypeScriptPlugin().index_unit_tier2(unit, {}).entrypoints
+
+    assert {e["route_or_trigger"] for e in eps if e["kind"] == "spa_route"} == {"/about"}
+    assert {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"} == {
+        ("ANY", "/api/_health")
+    }
