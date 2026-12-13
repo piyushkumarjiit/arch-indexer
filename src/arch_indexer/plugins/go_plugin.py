@@ -8,7 +8,7 @@ import re
 import subprocess
 import threading
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 import tree_sitter_go as tsgo
 from tree_sitter import Language, Node, Parser
@@ -262,7 +262,9 @@ def _receiver_type_name(method_node: Node, source_bytes: bytes) -> str:
 
 def _join_route(prefix: str, path: str) -> str:
     if not prefix:
-        return path or "/"
+        if not path:
+            return "/"
+        return path if path.startswith("/") else f"/{path}"
     if not path or path == "/":
         return prefix if prefix.startswith("/") else f"/{prefix}"
     joined = "/".join(part.strip("/") for part in (prefix, path) if part and part.strip("/"))
@@ -336,6 +338,92 @@ def _extract_match_methods(
     return methods
 
 
+class _RouteCall(NamedTuple):
+    method: str | None
+    split_methods: bool
+    path: Node
+    suffix: str
+    handler: Node | None
+    mw: list[Node]
+
+
+def _decode_route_call(
+    kind: str,
+    method_name: str,
+    args: list[Node],
+    node: Node,
+    src: bytes,
+    raw_imps: dict[str, str],
+    explicit: bool,
+) -> _RouteCall | None:
+    """Decode a route registration call's method, path, handler and middleware args."""
+    n = len(args)
+    if kind == "net_http":
+        if method_name not in ("HandleFunc", "Handle") or n < 2:
+            return None
+        override: str | None = None
+        parent = node.parent
+        if parent is not None and parent.type == "selector_expression":
+            grand = parent.parent
+            field = parent.child_by_field_name("field")
+            if (
+                grand is not None
+                and grand.type == "call_expression"
+                and field is not None
+                and _get_node_text(field, src) == "Methods"
+            ):
+                m_args = _arg_nodes(grand.child_by_field_name("arguments"))
+                methods = [m.upper() for a in m_args if (m := _unquote_go_string(a, src))]
+                override = ",".join(methods) if methods else None
+        return _RouteCall(override, False, args[0], "", args[1], [])
+    if kind == "gin":
+        if method_name in _GIN_VERBS or method_name == "Any":
+            if n < 2 and not explicit:
+                return None
+            return _RouteCall(
+                "ANY" if method_name == "Any" else method_name,
+                False,
+                args[0],
+                "",
+                args[-1] if n >= 2 else None,
+                args[1:-1] if n >= 3 else [],
+            )
+        if method_name == "Handle" and n >= 3:
+            m_str = _resolve_http_method_token(args[0], src, raw_imps)
+            return _RouteCall(m_str, False, args[1], "", args[-1], args[2:-1]) if m_str else None
+        if method_name == "Match" and n >= 3:
+            methods = _extract_match_methods(args[0], src, raw_imps)
+            return _RouteCall(
+                ",".join(methods) if methods else "ANY", True, args[1], "", args[-1], args[2:-1]
+            )
+        if method_name == "StaticFS" and n >= 2:
+            return _RouteCall("GET,HEAD", True, args[0], "/*filepath", None, [])
+        return None
+    if kind == "echo":
+        if (method_name in _GIN_VERBS or method_name == "Any") and n >= 2:
+            return _RouteCall(
+                "ANY" if method_name == "Any" else method_name,
+                False,
+                args[0],
+                "",
+                args[1],
+                args[2:],
+            )
+        if method_name == "Add" and n >= 3:
+            m_str = _unquote_go_string(args[0], src)
+            return (
+                _RouteCall(m_str.upper(), False, args[1], "", args[2], args[3:]) if m_str else None
+            )
+        return None
+    if kind == "chi":
+        if method_name in _CHI_VERBS and n >= 2:
+            return _RouteCall(method_name.upper(), False, args[0], "", args[1], [])
+        if method_name in ("Method", "MethodFunc") and n >= 3:
+            m_str = _resolve_http_method_token(args[0], src, raw_imps)
+            return _RouteCall(m_str, False, args[1], "", args[2], []) if m_str else None
+    return None
+
+
 def _visibility_for_go_name(name: str) -> str:
     return "public" if name and name[:1].isupper() else "package"
 
@@ -354,6 +442,139 @@ def _middleware_names(nodes: list[Node], source_bytes: bytes) -> list[str]:
         if txt and _is_auth_middleware(txt) and txt not in names:
             names.append(txt)
     return names
+
+
+class _RouteTmplEntry(NamedTuple):
+    method: str
+    split_methods: bool
+    prefix_tmpls: tuple[tuple[str | int, ...], ...]
+    path_tmpl: tuple[str | int, ...]
+    handler_param: int | None
+    handler_enclosing_fq: str
+    handler_key: tuple[str, int, int] | None
+    cond: tuple[int, bool] | None
+    auth_mw: tuple[str, ...]
+    variadic_param: int | None
+
+
+class _RouteHelper(NamedTuple):
+    fqname: str
+    router_param: int
+    entries: tuple[_RouteTmplEntry, ...]
+    suppressed: frozenset[tuple[str, int, int]]
+
+
+def _is_router_type(type_text: str) -> str | None:
+    low = type_text.lower()
+    for keys, fw in (
+        (("gin.engine", "gin.routergroup"), "gin"),
+        (("echo.echo", "echo.group"), "echo"),
+        (("chi.router", "chi.mux"), "chi"),
+        (("http.servemux", "mux.router"), "net_http"),
+    ):
+        if any(k in low for k in keys):
+            return fw
+    return None
+
+
+def _eval_go_path_template(
+    node: Node | None,
+    src: bytes,
+    mod: str,
+    imports: dict[str, str],
+    lookup: Any,
+    local: frozenset[str],
+    path_params: dict[str, tuple[int, bool]],
+    loop_vars: dict[str, int],
+) -> tuple[str | int, ...] | None:
+    if node is None:
+        return None
+    if (lit := _unquote_go_string(node, src)) is not None:
+        return (lit,)
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if op is None or _get_node_text(op, src).strip() != "+":
+            return None
+        args = (src, mod, imports, lookup, local, path_params, loop_vars)
+        left = _eval_go_path_template(node.child_by_field_name("left"), *args)
+        right = _eval_go_path_template(node.child_by_field_name("right"), *args)
+        return None if (left is None or right is None) else left + right
+    if node.type == "identifier":
+        nm = _get_node_text(node, src).strip()
+        if nm in loop_vars:
+            return (loop_vars[nm],)
+        if nm in path_params:
+            return (path_params[nm][0],)
+        if nm not in local and (val := lookup((mod, nm))) is not None:
+            return (val,)
+        return None
+    val = _eval_go_string_expr(node, src, mod, imports, lookup, local)
+    return (val,) if val is not None else None
+
+
+def _wrapped_param(node: Node | None, src: bytes, aliases: dict[str, int]) -> int | None:
+    if node is None:
+        return None
+    if node.type == "identifier":
+        return aliases.get(_get_node_text(node, src).strip())
+    if node.type != "func_literal" or (body := node.child_by_field_name("body")) is None:
+        return None
+    found: set[int] = set()
+    stack = [body]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "call_expression":
+            fn = cur.child_by_field_name("function")
+            if (
+                fn is not None
+                and fn.type == "identifier"
+                and (idx := aliases.get(_get_node_text(fn, src).strip())) is not None
+            ):
+                found.add(idx)
+        stack.extend(cur.named_children)
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _subst_tmpl(
+    tmpl: tuple[str | int, ...], ca: list[Node], ev: Any
+) -> tuple[str | int, ...] | None:
+    out: list[str | int] = []
+    for part in tmpl:
+        if isinstance(part, int):
+            if part >= len(ca) or (s := ev(ca[part])) is None:
+                return None
+            out.extend(s)
+        else:
+            out.append(part)
+    return tuple(out)
+
+
+def _extract_bool_cond(
+    cnode: Node | None, src: bytes, bp: dict[str, int]
+) -> tuple[int, bool] | None:
+    if cnode is None:
+        return None
+    want = True
+    if cnode.type == "unary_expression":
+        op = cnode.child_by_field_name("operator")
+        if op is None or _get_node_text(op, src).strip() != "!":
+            return None
+        cnode, want = cnode.child_by_field_name("operand"), False
+    if (
+        cnode is not None
+        and cnode.type == "identifier"
+        and (nm := _get_node_text(cnode, src).strip()) in bp
+    ):
+        return (bp[nm], want)
+    return None
+
+
+def _tmpl_has_param(tmpl: tuple[str | int, ...]) -> bool:
+    return any(isinstance(p, int) for p in tmpl)
+
+
+def _render_tmpl(tmpl: tuple[str | int, ...], subs: dict[int, str]) -> str:
+    return "".join(subs[p] if isinstance(p, int) else p for p in tmpl)
 
 
 class GoPlugin(LanguagePlugin):
@@ -855,11 +1076,16 @@ class GoPlugin(LanguagePlugin):
         fn_mounts, local_mounts, ret_types = self._collect_chi_mounts(
             parsed_files, internal_import_map, pkg_consts, include_tests
         )
+        route_helpers = self._collect_route_helpers(
+            parsed_files, internal_import_map, pkg_consts, include_tests
+        )
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
+        helper_handlers: dict[tuple[str, int, int], tuple[str, str]] = {}
+        pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] = []
 
         for rel_path, source_bytes, root, module_name in parsed_files:
             self._analyze_file(
@@ -881,7 +1107,14 @@ class GoPlugin(LanguagePlugin):
                 local_mounts=local_mounts,
                 ret_types=ret_types,
                 non_callable_fqnames=non_callable_fqnames,
+                route_helpers=route_helpers,
+                helper_handlers=helper_handlers,
+                pending_handlers=pending_handlers,
             )
+        for ep, hk in pending_handlers:
+            if (resolved := helper_handlers.get(hk)) is not None:
+                ep["name"] = resolved[0] or ep["route_or_trigger"]
+                ep["symbol_fqname"] = resolved[1]
 
         return IndexResult(
             unit_id=unit.unit_id,
@@ -1242,6 +1475,353 @@ class GoPlugin(LanguagePlugin):
                         queue.append((x, full, path.union(tgts)))
         return prefixes, local_mounts, ret_types
 
+    def _collect_route_helpers(
+        self,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        internal_import_map: dict[str, str],
+        pkg_consts: dict[tuple[str, str], str],
+        include_tests: bool,
+    ) -> dict[str, _RouteHelper]:
+        """Summarize intra-package parameterized route-registration helpers."""
+        cands: list[tuple[Any, ...]] = []
+        for rel_path, src, root, mod in parsed_files:
+            if not include_tests and is_test_path(rel_path):
+                continue
+            imps: dict[str, str] = {}
+            raw_imps: dict[str, str] = {}
+            for ch in root.named_children:
+                if ch.type == "import_declaration":
+                    for _, rp, alias in self._collect_import_bindings(
+                        ch, src, internal_import_map, imps
+                    ):
+                        if alias not in (".", "_") and (loc := alias or _default_pkg_ident(rp)):
+                            raw_imps[loc] = rp
+                elif ch.type in ("function_declaration", "method_declaration"):
+                    if (nn := ch.child_by_field_name("name")) is None:
+                        continue
+                    fq = ".".join(
+                        p
+                        for p in (
+                            mod,
+                            _receiver_type_name(ch, src),
+                            _get_node_text(nn, src).strip(),
+                        )
+                        if p
+                    )
+                    pn = ch.child_by_field_name("parameters")
+                    r_idx, r_name, r_fw, pidx = None, "", "", 0
+                    pp, bp, op = {}, {}, {}
+                    for pd in pn.named_children if pn else ():
+                        if pd.type not in (
+                            "parameter_declaration",
+                            "variadic_parameter_declaration",
+                        ):
+                            continue
+                        is_v = pd.type == "variadic_parameter_declaration"
+                        tt = _unwrap_type_name(pd.child_by_field_name("type"), src)
+                        p_fw = _is_router_type(tt)
+                        for sub in pd.named_children:
+                            if sub.type == "identifier":
+                                nm = _get_node_text(sub, src).strip()
+                                if nm and nm != "_":
+                                    if p_fw is not None and r_idx is None:
+                                        r_idx, r_name, r_fw = pidx, nm, p_fw
+                                    elif tt == "string":
+                                        pp[nm] = (pidx, is_v)
+                                    elif tt == "bool" and not is_v:
+                                        bp[nm] = pidx
+                                    else:
+                                        op[nm] = pidx
+                                pidx += 1
+                    if r_idx is not None and pp and r_name:
+                        cands.append(
+                            (
+                                fq,
+                                ch,
+                                src,
+                                mod,
+                                imps,
+                                raw_imps,
+                                r_idx,
+                                r_name,
+                                r_fw,
+                                pp,
+                                bp,
+                                op,
+                                rel_path,
+                                _go_local_names(ch, src),
+                            )
+                        )
+
+        helpers: dict[str, _RouteHelper] = {}
+        for _ in range(4):
+            changed = False
+            for (
+                fq,
+                decl,
+                src,
+                mod,
+                imps,
+                raw_imp,
+                r_idx,
+                r_name,
+                r_fw,
+                pp,
+                bp,
+                op,
+                rel,
+                loc,
+            ) in cands:
+                if (body := decl.child_by_field_name("body")) is None:
+                    continue
+                entries, suppressed = self._extract_helper_entries(
+                    fq,
+                    body,
+                    src,
+                    mod,
+                    imps,
+                    raw_imp,
+                    r_name,
+                    r_fw,
+                    pp,
+                    bp,
+                    op,
+                    rel,
+                    loc,
+                    pkg_consts,
+                    helpers,
+                )
+                if entries:
+                    nh = _RouteHelper(fq, r_idx, tuple(entries), frozenset(suppressed))
+                    if helpers.get(fq) != nh:
+                        helpers[fq], changed = nh, True
+            if not changed:
+                break
+        return helpers
+
+    def _extract_helper_entries(
+        self,
+        fq: str,
+        body: Node,
+        src: bytes,
+        mod: str,
+        imps: dict[str, str],
+        raw_imp: dict[str, str],
+        r_name: str,
+        r_fw: str,
+        pp: dict[str, tuple[int, bool]],
+        bp: dict[str, int],
+        op: dict[str, int],
+        rel: str,
+        loc: frozenset[str],
+        pkg_consts: dict[tuple[str, str], str],
+        helpers: dict[str, _RouteHelper],
+    ) -> tuple[list[_RouteTmplEntry], set[tuple[str, int, int]]]:
+        entries: list[_RouteTmplEntry] = []
+        suppressed: set[tuple[str, int, int]] = set()
+
+        def commit(start: int, call: Node) -> None:
+            if any(
+                _tmpl_has_param(e.path_tmpl) or any(_tmpl_has_param(pt) for pt in e.prefix_tmpls)
+                for e in entries[start:]
+            ):
+                suppressed.add((rel, call.start_byte, call.end_byte))
+            else:
+                del entries[start:]
+
+        def ev(n: Node | None, lv: dict[str, int]) -> tuple[str | int, ...] | None:
+            return _eval_go_path_template(n, src, mod, imps, pkg_consts.get, loc, pp, lv)
+
+        def hkey(hp: int | None, hn: Node | None) -> tuple[str, int, int] | None:
+            return None if (hp is not None or hn is None) else (rel, hn.start_byte, hn.end_byte)
+
+        def rchain(n: Node | None, ar: dict[str, Any], lv: dict[str, int]) -> Any:
+            if n is None:
+                return None
+            if n.type != "call_expression":
+                return ar.get(re.sub(r"\s+", "", _get_node_text(n, src)))
+            fn = n.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                return None
+            base = rchain(fn.child_by_field_name("operand"), ar, lv)
+            mn = _get_node_text(fld, src) if (fld := fn.child_by_field_name("field")) else ""
+            if base is None or mn not in ("Group", "Use", "With"):
+                return None
+            pfxs, mws = base
+            ca = _arg_nodes(n.child_by_field_name("arguments"))
+            if mn == "Group":
+                pfxs = (*pfxs, sub) if (ca and (sub := ev(ca[0], lv))) else pfxs
+                ca = ca[1:]
+            return pfxs, mws + tuple(m for m in _middleware_names(ca, src) if m not in mws)
+
+        def walk(
+            node: Node,
+            ar: dict[str, Any],
+            lv: dict[str, int],
+            ha: dict[str, int],
+            cond: tuple[int, bool] | None,
+            vp: int | None,
+        ) -> None:
+            if node.type in _GO_SCOPE_NODES:
+                ar, lv, ha = dict(ar), dict(lv), dict(ha)
+            if node.type == "short_var_declaration":
+                left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+                if left and right:
+                    for ln, rn in zip(
+                        (c for c in left.named_children if c.type == "identifier"),
+                        right.named_children,
+                        strict=False,
+                    ):
+                        k = _get_node_text(ln, src).strip()
+                        if (ch := rchain(rn, ar, lv)) is not None:
+                            ar[k] = ch
+                        elif (hp := _wrapped_param(rn, src, ha)) is not None:
+                            ha[k] = hp
+                return
+            if node.type == "for_statement":
+                rc = next((c for c in node.named_children if c.type == "range_clause"), None)
+                if rc and (fb := node.child_by_field_name("body")):
+                    rn, ln = rc.child_by_field_name("right"), rc.child_by_field_name("left")
+                    rnm = (
+                        _get_node_text(rn, src).strip() if (rn and rn.type == "identifier") else ""
+                    )
+                    pids = [c for c in ln.named_children if c.type == "identifier"] if ln else []
+                    if (
+                        rnm in pp
+                        and pp[rnm][1]
+                        and pids
+                        and (vn := _get_node_text(pids[-1], src).strip()) not in ("", "_")
+                    ):
+                        walk(fb, ar, {**lv, vn: pp[rnm][0]}, ha, cond, pp[rnm][0])
+                        return
+            if node.type == "if_statement" and cond is None:
+                bc = _extract_bool_cond(node.child_by_field_name("condition"), src, bp)
+                if bc is not None and (cq := node.child_by_field_name("consequence")):
+                    walk(cq, ar, lv, ha, bc, vp)
+                    if alt := node.child_by_field_name("alternative"):
+                        walk(alt, ar, lv, ha, (bc[0], not bc[1]), vp)
+                    return
+            if node.type == "call_expression" and (fn := node.child_by_field_name("function")):
+                ft = re.sub(r"\s+", "", _get_node_text(fn, src))
+                recv, _, mn = ft.rpartition(".")
+                ca = _arg_nodes(node.child_by_field_name("arguments"))
+                if mn == "Use" and recv in ar:
+                    pfxs, mws = ar[recv]
+                    ar[recv] = (
+                        pfxs,
+                        mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
+                    )
+                op_ch = rchain(fn.child_by_field_name("operand"), ar, lv) if recv else None
+                if (
+                    mn in ("Route", "Group")
+                    and op_ch is not None
+                    and ca
+                    and ca[-1].type == "func_literal"
+                ):
+                    bpfxs, bmws = op_ch
+                    spfx = ev(ca[0], lv) if mn == "Route" and len(ca) >= 2 else None
+                    sar = dict(ar)
+                    sp = ca[-1].child_by_field_name("parameters")
+                    for pd in sp.named_children if sp else ():
+                        for s in pd.named_children:
+                            if s.type == "identifier" and (sn := _get_node_text(s, src).strip()):
+                                sar[sn] = ((*bpfxs, spfx) if spfx else bpfxs, bmws)
+                    if lb := ca[-1].child_by_field_name("body"):
+                        walk(lb, sar, lv, ha, cond, vp)
+                    return
+                cfq = f"{mod}.{ft}" if (mod and "." not in ft) else ft
+                if (
+                    (sh := helpers.get(cfq))
+                    and sh.router_param < len(ca)
+                    and (rch := rchain(ca[sh.router_param], ar, lv))
+                ):
+                    cpfxs, cmws = rch
+                    start = len(entries)
+                    for se in sh.entries:
+                        nc = cond
+                        if se.cond is not None:
+                            bi, w = se.cond
+                            if bi >= len(ca):
+                                continue
+                            bt = _get_node_text(ca[bi], src).strip()
+                            if bt in ("true", "false"):
+                                if (bt == "true") != w:
+                                    continue
+                            elif ca[bi].type == "identifier" and cond is None and bt in bp:
+                                nc = (bp[bt], w)
+                            else:
+                                continue
+                        mpfxs = [_subst_tmpl(pt, ca, lambda n: ev(n, lv)) for pt in se.prefix_tmpls]
+                        mp = _subst_tmpl(se.path_tmpl, ca, lambda n: ev(n, lv))
+                        if mp is None or any(x is None for x in mpfxs):
+                            continue
+                        fpfxs = cpfxs + tuple(x for x in mpfxs if x is not None)
+                        harg = (
+                            ca[se.handler_param]
+                            if (se.handler_param is not None and se.handler_param < len(ca))
+                            else None
+                        )
+                        nhp = _wrapped_param(harg, src, ha)
+                        has_vp = vp is not None and (vp in mp or any(vp in x for x in fpfxs))
+                        entries.append(
+                            _RouteTmplEntry(
+                                se.method,
+                                se.split_methods,
+                                fpfxs,
+                                mp,
+                                nhp,
+                                fq if se.handler_param is not None else se.handler_enclosing_fq,
+                                hkey(nhp, harg) if se.handler_param is not None else se.handler_key,
+                                nc,
+                                cmws + tuple(m for m in se.auth_mw if m not in cmws),
+                                vp if has_vp else None,
+                            )
+                        )
+                    commit(start, node)
+                    return
+                if op_ch is not None and ca:
+                    bpfxs, bmws = op_ch
+                    kind = (
+                        "net_http"
+                        if mn in ("HandleFunc", "Handle") and r_fw in ("net_http", "chi")
+                        else r_fw
+                    )
+                    rc = _decode_route_call(kind, mn, ca, node, src, raw_imp, True)
+                    ptmpl = ev(rc.path, lv) if rc is not None else None
+                    if rc is not None and ptmpl is not None:
+                        hm = rc.method
+                        if kind == "net_http":
+                            pm = None
+                            if ptmpl and isinstance(ptmpl[0], str):
+                                pm, head = _split_http_pattern(ptmpl[0])
+                                ptmpl = (head, *ptmpl[1:])
+                            hm = hm or pm or "ANY"
+                        pfx_t, path_t = (
+                            ((*bpfxs, ptmpl), (rc.suffix,)) if rc.suffix else (bpfxs, ptmpl)
+                        )
+                        hp = _wrapped_param(rc.handler, src, ha)
+                        entries.append(
+                            _RouteTmplEntry(
+                                hm or "ANY",
+                                rc.split_methods,
+                                pfx_t,
+                                path_t,
+                                hp,
+                                fq,
+                                hkey(hp, rc.handler),
+                                cond,
+                                bmws
+                                + tuple(m for m in _middleware_names(rc.mw, src) if m not in bmws),
+                                vp,
+                            )
+                        )
+                        commit(len(entries) - 1, node)
+            for c in node.named_children:
+                walk(c, ar, lv, ha, cond, vp)
+
+        walk(body, {r_name: ((), ())}, {}, dict(op), None, None)
+        return entries, suppressed
+
     def _collect_import_bindings(
         self,
         import_node: Node,
@@ -1302,9 +1882,24 @@ class GoPlugin(LanguagePlugin):
         local_mounts: dict[tuple[str, str], list[str]] | None = None,
         ret_types: dict[str, str] | None = None,
         non_callable_fqnames: frozenset[str] = frozenset(),
+        route_helpers: dict[str, _RouteHelper] | None = None,
+        helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
+        pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] | None = None,
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
         ret_types = ret_types or {}
+        route_helpers = route_helpers or {}
+        helper_handlers = {} if helper_handlers is None else helper_handlers
+        pending_handlers = [] if pending_handlers is None else pending_handlers
+        suppressed_calls = {
+            k for h in route_helpers.values() for k in h.suppressed if k[0] == rel_path
+        }
+        wanted_handler_keys = {
+            e.handler_key
+            for h in route_helpers.values()
+            for e in h.entries
+            if e.handler_key is not None and e.handler_key[0] == rel_path
+        }
         mount_prefix = [""]  # chi Mount prefix of the function being visited
         fn_locals = [frozenset[str]()]  # names bound in the function being visited
         pkg_name = _extract_go_package(root, source_bytes)
@@ -1616,16 +2211,7 @@ class GoPlugin(LanguagePlugin):
             return fallback
 
         def router_info_from_type(type_text: str) -> str | None:
-            low = type_text.lower()
-            if "gin.engine" in low or "gin.routergroup" in low:
-                return "gin"
-            if "echo.echo" in low or "echo.group" in low:
-                return "echo"
-            if "chi.router" in low or "chi.mux" in low:
-                return "chi"
-            if "http.servemux" in low or "mux.router" in low:
-                return "net_http"
-            return None
+            return _is_router_type(type_text)
 
         def router_info_from_rhs(node: Node | None) -> str | None:
             if node is None or node.type != "call_expression":
@@ -1676,6 +2262,86 @@ class GoPlugin(LanguagePlugin):
                                     r_fw,
                                     (mount_prefix[0],) if r_fw == "chi" else ("",),
                                 )
+
+        def instantiate_route_helper(
+            helper: _RouteHelper,
+            call_node: Node,
+            args: list[Node],
+            enclosing_fq: str | None,
+            local_types: dict[str, str],
+            recv_struct_fq: str | None,
+            routers: dict[str, Router],
+            router_auth: dict[str, list[str]],
+        ) -> None:
+            if helper.router_param >= len(args):
+                return
+            chain = resolve_chain(args[helper.router_param], routers, router_auth)
+            if chain is None:
+                return
+            _, base_prefixes, base_auth = chain
+            line, col = call_node.start_point[0] + 1, call_node.start_point[1]
+            for e in helper.entries:
+                if e.cond is not None:
+                    b_i, want = e.cond
+                    if b_i >= len(args):
+                        continue
+                    bt = _get_node_text(args[b_i], source_bytes).strip()
+                    if bt not in ("true", "false") or (bt == "true") != want:
+                        continue
+                need = {
+                    p
+                    for pt in (*e.prefix_tmpls, e.path_tmpl)
+                    for p in pt
+                    if isinstance(p, int) and p != e.variadic_param
+                }
+                vals = {p: eval_str(args[p]) if p < len(args) else None for p in need}
+                if any(v is None for v in vals.values()):
+                    continue
+                fixed = {p: v for p, v in vals.items() if v is not None}
+                if e.variadic_param is not None:
+                    subs_list = [
+                        {**fixed, e.variadic_param: s}
+                        for a in args[e.variadic_param :]
+                        if (s := eval_str(a)) is not None
+                    ]
+                else:
+                    subs_list = [fixed]
+                if not subs_list:
+                    continue
+                if e.handler_param is not None and e.handler_param < len(args):
+                    h_name, h_fq = resolve_handler(
+                        args[e.handler_param], enclosing_fq, local_types, recv_struct_fq
+                    )
+                elif _is_indexed_callable(e.handler_enclosing_fq, True):
+                    h_fq = e.handler_enclosing_fq
+                    h_name = h_fq.rsplit(".", 1)[-1]
+                else:
+                    h_fq = enclosing_fq
+                    h_name = enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler"
+                auth_syms = list(base_auth) + [m for m in e.auth_mw if m not in base_auth]
+                methods = e.method.split(",") if e.split_methods else [e.method]
+                for subs in subs_list:
+                    for base_pfx in base_prefixes:
+                        cur = base_pfx
+                        for pt in e.prefix_tmpls:
+                            cur = _join_route(cur, _render_tmpl(pt, subs))
+                        route = _join_route(cur, _render_tmpl(e.path_tmpl, subs))
+                        for method in methods:
+                            ep = {
+                                "kind": "http",
+                                "name": h_name or route,
+                                "method": method,
+                                "route_or_trigger": route,
+                                "file_path": rel_path,
+                                "line": line,
+                                "col": col,
+                                "symbol_fqname": h_fq,
+                                "auth_symbols_json": json.dumps(auth_syms),
+                                "confidence": "exact",
+                            }
+                            add_ep(ep)
+                            if e.handler_param is None and e.handler_key is not None:
+                                pending_handlers.append((ep, e.handler_key))
 
         def visit_block(
             node: Node,
@@ -1885,29 +2551,50 @@ class GoPlugin(LanguagePlugin):
                     if fn_node.type == "selector_expression" and chain is not None:
                         routers = {**routers, recv: chain[:2]}
                         router_auth = {**router_auth, recv: chain[2]}
-                    self._detect_http_route(
-                        node=node,
-                        fn_txt=fn_txt,
-                        recv=recv,
-                        method_name=method_name,
-                        args=args,
-                        source_bytes=source_bytes,
-                        rel_path=rel_path,
-                        enclosing_fq=enclosing_fq,
-                        local_types=local_types,
-                        recv_struct_fq=recv_struct_fq,
-                        routers=routers,
-                        router_auth=router_auth,
-                        has_gin=has_gin,
-                        has_echo=has_echo,
-                        has_chi=has_chi,
-                        has_net_http=has_net_http,
-                        has_gorilla_mux=has_gorilla_mux,
-                        raw_imports_by_local=raw_imports_by_local,
-                        resolve_handler=resolve_handler,
-                        eval_str=eval_str,
-                        add_ep=add_ep,
-                    )
+                    if (rel_path, node.start_byte, node.end_byte) in suppressed_calls:
+                        for a in args:
+                            hk = (rel_path, a.start_byte, a.end_byte)
+                            if hk in wanted_handler_keys:
+                                h_name, h_fq = resolve_handler(
+                                    a, enclosing_fq, local_types, recv_struct_fq
+                                )
+                                if h_fq is not None and _is_indexed_callable(h_fq, True):
+                                    helper_handlers[hk] = (h_name, h_fq)
+                    else:
+                        if (helper := route_helpers.get(target_fq)) is not None:
+                            instantiate_route_helper(
+                                helper,
+                                node,
+                                args,
+                                enclosing_fq,
+                                local_types,
+                                recv_struct_fq,
+                                routers,
+                                router_auth,
+                            )
+                        self._detect_http_route(
+                            node=node,
+                            fn_txt=fn_txt,
+                            recv=recv,
+                            method_name=method_name,
+                            args=args,
+                            source_bytes=source_bytes,
+                            rel_path=rel_path,
+                            enclosing_fq=enclosing_fq,
+                            local_types=local_types,
+                            recv_struct_fq=recv_struct_fq,
+                            routers=routers,
+                            router_auth=router_auth,
+                            has_gin=has_gin,
+                            has_echo=has_echo,
+                            has_chi=has_chi,
+                            has_net_http=has_net_http,
+                            has_gorilla_mux=has_gorilla_mux,
+                            raw_imports_by_local=raw_imports_by_local,
+                            resolve_handler=resolve_handler,
+                            eval_str=eval_str,
+                            add_ep=add_ep,
+                        )
 
             for child in node.named_children:
                 if child.type in ("function_declaration", "method_declaration"):
@@ -1996,13 +2683,6 @@ class GoPlugin(LanguagePlugin):
         fw, prefixes = routers.get(recv, ("", ("",)))
         auth_syms = list(router_auth.get(recv, ()))
 
-        http_method: str | None = None
-        split_methods = False  # Gin `Match` emits one entrypoint per listed verb
-        route_path: str | None = None
-        handler_node: Node | None = None
-        extra_mw_nodes: list[Node] = []
-
-        # 1. net/http & gorilla/mux: HandleFunc / Handle
         if method_name in ("HandleFunc", "Handle") and (
             fw in ("net_http", "chi")
             or "net/http" in raw_imports_by_local.get(recv, "")
@@ -2012,105 +2692,37 @@ class GoPlugin(LanguagePlugin):
                 and recv.lower().endswith(("mux", "router", "http"))
             )
         ):
-            raw_pat = eval_str(args[0])
-            if raw_pat is not None and len(args) >= 2:
-                parsed_method, parsed_path = _split_http_pattern(raw_pat)
-                http_method = parsed_method or "ANY"
-                route_path = parsed_path
-                handler_node = args[1]
-                # Check fluent gorilla/mux `.Methods("GET", "POST")` wrapper
-                parent = node.parent
-                if parent is not None and parent.type == "selector_expression":
-                    grand = parent.parent
-                    field = parent.child_by_field_name("field")
-                    if (
-                        grand is not None
-                        and grand.type == "call_expression"
-                        and field is not None
-                        and _get_node_text(field, source_bytes) == "Methods"
-                    ):
-                        m_args = _arg_nodes(grand.child_by_field_name("arguments"))
-                        methods = [
-                            m.upper() for a in m_args if (m := _unquote_go_string(a, source_bytes))
-                        ]
-                        if methods:
-                            http_method = ",".join(methods)
-
-        # 2. gin: GET/POST/.../Any/Handle/Match/StaticFS
+            kind = "net_http"
         elif (fw == "gin" or (not fw and has_gin)) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match", "StaticFS")
         ):
-            if method_name in _GIN_VERBS or method_name == "Any":
-                raw_pat = eval_str(args[0])
-                if raw_pat is not None and (len(args) >= 2 or fw == "gin"):
-                    http_method = "ANY" if method_name == "Any" else method_name
-                    route_path = raw_pat
-                    handler_node = args[-1] if len(args) >= 2 else None
-                    extra_mw_nodes = args[1:-1] if len(args) >= 3 else []
-            elif method_name == "Handle" and len(args) >= 3:
-                m_str = _resolve_http_method_token(args[0], source_bytes, raw_imports_by_local)
-                raw_pat = eval_str(args[1])
-                if m_str and raw_pat is not None:
-                    http_method = m_str
-                    route_path = raw_pat
-                    handler_node = args[-1]
-                    extra_mw_nodes = args[2:-1]
-            elif method_name == "Match" and len(args) >= 3:
-                raw_pat = eval_str(args[1])
-                if raw_pat is not None:
-                    methods = _extract_match_methods(args[0], source_bytes, raw_imports_by_local)
-                    http_method = ",".join(methods) if methods else "ANY"
-                    split_methods = True
-                    route_path = raw_pat
-                    handler_node = args[-1]
-                    extra_mw_nodes = args[2:-1]
-            elif method_name == "StaticFS" and len(args) >= 2:
-                raw_pat = eval_str(args[0])
-                if raw_pat is not None:
-                    http_method = "GET,HEAD"
-                    split_methods = True
-                    route_path = _join_route(raw_pat, "/*filepath")
-
-        # 3. echo: GET/POST/.../Any/Add
+            kind = "gin"
         elif (fw == "echo" or (not fw and has_echo)) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Add")
         ):
-            if method_name in _GIN_VERBS or method_name == "Any":
-                raw_pat = eval_str(args[0])
-                if raw_pat is not None and len(args) >= 2:
-                    http_method = "ANY" if method_name == "Any" else method_name
-                    route_path = raw_pat
-                    handler_node = args[1]
-                    extra_mw_nodes = args[2:]
-            elif method_name == "Add" and len(args) >= 3:
-                m_str = _unquote_go_string(args[0], source_bytes)
-                raw_pat = eval_str(args[1])
-                if m_str and raw_pat is not None:
-                    http_method = m_str.upper()
-                    route_path = raw_pat
-                    handler_node = args[2]
-                    extra_mw_nodes = args[3:]
-
-        # 4. chi: Get/Post/.../Method/MethodFunc
+            kind = "echo"
         elif (fw == "chi" or (not fw and has_chi)) and (
             method_name in _CHI_VERBS or method_name in ("Method", "MethodFunc")
         ):
-            if method_name in _CHI_VERBS:
-                raw_pat = eval_str(args[0])
-                if raw_pat is not None and len(args) >= 2:
-                    http_method = method_name.upper()
-                    route_path = raw_pat
-                    handler_node = args[1]
-            elif method_name in ("Method", "MethodFunc") and len(args) >= 3:
-                m_str = _resolve_http_method_token(args[0], source_bytes, raw_imports_by_local)
-                raw_pat = eval_str(args[1])
-                if m_str and raw_pat is not None:
-                    http_method = m_str
-                    route_path = raw_pat
-                    handler_node = args[2]
-
-        if http_method is None or route_path is None:
+            kind = "chi"
+        else:
             return
+        rc = _decode_route_call(
+            kind, method_name, args, node, source_bytes, raw_imports_by_local, fw == "gin"
+        )
+        raw_pat = eval_str(rc.path) if rc is not None else None
+        if rc is None or raw_pat is None:
+            return
+        http_method = rc.method
+        if kind == "net_http":
+            parsed_method, raw_pat = _split_http_pattern(raw_pat)
+            http_method = http_method or parsed_method or "ANY"
+        if http_method is None:
+            return
+        split_methods = rc.split_methods
+        route_path = _join_route(raw_pat, rc.suffix) if rc.suffix else raw_pat
+        handler_node = rc.handler
+        extra_mw_nodes = rc.mw
 
         h_name, h_fq = resolve_handler(handler_node, enclosing_fq, local_types, recv_struct_fq)
         for m_item in _middleware_names(extra_mw_nodes, source_bytes):
