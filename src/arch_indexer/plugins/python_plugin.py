@@ -496,6 +496,9 @@ _DJANGO_VIEW_WRAPPERS = frozenset(
 _DJANGO_AUTH_WRAPPERS = frozenset(
     {"login_required", "permission_required", "staff_member_required", "user_passes_test"}
 )
+_DJANGO_AUTH_MIXINS = frozenset(
+    {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
+)
 _DJANGO_CONVERTER_RE = re.compile(r"<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>")
 _DJANGO_NAMED_GROUP_RE = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 
@@ -508,7 +511,7 @@ def _is_management_command_path(rel_path: str) -> bool:
         and parts[-3] == "management"
         and parts[-2] == "commands"
         and parts[-1].endswith(".py")
-        and parts[-1] != "__init__.py"
+        and not parts[-1].startswith("_")
     )
 
 
@@ -540,6 +543,51 @@ def _collect_django_pattern_calls(node: Node) -> list[Node]:
                 if left is not None:
                     stack.append(left)
     return calls
+
+
+def _unwrap_django_include_arg(node: Node) -> Node:
+    """Strip parentheses and an ``(patterns, app_name)`` tuple from an ``include`` argument."""
+    curr = node
+    while curr.type == "parenthesized_expression" and curr.named_children:
+        curr = curr.named_children[0]
+    if curr.type == "tuple" and curr.named_children:
+        curr = curr.named_children[0]
+        while curr.type == "parenthesized_expression" and curr.named_children:
+            curr = curr.named_children[0]
+    return curr
+
+
+def _add_django_pattern_calls(
+    facts: _ModuleFacts, var_name: str, calls: list[Node], source_bytes: bytes
+) -> None:
+    """Register pattern ``calls`` under ``var_name`` plus nested inline ``include([...])`` lists."""
+    facts.django_pattern_nodes.setdefault(var_name, []).extend(calls)
+    stack = list(calls)
+    while stack:
+        call = stack.pop()
+        view = _get_call_kwarg(call, source_bytes, ("view",))
+        if view is None:
+            view = _nth_positional_arg(call, 1)
+        if view is None or view.type != "call":
+            continue
+        fn = view.child_by_field_name("function")
+        if fn is None or _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] != "include":
+            continue
+        arg = _get_call_kwarg(view, source_bytes, ("arg",))
+        if arg is None:
+            arg = _nth_positional_arg(view, 0)
+        if arg is None:
+            continue
+        inner = _unwrap_django_include_arg(arg)
+        if inner.type not in ("list", "tuple"):
+            continue
+        key = f"__inline_{inner.start_byte}"
+        if key in facts.django_pattern_nodes:
+            continue
+        inner_calls = _collect_django_pattern_calls(inner)
+        if inner_calls:
+            facts.django_pattern_nodes[key] = inner_calls
+            stack.extend(inner_calls)
 
 
 def _replace_named_regex_groups(pattern: str) -> str:
@@ -927,7 +975,7 @@ def _gather_module_facts(
                     var_name = _get_node_text(left, source_bytes)
                     calls = _collect_django_pattern_calls(right)
                     if calls:
-                        facts.django_pattern_nodes.setdefault(var_name, []).extend(calls)
+                        _add_django_pattern_calls(facts, var_name, calls, source_bytes)
         elif (
             node.type == "augmented_assignment"
             and module_level
@@ -939,7 +987,7 @@ def _gather_module_facts(
                 var_name = _get_node_text(left, source_bytes)
                 calls = _collect_django_pattern_calls(right)
                 if calls:
-                    facts.django_pattern_nodes.setdefault(var_name, []).extend(calls)
+                    _add_django_pattern_calls(facts, var_name, calls, source_bytes)
         elif node.type == "call" and module_level and _has_django_url_imports(facts.bindings):
             fn_node = node.child_by_field_name("function")
             if fn_node is not None and fn_node.type == "attribute":
@@ -956,7 +1004,7 @@ def _gather_module_facts(
                         calls = _collect_django_pattern_calls(arg0)
                         if calls:
                             var_name = _get_node_text(obj_node, source_bytes)
-                            facts.django_pattern_nodes.setdefault(var_name, []).extend(calls)
+                            _add_django_pattern_calls(facts, var_name, calls, source_bytes)
         elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -1803,14 +1851,7 @@ def _resolve_django_include_targets(
     facts: _ModuleFacts,
 ) -> list[_Target]:
     """Resolve ``include(...)`` target(s) to ``("internal", mod, pattern_var)`` targets."""
-    curr = arg_node
-    while curr.type == "parenthesized_expression" and curr.named_children:
-        curr = curr.named_children[0]
-    if curr.type == "tuple" and curr.named_children:
-        # ``include((patterns, app_name))`` -> unwrap ``patterns``
-        curr = curr.named_children[0]
-        while curr.type == "parenthesized_expression" and curr.named_children:
-            curr = curr.named_children[0]
+    curr = _unwrap_django_include_arg(arg_node)
 
     mod_str = _extract_string_literal(curr, source_bytes)
     if mod_str is None and curr.type not in ("list", "tuple"):
@@ -1824,12 +1865,10 @@ def _resolve_django_include_targets(
         return []
 
     if curr.type in ("list", "tuple"):
-        calls = _collect_django_pattern_calls(curr)
-        if not calls:
-            return []
-        synth_key = f"__inline_{curr.start_byte}"
-        facts.django_pattern_nodes.setdefault(synth_key, calls)
-        return [("internal", module_name, synth_key)]
+        inline_key = f"__inline_{curr.start_byte}"
+        if inline_key in facts.django_pattern_nodes:
+            return [("internal", module_name, inline_key)]
+        return []
 
     if curr.type in ("identifier", "attribute"):
         txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
@@ -1868,7 +1907,12 @@ def _resolve_django_view(
             ):
                 curr = obj_node
                 break
-        fn_short = _get_node_text(fn_node, source_bytes).rsplit(".", 1)[-1]
+        name_node = fn_node
+        if fn_node.type == "call":
+            name_node = fn_node.child_by_field_name("function")
+            if name_node is None:
+                break
+        fn_short = _get_node_text(name_node, source_bytes).rsplit(".", 1)[-1]
         if fn_short not in _DJANGO_VIEW_WRAPPERS:
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
@@ -1892,6 +1936,23 @@ def _resolve_django_view(
             for _, dec_attr in fn_facts.decorators:
                 if dec_attr in _DJANGO_AUTH_WRAPPERS and dec_attr not in auth_symbols:
                     auth_symbols.append(dec_attr)
+    class_stack = [(target_mod, target_name)]
+    seen_classes: set[tuple[str, str]] = set()
+    while class_stack:
+        cls_key = class_stack.pop()
+        cls_facts = resolver.facts(cls_key[0])
+        if cls_key in seen_classes or cls_facts is None:
+            continue
+        seen_classes.add(cls_key)
+        for base in cls_facts.classes.get(cls_key[1], ()):
+            base_short = base.rsplit(".", 1)[-1]
+            if base_short in _DJANGO_AUTH_MIXINS:
+                if base_short not in auth_symbols:
+                    auth_symbols.append(base_short)
+                continue
+            base_target = resolver.resolve(cls_key[0], base)
+            if base_target is not None and base_target[0] == "internal":
+                class_stack.append((base_target[1], base_target[2]))
     return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols
 
 
@@ -1900,9 +1961,7 @@ def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
     facts = resolver.facts(module_name)
     if facts is None or not facts.django_pattern_nodes:
         return
-    # Snapshot keys because inline ``include([...])`` may add synthetic keys.
-    for var_name in list(facts.django_pattern_nodes):
-        call_nodes = facts.django_pattern_nodes[var_name]
+    for var_name, call_nodes in facts.django_pattern_nodes.items():
         parent_target: _Target = ("internal", module_name, var_name)
         for call_node in call_nodes:
             extracted = _extract_django_pattern_call(
@@ -3539,12 +3598,10 @@ class PythonPlugin(LanguagePlugin):
                         if (
                             not is_test
                             and fn_name_text == "handle"
-                            and enclosing_class_fq is not None
                             and enclosing_func_fq is None
+                            and enclosing_class_fq == f"{module_name}.Command"
                             and _is_management_command_path(rel_path)
-                            and resolver.is_django_command_class(
-                                module_name, enclosing_class_fq.rsplit(".", 1)[-1]
-                            )
+                            and resolver.is_django_command_class(module_name, "Command")
                         ):
                             cmd_name = Path(rel_path).stem
                             add_entrypoint(

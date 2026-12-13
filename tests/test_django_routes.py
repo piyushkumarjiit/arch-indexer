@@ -155,22 +155,6 @@ urlpatterns = [
     acc_urls = accounts / "urls.py"
     acc_urls.write_text(
         """\
-from django.urls import path
-from proj.accounts import views
-
-account_patterns = [
-    path("profile/", views.profile),
-]
-
-urlpatterns = [
-    path("v2/", path),
-]
-""",
-        encoding="utf-8",
-    )
-    # Overwrite acc_urls cleanly with include((account_patterns, "accounts"))
-    acc_urls.write_text(
-        """\
 from django.urls import include, path
 from proj.accounts import views
 
@@ -251,7 +235,180 @@ urlpatterns = [
 
     eps = _index_django_files(tmp_path, [pkg / "__init__.py", views_py, a_urls, b_urls])
     routes = {(e["route_or_trigger"], e["symbol_fqname"]) for e in eps if e["kind"] == "http"}
-    assert any(sym == "pkg.views.home" for _, sym in routes)
+    # Each include edge of the a -> b -> a cycle is traversed once before the guard stops.
+    assert routes == {("/b/a/home/", "pkg.views.home")}
+
+
+def _write_inline_include_project(tmp_path: Path) -> list[Path]:
+    site = tmp_path / "site"
+    site.mkdir()
+    init = site / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = site / "views.py"
+    views_py.write_text(
+        "def index(request):\n    return None\n\n\ndef detail(request, pk):\n    return None\n",
+        encoding="utf-8",
+    )
+    child_urls = site / "child_urls.py"
+    child_urls.write_text(
+        """\
+from django.urls import path
+from site import views
+
+urlpatterns = [
+    path("detail/<int:pk>/", views.detail),
+]
+""",
+        encoding="utf-8",
+    )
+    root_urls = site / "urls.py"
+    root_urls.write_text(
+        """\
+from django.urls import include, path
+from site import views
+
+urlpatterns = [
+    path("api/", include([
+        path("index/", views.index),
+        path("v1/", include("site.child_urls")),
+    ])),
+]
+""",
+        encoding="utf-8",
+    )
+    return [init, views_py, child_urls, root_urls]
+
+
+_INLINE_EXPECTED = {
+    ("/api/index/", "site.views.index"),
+    ("/api/v1/detail/{pk}/", "site.views.detail"),
+}
+
+
+def test_django_inline_include_and_nested_string_include(tmp_path: Path) -> None:
+    """include([...]) lists emit routes, and string includes nested inside them keep the prefix."""
+    eps = _index_django_files(tmp_path, _write_inline_include_project(tmp_path))
+    routes = {(e["route_or_trigger"], e["symbol_fqname"]) for e in eps if e["kind"] == "http"}
+    assert routes == _INLINE_EXPECTED
+
+
+def test_django_inline_include_survives_mount_cache_hit(tmp_path: Path) -> None:
+    """A second index pass that reuses cached mounts still emits inline-include routes."""
+    files = _write_inline_include_project(tmp_path)
+    plugin = PythonPlugin()
+    unit = IndexUnit(
+        unit_id="python:root",
+        name="root",
+        language="python",
+        root_dir=tmp_path,
+        files=sorted(files),
+    )
+    plugin.index_unit_tier2(unit)
+    eps = plugin.index_unit_tier2(unit).entrypoints
+    routes = {(e["route_or_trigger"], e["symbol_fqname"]) for e in eps if e["kind"] == "http"}
+    assert routes == _INLINE_EXPECTED
+
+
+def test_django_decorator_factory_wrappers_and_cbv_mixins(tmp_path: Path) -> None:
+    """wrapper(args)(view) factories resolve the view and record auth; CBV auth mixins count."""
+    app = tmp_path / "shop"
+    app.mkdir()
+    init = app / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = app / "views.py"
+    views_py.write_text(
+        """\
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.views import View
+
+
+def orders(request):
+    return None
+
+
+def report(request):
+    return None
+
+
+class BaseSecureView(LoginRequiredMixin, View):
+    pass
+
+
+class AccountView(BaseSecureView):
+    pass
+""",
+        encoding="utf-8",
+    )
+    urls = app / "urls.py"
+    urls.write_text(
+        """\
+from django.contrib.auth.decorators import permission_required
+from django.urls import path
+from django.views.decorators.cache import cache_page
+from shop import views
+
+urlpatterns = [
+    path("orders/", permission_required("shop.view_order")(views.orders)),
+    path("report/", cache_page(60)(views.report)),
+    path("account/", views.AccountView.as_view()),
+]
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [init, views_py, urls])
+    got = {
+        (e["route_or_trigger"], e["symbol_fqname"], e["auth_symbols_json"])
+        for e in eps
+        if e["kind"] == "http"
+    }
+    assert got == {
+        ("/orders/", "shop.views.orders", '["permission_required"]'),
+        ("/report/", "shop.views.report", "[]"),
+        ("/account/", "shop.views.AccountView", '["LoginRequiredMixin"]'),
+    }
+
+
+def test_django_command_ignores_private_modules_and_helper_classes(tmp_path: Path) -> None:
+    """Django only loads ``Command`` from non-underscore modules in management/commands."""
+    cmd_dir = tmp_path / "ops" / "management" / "commands"
+    cmd_dir.mkdir(parents=True)
+    inits = []
+    for d in (tmp_path / "ops", tmp_path / "ops" / "management", cmd_dir):
+        f = d / "__init__.py"
+        f.write_text("", encoding="utf-8")
+        inits.append(f)
+    base = cmd_dir / "_base.py"
+    base.write_text(
+        """\
+from django.core.management.base import BaseCommand
+
+
+class BaseOpsCommand(BaseCommand):
+    def handle(self, *args, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    cleanup = cmd_dir / "cleanup.py"
+    cleanup.write_text(
+        """\
+from django.core.management.base import BaseCommand
+
+
+class Helper(BaseCommand):
+    def handle(self, *args, **options):
+        return None
+
+
+class Command(BaseCommand):
+    def handle(self, *args, **options):
+        return None
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [*inits, base, cleanup])
+    cli = {(e["name"], e["symbol_fqname"]) for e in eps if e["kind"] == "cli"}
+    assert cli == {("cleanup", "ops.management.commands.cleanup.Command.handle")}
 
 
 def test_django_management_command_cli_entrypoint(tmp_path: Path) -> None:
