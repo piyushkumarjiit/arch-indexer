@@ -11,6 +11,7 @@ from arch_indexer.core.rule_engine import (
     BoundaryRule,
     is_write_verb_name,
     load_builtin_boundary_rules,
+    match_call_arg_rule,
     package_key_matches,
     rule_excludes,
 )
@@ -191,6 +192,12 @@ class BoundaryRuleIndex:
             if rules is not None
             else ()
         )
+        self._call_arg: tuple[BoundaryRule, ...] = tuple(
+            sorted(
+                (r for r in active_rules if r.match_type == "call_arg"),
+                key=lambda r: (0 if r.source == "repo" else 1, r.id),
+            )
+        )
 
     @staticmethod
     def _match_pkg_rules(
@@ -329,8 +336,48 @@ class BoundaryRuleIndex:
         self._memo[key] = result
         return result
 
+    def classify_call_arg_rule(
+        self, callee: str, arg0_value: str, *, ecosystem: str | None = None
+    ) -> tuple[str, str, str, str, str] | None:
+        """Classify a ``(callee, arg0_value)`` call site against ``call_arg`` rules."""
+        for rule in self._call_arg:
+            if match_call_arg_rule(rule, callee, arg0_value, ecosystem=ecosystem):
+                return _to_rule_tuple(rule)
+        return None
+
 
 _BUILTIN_INDEX = BoundaryRuleIndex(max_memo_size=65536)
+
+
+_CALL_ARG_EXAMPLE_RE = re.compile(r"^([A-Za-z0-9_./@-]+)\(([^)]*)\)$")
+
+
+def parse_call_arg_example(expr: str) -> tuple[str, str] | None:
+    """Parse an inline ``call_arg`` example string like ``boto3.client(dynamodb)``."""
+    m = _CALL_ARG_EXAMPLE_RE.match(expr.strip())
+    if not m:
+        return None
+    callee = m.group(1).strip()
+    arg0 = m.group(2).strip().strip("\"'")
+    if not callee or not arg0:
+        return None
+    return callee, arg0
+
+
+def classify_call_arg_rule(
+    callee: str,
+    arg0_value: str,
+    *,
+    rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    ecosystem: str | None = None,
+    classifier: BoundaryRuleIndex | None = None,
+) -> tuple[str, str, str, str, str] | None:
+    """Classify a ``(callee, arg0_value)`` call site and return the rule tuple."""
+    if classifier is not None:
+        return classifier.classify_call_arg_rule(callee, arg0_value, ecosystem=ecosystem)
+    if rules is None:
+        return _BUILTIN_INDEX.classify_call_arg_rule(callee, arg0_value, ecosystem=ecosystem)
+    return BoundaryRuleIndex(rules).classify_call_arg_rule(callee, arg0_value, ecosystem=ecosystem)
 
 
 def classify_token_rule(

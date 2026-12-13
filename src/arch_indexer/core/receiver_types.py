@@ -245,6 +245,9 @@ class _Scope:
     kind: Literal["module", "function", "class", "comprehension", "except", "block"]
     bindings: dict[str, list[tuple[int, str]]]
     nested_functions: list[int] = field(default_factory=list)
+    classified: dict[str, list[tuple[int, tuple[str, str, str, str, str] | None]]] = field(
+        default_factory=dict
+    )
 
 
 class _ScopeBindings:
@@ -276,6 +279,16 @@ class _ScopeBindings:
         if name:
             self.scopes[scope_idx].bindings.setdefault(name, []).append((line, resolved_type or ""))
 
+    def add_classified(
+        self,
+        scope_idx: int,
+        name: str,
+        classified: tuple[str, str, str, str, str] | None,
+        line: int,
+    ) -> None:
+        if name:
+            self.scopes[scope_idx].classified.setdefault(name, []).append((line, classified))
+
     def nearest_scope(self, scope_idx: int, kinds: tuple[str, ...]) -> int:
         cur = scope_idx
         while self.scopes[cur].kind not in kinds and self.scopes[cur].parent is not None:
@@ -290,7 +303,7 @@ class _ScopeBindings:
             cur = self.scopes[cur].parent
         return fallback_idx
 
-    def lookup(self, name: str, line: int) -> str | None:
+    def _winning_scope(self, name: str, line: int) -> _Scope | None:
         if self._scopes_by_line is None:
             self._scopes_by_line = {}
             for idx, sc in enumerate(self.scopes):
@@ -309,21 +322,44 @@ class _ScopeBindings:
                 for fn in sc.nested_functions
             ):
                 continue
-            prior = [typ for bline, typ in sc.bindings[name] if bline <= line]
-            if prior:
-                return prior[-1] or None
+            if any(bline <= line for bline, _ in sc.bindings[name]):
+                return sc
         return None
 
+    def lookup(self, name: str, line: int) -> str | None:
+        sc = self._winning_scope(name, line)
+        if sc is None:
+            return None
+        prior = [typ for bline, typ in sc.bindings[name] if bline <= line]
+        return (prior[-1] or None) if prior else None
 
-def _parse_python_bindings(source: bytes) -> _ScopeBindings:
+    def lookup_classified(self, name: str, line: int) -> tuple[str, str, str, str, str] | None:
+        sc = self._winning_scope(name, line)
+        if sc is None or name not in sc.classified:
+            return None
+        prior = [tup for bline, tup in sc.classified[name] if bline <= line]
+        return prior[-1] if prior else None
+
+
+def _parse_python_bindings(
+    source: bytes,
+    *,
+    site_classified: dict[int, tuple[str, str, str, str, str]] | None = None,
+) -> _ScopeBindings:
     root = _parser_for_lang("python").parse(source).root_node
     sb = _ScopeBindings()
     sb.open_scope(1, root.end_point[0] + 1, None, "module")
+    overrides = site_classified or {}
 
     def resolve_factory_call(call_node: Node) -> str | None:
         callee = _dotted(call_node.child_by_field_name("function"), source)
         if not callee:
             return None
+        head, sep, tail = callee.partition(".")
+        if sep and head not in sb.imports:
+            head_type = sb.lookup(head, call_node.start_point[0] + 1)
+            if head_type:
+                callee = f"{head_type}.{tail}"
         resolved = _resolve_through_imports(callee, sb.imports)
         return resolved if resolved and _is_client_factory_callee(resolved) else None
 
@@ -384,6 +420,7 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
             names = _python_target_names(left, source)
             if names:
                 bound: str | None = None
+                bound_classified: tuple[str, str, str, str, str] | None = None
                 if left is not None and left.type in ("identifier", "attribute"):
                     if type_n is not None:
                         bound = _resolve_through_imports(
@@ -391,17 +428,27 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                         )
                     elif right is not None and right.type == "call":
                         bound = resolve_factory_call(right)
+                        bound_classified = overrides.get(right.start_point[0] + 1)
                 target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in names:
                     sb.add(target_scope, name, bound, line)
+                    if bound_classified is not None or name in sb.scopes[target_scope].classified:
+                        sb.add_classified(target_scope, name, bound_classified, line)
         elif node.type == "named_expression":
             value = _unwrap_await(node.child_by_field_name("value"))
             bound = (
                 resolve_factory_call(value) if value is not None and value.type == "call" else None
             )
+            bound_classified = (
+                overrides.get(value.start_point[0] + 1)
+                if value is not None and value.type == "call"
+                else None
+            )
             target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
             for name in _python_target_names(node.child_by_field_name("name"), source):
                 sb.add(target_scope, name, bound, line)
+                if bound_classified is not None or name in sb.scopes[target_scope].classified:
+                    sb.add_classified(target_scope, name, bound_classified, line)
         elif node.type == "for_statement":
             target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
             for name in _python_target_names(node.child_by_field_name("left"), source):
@@ -432,9 +479,16 @@ def _parse_python_bindings(source: bytes) -> _ScopeBindings:
                 bound = (
                     resolve_factory_call(expr) if expr is not None and expr.type == "call" else None
                 )
+                bound_classified = (
+                    overrides.get(expr.start_point[0] + 1)
+                    if expr is not None and expr.type == "call"
+                    else None
+                )
                 target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in _python_target_names(target_n, source):
                     sb.add(target_scope, name, bound, line)
+                    if bound_classified is not None or name in sb.scopes[target_scope].classified:
+                        sb.add_classified(target_scope, name, bound_classified, line)
         for child in node.named_children:
             walk(child, scope_idx)
 
@@ -700,6 +754,8 @@ def resolve_receiver_boundary_candidates(
     eco_by_file: dict[str, str | None] | None = None,
     suppressed_http_sites: set[tuple[str, int]] | None = None,
     boundaries: dict[str, dict[str, Any]],
+    call_arg_overrides: dict[tuple[str, int], tuple[tuple[str, str, str, str, str], str]]
+    | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve unmatched call facts whose receiver has an explicit local type binding
     into boundary candidate dicts matching _collect_boundaries' schema."""
@@ -776,8 +832,17 @@ def resolve_receiver_boundary_candidates(
                 except OSError:
                     bindings_cache[file_path] = None
                 else:
+                    file_overrides = (
+                        {
+                            ln: tup
+                            for (fp, ln), (tup, _) in call_arg_overrides.items()
+                            if fp == file_path
+                        }
+                        if call_arg_overrides and lang == "python"
+                        else None
+                    )
                     bindings_cache[file_path] = (
-                        _parse_python_bindings(src)
+                        _parse_python_bindings(src, site_classified=file_overrides)
                         if lang == "python"
                         else _parse_ts_bindings(src, lang)
                     )
@@ -787,7 +852,20 @@ def resolve_receiver_boundary_candidates(
             receiver_type = None
         if receiver_type:
             token = f"{receiver_type}.{method}"
-            classified = active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
+            site_override = (
+                call_arg_overrides.get((file_path, line)) if call_arg_overrides else None
+            )
+            override_classified = (
+                bindings.lookup_classified(receiver, line) if bindings is not None else None
+            )
+            classified = (
+                site_override[0]
+                if site_override is not None
+                else (
+                    override_classified
+                    or active_classifier.classify_token_rule(token, ecosystem=ecos.get(file_path))
+                )
+            )
             if classified is None:
                 continue
             symbol = resolve_enclosing_symbol(symbols_by_file, file_path, line)

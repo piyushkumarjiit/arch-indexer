@@ -1,0 +1,1 @@
+- feat(rules): add `call_arg` boundary rule matcher for `boto3`/`aioboto3` service dispatch, fix local-session factory resolution in `receiver_types`, and add measured rules for ClickHouse, Sentry, Python `emails.message`, and Literal AI.

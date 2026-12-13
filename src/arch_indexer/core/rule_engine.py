@@ -166,7 +166,7 @@ class BoundaryRule:
     boundary_kind: str
     canonical: str
     label: str
-    match_type: str  # "package" | "token" | "sink_token" | "image" | "terraform"
+    match_type: str  # "package" | "token" | "sink_token" | "image" | "terraform" | "call_arg"
     pattern: str
     anchor: str = "root"
     ecosystems: tuple[str, ...] = ()
@@ -179,6 +179,10 @@ class BoundaryRule:
     # connection (``request_calls``); they gate direct boundary edges and, for Java,
     # recognize in-repo send wrappers.
     request_calls: tuple[str, ...] = ()
+    # Fields used by ``match_type == "call_arg"`` rules.
+    call_patterns: tuple[str, ...] = ()
+    arg0: str = ""
+    kwarg_names: tuple[str, ...] = ("service_name",)
 
 
 @dataclass(frozen=True)
@@ -587,6 +591,9 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
         raise ValueError(f"Rule {rule_id!r}: 'match' must be a non-empty table")
 
     anchor = match.get("anchor")
+    call_patterns: tuple[str, ...] = ()
+    arg0_val = ""
+    kwarg_names: tuple[str, ...] = ("service_name",)
     if "package" in match:
         match_type = "package"
         pattern = match["package"]
@@ -607,10 +614,46 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
         match_type = "terraform"
         pattern = match["terraform"]
         anchor_val = anchor if anchor is not None else "root"
+    elif "call_arg" in match:
+        ca = match["call_arg"]
+        if not isinstance(ca, dict):
+            raise ValueError(f"Rule {rule_id!r}: match.call_arg must be a table")
+        raw_calls = ca.get("call")
+        if (
+            not isinstance(raw_calls, list)
+            or not raw_calls
+            or not all(isinstance(c, str) and c.strip() for c in raw_calls)
+        ):
+            raise ValueError(
+                f"Rule {rule_id!r}: match.call_arg.call must be a non-empty list of strings"
+            )
+        raw_arg0 = ca.get("arg0")
+        if not isinstance(raw_arg0, str) or not raw_arg0.strip():
+            raise ValueError(f"Rule {rule_id!r}: match.call_arg.arg0 must be a non-empty string")
+        raw_kwarg = ca.get("kwarg")
+        if raw_kwarg is None:
+            kwarg_names = ("service_name",)
+        elif isinstance(raw_kwarg, str) and raw_kwarg.strip():
+            kwarg_names = (raw_kwarg.strip(),)
+        elif (
+            isinstance(raw_kwarg, list)
+            and raw_kwarg
+            and all(isinstance(k, str) and k.strip() for k in raw_kwarg)
+        ):
+            kwarg_names = tuple(k.strip() for k in raw_kwarg)
+        else:
+            raise ValueError(
+                f"Rule {rule_id!r}: match.call_arg.kwarg must be a non-empty string or list"
+            )
+        match_type = "call_arg"
+        call_patterns = tuple(c.strip() for c in raw_calls)
+        arg0_val = raw_arg0.strip()
+        pattern = f"{call_patterns[0]}({arg0_val})"
+        anchor_val = anchor if anchor is not None else "segment"
     else:
         raise ValueError(
             f"Rule {rule_id!r}: boundary match must specify one of "
-            "'package', 'token', 'sink_token', 'image', or 'terraform'"
+            "'package', 'token', 'sink_token', 'image', 'terraform', or 'call_arg'"
         )
 
     if not isinstance(pattern, str) or not pattern.strip():
@@ -649,6 +692,9 @@ def _parse_boundary_rule(raw: dict[str, Any], *, source: str) -> BoundaryRule:
         examples=_parse_examples(raw.get("examples"), rule_id),
         exclude=tuple(e.strip().lower() for e in exclude),
         request_calls=tuple(c.strip() for c in request_calls),
+        call_patterns=call_patterns,
+        arg0=arg0_val,
+        kwarg_names=kwarg_names,
     )
 
 
@@ -1166,6 +1212,29 @@ def rule_excludes(rule: BoundaryRule, lowered: str) -> bool:
     return any(
         lowered == ex or lowered.startswith((f"{ex}.", f"{ex}/", f"{ex}:", f"{ex}#"))
         for ex in rule.exclude
+    )
+
+
+def match_call_arg_rule(
+    rule: BoundaryRule,
+    callee: str,
+    arg0_value: str,
+    *,
+    ecosystem: str | None = None,
+) -> bool:
+    """Return True if ``(callee, arg0_value)`` matches a ``call_arg`` boundary rule."""
+    if rule.match_type != "call_arg" or not callee or not arg0_value:
+        return False
+    if ecosystem and rule.ecosystems and ecosystem.lower() not in rule.ecosystems:
+        return False
+    callee_l = callee.strip().lower()
+    if rule_excludes(rule, callee_l):
+        return False
+    if arg0_value.strip().lower() != rule.arg0.lower():
+        return False
+    return any(
+        callee_l == (pat_l := pat.lower()) or callee_l.endswith(f".{pat_l}")
+        for pat in rule.call_patterns
     )
 
 

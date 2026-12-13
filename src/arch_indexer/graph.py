@@ -24,6 +24,7 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _graph_token_classifier,
     _java_send_wrapper_candidates,
     _repository_stores,
+    collect_call_arg_site_overrides,
 )
 from arch_indexer.core.config_wiring import resolve_config_wired_sinks
 from arch_indexer.core.dispatch_events import resolve_event_job_and_sidecar_dispatches
@@ -1953,6 +1954,12 @@ def build_graph(
         if ep.get("kind") == "api_call"
         and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
     } | wrapper_internal_sites
+    call_arg_overrides = collect_call_arg_site_overrides(
+        all_fact_rows,
+        rules=active_boundary_rules,
+        classifier=boundary_classifier,
+        eco_by_file=eco_by_file,
+    )
     boundaries, boundary_candidates = _collect_boundaries(
         ref_rows,
         unresolved_rows,
@@ -1962,6 +1969,7 @@ def build_graph(
         classifier=boundary_classifier,
         eco_by_file=eco_by_file,
         suppressed_http_sites=suppressed_http_sites,
+        call_arg_overrides=call_arg_overrides,
     )
 
     repo_candidates = _repository_stores(
@@ -2000,6 +2008,7 @@ def build_graph(
             eco_by_file=eco_by_file,
             suppressed_http_sites=suppressed_http_sites,
             boundaries=boundaries,
+            call_arg_overrides=call_arg_overrides,
         )
     )
 

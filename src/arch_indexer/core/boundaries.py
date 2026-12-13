@@ -155,6 +155,102 @@ def _is_suppressed_call_edge(
     return kind in ("http_api", "llm_api") and _is_exception_type_token(token)
 
 
+def _unwrap_arg_literal(raw: str) -> str | None:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    return None
+
+
+def _parse_json_value(raw: Any) -> Any:
+    if raw is None or isinstance(raw, (list, dict)):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def collect_call_arg_site_overrides(
+    fact_rows: list[dict[str, Any]],
+    *,
+    rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    classifier: BoundaryRuleIndex | None = None,
+    eco_by_file: dict[str, str | None] | None = None,
+) -> dict[tuple[str, int], tuple[tuple[str, str, str, str, str], str]]:
+    """Classify ``call`` facts matching ``call_arg`` boundary rules by ``(file_path, line)``."""
+    active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
+    call_arg_rules = [r for r in active_rules if r.match_type == "call_arg"]
+    if not call_arg_rules or not fact_rows:
+        return {}
+
+    kwarg_names = {kw for r in call_arg_rules for kw in r.kwarg_names} or {"service_name"}
+    active_classifier = classifier if classifier is not None else BoundaryRuleIndex(active_rules)
+    ecos = eco_by_file or {}
+
+    literal_consts: dict[tuple[str, str], str] = {}
+    for fact in fact_rows:
+        if fact.get("kind") != "literal_const":
+            continue
+        name = str(fact.get("name_text") or "").strip()
+        if not name:
+            continue
+        payload = _parse_json_value(fact.get("args_json"))
+        if isinstance(payload, dict) and isinstance(payload.get("value"), str):
+            literal_consts[(str(fact["file_path"]), name)] = payload["value"]
+
+    overrides: dict[tuple[str, int], tuple[tuple[str, str, str, str, str], str]] = {}
+    for fact in fact_rows:
+        if fact.get("kind") != "call":
+            continue
+        args = _parse_json_value(fact.get("args_json"))
+        if not isinstance(args, list) or not args:
+            continue
+        target_arg: dict[str, Any] | None = None
+        for item in args:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if isinstance(name, str) and name in kwarg_names:
+                target_arg = item
+                break
+        if target_arg is None:
+            for item in args:
+                if isinstance(item, dict) and item.get("pos") == 0 and not item.get("name"):
+                    target_arg = item
+                    break
+        if target_arg is None:
+            continue
+
+        file_path = str(fact["file_path"])
+        arg_kind = target_arg.get("kind")
+        arg_text = str(target_arg.get("text") or "")
+        if arg_kind == "literal":
+            resolved_arg = _unwrap_arg_literal(arg_text)
+        elif arg_kind == "ref":
+            resolved_arg = literal_consts.get((file_path, arg_text.strip()))
+        else:
+            resolved_arg = None
+        if not resolved_arg:
+            continue
+
+        line = int(fact["line"])
+        eco = ecos.get(file_path)
+        for callee in (fact.get("name_fqname"), fact.get("name_text")):
+            callee_s = str(callee or "").strip()
+            if not callee_s:
+                continue
+            classified = active_classifier.classify_call_arg_rule(
+                callee_s, resolved_arg, ecosystem=eco
+            )
+            if classified is not None:
+                overrides[(file_path, line)] = (classified, callee_s)
+                break
+    return overrides
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -165,6 +261,8 @@ def _collect_boundaries(
     classifier: BoundaryRuleIndex | None = None,
     eco_by_file: dict[str, str | None] | None = None,
     suppressed_http_sites: set[tuple[str, int]] | None = None,
+    call_arg_overrides: dict[tuple[str, int], tuple[tuple[str, str, str, str, str], str]]
+    | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Detect data stores/sinks and symbol-to-boundary candidates.
 
@@ -180,6 +278,8 @@ def _collect_boundaries(
     candidates: list[dict[str, Any]] = []
     ecos = eco_by_file or {}
     suppressed_http = suppressed_http_sites or set()
+    site_overrides = call_arg_overrides or {}
+    seen_call_arg_sites: set[tuple[str, int]] = set()
     classify = _graph_token_classifier(rules, classifier)
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
     request_rules = {rule.id: rule for rule in active_rules if rule.request_calls}
@@ -199,7 +299,12 @@ def _collect_boundaries(
         allow_edge: bool,
         classify_as: str | None = None,
     ) -> None:
-        classified = classify(classify_as or token, ecos.get(file_path))
+        override = site_overrides.get((file_path, int(line)))
+        if override is not None:
+            classified = override[0]
+            seen_call_arg_sites.add((file_path, int(line)))
+        else:
+            classified = classify(classify_as or token, ecos.get(file_path))
         if classified is None:
             return
         boundary, kind, canonical, _label, rule_id = classified
@@ -255,6 +360,21 @@ def _collect_boundaries(
             allow_edge=True,
             classify_as=row.get("boundary_symbol"),
         )
+    for (file_path, line), (classified, callee) in site_overrides.items():
+        if (file_path, line) in seen_call_arg_sites:
+            continue
+        boundary, kind, canonical, _label, rule_id = classified
+        target_id = _boundary_id(boundary, canonical)
+        if _is_suppressed_http_site(target_id, file_path, line, suppressed_http):
+            continue
+        if _is_suppressed_call_edge(callee, kind, rule_id, request_rules):
+            continue
+        _record_boundary_evidence(boundaries, classified, file_path, line)
+        symbol = _enclosing_symbol(symbols_by_file, file_path, line)
+        if symbol is not None:
+            candidates.append(
+                _boundary_candidate(symbol["fqname"], classified, file_path, line, callee)
+            )
     return boundaries, candidates
 
 
