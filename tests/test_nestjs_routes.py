@@ -415,7 +415,6 @@ def test_nestjs_versions_and_versioning_options_resolve_module_consts(tmp_path: 
         ("GET", "/api/ver1/users/:id"),
         ("GET", "/api/ver3/users/latest"),
         ("GET", "/api/ver2/teams"),
-        ("GET", "/api/ver7/orgs"),
     }
 
 
@@ -441,3 +440,128 @@ def test_nestjs_shorthand_non_uri_versioning_type_adds_no_segment(tmp_path: Path
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
     assert routes == {("GET", "/users")}
+
+
+def test_nestjs_unresolvable_versions_skip_routes_instead_of_guessing(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({ type: VersioningType.URI });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get, Version } from '@nestjs/common';\n"
+        "import { IMPORTED_VERSION } from './versions';\n"
+        "@Controller({ path: 'users', version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "\n"
+        "  @Version(IMPORTED_VERSION)\n"
+        "  @Get('beta')\n"
+        "  beta() {}\n"
+        "}\n"
+        "@Controller({ path: 'orgs', version: IMPORTED_VERSION })\n"
+        "export class OrgsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+        "@Version(['2', IMPORTED_VERSION])\n"
+        "@Controller('teams')\n"
+        "export class TeamsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/v1/users")}
+
+
+def test_nestjs_unresolvable_versioning_type_skips_versioned_routes(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VERSIONING } from './config';\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({ type: VERSIONING });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller({ path: 'users', version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+        "@Controller('health')\n"
+        "export class HealthController {\n"
+        "  @Get()\n"
+        "  check() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/health")}
+
+
+def test_nestjs_global_prefix_exclude_resolves_module_consts(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { RequestMethod } from '@nestjs/common';\n"
+        "const HEALTH = 'health';\n"
+        "const STATUS = 'status';\n"
+        "const method = RequestMethod.GET;\n"
+        "async function bootstrap() {\n"
+        "  app.setGlobalPrefix('api', { exclude: [HEALTH, { path: STATUS, method }] });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "ops.controller.ts").write_text(
+        "import { Controller, Get, Post } from '@nestjs/common';\n"
+        "@Controller()\n"
+        "export class OpsController {\n"
+        "  @Get('health')\n"
+        "  health() {}\n"
+        "\n"
+        "  @Get('status')\n"
+        "  status() {}\n"
+        "\n"
+        "  @Post('status')\n"
+        "  setStatus() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/health"), ("GET", "/status"), ("POST", "/api/status")}
+
+
+def test_nestjs_unresolvable_global_prefix_skips_prefixed_routes(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { API_PREFIX } from './config';\n"
+        "async function bootstrap() {\n"
+        "  app.setGlobalPrefix(API_PREFIX, { exclude: ['health'] });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "ops.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller()\n"
+        "export class OpsController {\n"
+        "  @Get('health')\n"
+        "  health() {}\n"
+        "\n"
+        "  @Get('users')\n"
+        "  users() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/health")}

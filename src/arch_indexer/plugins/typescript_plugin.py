@@ -370,12 +370,12 @@ _NESTJS_HTTP_DECORATORS = {
 
 @dataclass(frozen=True)
 class _NestBootstrapConfig:
-    global_prefix: str = ""
+    global_prefix: str | None = ""
     exclude_paths: frozenset[str] = frozenset()
     exclude_path_methods: frozenset[tuple[str, str]] = frozenset()
-    uri_versioning: bool = False
-    version_prefix: str = "v"
-    default_version: str | None = None
+    uri_versioning: bool | None = False
+    version_prefix: str | None = "v"
+    default_version: tuple[str, ...] | None = ("",)
 
 
 def _normalize_route_path(*parts: str) -> str:
@@ -523,12 +523,12 @@ def _extract_nestjs_bootstrap_config(
         if include_tests or not is_test_path_for_entrypoints(entry[0])
     ]
     config_defaults = _extract_nestjs_register_as_defaults(parsed_files)
-    global_prefix = ""
+    global_prefix: str | None = ""
     exclude_paths: set[str] = set()
     exclude_path_methods: set[tuple[str, str]] = set()
-    uri_versioning = False
-    version_prefix = "v"
-    default_version: str | None = None
+    uri_versioning: bool | None = False
+    version_prefix: str | None = "v"
+    default_version: tuple[str, ...] | None = ("",)
 
     for _rel_path, _module_name, source_bytes, tree in parsed_files:
         if b"setGlobalPrefix" not in source_bytes and b"enableVersioning" not in source_bytes:
@@ -567,20 +567,24 @@ def _extract_nestjs_bootstrap_config(
                 prefix = _resolve_nestjs_global_prefix_arg(
                     args[0], const_values, config_defaults, source_bytes
                 )
-                if prefix is not None:
-                    global_prefix = prefix.strip("/")
+                global_prefix = prefix.strip("/") if prefix is not None else None
                 if len(args) > 1 and args[1].type == "object":
                     excl = _object_property(args[1], "exclude", source_bytes)
                     if excl is not None and excl.type == "array":
                         for elem in excl.children:
                             if elem.type in ("[", "]", ",", "comment"):
                                 continue
-                            s_val = _string_value(elem, source_bytes)
+                            s_val = _extract_literal_or_default_string(
+                                elem, const_values, source_bytes
+                            )
                             if s_val is not None:
                                 exclude_paths.add(_normalize_route_path(s_val))
                             elif elem.type == "object":
-                                p_node = _object_property(elem, "path", source_bytes)
-                                p_val = _string_value(p_node, source_bytes)
+                                p_val = _extract_literal_or_default_string(
+                                    _object_property(elem, "path", source_bytes),
+                                    const_values,
+                                    source_bytes,
+                                )
                                 if p_val is None:
                                     continue
                                 norm_p = _normalize_route_path(p_val)
@@ -588,7 +592,9 @@ def _extract_nestjs_bootstrap_config(
                                 if m_node is None:
                                     exclude_paths.add(norm_p)
                                 else:
-                                    m_text = _get_node_text(m_node, source_bytes).rsplit(".", 1)[-1]
+                                    m_text = _nest_symbol_text(
+                                        m_node, const_symbols, source_bytes
+                                    ).rsplit(".", 1)[-1]
                                     if m_text == "ALL":
                                         exclude_paths.add(norm_p)
                                     elif m_text.isupper():
@@ -599,35 +605,33 @@ def _extract_nestjs_bootstrap_config(
                     continue
                 opts = _unwrap_ts_value(args[0])
                 if opts is not None and opts.type == "object":
-                    type_node = _unwrap_ts_value(_object_property(opts, "type", source_bytes))
-                    type_text: str | None = None
-                    if type_node is not None:
+                    type_node = _object_property(opts, "type", source_bytes)
+                    if type_node is None:
+                        uri_versioning = True
+                    else:
                         type_text = _extract_literal_or_default_string(
                             type_node, const_values, source_bytes
-                        )
-                        if type_text is None and type_node.type == "member_expression":
-                            type_text = _get_node_text(type_node, source_bytes)
-                        elif type_text is None:
-                            type_text = const_symbols.get(_get_node_text(type_node, source_bytes))
-                    if type_text is None or type_text.endswith("URI") or type_text.lower() == "uri":
-                        uri_versioning = True
+                        ) or _nest_symbol_text(type_node, const_symbols, source_bytes)
+                        type_kind = type_text.rsplit(".", 1)[-1].upper()
+                        if type_kind == "URI":
+                            uri_versioning = True
+                        elif type_kind in ("HEADER", "MEDIA_TYPE", "CUSTOM"):
+                            uri_versioning = False
+                        else:
+                            uri_versioning = None
                     vp_node = _object_property(opts, "prefix", source_bytes)
                     if vp_node is not None:
-                        if vp_node.type == "false":
-                            version_prefix = ""
-                        else:
-                            vp_val = _extract_literal_or_default_string(
+                        version_prefix = (
+                            ""
+                            if vp_node.type == "false"
+                            else _extract_literal_or_default_string(
                                 vp_node, const_values, source_bytes
                             )
-                            if vp_val is not None:
-                                version_prefix = vp_val
-                    dv_val = _extract_literal_or_default_string(
-                        _object_property(opts, "defaultVersion", source_bytes),
-                        const_values,
-                        source_bytes,
-                    )
-                    if dv_val is not None:
-                        default_version = dv_val
+                        )
+                    dv_node = _object_property(opts, "defaultVersion", source_bytes)
+                    if dv_node is not None:
+                        dv_vals = _extract_version_values(dv_node, const_values, source_bytes)
+                        default_version = tuple(dv_vals or [""]) if dv_vals is not None else None
 
     return _NestBootstrapConfig(
         global_prefix=global_prefix,
@@ -637,6 +641,15 @@ def _extract_nestjs_bootstrap_config(
         version_prefix=version_prefix,
         default_version=default_version,
     )
+
+
+def _nest_symbol_text(node: Node, const_symbols: dict[str, str], source_bytes: bytes) -> str:
+    """Return enum-member text for ``node``, following same-file ``const`` aliases."""
+    node = _unwrap_ts_value(node) or node
+    text = _get_node_text(node, source_bytes).strip()
+    if node.type in ("identifier", "shorthand_property_identifier"):
+        return const_symbols.get(text, "")
+    return text if node.type == "member_expression" else ""
 
 
 def _decorator_name_and_args(dec_node: Node, source_bytes: bytes) -> tuple[str, list[Node]]:
@@ -713,7 +726,7 @@ def _extract_version_values(
 ) -> list[str] | None:
     """Extract NestJS version string(s), mapping ``VERSION_NEUTRAL`` to ``""``.
 
-    Returns None when the version cannot be resolved, so callers inherit the outer version.
+    Returns None when the version cannot be resolved; callers skip those routes.
     """
     node = _unwrap_ts_value(node)
     if node is None:
@@ -744,6 +757,7 @@ def _extract_nestjs_controller_meta(
 ) -> tuple[list[str], list[str] | None] | None:
     """Return ``(paths, versions)`` if ``dec_nodes`` includes ``@Controller``, else None."""
     found = False
+    version_unknown = False
     paths: list[str] = [""]
     versions: list[str] | None = None
     for dec in dec_nodes:
@@ -758,18 +772,17 @@ def _extract_nestjs_controller_meta(
                     path_node = _object_property(first, "path", source_bytes)
                     paths = _extract_string_or_list(path_node, const_values, source_bytes)
                     ver_node = _object_property(first, "version", source_bytes)
-                    ver_vals = _extract_version_values(ver_node, const_values, source_bytes)
-                    if ver_vals is not None:
-                        versions = ver_vals
+                    if ver_node is not None:
+                        versions = _extract_version_values(ver_node, const_values, source_bytes)
+                        version_unknown = versions is None
                 else:
                     paths = _extract_string_or_list(first, const_values, source_bytes)
         elif name == "Version" and args:
-            ver_vals = _extract_version_values(args[0], const_values, source_bytes)
-            if ver_vals is not None:
-                versions = ver_vals
+            versions = _extract_version_values(args[0], const_values, source_bytes)
+            version_unknown = versions is None
     if not found:
         return None
-    return paths, versions
+    return ([] if version_unknown else paths), versions
 
 
 def _extract_nestjs_auth_symbols(dec_nodes: list[Node], source_bytes: bytes) -> list[str]:
@@ -854,6 +867,7 @@ def _extract_nestjs_routes(
                 line = member.start_point[0] + 1
 
                 method_versions: list[str] | None = None
+                method_version_unknown = False
                 route_specs: list[tuple[str, str]] = []
                 for dec in method_decs:
                     d_name, d_args = _decorator_name_and_args(dec, source_bytes)
@@ -868,23 +882,24 @@ def _extract_nestjs_routes(
                         method_versions = _extract_version_values(
                             d_args[0], const_values, source_bytes
                         )
+                        method_version_unknown = method_versions is None
 
-                if not route_specs:
+                if not route_specs or method_version_unknown:
                     continue
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
 
-                eff_versions: list[str | None]
+                eff_versions: list[str]
                 if method_versions is not None:
-                    eff_versions = list(method_versions) if method_versions else [None]
+                    eff_versions = method_versions or [""]
                 elif ctrl_versions is not None:
-                    eff_versions = list(ctrl_versions) if ctrl_versions else [None]
+                    eff_versions = ctrl_versions or [""]
                 elif bootstrap.default_version is not None:
-                    eff_versions = [bootstrap.default_version]
+                    eff_versions = list(bootstrap.default_version)
                 else:
-                    eff_versions = [None]
+                    continue
 
                 for http_method, mp in route_specs:
                     for cp in ctrl_paths:
@@ -894,12 +909,16 @@ def _extract_nestjs_routes(
                             or (http_method, base_route) in bootstrap.exclude_path_methods
                         )
                         prefix = "" if excluded else bootstrap.global_prefix
+                        if prefix is None:
+                            continue
                         for ver in eff_versions:
-                            ver_seg = (
-                                f"{bootstrap.version_prefix}{ver}"
-                                if bootstrap.uri_versioning and ver
-                                else ""
-                            )
+                            ver_seg = ""
+                            if ver and bootstrap.uri_versioning is not False:
+                                if bootstrap.uri_versioning is None:
+                                    continue
+                                if bootstrap.version_prefix is None:
+                                    continue
+                                ver_seg = f"{bootstrap.version_prefix}{ver}"
                             full_route = _normalize_route_path(prefix, ver_seg, cp, mp)
                             out.append(
                                 {
