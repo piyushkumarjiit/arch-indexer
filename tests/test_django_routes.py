@@ -752,3 +752,49 @@ urlpatterns = [
         ("/foo/", "portal.views.foo", "[]"),
         ("/panel/", "portal.views.PanelView", '["login_required"]'),
     }
+
+
+def test_django_six_wrappers_around_as_view(tmp_path: Path) -> None:
+    """Six wrappers around ``X.as_view()`` resolve; ``.as_view()`` is not a wrapper level."""
+    app = tmp_path / "hub"
+    app.mkdir()
+    init = app / "__init__.py"
+    init.write_text("", encoding="utf-8")
+    views_py = app / "views.py"
+    views_py.write_text(
+        "from django.views import View\n\n\nclass BoardView(View):\n    pass\n",
+        encoding="utf-8",
+    )
+    urls = app / "urls.py"
+    urls.write_text(
+        """\
+from django.contrib.auth.decorators import login_required
+from django.urls import path
+from django.views.decorators.cache import cache_page, never_cache
+from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.gzip import gzip_page
+from hub import views
+
+urlpatterns = [
+    path(
+        "board/",
+        gzip_page(
+            xframe_options_exempt(
+                csrf_protect(
+                    never_cache(login_required(cache_page(30)(views.BoardView.as_view())))
+                )
+            )
+        ),
+    ),
+]
+""",
+        encoding="utf-8",
+    )
+    eps = _index_django_files(tmp_path, [init, views_py, urls])
+    got = {
+        (e["route_or_trigger"], e["symbol_fqname"], e["auth_symbols_json"])
+        for e in eps
+        if e["kind"] == "http"
+    }
+    assert got == {("/board/", "hub.views.BoardView", '["login_required"]')}

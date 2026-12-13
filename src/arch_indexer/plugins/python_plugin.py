@@ -1926,6 +1926,19 @@ def _resolve_django_include_targets(
     return []
 
 
+def _django_as_view_target(node: Node, source_bytes: bytes) -> Node | None:
+    """Return ``X`` when ``node`` is an ``X.as_view(...)`` call."""
+    if node.type != "call":
+        return None
+    fn_node = node.child_by_field_name("function")
+    if fn_node is None or fn_node.type != "attribute":
+        return None
+    attr_node = fn_node.child_by_field_name("attribute")
+    if attr_node is None or _get_node_text(attr_node, source_bytes) != "as_view":
+        return None
+    return fn_node.child_by_field_name("object")
+
+
 def _resolve_django_view(
     view_node: Node,
     module_name: str,
@@ -1941,16 +1954,8 @@ def _resolve_django_view(
         fn_node = curr.child_by_field_name("function")
         if fn_node is None:
             break
-        if fn_node.type == "attribute":
-            attr_node = fn_node.child_by_field_name("attribute")
-            obj_node = fn_node.child_by_field_name("object")
-            if (
-                attr_node is not None
-                and _get_node_text(attr_node, source_bytes) == "as_view"
-                and obj_node is not None
-            ):
-                curr = obj_node
-                break
+        if _django_as_view_target(curr, source_bytes) is not None:
+            break
         name_node = fn_node
         if fn_node.type == "call":
             name_node = fn_node.child_by_field_name("function")
@@ -1965,9 +1970,11 @@ def _resolve_django_view(
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
             auth_symbols.append(fn_short)
-        inner = call_args[0]
-        curr = inner
+        curr = call_args[0]
 
+    as_view_target = _django_as_view_target(curr, source_bytes)
+    if as_view_target is not None:
+        curr = as_view_target
     if curr.type not in ("identifier", "attribute"):
         return None
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
