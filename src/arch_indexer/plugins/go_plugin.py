@@ -461,6 +461,7 @@ class _RouteHelper(NamedTuple):
     fqname: str
     router_param: int
     entries: tuple[_RouteTmplEntry, ...]
+    suppressed: frozenset[tuple[str, int, int]]
 
 
 def _is_router_type(type_text: str) -> str | None:
@@ -1573,7 +1574,7 @@ class GoPlugin(LanguagePlugin):
             ) in cands:
                 if (body := decl.child_by_field_name("body")) is None:
                     continue
-                entries = self._extract_helper_entries(
+                entries, suppressed = self._extract_helper_entries(
                     fq,
                     body,
                     src,
@@ -1590,12 +1591,8 @@ class GoPlugin(LanguagePlugin):
                     pkg_consts,
                     helpers,
                 )
-                if entries and any(
-                    _tmpl_has_param(e.path_tmpl)
-                    or any(_tmpl_has_param(pt) for pt in e.prefix_tmpls)
-                    for e in entries
-                ):
-                    nh = _RouteHelper(fq, r_idx, tuple(entries))
+                if entries:
+                    nh = _RouteHelper(fq, r_idx, tuple(entries), frozenset(suppressed))
                     if helpers.get(fq) != nh:
                         helpers[fq], changed = nh, True
             if not changed:
@@ -1619,8 +1616,18 @@ class GoPlugin(LanguagePlugin):
         loc: frozenset[str],
         pkg_consts: dict[tuple[str, str], str],
         helpers: dict[str, _RouteHelper],
-    ) -> list[_RouteTmplEntry]:
+    ) -> tuple[list[_RouteTmplEntry], set[tuple[str, int, int]]]:
         entries: list[_RouteTmplEntry] = []
+        suppressed: set[tuple[str, int, int]] = set()
+
+        def commit(start: int, call: Node) -> None:
+            if any(
+                _tmpl_has_param(e.path_tmpl) or any(_tmpl_has_param(pt) for pt in e.prefix_tmpls)
+                for e in entries[start:]
+            ):
+                suppressed.add((rel, call.start_byte, call.end_byte))
+            else:
+                del entries[start:]
 
         def ev(n: Node | None, lv: dict[str, int]) -> tuple[str | int, ...] | None:
             return _eval_go_path_template(n, src, mod, imps, pkg_consts.get, loc, pp, lv)
@@ -1723,6 +1730,7 @@ class GoPlugin(LanguagePlugin):
                     and (rch := rchain(ca[sh.router_param], ar, lv))
                 ):
                     cpfxs, cmws = rch
+                    start = len(entries)
                     for se in sh.entries:
                         nc = cond
                         if se.cond is not None:
@@ -1763,6 +1771,7 @@ class GoPlugin(LanguagePlugin):
                                 vp if has_vp else None,
                             )
                         )
+                    commit(start, node)
                     return
                 if recv in ar and ca:
                     bpfxs, bmws = rchain(fn.child_by_field_name("operand"), ar, lv) or ar[recv]
@@ -1800,11 +1809,12 @@ class GoPlugin(LanguagePlugin):
                                 vp,
                             )
                         )
+                        commit(len(entries) - 1, node)
             for c in node.named_children:
                 walk(c, ar, lv, ha, cond, vp)
 
         walk(body, {r_name: ((), ())}, {}, dict(op), None, None)
-        return entries
+        return entries, suppressed
 
     def _collect_import_bindings(
         self,
@@ -1875,6 +1885,9 @@ class GoPlugin(LanguagePlugin):
         route_helpers = route_helpers or {}
         helper_handlers = {} if helper_handlers is None else helper_handlers
         pending_handlers = [] if pending_handlers is None else pending_handlers
+        suppressed_calls = {
+            k for h in route_helpers.values() for k in h.suppressed if k[0] == rel_path
+        }
         wanted_handler_keys = {
             e.handler_key
             for h in route_helpers.values()
@@ -2532,7 +2545,7 @@ class GoPlugin(LanguagePlugin):
                     if fn_node.type == "selector_expression" and chain is not None:
                         routers = {**routers, recv: chain[:2]}
                         router_auth = {**router_auth, recv: chain[2]}
-                    if enclosing_fq in route_helpers:
+                    if (rel_path, node.start_byte, node.end_byte) in suppressed_calls:
                         for a in args:
                             hk = (rel_path, a.start_byte, a.end_byte)
                             if hk in wanted_handler_keys:

@@ -489,3 +489,66 @@ func Setup() http.Handler {
     assert by_route[("GET", "/local")]["symbol_fqname"] == "routes.Svc.List"
     assert by_route[("GET", "/local")]["name"] == "List"
     assert by_route[("GET", "/lit")]["symbol_fqname"] == "routes.H"
+
+
+def test_helper_literal_routes_emitted_without_call_site(tmp_path: Path) -> None:
+    repo = tmp_path / "uncalled_helper"
+    (repo / "api").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "api" / "api.go").write_text(
+        """package api
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {}
+
+func Register(r chi.Router, version string) {
+\tr.Get("/"+version+"/users", H)
+\tr.Get("/health", H)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    assert [(ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]) for ep in eps] == [
+        ("GET", "/health", "api.H")
+    ]
+
+
+def test_helper_literal_route_not_duplicated_by_instantiation(tmp_path: Path) -> None:
+    repo = tmp_path / "called_helper"
+    (repo / "api").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "api" / "api.go").write_text(
+        """package api
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {}
+
+func Register(r chi.Router, version string) {
+\tr.Get("/"+version+"/users", H)
+\tr.Get("/health", H)
+}
+
+func Setup() http.Handler {
+\tr := chi.NewRouter()
+\tRegister(r, "v1")
+\tRegister(r, "v2")
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    routes = sorted((ep["method"], ep["route_or_trigger"]) for ep in eps)
+    assert routes == [("GET", "/health"), ("GET", "/v1/users"), ("GET", "/v2/users")]
+    assert all(ep["symbol_fqname"] == "api.H" for ep in eps)
