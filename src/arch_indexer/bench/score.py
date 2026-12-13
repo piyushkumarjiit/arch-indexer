@@ -221,11 +221,18 @@ def _score_http_routes(
     return _pr(len(mk), len(emitted) - len(me) - len(neutral), len(deduped) - len(mk))
 
 
+_ENTRYPOINT_KIND_ALIASES = {"management_command": "cli"}
+
+
 def _score_entrypoints(
     key_eps: list[dict[str, Any]], emitted_eps: list[dict[str, Any]]
 ) -> dict[str, Any]:
+    def _kind(ep: dict[str, Any]) -> str:
+        kind = str(ep.get("kind") or "").strip().lower()
+        return _ENTRYPOINT_KIND_ALIASES.get(kind, kind)
+
     def _ep_match(ke: dict[str, Any], ee: dict[str, Any]) -> bool:
-        if str(ee.get("kind") or "").strip().lower() != str(ke.get("kind") or "").strip().lower():
+        if _kind(ee) != _kind(ke):
             return False
         kfile, kline, ksym = _norm_file(ke.get("file")), int(ke.get("line") or 0), ke.get("symbol")
         esym = ee.get("symbol_fqname") or ee.get("symbol")

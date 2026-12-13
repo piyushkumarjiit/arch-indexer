@@ -464,6 +464,216 @@ def _join_route_paths(*parts: str | None) -> str:
     return path if path.startswith("/") else f"/{path}"
 
 
+_DJANGO_PATH_TARGETS = frozenset({"django.urls.path", "django.urls.conf.path"})
+_DJANGO_RE_PATH_TARGETS = frozenset(
+    {"django.urls.re_path", "django.urls.conf.re_path", "django.conf.urls.url"}
+)
+_DJANGO_INCLUDE_TARGETS = frozenset(
+    {"django.urls.include", "django.urls.conf.include", "django.conf.urls.include"}
+)
+_DJANGO_BASE_COMMAND_TARGETS = frozenset(
+    {
+        "django.core.management.BaseCommand",
+        "django.core.management.base.BaseCommand",
+        "django.core.management.base.LabelCommand",
+        "django.core.management.base.AppCommand",
+    }
+)
+_DJANGO_AUTH_WRAPPERS = frozenset(
+    {"login_required", "permission_required", "staff_member_required", "user_passes_test"}
+)
+_DJANGO_AUTH_MIXINS = frozenset(
+    {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
+)
+_DJANGO_CONVERTER_RE = re.compile(r"<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>")
+_DJANGO_NAMED_GROUP_RE = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
+
+
+def _is_management_command_path(rel_path: str) -> bool:
+    """Return True for Django ``*/management/commands/<name>.py`` command modules."""
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
+    return (
+        len(parts) >= 3
+        and parts[-3] == "management"
+        and parts[-2] == "commands"
+        and parts[-1].endswith(".py")
+        and not parts[-1].startswith("_")
+    )
+
+
+def _has_django_url_imports(bindings: dict[str, str]) -> bool:
+    """Return True when module imports reference ``django.urls`` or ``django.conf.urls``."""
+    return any(
+        v == "django" or v.startswith(("django.urls", "django.conf.urls"))
+        for v in bindings.values()
+    )
+
+
+def _collect_django_pattern_calls(node: Node) -> list[Node]:
+    """Collect ``call`` nodes inside a list/tuple (or ``+`` concatenation) of URL patterns."""
+    calls: list[Node] = []
+    stack = [node]
+    while stack:
+        curr = stack.pop()
+        if curr.type == "call":
+            calls.append(curr)
+        elif curr.type in ("list", "tuple", "parenthesized_expression"):
+            stack.extend(reversed(curr.named_children))
+        elif curr.type == "binary_operator":
+            op = curr.child_by_field_name("operator")
+            if op is not None and op.type == "+":
+                right = curr.child_by_field_name("right")
+                left = curr.child_by_field_name("left")
+                if right is not None:
+                    stack.append(right)
+                if left is not None:
+                    stack.append(left)
+    return calls
+
+
+def _unwrap_django_include_arg(node: Node) -> Node:
+    """Strip parentheses and an ``(patterns, app_name)`` tuple from an ``include`` argument."""
+    curr = node
+    while curr.type == "parenthesized_expression" and curr.named_children:
+        curr = curr.named_children[0]
+    if curr.type == "tuple" and curr.named_children:
+        curr = curr.named_children[0]
+        while curr.type == "parenthesized_expression" and curr.named_children:
+            curr = curr.named_children[0]
+    return curr
+
+
+def _add_django_pattern_calls(
+    facts: _ModuleFacts, var_name: str, calls: list[Node], source_bytes: bytes
+) -> None:
+    """Register pattern ``calls`` under ``var_name`` plus nested inline ``include([...])`` lists."""
+    facts.django_pattern_nodes.setdefault(var_name, []).extend(calls)
+    stack = list(calls)
+    while stack:
+        call = stack.pop()
+        view = _get_call_kwarg(call, source_bytes, ("view",))
+        if view is None:
+            view = _nth_positional_arg(call, 1)
+        if view is None or view.type != "call":
+            continue
+        fn = view.child_by_field_name("function")
+        if fn is None or _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] != "include":
+            continue
+        arg = _get_call_kwarg(view, source_bytes, ("arg",))
+        if arg is None:
+            arg = _nth_positional_arg(view, 0)
+        if arg is None:
+            continue
+        inner = _unwrap_django_include_arg(arg)
+        if inner.type not in ("list", "tuple"):
+            continue
+        key = f"__inline_{inner.start_byte}"
+        if key in facts.django_pattern_nodes:
+            continue
+        inner_calls = _collect_django_pattern_calls(inner)
+        if inner_calls:
+            facts.django_pattern_nodes[key] = inner_calls
+            stack.extend(inner_calls)
+
+
+def _decorator_wrapper_names(
+    definition: Node, source_bytes: bytes, *, class_level: bool = False
+) -> list[str]:
+    """Short names of a definition's decorators, unwrapping ``method_decorator(x, ...)``.
+
+    With ``class_level`` only ``method_decorator(x, name="dispatch")`` counts, since a
+    class decorator naming any other method does not guard the whole view.
+    """
+    parent = definition.parent
+    if parent is None or parent.type != "decorated_definition":
+        return []
+    names: list[str] = []
+    for dec in parent.children:
+        if dec.type != "decorator":
+            continue
+        expr = next((c for c in dec.named_children if c.type != "comment"), None)
+        items = [] if class_level else [expr]
+        if expr is not None and expr.type == "call":
+            fn = expr.child_by_field_name("function")
+            if fn is not None and _get_node_text(fn, source_bytes).endswith("method_decorator"):
+                if class_level:
+                    name_arg = _get_call_kwarg(expr, source_bytes, ("name",))
+                    if name_arg is None:
+                        name_arg = _nth_positional_arg(expr, 1)
+                    if (
+                        name_arg is None
+                        or _extract_string_literal(name_arg, source_bytes) != "dispatch"
+                    ):
+                        continue
+                arg0 = _nth_positional_arg(expr, 0)
+                if arg0 is None:
+                    arg0 = _get_call_kwarg(expr, source_bytes, ("decorator",))
+                if arg0 is not None and arg0.type in ("list", "tuple"):
+                    items = list(arg0.named_children)
+                else:
+                    items = [arg0]
+        for item in items:
+            if item is not None and item.type == "call":
+                item = item.child_by_field_name("function")
+            if item is not None and item.type in ("identifier", "attribute"):
+                names.append(_get_node_text(item, source_bytes).rsplit(".", 1)[-1])
+    return names
+
+
+def _replace_named_regex_groups(pattern: str) -> str:
+    """Replace balanced ``(?P<name>...)`` regex groups with ``{name}``."""
+    out: list[str] = []
+    idx = 0
+    n = len(pattern)
+    while idx < n:
+        match = _DJANGO_NAMED_GROUP_RE.search(pattern, idx)
+        if match is None:
+            out.append(pattern[idx:])
+            break
+        out.append(pattern[idx : match.start()])
+        name = match.group(1)
+        pos = match.end()
+        depth = 1
+        in_class = False
+        while pos < n and depth > 0:
+            ch = pattern[pos]
+            if ch == "\\":
+                pos += 2
+                continue
+            if ch == "[" and not in_class:
+                in_class = True
+            elif ch == "]" and in_class:
+                in_class = False
+            elif not in_class:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+            pos += 1
+        if depth == 0:
+            out.append(f"{{{name}}}")
+            idx = pos
+        else:
+            out.append(match.group(0))
+            idx = match.end()
+    return "".join(out)
+
+
+def _normalize_django_route(raw: str, *, is_regex: bool) -> str:
+    """Normalize Django ``path`` converters and ``re_path``/``url`` regex groups to ``{param}``."""
+    route = raw
+    if is_regex:
+        if route.startswith("^"):
+            route = route[1:]
+        if route.endswith("$"):
+            route = route[:-1]
+        if route.endswith("/?"):
+            route = f"{route[:-2]}/"
+        route = route.replace("\\/", "/").replace("\\.", ".")
+        route = _replace_named_regex_groups(route)
+    return _DJANGO_CONVERTER_RE.sub(r"{\1}", route)
+
+
 def _dependency_calls(node: Node | None, source_bytes: bytes) -> list[tuple[str, str, Node]]:
     """Find FastAPI ``Depends(x)``/``Security(x)`` calls under a node.
 
@@ -563,6 +773,8 @@ class _ModuleFacts:
     other_names: set[str] = field(default_factory=set)
     # module-level class name -> base class texts (security scheme subclass detection)
     classes: dict[str, list[str]] = field(default_factory=dict)
+    # module-level class name -> wrapper names from class and ``dispatch`` decorators
+    class_decorators: dict[str, list[str]] = field(default_factory=dict)
     # ``router = APIRouter(prefix=...)`` -> literal prefix (``url_prefix`` for Flask)
     router_prefixes: dict[str, str] = field(default_factory=dict)
     # ``router = APIRouter(prefix=<expr>)`` AST nodes for non-literal prefixes
@@ -571,6 +783,8 @@ class _ModuleFacts:
     router_dependencies: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     # qualname (``fn`` or ``Cls.method``) -> ``(is_class_factory, raw_type_text)``
     return_types: dict[str, tuple[bool, str]] = field(default_factory=dict)
+    # module-level Django URL pattern lists (``urlpatterns``, etc.) -> call nodes
+    django_pattern_nodes: dict[str, list[Node]] = field(default_factory=dict)
 
 
 def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
@@ -786,6 +1000,43 @@ def _gather_module_facts(
                     facts.class_attr_nodes.setdefault((class_scope, name), attr_node)
                 if callee is not None:
                     facts.scoped_calls.setdefault(name, callee)
+            if module_level and _has_django_url_imports(facts.bindings):
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and left.type == "identifier" and right is not None:
+                    var_name = _get_node_text(left, source_bytes)
+                    calls = _collect_django_pattern_calls(right)
+                    if calls:
+                        _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+        elif (
+            node.type == "augmented_assignment"
+            and module_level
+            and _has_django_url_imports(facts.bindings)
+        ):
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is not None and left.type == "identifier" and right is not None:
+                var_name = _get_node_text(left, source_bytes)
+                calls = _collect_django_pattern_calls(right)
+                if calls:
+                    _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+        elif node.type == "call" and module_level and _has_django_url_imports(facts.bindings):
+            fn_node = node.child_by_field_name("function")
+            if fn_node is not None and fn_node.type == "attribute":
+                obj_node = fn_node.child_by_field_name("object")
+                attr_node = fn_node.child_by_field_name("attribute")
+                if (
+                    obj_node is not None
+                    and obj_node.type == "identifier"
+                    and attr_node is not None
+                    and _get_node_text(attr_node, source_bytes) in ("append", "extend")
+                ):
+                    arg0 = _nth_positional_arg(node, 0)
+                    if arg0 is not None:
+                        calls = _collect_django_pattern_calls(arg0)
+                        if calls:
+                            var_name = _get_node_text(obj_node, source_bytes)
+                            _add_django_pattern_calls(facts, var_name, calls, source_bytes)
         elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -805,6 +1056,17 @@ def _gather_module_facts(
                                 split = _split_decorator(dec, source_bytes)
                                 if split is not None:
                                     ffacts.decorators.append((split[0], split[1]))
+                                else:
+                                    dec_expr = next(
+                                        (c for c in dec.named_children if c.type != "comment"),
+                                        None,
+                                    )
+                                    if dec_expr is not None and dec_expr.type == "call":
+                                        dec_expr = dec_expr.child_by_field_name("function")
+                                    if dec_expr is not None and dec_expr.type == "identifier":
+                                        ffacts.decorators.append(
+                                            ("", _get_node_text(dec_expr, source_bytes))
+                                        )
                     ffacts.dependencies, ffacts.annotations = _function_dependencies(
                         node, source_bytes
                     )
@@ -834,6 +1096,18 @@ def _gather_module_facts(
                             bases.append(_get_node_text(c, source_bytes))
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
+                cls_decs = _decorator_wrapper_names(node, source_bytes, class_level=True)
+                for member in body.named_children if body is not None else ():
+                    member_def = member.child_by_field_name("definition")
+                    if member.type == "decorated_definition" and member_def is not None:
+                        member_name = member_def.child_by_field_name("name")
+                        if (
+                            member_name is not None
+                            and _get_node_text(member_name, source_bytes) == "dispatch"
+                        ):
+                            cls_decs.extend(_decorator_wrapper_names(member_def, source_bytes))
+                if cls_decs:
+                    facts.class_decorators[cls_name] = cls_decs
                 if body is not None:
                     stack.append((body, False, cls_name))
                 continue
@@ -1332,6 +1606,31 @@ class _Resolver:
                 return True
         return False
 
+    def is_django_command_class(
+        self,
+        module: str,
+        class_name: str,
+        seen: frozenset[tuple[str, str]] = frozenset(),
+    ) -> bool:
+        """Return True if ``module.class_name`` subclasses Django's ``BaseCommand``."""
+        key = (module, class_name)
+        if key in seen:
+            return False
+        facts = self.facts(module)
+        if facts is None:
+            return False
+        for base in facts.classes.get(class_name, ()):
+            base_target = self.resolve(module, base)
+            if base_target is None:
+                continue
+            if base_target[0] == "external" and base_target[1] in _DJANGO_BASE_COMMAND_TARGETS:
+                return True
+            if base_target[0] == "internal" and self.is_django_command_class(
+                base_target[1], base_target[2], seen | {key}
+            ):
+                return True
+        return False
+
     def is_security_scheme(self, module: str, text: str) -> bool:
         """Whether ``text`` is a FastAPI security scheme instance: an inline
         ``OAuth2PasswordBearer(...)`` / subclass call or a variable assigned from one."""
@@ -1527,6 +1826,213 @@ class _VarScope:
         if self.parent is not None:
             return self.parent.lookup_factory(name, at_byte)
         return False, None
+
+
+def _extract_django_pattern_call(
+    call_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    resolver: _Resolver,
+) -> tuple[str, Node] | None:
+    """Extract ``(normalized_route, view_node)`` from a Django ``path``/``re_path``/``url`` call."""
+    fn_node = call_node.child_by_field_name("function")
+    if fn_node is None:
+        return None
+    fn_text = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
+    target = resolver.resolve(module_name, fn_text)
+    if target is None or target[0] != "external":
+        return None
+    fq = target[1]
+    if fq in _DJANGO_PATH_TARGETS:
+        is_regex = False
+    elif fq in _DJANGO_RE_PATH_TARGETS:
+        is_regex = True
+    else:
+        return None
+
+    route_node = _get_call_kwarg(call_node, source_bytes, ("route", "regex"))
+    if route_node is None:
+        route_node = _nth_positional_arg(call_node, 0)
+    view_node = _get_call_kwarg(call_node, source_bytes, ("view",))
+    if view_node is None:
+        view_node = _nth_positional_arg(call_node, 1)
+    if route_node is None or view_node is None:
+        return None
+
+    raw_route = _extract_string_literal(route_node, source_bytes)
+    if raw_route is None:
+        raw_route = resolver.resolve_string_expr(module_name, route_node, source_bytes)
+    if raw_route is None:
+        return None
+    return _normalize_django_route(raw_route, is_regex=is_regex), view_node
+
+
+def _django_include_arg(
+    node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    resolver: _Resolver,
+) -> Node | None:
+    """Return the first argument node if ``node`` is a Django ``include(...)`` call."""
+    if node.type != "call":
+        return None
+    fn_node = node.child_by_field_name("function")
+    if fn_node is None:
+        return None
+    fn_text = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
+    target = resolver.resolve(module_name, fn_text)
+    if target is not None and target[0] == "external" and target[1] in _DJANGO_INCLUDE_TARGETS:
+        arg = _get_call_kwarg(node, source_bytes, ("arg",))
+        return arg if arg is not None else _nth_positional_arg(node, 0)
+    return None
+
+
+def _resolve_django_include_targets(
+    arg_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    resolver: _Resolver,
+    facts: _ModuleFacts,
+) -> list[_Target]:
+    """Resolve ``include(...)`` target(s) to ``("internal", mod, pattern_var)`` targets."""
+    curr = _unwrap_django_include_arg(arg_node)
+
+    mod_str = _extract_string_literal(curr, source_bytes)
+    if mod_str is None and curr.type not in ("list", "tuple"):
+        mod_str = resolver.resolve_string_expr(module_name, curr, source_bytes)
+    if mod_str is not None:
+        target = resolver.resolve_dotted(resolver.translate(mod_str, facts.project))
+        if target is not None and target[0] == "module":
+            return [("internal", target[1], "urlpatterns")]
+        if target is not None and target[0] == "internal":
+            return [target]
+        return []
+
+    if curr.type in ("list", "tuple"):
+        inline_key = f"__inline_{curr.start_byte}"
+        if inline_key in facts.django_pattern_nodes:
+            return [("internal", module_name, inline_key)]
+        return []
+
+    if curr.type in ("identifier", "attribute"):
+        txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
+        if "." not in txt and txt in facts.django_pattern_nodes:
+            return [("internal", module_name, txt)]
+        target = resolver.resolve(module_name, txt)
+        if target is not None and target[0] == "module":
+            return [("internal", target[1], "urlpatterns")]
+        if target is not None and target[0] == "internal":
+            return [target]
+    return []
+
+
+def _django_as_view_target(node: Node, source_bytes: bytes) -> Node | None:
+    """Return ``X`` when ``node`` is an ``X.as_view(...)`` call."""
+    if node.type != "call":
+        return None
+    fn_node = node.child_by_field_name("function")
+    if fn_node is None or fn_node.type != "attribute":
+        return None
+    attr_node = fn_node.child_by_field_name("attribute")
+    if attr_node is None or _get_node_text(attr_node, source_bytes) != "as_view":
+        return None
+    return fn_node.child_by_field_name("object")
+
+
+def _resolve_django_view(
+    view_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    resolver: _Resolver,
+) -> tuple[str, str, list[str]] | None:
+    """Resolve a Django view function or ``CBV.as_view()`` to ``(name, fqname, auth_symbols)``."""
+    curr = view_node
+    auth_symbols: list[str] = []
+    for _ in range(6):
+        if curr.type != "call":
+            break
+        fn_node = curr.child_by_field_name("function")
+        if fn_node is None:
+            break
+        if _django_as_view_target(curr, source_bytes) is not None:
+            break
+        name_node = fn_node
+        if fn_node.type == "call":
+            name_node = fn_node.child_by_field_name("function")
+            if name_node is None:
+                break
+        fn_short = _get_node_text(name_node, source_bytes).rsplit(".", 1)[-1]
+        args_node = curr.child_by_field_name("arguments")
+        call_args = (
+            [c for c in args_node.named_children if c.type != "comment"] if args_node else []
+        )
+        if len(call_args) != 1 or call_args[0].type == "keyword_argument":
+            break
+        if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
+            auth_symbols.append(fn_short)
+        curr = call_args[0]
+
+    as_view_target = _django_as_view_target(curr, source_bytes)
+    if as_view_target is not None:
+        curr = as_view_target
+    if curr.type not in ("identifier", "attribute"):
+        return None
+    txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
+    target = resolver.resolve(module_name, txt)
+    if target is None or target[0] != "internal":
+        return None
+    target_mod, target_name = target[1], target[2]
+    target_facts = resolver.facts(target_mod)
+    if target_facts is not None:
+        fn_facts = target_facts.functions.get(target_name)
+        if fn_facts is not None:
+            for _, dec_attr in fn_facts.decorators:
+                if dec_attr in _DJANGO_AUTH_WRAPPERS and dec_attr not in auth_symbols:
+                    auth_symbols.append(dec_attr)
+    class_stack = [(target_mod, target_name)]
+    seen_classes: set[tuple[str, str]] = set()
+    while class_stack:
+        cls_key = class_stack.pop()
+        cls_facts = resolver.facts(cls_key[0])
+        if cls_key in seen_classes or cls_facts is None:
+            continue
+        seen_classes.add(cls_key)
+        for dec_name in cls_facts.class_decorators.get(cls_key[1], ()):
+            if dec_name in _DJANGO_AUTH_WRAPPERS and dec_name not in auth_symbols:
+                auth_symbols.append(dec_name)
+        for base in cls_facts.classes.get(cls_key[1], ()):
+            base_short = base.rsplit(".", 1)[-1]
+            if base_short in _DJANGO_AUTH_MIXINS:
+                if base_short not in auth_symbols:
+                    auth_symbols.append(base_short)
+                continue
+            base_target = resolver.resolve(cls_key[0], base)
+            if base_target is not None and base_target[0] == "internal":
+                class_stack.append((base_target[1], base_target[2]))
+    return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols
+
+
+def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
+    """Record ``django_include`` mounts from a module's ``urlpatterns``/pattern lists."""
+    facts = resolver.facts(module_name)
+    if facts is None or not facts.django_pattern_nodes:
+        return
+    for var_name, call_nodes in facts.django_pattern_nodes.items():
+        parent_target: _Target = ("internal", module_name, var_name)
+        for call_node in call_nodes:
+            extracted = _extract_django_pattern_call(
+                call_node, module_name, facts.source_bytes, resolver
+            )
+            if extracted is None:
+                continue
+            prefix, view_node = extracted
+            inc_arg = _django_include_arg(view_node, module_name, facts.source_bytes, resolver)
+            if inc_arg is None:
+                continue
+            for child_target in _resolve_django_include_targets(
+                inc_arg, module_name, facts.source_bytes, resolver, facts
+            ):
+                resolver.record_mount(parent_target, child_target, "django_include", prefix, [])
 
 
 class PythonPlugin(LanguagePlugin):
@@ -1945,6 +2451,10 @@ class PythonPlugin(LanguagePlugin):
                     if (
                         b"include_router" not in src_bytes
                         and b"register_blueprint" not in src_bytes
+                        and not (
+                            b"django" in src_bytes
+                            and (b"urlpatterns" in src_bytes or b"include" in src_bytes)
+                        )
                     ):
                         continue
                     m_name, importable, is_package, project = _module_info(
@@ -1987,6 +2497,7 @@ class PythonPlugin(LanguagePlugin):
                         record_ref=False,
                     )
             stack.extend(reversed(node.children))
+        _scan_django_includes(module_name, resolver)
 
     def index_unit_tier2(
         self,
@@ -3143,6 +3654,43 @@ class PythonPlugin(LanguagePlugin):
                         child_func_fq = None
                         child_func_line = 1
                         child_class_fq = child_scope
+                        if (
+                            not is_test
+                            and enclosing_func_fq is None
+                            and child_scope == f"{module_name}.Command"
+                            and _is_management_command_path(rel_path)
+                            and resolver.is_django_command_class(module_name, "Command")
+                        ):
+                            cmd_symbol = child_scope
+                            cmd_line = node.start_point[0] + 1
+                            cmd_body = node.child_by_field_name("body")
+                            cmd_methods: dict[str, Node] = {}
+                            for member in cmd_body.named_children if cmd_body else ():
+                                if member.type == "decorated_definition":
+                                    member = member.child_by_field_name("definition") or member
+                                member_name = member.child_by_field_name("name")
+                                if member.type == "function_definition" and member_name:
+                                    cmd_methods.setdefault(
+                                        _get_node_text(member_name, source_bytes), member
+                                    )
+                            for handler in ("handle", "handle_label", "handle_app_config"):
+                                if handler in cmd_methods:
+                                    cmd_symbol = f"{child_scope}.{handler}"
+                                    cmd_line = cmd_methods[handler].start_point[0] + 1
+                                    break
+                            cmd_name = Path(rel_path).stem
+                            add_entrypoint(
+                                {
+                                    "kind": "cli",
+                                    "name": cmd_name,
+                                    "method": None,
+                                    "route_or_trigger": cmd_name,
+                                    "file_path": rel_path,
+                                    "line": cmd_line,
+                                    "symbol_fqname": cmd_symbol,
+                                    "auth_symbols_json": "[]",
+                                }
+                            )
                         class_attr_types[child_class_fq] = collect_class_attrs(
                             node, child_class_fq, (child_class_fq, *lexical_scopes)
                         )
@@ -3203,6 +3751,49 @@ class PythonPlugin(LanguagePlugin):
                         "auth_symbols_json": "[]",
                     }
                 )
+
+        # 3e. Django urlpatterns (path / re_path / url / include)
+        if not is_test:
+            mod_facts = resolver.facts(module_name)
+            if mod_facts is not None and mod_facts.django_pattern_nodes:
+                for var_name, call_nodes in list(mod_facts.django_pattern_nodes.items()):
+                    target: _Target = ("internal", module_name, var_name)
+                    if var_name != "urlpatterns" and target not in resolver.mounts:
+                        continue
+                    prefix_variants = resolver.get_effective_prefixes_and_deps(target)
+                    for call_node in call_nodes:
+                        extracted = _extract_django_pattern_call(
+                            call_node, module_name, source_bytes, resolver
+                        )
+                        if extracted is None:
+                            continue
+                        norm_route, view_node = extracted
+                        if _django_include_arg(view_node, module_name, source_bytes, resolver):
+                            continue
+                        resolved_view = _resolve_django_view(
+                            view_node, module_name, source_bytes, resolver
+                        )
+                        if resolved_view is None:
+                            continue
+                        handler_name, handler_fqname, auth_symbols = resolved_view
+                        seen_paths: set[str] = set()
+                        for prefixes, _ in prefix_variants:
+                            full_route = _join_route_paths(*prefixes, norm_route)
+                            if full_route in seen_paths:
+                                continue
+                            seen_paths.add(full_route)
+                            add_entrypoint(
+                                {
+                                    "kind": "http",
+                                    "name": handler_name,
+                                    "method": "ANY",
+                                    "route_or_trigger": full_route,
+                                    "file_path": rel_path,
+                                    "line": call_node.start_point[0] + 1,
+                                    "symbol_fqname": handler_fqname,
+                                    "auth_symbols_json": json.dumps(auth_symbols),
+                                }
+                            )
 
         if facts is not None:
             facts.extend(
