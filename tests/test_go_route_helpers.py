@@ -552,3 +552,72 @@ func Setup() http.Handler {
     routes = sorted((ep["method"], ep["route_or_trigger"]) for ep in eps)
     assert routes == [("GET", "/health"), ("GET", "/v1/users"), ("GET", "/v2/users")]
     assert all(ep["symbol_fqname"] == "api.H" for ep in eps)
+
+
+def test_helper_inline_group_chain_keeps_param_prefix(tmp_path: Path) -> None:
+    repo = tmp_path / "gin_inline_group"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "app.go").write_text(
+        """package app
+
+import "github.com/gin-gonic/gin"
+
+func H(c *gin.Context) {}
+
+func Register(r *gin.Engine, v string) {
+\tr.GET("/"+v+"/a", H)
+\tr.Group("/"+v).GET("/users", H)
+}
+
+func Setup() {
+\tr := gin.New()
+\tRegister(r, "v1")
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    routes = sorted((ep["method"], ep["route_or_trigger"]) for ep in eps)
+    assert routes == [("GET", "/v1/a"), ("GET", "/v1/users")]
+    assert all(ep["symbol_fqname"] == "app.H" for ep in eps)
+
+
+def test_helper_inline_with_chain_keeps_route_and_middleware(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_inline_with"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+    (repo / "app.go").write_text(
+        """package app
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {}
+func Auth(next http.Handler) http.Handler { return next }
+
+func Register(r chi.Router, v string) {
+\tr.With(Auth).Get("/"+v+"/b", H)
+\tr.With(Auth).Route("/"+v+"/c", func(r chi.Router) {
+\t\tr.Get("/", H)
+\t})
+}
+
+func Setup() http.Handler {
+\tr := chi.NewRouter()
+\tRegister(r, "v1")
+\treturn r
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps, _, _ = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert set(by_route) == {("GET", "/v1/b"), ("GET", "/v1/c")}
+    for ep in eps:
+        assert ep["symbol_fqname"] == "app.H"
+        assert "Auth" in ep["auth_symbols_json"]

@@ -1711,8 +1711,14 @@ class GoPlugin(LanguagePlugin):
                         pfxs,
                         mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
                     )
-                if mn in ("Route", "Group") and recv in ar and ca and ca[-1].type == "func_literal":
-                    bpfxs, bmws = rchain(fn.child_by_field_name("operand"), ar, lv) or ((), ())
+                op_ch = rchain(fn.child_by_field_name("operand"), ar, lv) if recv else None
+                if (
+                    mn in ("Route", "Group")
+                    and op_ch is not None
+                    and ca
+                    and ca[-1].type == "func_literal"
+                ):
+                    bpfxs, bmws = op_ch
                     spfx = ev(ca[0], lv) if mn == "Route" and len(ca) >= 2 else None
                     sar = dict(ar)
                     sp = ca[-1].child_by_field_name("parameters")
@@ -1773,8 +1779,8 @@ class GoPlugin(LanguagePlugin):
                         )
                     commit(start, node)
                     return
-                if recv in ar and ca:
-                    bpfxs, bmws = rchain(fn.child_by_field_name("operand"), ar, lv) or ar[recv]
+                if op_ch is not None and ca:
+                    bpfxs, bmws = op_ch
                     kind = (
                         "net_http"
                         if mn in ("HandleFunc", "Handle") and r_fw in ("net_http", "chi")
