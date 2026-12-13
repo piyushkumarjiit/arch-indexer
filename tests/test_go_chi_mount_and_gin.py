@@ -805,7 +805,7 @@ func main() {
 \tpub := chi.NewRouter()
 \tpub.Get("/y", h)
 \tb.Mount("/pub", pub)
-\tvar c = v1.Use(requireAuth)
+\tvar c chi.Router = v1
 \tops := chi.NewRouter()
 \tops.Get("/z", h)
 \tc.Mount("/ops", ops)
