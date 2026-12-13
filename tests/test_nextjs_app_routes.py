@@ -176,3 +176,31 @@ def test_nextjs_app_router_private_folders_not_routed(tmp_path: Path) -> None:
     pairs = {(r["method"], r["route_or_trigger"]) for r in _index_nextjs_files(tmp_path)}
 
     assert pairs == {("GET", "/api/health")}
+
+
+def test_nextjs_routes_resolve_relative_to_nested_project_root(tmp_path: Path) -> None:
+    web = tmp_path / "apps" / "app"
+    (web / "app" / "api" / "users").mkdir(parents=True)
+    (web / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    (web / "app" / "api" / "users" / "route.ts").write_text(
+        "export function GET() { return null; }\n"
+    )
+    nested_src = tmp_path / "app" / "src" / "app" / "api" / "x"
+    nested_src.mkdir(parents=True)
+    (tmp_path / "app" / "next.config.js").write_text("module.exports = {};\n")
+    (nested_src / "route.ts").write_text("export function POST() { return null; }\n")
+    pages_api = tmp_path / "pages" / "web" / "pages" / "api"
+    pages_api.mkdir(parents=True)
+    (tmp_path / "pages" / "web" / "next.config.mjs").write_text("export default {};\n")
+    (pages_api / "ping.ts").write_text("export default function ping() {}\n")
+    stray = tmp_path / "apps" / "app" / "lib" / "app" / "api" / "y"
+    stray.mkdir(parents=True)
+    (stray / "route.ts").write_text("export function GET() { return null; }\n")
+
+    pairs = {(r["method"], r["route_or_trigger"]) for r in _index_nextjs_files(tmp_path)}
+
+    assert pairs == {
+        ("GET", "/api/users"),
+        ("POST", "/api/x"),
+        ("ANY", "/api/ping"),
+    }

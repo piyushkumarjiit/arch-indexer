@@ -76,10 +76,10 @@ _RENDER_ROOT_CALLEES = frozenset(
         "ReactDOMClient.hydrateRoot",
     }
 )
-_NEXT_PAGES_RE = re.compile(r"^(?:[^/]+/)*?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
-_NEXT_APP_PAGE_RE = re.compile(r"^(?:[^/]+/)*?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
-_NEXT_APP_ROUTE_RE = re.compile(r"^(?:[^/]+/)*?app(?:/(.*))?/route\.(?:[tj]sx?)$")
-_NEXT_PAGES_API_RE = re.compile(r"^(?:[^/]+/)*?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
+_NEXT_PAGES_RE = re.compile(r"^(?:src/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_PAGE_RE = re.compile(r"^(?:src/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
+_NEXT_APP_ROUTE_RE = re.compile(r"^(?:src/)?app(?:/(.*))?/route\.(?:[tj]sx?)$")
+_NEXT_PAGES_API_RE = re.compile(r"^(?:src/)?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
@@ -111,12 +111,14 @@ def _default_export_fqname(
     return None, 1
 
 
-def _is_nextjs_project_for_file(repo_root: Path, rel_path: str, cache: dict[Path, bool]) -> bool:
-    """Return True if ``rel_path``'s nearest package/project has Next.js markers."""
+def _nextjs_project_root(
+    repo_root: Path, rel_path: str, cache: dict[Path, Path | None]
+) -> Path | None:
+    """Return the nearest package/project dir of ``rel_path`` if it has Next.js markers."""
     root_resolved = repo_root.resolve()
     cur = (repo_root / rel_path).parent.resolve()
     visited: list[Path] = []
-    result = False
+    result: Path | None = None
     while True:
         if cur in cache:
             result = cache[cur]
@@ -129,7 +131,7 @@ def _is_nextjs_project_for_file(repo_root: Path, rel_path: str, cache: dict[Path
         except OSError:
             has_next_cfg = False
         if has_next_cfg:
-            result = True
+            result = cur
             break
         pkg_path = cur / "package.json"
         if pkg_path.is_file():
@@ -137,16 +139,16 @@ def _is_nextjs_project_for_file(repo_root: Path, rel_path: str, cache: dict[Path
                 data = json.loads(pkg_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 data = None
-            if isinstance(data, dict):
-                result = any(
-                    isinstance(data.get(k), dict) and "next" in data[k]
-                    for k in (
-                        "dependencies",
-                        "devDependencies",
-                        "peerDependencies",
-                        "optionalDependencies",
-                    )
+            if isinstance(data, dict) and any(
+                isinstance(data.get(k), dict) and "next" in data[k]
+                for k in (
+                    "dependencies",
+                    "devDependencies",
+                    "peerDependencies",
+                    "optionalDependencies",
                 )
+            ):
+                result = cur
             break
         if cur == root_resolved or cur.parent == cur:
             break
@@ -156,16 +158,34 @@ def _is_nextjs_project_for_file(repo_root: Path, rel_path: str, cache: dict[Path
     return result
 
 
+def _nextjs_project_rel_path(
+    repo_root: Path, rel_path: str, cache: dict[Path, Path | None] | None
+) -> str | None:
+    """Return ``rel_path`` relative to its Next.js project root, or None outside Next.js."""
+    parts = rel_path.replace("\\", "/").split("/")
+    if "app" not in parts and "pages" not in parts:
+        return None
+    project_root = _nextjs_project_root(repo_root, rel_path, cache if cache is not None else {})
+    if project_root is None:
+        return None
+    try:
+        return (repo_root / rel_path).resolve().relative_to(project_root).as_posix()
+    except ValueError:
+        return None
+
+
 def _nextjs_spa_route(
     rel_path: str,
     root_node: Node,
     module_name: str,
     source_bytes: bytes,
-    repo_root: Path | None = None,
-    nextjs_cache: dict[Path, bool] | None = None,
+    repo_root: Path,
+    nextjs_cache: dict[Path, Path | None] | None = None,
 ) -> dict[str, Any] | None:
     """Emit a ``spa_route`` entrypoint for Next.js ``pages/`` or ``app/**/page.*`` files."""
-    norm = rel_path.replace("\\", "/")
+    norm = _nextjs_project_rel_path(repo_root, rel_path, nextjs_cache)
+    if norm is None:
+        return None
     app_m = _NEXT_APP_PAGE_RE.match(norm)
     if app_m:
         sub = app_m.group(1) or ""
@@ -184,11 +204,6 @@ def _nextjs_spa_route(
         if segs[-1] == "index":
             segs.pop()
         route_path = "/" + "/".join(segs) if segs else "/"
-
-    if repo_root is not None and not _is_nextjs_project_for_file(
-        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
-    ):
-        return None
 
     fqname, line = _default_export_fqname(root_node, module_name, source_bytes)
     if fqname is None:
@@ -229,19 +244,16 @@ def _nextjs_app_api_routes(
     root_node: Node,
     module_name: str,
     source_bytes: bytes,
-    repo_root: Path | None = None,
-    nextjs_cache: dict[Path, bool] | None = None,
+    repo_root: Path,
+    nextjs_cache: dict[Path, Path | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit ``http`` entrypoints for Next.js App Router ``route.*`` and ``pages/api/*`` files."""
-    norm = rel_path.replace("\\", "/")
+    norm = _nextjs_project_rel_path(repo_root, rel_path, nextjs_cache)
+    if norm is None:
+        return []
     app_m = _NEXT_APP_ROUTE_RE.match(norm)
     pages_api_m = None if app_m else _NEXT_PAGES_API_RE.match(norm)
     if not app_m and not pages_api_m:
-        return []
-
-    if repo_root is not None and not _is_nextjs_project_for_file(
-        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
-    ):
         return []
 
     if pages_api_m:
@@ -1912,7 +1924,7 @@ class TypeScriptPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]] = []
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
-        nextjs_cache: dict[Path, bool] = {}
+        nextjs_cache: dict[Path, Path | None] = {}
         parsed_files: list[tuple[str, str, bytes, Any]] = []
         singleton_classes: dict[str, str] = {}
         class_bases: dict[str, list[str]] = {}
@@ -2101,7 +2113,7 @@ class TypeScriptPlugin(LanguagePlugin):
         facts: list[dict[str, Any]] | None = None,
         *,
         include_tests: bool = False,
-        nextjs_cache: dict[Path, bool] | None = None,
+        nextjs_cache: dict[Path, Path | None] | None = None,
         singleton_classes: dict[str, str] | None = None,
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
