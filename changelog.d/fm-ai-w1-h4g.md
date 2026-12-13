@@ -1,0 +1,3 @@
+type: added
+
+Fastify HTTP routes (`<inst>.get/post/put/delete/patch/head/options/all` and `<inst>.route({ method, url, handler })`) are now detected as HTTP entrypoints in the TypeScript plugin for `fastify()` instances, `FastifyInstance` / `FastifyPluginAsync*` / `FastifyPluginCallback*` typed parameters, and `fastify-plugin` wrappers, including `@fastify/autoload` directory prefixing (`dir`, `options.prefix`, `dirNameRoutePrefix`, an exported `autoPrefix` appended to the folder prefix, and an exported `prefixOverride` replacing `options.prefix` and the folder prefix while a top-level register `prefix` still applies) and `prefix` options composed from enclosing inline `<inst>.register(fn, { prefix })` calls.

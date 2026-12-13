@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -63,6 +64,17 @@ _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIO
 # Calls that build an Express app/router; their bound names register routes.
 EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
 EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|options|all|use)$")
+
+FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
+_FASTIFY_PLUGIN_TYPE_PREFIXES = ("FastifyPluginAsync", "FastifyPluginCallback")
+_FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
+_FASTIFY_ROUTE_MARKERS = (
+    b"fastify",
+    b"FastifyInstance",
+    b"FastifyPluginAsync",
+    b"FastifyPluginCallback",
+    b"fastify-plugin",
+)
 
 _REACT_WRAPPER_COMPONENTS = frozenset(
     {"StrictMode", "React.StrictMode", "Fragment", "React.Fragment", "Suspense", "React.Suspense"}
@@ -951,6 +963,528 @@ def _extract_nestjs_routes(
             else:
                 pending_decs = []
     return out
+
+
+@dataclass(frozen=True)
+class _FastifyAutoloadMount:
+    base_dir: str
+    register_prefix: str
+    options_prefix: str
+    dir_name_route_prefix: bool = True
+
+
+@dataclass(frozen=True)
+class _FastifyAutoloadConfig:
+    mounts: tuple[_FastifyAutoloadMount, ...] = ()
+
+
+def _normalize_rel_dir(path_str: str) -> str:
+    norm = posixpath.normpath(path_str.replace("\\", "/")).lstrip("/")
+    return "" if norm in (".", "") else norm.rstrip("/")
+
+
+def _resolve_autoload_dir(
+    dir_node: Node | None, file_dir: str, const_values: dict[str, str], source_bytes: bytes
+) -> str | None:
+    """Resolve an ``@fastify/autoload`` ``dir`` option relative to ``file_dir``."""
+    dir_node = _unwrap_ts_value(dir_node)
+    if dir_node is None:
+        return None
+    if dir_node.type == "call_expression":
+        fn_node = dir_node.child_by_field_name("function")
+        fn_text = _get_node_text(fn_node, source_bytes).strip() if fn_node else ""
+        args = _arg_nodes(dir_node.child_by_field_name("arguments"))
+        if fn_text.endswith("fileURLToPath") and len(args) == 1:
+            return _resolve_autoload_dir(args[0], file_dir, const_values, source_bytes)
+        if (
+            fn_text.rsplit(".", 1)[-1] in ("join", "resolve")
+            and args
+            and _get_node_text(args[0], source_bytes).strip()
+            in (
+                "__dirname",
+                "import.meta.dirname",
+            )
+        ):
+            segs = [file_dir] if file_dir else []
+            for arg in args[1:]:
+                val = _extract_literal_or_default_string(arg, const_values, source_bytes)
+                if val is None:
+                    return None
+                segs.append(val)
+            return _normalize_rel_dir(posixpath.join(*segs)) if segs else ""
+    if dir_node.type == "new_expression":
+        ctor = dir_node.child_by_field_name("constructor")
+        args = _arg_nodes(dir_node.child_by_field_name("arguments"))
+        if (
+            ctor is not None
+            and _get_node_text(ctor, source_bytes).strip() == "URL"
+            and len(args) >= 2
+            and _get_node_text(args[1], source_bytes).strip() == "import.meta.url"
+        ):
+            rel = _extract_literal_or_default_string(args[0], const_values, source_bytes)
+            if rel is not None:
+                return _normalize_rel_dir(posixpath.join(file_dir, rel) if file_dir else rel)
+    literal = _extract_literal_or_default_string(dir_node, const_values, source_bytes)
+    if literal is not None:
+        return _normalize_rel_dir(posixpath.join(file_dir, literal) if file_dir else literal)
+    return None
+
+
+def _collect_pkg_bindings(root: Node, pkg_names: tuple[str, ...], source_bytes: bytes) -> set[str]:
+    """Collect local identifiers imported or required from any package in ``pkg_names``."""
+    bound: set[str] = set()
+    stack: list[Node] = [root]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "import_statement":
+            src = cur.child_by_field_name("source")
+            if src and _string_value(src, source_bytes) in pkg_names:
+                specs, ns = _import_specifiers(cur, source_bytes)
+                for spec in specs:
+                    target = (
+                        (
+                            spec.child_by_field_name("alias")
+                            or spec.child_by_field_name("name")
+                            or spec
+                        )
+                        if spec.type == "import_specifier"
+                        else spec
+                    )
+                    bound.add(_get_node_text(target, source_bytes))
+                if ns:
+                    bound.add(ns)
+        elif cur.type == "variable_declarator":
+            val = cur.child_by_field_name("value")
+            args = _arg_nodes(val.child_by_field_name("arguments")) if val else []
+            if args and _string_value(args[0], source_bytes) in pkg_names:
+                bound.update(_require_bound_names(cur, source_bytes))
+        else:
+            stack.extend(reversed(cur.children))
+    return bound
+
+
+def _extract_fastify_autoload_config(
+    parsed_files: list[tuple[str, str, bytes, Any]], *, include_tests: bool = False
+) -> _FastifyAutoloadConfig:
+    """Scan a unit's parsed files for ``@fastify/autoload`` directory mounts."""
+    mounts: list[_FastifyAutoloadMount] = []
+    for rel_path, _mod, source_bytes, tree in parsed_files:
+        if (not include_tests and is_test_path_for_entrypoints(rel_path)) or not any(
+            m in source_bytes for m in _FASTIFY_AUTOLOAD_MARKERS
+        ):
+            continue
+        root = tree.root_node
+        autoload_names = _collect_pkg_bindings(
+            root, ("@fastify/autoload", "fastify-autoload"), source_bytes
+        )
+        if not autoload_names:
+            continue
+        const_values = _collect_module_const_strings(root, source_bytes)
+        file_dir = _normalize_rel_dir(posixpath.dirname(rel_path))
+        stack: list[Node] = [root]
+        while stack:
+            cur = stack.pop()
+            stack.extend(reversed(cur.children))
+            if cur.type != "call_expression":
+                continue
+            fn_node = cur.child_by_field_name("function")
+            args = _arg_nodes(cur.child_by_field_name("arguments"))
+            if fn_node is None or fn_node.type != "member_expression" or len(args) < 2:
+                continue
+            prop = fn_node.child_by_field_name("property")
+            if prop is None or _get_node_text(prop, source_bytes) != "register":
+                continue
+            plugin_arg = _unwrap_ts_value(args[0])
+            plugin_name = (
+                _get_node_text(plugin_arg, source_bytes).split(".", 1)[0] if plugin_arg else ""
+            )
+            opts = _unwrap_ts_value(args[1])
+            if plugin_name not in autoload_names or opts is None or opts.type != "object":
+                continue
+            base_dir = _resolve_autoload_dir(
+                _object_property(opts, "dir", source_bytes), file_dir, const_values, source_bytes
+            )
+            if base_dir is None:
+                continue
+            dir_prefix_n = _unwrap_ts_value(
+                _object_property(opts, "dirNameRoutePrefix", source_bytes)
+            )
+            use_dir_prefix = not (dir_prefix_n is not None and dir_prefix_n.type == "false")
+            register_prefix = (
+                _extract_literal_or_default_string(
+                    _object_property(opts, "prefix", source_bytes), const_values, source_bytes
+                )
+                or ""
+            )
+            options_prefix = (
+                _extract_literal_or_default_string(
+                    _object_property(
+                        _object_property(opts, "options", source_bytes), "prefix", source_bytes
+                    ),
+                    const_values,
+                    source_bytes,
+                )
+                or ""
+            )
+            mounts.append(
+                _FastifyAutoloadMount(base_dir, register_prefix, options_prefix, use_dir_prefix)
+            )
+    return _FastifyAutoloadConfig(mounts=tuple(mounts))
+
+
+def _collect_fastify_exported_strings(
+    root: Node, names: tuple[str, ...], const_values: dict[str, str], source_bytes: bytes
+) -> dict[str, str]:
+    """Collect exported string values (ESM ``export const`` or CommonJS ``exports.X``)."""
+    found: dict[str, str] = {}
+    for child in root.children:
+        if child.type == "export_statement":
+            decl = next((c for c in child.children if c.type == "lexical_declaration"), None)
+            for declarator in decl.children if decl is not None else ():
+                name_n = declarator.child_by_field_name("name")
+                name = _get_node_text(name_n, source_bytes) if name_n is not None else ""
+                if declarator.type == "variable_declarator" and name in names:
+                    val = _extract_literal_or_default_string(
+                        declarator.child_by_field_name("value"), const_values, source_bytes
+                    )
+                    if val is not None:
+                        found[name] = val
+        elif child.type == "expression_statement" and child.children:
+            expr = child.children[0]
+            is_assign = expr.type == "assignment_expression"
+            left = expr.child_by_field_name("left") if is_assign else None
+            left_text = _get_node_text(left, source_bytes).strip() if left is not None else ""
+            for name in names:
+                if left_text in (f"module.exports.{name}", f"exports.{name}"):
+                    val = _extract_literal_or_default_string(
+                        expr.child_by_field_name("right"), const_values, source_bytes
+                    )
+                    if val is not None:
+                        found[name] = val
+    return found
+
+
+def _resolve_fastify_file_prefix(
+    rel_path: str,
+    autoload_config: _FastifyAutoloadConfig | None,
+    root: Node,
+    const_values: dict[str, str],
+    source_bytes: bytes,
+) -> str:
+    """Resolve the effective Fastify route prefix for ``rel_path``."""
+    file_dir = _normalize_rel_dir(posixpath.dirname(rel_path))
+    best: _FastifyAutoloadMount | None = None
+    if autoload_config is not None:
+        for m in autoload_config.mounts:
+            if (
+                m.base_dir == "" or file_dir == m.base_dir or file_dir.startswith(m.base_dir + "/")
+            ) and (best is None or len(m.base_dir) > len(best.base_dir)):
+                best = m
+    if best is None:
+        return ""
+    exported = _collect_fastify_exported_strings(
+        root, ("autoPrefix", "prefixOverride"), const_values, source_bytes
+    )
+    if "prefixOverride" in exported:
+        parts = [best.register_prefix, exported["prefixOverride"]]
+    else:
+        rel_sub = (
+            (file_dir[len(best.base_dir) :].lstrip("/") if best.base_dir else file_dir)
+            if best.dir_name_route_prefix
+            else ""
+        )
+        parts = [best.register_prefix, best.options_prefix, rel_sub, exported.get("autoPrefix", "")]
+    parts = [p for p in parts if p]
+    return _normalize_route_path(*parts) if parts else ""
+
+
+def _collect_fastify_file_context(
+    root: Node, source_bytes: bytes
+) -> tuple[set[str], set[tuple[int, int]]]:
+    """Collect ``fastify()`` receiver names and ``fp(...)`` wrapped function spans."""
+    fastify_imports = _collect_pkg_bindings(root, ("fastify",), source_bytes)
+    fp_imports = _collect_pkg_bindings(root, ("fastify-plugin",), source_bytes)
+    receivers: set[str] = set()
+    fp_fn_spans: set[tuple[int, int]] = set()
+    stack: list[Node] = [root]
+    while stack:
+        cur = stack.pop()
+        stack.extend(reversed(cur.children))
+        if cur.type == "variable_declarator":
+            name_n = cur.child_by_field_name("name")
+            val = _unwrap_ts_value(cur.child_by_field_name("value"))
+            if name_n and name_n.type == "identifier" and val and val.type == "call_expression":
+                fn_n = val.child_by_field_name("function")
+                fn_text = _get_node_text(fn_n, source_bytes).strip() if fn_n else ""
+                if fn_text.split(".", 1)[0] in fastify_imports or (
+                    fn_n
+                    and fn_n.type == "call_expression"
+                    and _get_node_text(fn_n, source_bytes).startswith("require(")
+                    and "'fastify'" in _get_node_text(fn_n, source_bytes).replace('"', "'")
+                ):
+                    receivers.add(_get_node_text(name_n, source_bytes))
+        elif cur.type == "call_expression":
+            fn_n = cur.child_by_field_name("function")
+            if fn_n and _get_node_text(fn_n, source_bytes).strip() in fp_imports:
+                args = _arg_nodes(cur.child_by_field_name("arguments"))
+                inner = _unwrap_ts_value(args[0]) if args else None
+                if inner and inner.type in ("arrow_function", "function_expression", "function"):
+                    fp_fn_spans.add((inner.start_byte, inner.end_byte))
+    return receivers, fp_fn_spans
+
+
+def _param_name(param_node: Node, source_bytes: bytes) -> str | None:
+    if param_node.type == "identifier":
+        return _get_node_text(param_node, source_bytes)
+    pattern = param_node.child_by_field_name("pattern")
+    if pattern is not None and pattern.type == "identifier":
+        return _get_node_text(pattern, source_bytes)
+    return next(
+        (_get_node_text(c, source_bytes) for c in param_node.children if c.type == "identifier"),
+        None,
+    )
+
+
+def _fastify_inline_register_prefix(
+    fn_node: Node,
+    file_receivers: set[str],
+    fp_fn_spans: set[tuple[int, int]],
+    const_values: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    """Return the composed prefix if ``fn_node`` is the plugin in ``<fastify>.register(fn)``."""
+    args_n = fn_node.parent
+    reg_call = args_n.parent if args_n is not None and args_n.type == "arguments" else None
+    if reg_call is None or reg_call.type != "call_expression":
+        return None
+    args = _arg_nodes(args_n)
+    if not args or args[0].start_byte != fn_node.start_byte:
+        return None
+    reg_fn = reg_call.child_by_field_name("function")
+    if reg_fn is None or reg_fn.type != "member_expression":
+        return None
+    reg_prop = reg_fn.child_by_field_name("property")
+    reg_obj = reg_fn.child_by_field_name("object")
+    if reg_prop is None or reg_obj is None or _get_node_text(reg_prop, source_bytes) != "register":
+        return None
+    outer = _fastify_receiver_prefix(
+        reg_call,
+        _get_node_text(reg_obj, source_bytes).strip(),
+        file_receivers,
+        fp_fn_spans,
+        const_values,
+        source_bytes,
+    )
+    if outer is None:
+        return None
+    opts = _unwrap_ts_value(args[1]) if len(args) > 1 else None
+    own = (
+        _extract_literal_or_default_string(
+            _object_property(opts, "prefix", source_bytes), const_values, source_bytes
+        )
+        if opts is not None and opts.type == "object"
+        else None
+    )
+    return _normalize_route_path(outer, own) if own else outer
+
+
+def _fastify_receiver_prefix(
+    call_node: Node,
+    receiver: str,
+    file_receivers: set[str],
+    fp_fn_spans: set[tuple[int, int]],
+    const_values: dict[str, str],
+    source_bytes: bytes,
+) -> str | None:
+    """Return the inline ``register`` prefix if ``receiver`` is a Fastify instance, else None."""
+    cur = call_node.parent
+    fn_types = (
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "arrow_function",
+        "method_definition",
+        "function",
+    )
+    while cur is not None:
+        if cur.type in fn_types:
+            params = cur.child_by_field_name("parameters")
+            param_nodes = (
+                [
+                    p
+                    for p in params.children
+                    if p.type in ("required_parameter", "optional_parameter", "identifier")
+                ]
+                if params is not None
+                else ([p] if (p := cur.child_by_field_name("parameter")) is not None else [])
+            )
+            typed = any(
+                _param_name(p, source_bytes) == receiver
+                and (t_ann := p.child_by_field_name("type")) is not None
+                and "FastifyInstance" in _get_node_text(t_ann, source_bytes)
+                for p in param_nodes
+            )
+            first = bool(param_nodes) and _param_name(param_nodes[0], source_bytes) == receiver
+            if first:
+                reg_prefix = _fastify_inline_register_prefix(
+                    cur, file_receivers, fp_fn_spans, const_values, source_bytes
+                )
+                if reg_prefix is not None:
+                    return reg_prefix
+            if typed:
+                return ""
+            if first:
+                if (cur.start_byte, cur.end_byte) in fp_fn_spans:
+                    return ""
+                parent = cur.parent
+                if parent and parent.type == "variable_declarator":
+                    t_ann = parent.child_by_field_name("type")
+                    if t_ann and any(
+                        pfx in _get_node_text(t_ann, source_bytes)
+                        for pfx in _FASTIFY_PLUGIN_TYPE_PREFIXES
+                    ):
+                        return ""
+        cur = cur.parent
+    return "" if receiver in file_receivers else None
+
+
+def _fastify_enclosing_handler(
+    call_node: Node, module_name: str, source_bytes: bytes
+) -> tuple[str, str | None]:
+    """Return ``(handler_name, symbol_fqname)`` for an inline Fastify route handler."""
+    cur = call_node.parent
+    while cur is not None:
+        if cur.type in ("function_declaration", "generator_function_declaration"):
+            name_n = cur.child_by_field_name("name")
+            if name_n is not None:
+                name = _get_node_text(name_n, source_bytes)
+                return name, f"{module_name}.{name}"
+            if cur.parent is not None and cur.parent.type == "export_statement":
+                return "default", f"{module_name}.default"
+        elif cur.type in ("arrow_function", "function_expression", "function"):
+            name_n = cur.child_by_field_name("name")
+            if name_n is not None:
+                name = _get_node_text(name_n, source_bytes)
+                return name, f"{module_name}.{name}"
+            parent = cur.parent
+            while parent is not None and parent.type in ("arguments", "call_expression"):
+                parent = parent.parent
+            if parent is not None and parent.type == "variable_declarator":
+                var_n = parent.child_by_field_name("name")
+                if var_n is not None:
+                    name = _get_node_text(var_n, source_bytes)
+                    return name, f"{module_name}.{name}"
+            if parent is not None and parent.type == "export_statement":
+                return "default", f"{module_name}.default"
+        elif cur.type == "method_definition":
+            name_n = cur.child_by_field_name("name")
+            if name_n is not None:
+                name = _get_node_text(name_n, source_bytes)
+                cls_fq = _enclosing_class_fqname(cur, module_name, source_bytes)
+                return name, (f"{cls_fq}.{name}" if cls_fq else f"{module_name}.{name}")
+        cur = cur.parent
+    return "", None
+
+
+def _resolve_fastify_handler_ref(
+    handler_node: Node | None,
+    call_node: Node,
+    module_name: str,
+    file_imports: dict[str, str],
+    singleton_classes: dict[str, str] | None,
+    source_bytes: bytes,
+) -> tuple[str, str | None]:
+    """Resolve explicit identifier/member handler or fall back to enclosing plugin fn."""
+    handler_node = _unwrap_ts_value(handler_node)
+    if handler_node is not None and handler_node.type == "identifier":
+        h_name = _get_node_text(handler_node, source_bytes)
+        return h_name, file_imports.get(h_name, f"{module_name}.{h_name}")
+    if handler_node is not None and handler_node.type == "member_expression":
+        parts = _get_node_text(handler_node, source_bytes).strip().split(".", 1)
+        if len(parts) == 2 and parts[0] != "this":
+            base = file_imports.get(parts[0], f"{module_name}.{parts[0]}")
+            if singleton_classes and base in singleton_classes:
+                base = singleton_classes[base]
+            return parts[1], f"{base}.{parts[1]}"
+    return _fastify_enclosing_handler(call_node, module_name, source_bytes)
+
+
+def _extract_fastify_routes_from_call(
+    call_node: Node,
+    fn_text: str,
+    args_node: Node,
+    rel_path: str,
+    module_name: str,
+    line: int,
+    prefix: str,
+    file_imports: dict[str, str],
+    singleton_classes: dict[str, str] | None,
+    const_values: dict[str, str],
+    file_receivers: set[str],
+    fp_fn_spans: set[tuple[int, int]],
+    source_bytes: bytes,
+) -> list[dict[str, Any]] | None:
+    """Extract Fastify HTTP route entrypoints if ``call_node`` targets a Fastify receiver."""
+    is_route_obj = fn_text.endswith(".route") and "." in fn_text
+    shorthand = FASTIFY_ROUTE_CALLEE.match(fn_text)
+    if not is_route_obj and not shorthand:
+        return None
+    receiver = fn_text.rsplit(".", 1)[0] if is_route_obj else shorthand.group(1)  # type: ignore[union-attr]
+    register_prefix = _fastify_receiver_prefix(
+        call_node, receiver, file_receivers, fp_fn_spans, const_values, source_bytes
+    )
+    if register_prefix is None:
+        return None
+    arg_nodes = _arg_nodes(args_node)
+    if is_route_obj:
+        opts = _unwrap_ts_value(arg_nodes[0]) if arg_nodes else None
+        if opts is None or opts.type != "object":
+            return []
+        url_node = _object_property(opts, "url", source_bytes) or _object_property(
+            opts, "path", source_bytes
+        )
+        raw_path = _extract_literal_or_default_string(url_node, const_values, source_bytes)
+        method_node = _object_property(opts, "method", source_bytes)
+        if raw_path is None or method_node is None:
+            return []
+        methods = [
+            m.upper()
+            for m in _extract_string_or_list(method_node, const_values, source_bytes)
+            if m and m.upper() in (_HTTP_VERBS | {"ALL"})
+        ]
+        handler_node = _object_property(opts, "handler", source_bytes)
+    else:
+        if len(arg_nodes) < 2:
+            return []
+        raw_path = _extract_literal_or_default_string(arg_nodes[0], const_values, source_bytes)
+        if raw_path is None:
+            return []
+        methods = [shorthand.group(2).upper()]  # type: ignore[union-attr]
+        last_arg = _unwrap_ts_value(arg_nodes[-1])
+        handler_node = (
+            _object_property(last_arg, "handler", source_bytes)
+            if last_arg is not None and last_arg.type == "object"
+            else last_arg
+        )
+    if not methods:
+        return []
+    h_name, h_fq = _resolve_fastify_handler_ref(
+        handler_node, call_node, module_name, file_imports, singleton_classes, source_bytes
+    )
+    full_route = _normalize_route_path(prefix, register_prefix, raw_path)
+    return [
+        {
+            "kind": "http",
+            "name": h_name or full_route,
+            "method": m,
+            "route_or_trigger": full_route,
+            "file_path": rel_path,
+            "line": line,
+            "symbol_fqname": h_fq,
+            "auth_symbols_json": "[]",
+        }
+        for m in methods
+    ]
 
 
 def _first_jsx_component(node: Node, source_bytes: bytes) -> str | None:
@@ -2109,14 +2643,33 @@ class TypeScriptPlugin(LanguagePlugin):
         def _is_bootstrap(data: bytes) -> bool:
             return any(marker in data for marker in _NEST_BOOTSTRAP_MARKERS)
 
+        def _is_autoload(data: bytes) -> bool:
+            return any(marker in data for marker in _FASTIFY_AUTOLOAD_MARKERS)
+
+        def _is_fastify_route(data: bytes) -> bool:
+            return any(marker in data for marker in _FASTIFY_ROUTE_MARKERS)
+
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
-        if not changed_bootstrap and not changed_controller:
+        changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
+        changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
+        if (
+            not changed_bootstrap
+            and not changed_controller
+            and not changed_autoload
+            and not changed_fastify
+        ):
             return changed_rels
         widened = set(changed_rels)
         for rel in path_by_rel:
             data = _read(rel)
-            if _is_bootstrap(data) or (changed_bootstrap and b"Controller" in data):
+            if (
+                (changed_bootstrap or changed_controller)
+                and (_is_bootstrap(data) or (changed_bootstrap and b"Controller" in data))
+            ) or (
+                (changed_autoload or changed_fastify)
+                and (_is_autoload(data) or (changed_autoload and _is_fastify_route(data)))
+            ):
                 widened.add(rel)
         return sorted(widened)
 
@@ -2687,6 +3240,9 @@ class TypeScriptPlugin(LanguagePlugin):
             return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
 
         nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
+        fastify_autoload = _extract_fastify_autoload_config(
+            parsed_files, include_tests=include_tests
+        )
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
@@ -2705,6 +3261,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 include_tests=include_tests,
                 nextjs_cache=nextjs_cache,
                 nest_bootstrap=nest_bootstrap,
+                fastify_autoload=fastify_autoload,
                 singleton_classes=singleton_classes,
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
@@ -2754,12 +3311,13 @@ class TypeScriptPlugin(LanguagePlugin):
         include_tests: bool = False,
         nextjs_cache: dict[Path, Path | None] | None = None,
         nest_bootstrap: _NestBootstrapConfig | None = None,
+        fastify_autoload: _FastifyAutoloadConfig | None = None,
         singleton_classes: dict[str, str] | None = None,
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
     ) -> None:
-        """Extract imports, call references, Express entrypoints, and fetch/axios callers."""
+        """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
         file_imports: dict[str, str] = {}
         internal_specifiers: set[str] = set()
@@ -2772,6 +3330,18 @@ class TypeScriptPlugin(LanguagePlugin):
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
+        scan_fastify = not is_test and b"astify" in source_bytes
+        module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
+        fastify_prefix = (
+            _resolve_fastify_file_prefix(
+                rel_path, fastify_autoload, root, module_consts, source_bytes
+            )
+            if scan_fastify
+            else ""
+        )
+        fastify_receivers, fastify_fp_ids = (
+            _collect_fastify_file_context(root, source_bytes) if scan_fastify else (set(), set())
+        )
 
         def record_ts_call(call_site: Node, fn_node: Node) -> str:
             fn_text = _get_node_text(fn_node, source_bytes).strip()
@@ -3101,11 +3671,35 @@ class TypeScriptPlugin(LanguagePlugin):
                 elif fn_node:
                     fn_text = record_ts_call(node, fn_node)
 
-                    # 3. Express route entrypoint detection:
+                    # 3a. Fastify route entrypoint detection (shorthand & .route({...}))
+                    fastify_eps = (
+                        _extract_fastify_routes_from_call(
+                            node,
+                            fn_text,
+                            args_node,
+                            rel_path,
+                            module_name,
+                            line,
+                            fastify_prefix,
+                            file_imports,
+                            singleton_classes,
+                            module_consts,
+                            fastify_receivers,
+                            fastify_fp_ids,
+                            source_bytes,
+                        )
+                        if scan_fastify and args_node is not None
+                        else None
+                    )
+                    if fastify_eps is not None:
+                        entrypoints.extend(fastify_eps)
+
+                    # 3b. Express route entrypoint detection:
                     # app.get('/path', ...), router.post('/path', ...), app.use(...)
                     express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
                     if (
-                        not is_test
+                        fastify_eps is None
+                        and not is_test
                         and express_match
                         and args_node
                         and _is_express_receiver(express_match.group(1), express_receivers)
