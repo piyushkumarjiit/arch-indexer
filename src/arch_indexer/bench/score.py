@@ -92,6 +92,9 @@ _DIR_INDEX_SEGMENTS = frozenset({"index", "__init__", "mod"})
 
 
 def _strip_dir_index_segments(sym: str) -> str:
+    # Drop non-leaf directory-index segments (`a.index.b` -> `a.b`) so key symbols written
+    # against an index module match the indexer's canonical module name. The leaf and any
+    # symbol whose parent would become empty (e.g. `index.b`) are kept unchanged.
     parts = sym.split(".")
     if len(parts) < 3:
         return sym
