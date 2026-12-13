@@ -1,0 +1,3 @@
+type: fixed
+
+Go route extraction now summarizes intra-package parameterized route-registration helpers (supporting 1-3 hop helper chains, string concatenation, variadic `...string` range loops, `r.Route(pathParam, ...)`, and literal `bool` branches) and instantiates them at call sites with active router prefixes, auth middlewares, and indexed handler symbols (falling back to the indexed enclosing/helper symbol), while suppressing raw uninstantiated routes inside helper bodies. `_join_route` also normalizes relative root paths to include a leading `/`, matching Gin's `joinPaths("/", relativePath)`.
