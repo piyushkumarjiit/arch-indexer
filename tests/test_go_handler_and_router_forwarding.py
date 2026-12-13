@@ -307,3 +307,39 @@ func main() {
     assert by_route[("GET", "/ping")] == "main.main"
     assert by_route[("GET", "/old")] == "main.main"
     assert by_route[("GET", "/raw")] == "main.main"
+
+
+def test_external_adapter_calls_do_not_become_handler_symbols(tmp_path: Path) -> None:
+    repo = tmp_path / "adapters"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+\t"github.com/go-chi/chi/v5"
+)
+
+func list(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tg := gin.Default()
+\tg.GET("/w", gin.WrapF(list))
+\tg.StaticFS("/image", http.Dir("/tmp"))
+\tr := chi.NewRouter()
+\tr.Handle("/s", http.StripPrefix("/s", http.FileServer(http.Dir("/tmp"))))
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep["symbol_fqname"] for ep in eps}
+    assert by_route[("GET", "/w")] == "main.list"
+    assert by_route[("GET", "/image/*filepath")] == "main.main"
+    assert by_route[("HEAD", "/image/*filepath")] == "main.main"
+    s_symbols = {sym for (_m, route), sym in by_route.items() if route == "/s"}
+    assert s_symbols == {"main.main"}

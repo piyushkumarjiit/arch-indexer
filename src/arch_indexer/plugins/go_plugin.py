@@ -1554,13 +1554,13 @@ class GoPlugin(LanguagePlugin):
                 if fn is not None and fn.type in ("identifier", "selector_expression"):
                     fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
                     c_args = _arg_nodes(arg_node.child_by_field_name("arguments"))
-                    if fn_txt in ("http.HandlerFunc", "HandlerFunc") and len(c_args) == 1:
+                    if (
+                        fn_txt in ("http.HandlerFunc", "HandlerFunc", "gin.WrapF", "gin.WrapH")
+                        and len(c_args) == 1
+                    ):
                         return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
                     fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                    short = fn_txt.rsplit(".", 1)[-1]
-                    if is_int or "." in fn_txt:
-                        return short, fq
-                    return short, f"{module_name}.{short}" if module_name else short
+                    return fn_txt.rsplit(".", 1)[-1], fq if is_int else enclosing_fq
             txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
             if arg_node.type in ("identifier", "selector_expression"):
                 fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
@@ -2023,7 +2023,6 @@ class GoPlugin(LanguagePlugin):
                     http_method = "GET,HEAD"
                     split_methods = True
                     route_path = _join_route(raw_pat, "/*filepath")
-                    handler_node = args[1]
 
         # 3. echo: GET/POST/.../Any/Add
         elif (fw == "echo" or (not fw and has_echo)) and (
