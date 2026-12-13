@@ -51,6 +51,17 @@ _HTTP_METHOD_PREFIX_RE = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\
 
 _GIN_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"})
 _CHI_VERBS = frozenset({"Get", "Post", "Put", "Delete", "Patch", "Options", "Head"})
+_HTTP_METHOD_CONSTS = {
+    "MethodGet": "GET",
+    "MethodHead": "HEAD",
+    "MethodPost": "POST",
+    "MethodPut": "PUT",
+    "MethodPatch": "PATCH",
+    "MethodDelete": "DELETE",
+    "MethodConnect": "CONNECT",
+    "MethodOptions": "OPTIONS",
+    "MethodTrace": "TRACE",
+}
 Router = tuple[str, tuple[str, ...]]  # (framework, route prefixes)
 _GO_SCOPE_NODES = frozenset(
     {
@@ -150,6 +161,34 @@ def _eval_go_string_expr(
         op_txt = _get_node_text(op, src) if op is not None else ""
         if fld is not None and op_txt not in local and (pkg := imports.get(op_txt)):
             return lookup((pkg, _get_node_text(fld, src).strip()))
+    if node.type == "call_expression":
+        fn = node.child_by_field_name("function")
+        if fn is not None and fn.type == "selector_expression":
+            op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+            op_txt = _get_node_text(op, src).strip() if op is not None else ""
+            fld_txt = _get_node_text(fld, src).strip() if fld is not None else ""
+            if (
+                fld_txt == "Join"
+                and op_txt not in local
+                and imports.get(op_txt) in ("path", "path/filepath")
+            ):
+                args = _arg_nodes(node.child_by_field_name("arguments"))
+                if not args:
+                    return None
+                vals = [_eval_go_string_expr(a, src, module, imports, lookup, local) for a in args]
+                if all(v is not None for v in vals):
+                    parts = [v.strip("/") for v in vals if v and v.strip("/")]
+                    leading = "/" if vals[0] and vals[0].startswith("/") else ""
+                    return f"{leading}{'/'.join(parts)}" if parts else leading
+                tail: list[str] = []
+                for v in reversed(vals):
+                    if v is None:
+                        break
+                    tail.append(v)
+                tail.reverse()
+                if tail and (any(s.startswith("/") for s in tail) or len(tail) >= 2):
+                    parts = [s.strip("/") for s in tail if s.strip("/")]
+                    return f"/{'/'.join(parts)}" if parts else "/"
     return None
 
 
@@ -242,6 +281,59 @@ def _split_http_pattern(pattern: str) -> tuple[str | None, str]:
     if m:
         return m.group(1), m.group(2).strip()
     return None, pattern
+
+
+def _first_result_type(result_node: Node | None, source_bytes: bytes) -> str:
+    """Return the first declared return type name for a Go function/method."""
+    if result_node is None:
+        return ""
+    if result_node.type == "parameter_list":
+        for pdecl in result_node.named_children:
+            if pdecl.type == "parameter_declaration":
+                return _unwrap_type_name(pdecl.child_by_field_name("type"), source_bytes)
+        return ""
+    return _unwrap_type_name(result_node, source_bytes)
+
+
+def _resolve_http_method_token(
+    node: Node | None, source_bytes: bytes, raw_imports_by_local: dict[str, str]
+) -> str | None:
+    """Resolve a Go HTTP method string literal or ``http.Method*`` constant."""
+    if node is None:
+        return None
+    if (lit := _unquote_go_string(node, source_bytes)) is not None:
+        return lit.upper() if lit else None
+    if node.type == "selector_expression":
+        op, fld = node.child_by_field_name("operand"), node.child_by_field_name("field")
+        op_txt = _get_node_text(op, source_bytes).strip() if op is not None else ""
+        fld_txt = _get_node_text(fld, source_bytes).strip() if fld is not None else ""
+        if (
+            raw_imports_by_local.get(op_txt, op_txt) == "net/http"
+            and fld_txt in _HTTP_METHOD_CONSTS
+        ):
+            return _HTTP_METHOD_CONSTS[fld_txt]
+    return None
+
+
+def _extract_match_methods(
+    node: Node, source_bytes: bytes, raw_imports_by_local: dict[str, str]
+) -> list[str]:
+    """Extract HTTP method names from a Gin ``Match`` slice literal argument."""
+    methods: list[str] = []
+    body = node.child_by_field_name("body") if node.type == "composite_literal" else None
+    for elem in body.named_children if body is not None else ():
+        inner = (
+            elem.named_children[0]
+            if elem.type == "literal_element" and elem.named_children
+            else elem
+        )
+        if (m := _resolve_http_method_token(inner, source_bytes, raw_imports_by_local)) is not None:
+            methods.append(m)
+    if not methods:
+        methods = [
+            m.upper() for m in re.findall(r'"([A-Za-z]+)"', _get_node_text(node, source_bytes))
+        ]
+    return methods
 
 
 def _visibility_for_go_name(name: str) -> str:
@@ -733,6 +825,9 @@ class GoPlugin(LanguagePlugin):
             known_fqnames.update(s["fqname"] for s in symbol_records)
             known_names.update(build_name_table(symbol_records, file_records))
 
+        non_callable_fqnames = frozenset(
+            s["fqname"] for s in symbol_records if s["kind"] not in ("function", "method")
+        )
         internal_import_map = self._build_internal_import_map(unit, file_records, symbol_context)
 
         # Index struct field types per package module so `s.db.Query(...)` resolves across files.
@@ -757,7 +852,7 @@ class GoPlugin(LanguagePlugin):
                 root, source_bytes, module_name, internal_import_map, struct_fields
             )
         pkg_consts = self._collect_pkg_consts(parsed_files, internal_import_map, include_tests)
-        fn_mounts, local_mounts = self._collect_chi_mounts(
+        fn_mounts, local_mounts, ret_types = self._collect_chi_mounts(
             parsed_files, internal_import_map, pkg_consts, include_tests
         )
 
@@ -784,6 +879,8 @@ class GoPlugin(LanguagePlugin):
                 pkg_consts=pkg_consts,
                 fn_mounts=fn_mounts,
                 local_mounts=local_mounts,
+                ret_types=ret_types,
+                non_callable_fqnames=non_callable_fqnames,
             )
 
         return IndexResult(
@@ -898,13 +995,13 @@ class GoPlugin(LanguagePlugin):
         internal_import_map: dict[str, str],
         pkg_consts: dict[tuple[str, str], str],
         include_tests: bool,
-    ) -> tuple[dict[str, list[str]], dict[tuple[str, str], list[str]]]:
+    ) -> tuple[dict[str, list[str]], dict[tuple[str, str], list[str]], dict[str, str]]:
         """Map functions to the ``chi`` ``Mount`` prefixes they serve under.
 
-        Handles direct ``r.Mount(prefix, handler)`` calls and calls to 1-hop wrapper functions
-        that forward a prefix and handler parameter to ``Mount``. A mounted factory also mounts
-        the ``Routes``/``routes`` method of the struct it returns. Returns the prefixes per
-        function and the prefixes of each ``(function, name@decl_byte)`` router mounted locally.
+        Handles direct ``r.Mount(prefix, handler)`` calls, calls to 1-hop wrapper functions
+        that forward a prefix and handler parameter to ``Mount``, and intra-package calls
+        that forward a mounted ``chi.Router`` variable to a helper parameter. A mounted
+        factory also mounts the ``Routes``/``routes`` method of the struct it returns.
         """
         fns: list[tuple[str, Node, bytes, str, dict[str, str]]] = []
         for rel_path, src, root, mod in parsed_files:
@@ -944,17 +1041,22 @@ class GoPlugin(LanguagePlugin):
                 return f"{imports[head]}.{rest}" if rest else None
             return None if rest else ".".join(p for p in (mod, head) if p)
 
-        # Pass 1: declared result types and 1-hop wrappers calling `x.Mount(prefixParam, h)`.
+        # Pass 1: declared result types, 1-hop wrappers calling `x.Mount(prefixParam, h)`,
+        # and formal parameter indices typed `chi.Router` / `chi.Mux`.
+        router_params: dict[str, set[int]] = {}
         for fq, decl, src, mod, imports in fns:
-            if ttxt := _unwrap_type_name(decl.child_by_field_name("result"), src):
+            if ttxt := _first_result_type(decl.child_by_field_name("result"), src):
                 ret_types[fq] = self._resolve_type_fqname(ttxt, mod, imports)
             params_node = decl.child_by_field_name("parameters")
-            params = [
-                text(c, src)
-                for pdecl in (params_node.named_children if params_node else ())
-                for c in pdecl.named_children
-                if c.type == "identifier"
-            ]
+            params: list[str] = []
+            for pdecl in params_node.named_children if params_node else ():
+                ptxt = _unwrap_type_name(pdecl.child_by_field_name("type"), src).lower()
+                is_chi_param = "chi.router" in ptxt or "chi.mux" in ptxt
+                for c in pdecl.named_children:
+                    if c.type == "identifier":
+                        if is_chi_param:
+                            router_params.setdefault(fq, set()).add(len(params))
+                        params.append(text(c, src))
             stack = list(decl.named_children)
             while stack:
                 cur = stack.pop()
@@ -969,12 +1071,14 @@ class GoPlugin(LanguagePlugin):
         # (or `@call_byte` for a mounted factory call); each node lists `(parent, prefix)` edges.
         fn_fqs = {f[0] for f in fns}
         edges: list[tuple[str, str, str]] = []
+        fwd_edges: list[tuple[str, str, str]] = []
         local_mounts: dict[tuple[str, str], list[str]] = {}
         for fq, decl, src, mod, imports in fns:
             names = _go_local_names(decl, src)
             parents: dict[str, list[tuple[str, str]]] = {}
             factory: dict[str, str] = {}
             inits: dict[str, str] = {}
+            fwd_calls: list[tuple[str, str]] = []
 
             def walk(
                 node: Node,
@@ -987,6 +1091,7 @@ class GoPlugin(LanguagePlugin):
                 parents: dict[str, list[tuple[str, str]]] = parents,
                 factory: dict[str, str] = factory,
                 inits: dict[str, str] = inits,
+                fwd_calls: list[tuple[str, str]] = fwd_calls,
             ) -> None:
                 def ev(n: Node) -> str | None:
                     return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
@@ -1035,7 +1140,19 @@ class GoPlugin(LanguagePlugin):
                         key = bind(ln)
                         if alias_of is not None:
                             link(key, alias_of, "")
-                        if rn is not None and (t := callee(rn, src, mod, imports, ltypes)):
+                        unwrapped = (
+                            rn.child_by_field_name("operand")
+                            if rn is not None and rn.type == "unary_expression"
+                            else rn
+                        )
+                        if unwrapped is not None and unwrapped.type == "composite_literal":
+                            if ttxt := _unwrap_type_name(
+                                unwrapped.child_by_field_name("type"), src
+                            ):
+                                ltypes[text(ln, src)] = self._resolve_type_fqname(
+                                    ttxt, mod, imports
+                                )
+                        elif rn is not None and (t := callee(rn, src, mod, imports, ltypes)):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
                                 inits[key] = t
@@ -1071,6 +1188,10 @@ class GoPlugin(LanguagePlugin):
                             if (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
                                 factory[key] = t
                         link(key, up if mname == "Mount" else "", p)
+                    elif (target := callee(node, src, mod, imports, ltypes)) in router_params:
+                        for pidx in router_params[target]:
+                            if pidx < len(args) and (arg_r := router_of(args[pidx])) is not None:
+                                fwd_calls.append((arg_r, target))
                 for c in node.named_children:
                     walk(c, scope, ltypes)
 
@@ -1089,30 +1210,37 @@ class GoPlugin(LanguagePlugin):
             for key in parents:
                 local_mounts[(fq, key)] = full(key, frozenset((key,)))
             edges.extend((fq, p, t) for key, t in factory.items() for p in local_mounts[(fq, key)])
+            fwd_edges.extend(
+                (fq, p, t) for arg_r, t in fwd_calls for p in local_mounts.get((fq, arg_r), [""])
+            )
 
-        # Pass 3: propagate prefixes from unmounted callers along mount edges, cycle-safe.
+        # Pass 3: propagate prefixes from unmounted callers along mount and router-param edges.
 
         def targets(t: str) -> list[str]:
             routes = [f"{ret_types.get(t)}.{m}" for m in ("Routes", "routes")]
             return [t, *(r for r in routes if r in fn_fqs)]
 
-        by_caller: dict[str, list[tuple[str, str]]] = {}
+        by_caller: dict[str, list[tuple[str, list[str]]]] = {}
+        mounted: set[str] = set()
         for caller, p, t in edges:
-            by_caller.setdefault(caller, []).append((p, t))
-        mounted = {x for _, _, t in edges for x in targets(t)}
+            tgts = targets(t)
+            by_caller.setdefault(caller, []).append((p, tgts))
+            mounted.update(tgts)
+        for caller, p, t in fwd_edges:
+            by_caller.setdefault(caller, []).append((p, [t]))
+            mounted.add(t)
         roots = [c for c in by_caller if c not in mounted] or list(by_caller)
         prefixes: dict[str, list[str]] = {}
         queue = [(c, "", frozenset((c,))) for c in roots]
         while queue:
             caller, pfx, path = queue.pop()
-            for p, t in by_caller.get(caller, ()):
-                tgts = targets(t)
+            for p, tgts in by_caller.get(caller, ()):
                 full = _join_route(pfx, p)
                 for x in tgts if not path.intersection(tgts) else ():
                     if full not in prefixes.setdefault(x, []):
                         prefixes[x].append(full)
                         queue.append((x, full, path.union(tgts)))
-        return prefixes, local_mounts
+        return prefixes, local_mounts, ret_types
 
     def _collect_import_bindings(
         self,
@@ -1172,8 +1300,11 @@ class GoPlugin(LanguagePlugin):
         pkg_consts: dict[tuple[str, str], str] | None = None,
         fn_mounts: dict[str, list[str]] | None = None,
         local_mounts: dict[tuple[str, str], list[str]] | None = None,
+        ret_types: dict[str, str] | None = None,
+        non_callable_fqnames: frozenset[str] = frozenset(),
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
+        ret_types = ret_types or {}
         mount_prefix = [""]  # chi Mount prefix of the function being visited
         fn_locals = [frozenset[str]()]  # names bound in the function being visited
         pkg_name = _extract_go_package(root, source_bytes)
@@ -1382,6 +1513,45 @@ class GoPlugin(LanguagePlugin):
                 return known_names[fn_text], True
             return fn_text, False
 
+        def _is_indexed_callable(fq: str, is_int: bool) -> bool:
+            return is_int and fq in known_fqnames and fq not in non_callable_fqnames
+
+        def _is_handler_adapter(fn_txt: str) -> bool:
+            head, _, tail = fn_txt.rpartition(".")
+            if not head:
+                return tail == "HandlerFunc"
+            pkg = raw_imports_by_local.get(head, "")
+            if tail == "HandlerFunc":
+                return pkg == "net/http"
+            return tail in ("WrapF", "WrapH") and pkg.endswith("gin-gonic/gin")
+
+        def _callee_head(node: Node | None) -> str:
+            while node is not None:
+                if node.type == "identifier":
+                    return _get_node_text(node, source_bytes)
+                if node.type in ("call_expression", "type_instantiation_expression"):
+                    node = node.child_by_field_name("function")
+                elif node.type == "selector_expression":
+                    node = node.child_by_field_name("operand")
+                else:
+                    return ""
+            return ""
+
+        def wrapped_handler(
+            call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            for arg in _arg_nodes(call_node.child_by_field_name("arguments")):
+                if arg.type in ("identifier", "selector_expression"):
+                    txt = re.sub(r"\s+", "", _get_node_text(arg, source_bytes))
+                    fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                    if _is_indexed_callable(fq, is_int):
+                        return txt.rsplit(".", 1)[-1], fq
+                elif arg.type == "call_expression" and (
+                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
+                ):
+                    return inner
+            return None
+
         def resolve_handler(
             arg_node: Node | None,
             enclosing_fq: str | None,
@@ -1390,19 +1560,60 @@ class GoPlugin(LanguagePlugin):
         ) -> tuple[str, str | None]:
             if arg_node is None:
                 return "", enclosing_fq
+            fallback = (
+                enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler",
+                enclosing_fq,
+            )
             if arg_node.type == "func_literal":
-                return (
-                    enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler",
-                    enclosing_fq,
-                )
-            txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
+                body = arg_node.child_by_field_name("body")
+                stmts = [c for c in body.named_children if c.type != "comment"] if body else []
+                if len(stmts) != 1 or stmts[0].type != "expression_statement":
+                    return fallback
+                expr = stmts[0].named_children[0] if stmts[0].named_children else None
+                if expr is None or expr.type != "call_expression":
+                    return fallback
+                params_node = arg_node.child_by_field_name("parameters")
+                param_names = {
+                    _get_node_text(n, source_bytes)
+                    for decl in (params_node.named_children if params_node else [])
+                    for n in decl.children_by_field_name("name")
+                }
+                call_args = _arg_nodes(expr.child_by_field_name("arguments"))
+                target = expr.child_by_field_name("function")
+                if (
+                    not param_names
+                    or not call_args
+                    or not all(
+                        a.type == "identifier" and _get_node_text(a, source_bytes) in param_names
+                        for a in call_args
+                    )
+                    or _callee_head(target) in param_names
+                ):
+                    return fallback
+                inner = target if target is not None and target.type == "call_expression" else expr
+                return resolve_handler(inner, enclosing_fq, local_types, recv_struct_fq)
+            if arg_node.type == "call_expression":
+                fn = arg_node.child_by_field_name("function")
+                if fn is not None and fn.type == "type_instantiation_expression":
+                    fn = fn.child_by_field_name("function")
+                if fn is None or fn.type not in ("identifier", "selector_expression"):
+                    return fallback
+                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                c_args = _arg_nodes(arg_node.child_by_field_name("arguments"))
+                if _is_handler_adapter(fn_txt) and len(c_args) == 1:
+                    return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
+                if (wrapped := wrapped_handler(arg_node, local_types, recv_struct_fq)) is not None:
+                    return wrapped
+                fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                if _is_indexed_callable(fq, is_int):
+                    return fn_txt.rsplit(".", 1)[-1], fq
+                return fallback
             if arg_node.type in ("identifier", "selector_expression"):
+                txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
                 fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
-                short = txt.rsplit(".", 1)[-1]
-                if is_int:
-                    return short, fq
-                return short, f"{module_name}.{short}" if module_name else short
-            return txt.rsplit(".", 1)[-1], enclosing_fq
+                if _is_indexed_callable(fq, is_int):
+                    return txt.rsplit(".", 1)[-1], fq
+            return fallback
 
         def router_info_from_type(type_text: str) -> str | None:
             low = type_text.lower()
@@ -1461,7 +1672,10 @@ class GoPlugin(LanguagePlugin):
                         if pname and pname != "_":
                             local_types[pname] = resolved_type
                             if r_fw is not None:
-                                routers[pname] = (r_fw, ("",))
+                                routers[pname] = (
+                                    r_fw,
+                                    (mount_prefix[0],) if r_fw == "chi" else ("",),
+                                )
 
         def visit_block(
             node: Node,
@@ -1511,7 +1725,9 @@ class GoPlugin(LanguagePlugin):
                             if fn is not None:
                                 fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
                                 fq, _ = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                                local_types[lname] = fq
+                                local_types[lname] = (
+                                    ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
+                                )
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
@@ -1820,34 +2036,40 @@ class GoPlugin(LanguagePlugin):
                         if methods:
                             http_method = ",".join(methods)
 
-        # 2. gin: GET/POST/.../Any/Handle/Match
+        # 2. gin: GET/POST/.../Any/Handle/Match/StaticFS
         elif (fw == "gin" or (not fw and has_gin)) and (
-            method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match")
+            method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match", "StaticFS")
         ):
             if method_name in _GIN_VERBS or method_name == "Any":
                 raw_pat = eval_str(args[0])
-                if raw_pat is not None and len(args) >= 2:
+                if raw_pat is not None and (len(args) >= 2 or fw == "gin"):
                     http_method = "ANY" if method_name == "Any" else method_name
                     route_path = raw_pat
-                    handler_node = args[-1]
-                    extra_mw_nodes = args[1:-1]
+                    handler_node = args[-1] if len(args) >= 2 else None
+                    extra_mw_nodes = args[1:-1] if len(args) >= 3 else []
             elif method_name == "Handle" and len(args) >= 3:
-                m_str = _unquote_go_string(args[0], source_bytes)
+                m_str = _resolve_http_method_token(args[0], source_bytes, raw_imports_by_local)
                 raw_pat = eval_str(args[1])
                 if m_str and raw_pat is not None:
-                    http_method = m_str.upper()
+                    http_method = m_str
                     route_path = raw_pat
                     handler_node = args[-1]
                     extra_mw_nodes = args[2:-1]
             elif method_name == "Match" and len(args) >= 3:
                 raw_pat = eval_str(args[1])
                 if raw_pat is not None:
-                    methods = re.findall(r'"([A-Za-z]+)"', _get_node_text(args[0], source_bytes))
-                    http_method = ",".join(m.upper() for m in methods) if methods else "ANY"
+                    methods = _extract_match_methods(args[0], source_bytes, raw_imports_by_local)
+                    http_method = ",".join(methods) if methods else "ANY"
                     split_methods = True
                     route_path = raw_pat
                     handler_node = args[-1]
                     extra_mw_nodes = args[2:-1]
+            elif method_name == "StaticFS" and len(args) >= 2:
+                raw_pat = eval_str(args[0])
+                if raw_pat is not None:
+                    http_method = "GET,HEAD"
+                    split_methods = True
+                    route_path = _join_route(raw_pat, "/*filepath")
 
         # 3. echo: GET/POST/.../Any/Add
         elif (fw == "echo" or (not fw and has_echo)) and (
@@ -1880,10 +2102,10 @@ class GoPlugin(LanguagePlugin):
                     route_path = raw_pat
                     handler_node = args[1]
             elif method_name in ("Method", "MethodFunc") and len(args) >= 3:
-                m_str = _unquote_go_string(args[0], source_bytes)
+                m_str = _resolve_http_method_token(args[0], source_bytes, raw_imports_by_local)
                 raw_pat = eval_str(args[1])
                 if m_str and raw_pat is not None:
-                    http_method = m_str.upper()
+                    http_method = m_str
                     route_path = raw_pat
                     handler_node = args[2]
 
