@@ -534,6 +534,7 @@ def _extract_nestjs_bootstrap_config(
         if b"setGlobalPrefix" not in source_bytes and b"enableVersioning" not in source_bytes:
             continue
         const_values: dict[str, str] = {}
+        const_symbols: dict[str, str] = {}
         stack: list[Node] = [tree.root_node]
         calls: list[tuple[str, list[Node]]] = []
         while stack:
@@ -542,9 +543,13 @@ def _extract_nestjs_bootstrap_config(
                 name_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if name_node is not None and name_node.type == "identifier":
+                    var_name = _get_node_text(name_node, source_bytes)
                     lit = _extract_literal_or_default_string(val_node, const_values, source_bytes)
                     if lit is not None:
-                        const_values[_get_node_text(name_node, source_bytes)] = lit
+                        const_values[var_name] = lit
+                    sym = _unwrap_ts_value(val_node)
+                    if sym is not None and sym.type == "member_expression":
+                        const_symbols[var_name] = _get_node_text(sym, source_bytes)
             elif node.type == "call_expression":
                 fn_node = node.child_by_field_name("function")
                 if fn_node is not None and fn_node.type == "member_expression":
@@ -594,29 +599,35 @@ def _extract_nestjs_bootstrap_config(
                     continue
                 opts = _unwrap_ts_value(args[0])
                 if opts is not None and opts.type == "object":
-                    type_node = _object_property(opts, "type", source_bytes)
-                    if type_node is None:
+                    type_node = _unwrap_ts_value(_object_property(opts, "type", source_bytes))
+                    type_text: str | None = None
+                    if type_node is not None:
+                        type_text = _extract_literal_or_default_string(
+                            type_node, const_values, source_bytes
+                        )
+                        if type_text is None and type_node.type == "member_expression":
+                            type_text = _get_node_text(type_node, source_bytes)
+                        elif type_text is None:
+                            type_text = const_symbols.get(_get_node_text(type_node, source_bytes))
+                    if type_text is None or type_text.endswith("URI") or type_text.lower() == "uri":
                         uri_versioning = True
-                    else:
-                        type_text = _get_node_text(type_node, source_bytes).strip()
-                        type_str = _string_value(type_node, source_bytes)
-                        if type_text.endswith("URI") or (
-                            type_str is not None and type_str.lower() == "uri"
-                        ):
-                            uri_versioning = True
                     vp_node = _object_property(opts, "prefix", source_bytes)
                     if vp_node is not None:
                         if vp_node.type == "false":
                             version_prefix = ""
                         else:
-                            vp_val = _string_value(vp_node, source_bytes)
+                            vp_val = _extract_literal_or_default_string(
+                                vp_node, const_values, source_bytes
+                            )
                             if vp_val is not None:
                                 version_prefix = vp_val
-                    dv_node = _object_property(opts, "defaultVersion", source_bytes)
-                    if dv_node is not None:
-                        dv_val = _string_value(dv_node, source_bytes)
-                        if dv_val is not None:
-                            default_version = dv_val
+                    dv_val = _extract_literal_or_default_string(
+                        _object_property(opts, "defaultVersion", source_bytes),
+                        const_values,
+                        source_bytes,
+                    )
+                    if dv_val is not None:
+                        default_version = dv_val
 
     return _NestBootstrapConfig(
         global_prefix=global_prefix,
@@ -697,12 +708,17 @@ def _extract_string_or_list(
     return []
 
 
-def _extract_version_values(node: Node | None, source_bytes: bytes) -> list[str]:
-    """Extract NestJS version string(s), mapping ``VERSION_NEUTRAL`` to ``""``."""
+def _extract_version_values(
+    node: Node | None, const_values: dict[str, str], source_bytes: bytes
+) -> list[str] | None:
+    """Extract NestJS version string(s), mapping ``VERSION_NEUTRAL`` to ``""``.
+
+    Returns None when the version cannot be resolved, so callers inherit the outer version.
+    """
     node = _unwrap_ts_value(node)
     if node is None:
-        return []
-    val = _string_value(node, source_bytes)
+        return None
+    val = _extract_literal_or_default_string(node, const_values, source_bytes)
     if val is not None:
         return [val]
     if (
@@ -715,9 +731,12 @@ def _extract_version_values(node: Node | None, source_bytes: bytes) -> list[str]
         for elem in node.children:
             if elem.type in ("[", "]", ",", "comment"):
                 continue
-            out.extend(_extract_version_values(elem, source_bytes))
+            elem_vals = _extract_version_values(elem, const_values, source_bytes)
+            if elem_vals is None:
+                return None
+            out.extend(elem_vals)
         return out
-    return []
+    return None
 
 
 def _extract_nestjs_controller_meta(
@@ -739,12 +758,15 @@ def _extract_nestjs_controller_meta(
                     path_node = _object_property(first, "path", source_bytes)
                     paths = _extract_string_or_list(path_node, const_values, source_bytes)
                     ver_node = _object_property(first, "version", source_bytes)
-                    if ver_node is not None:
-                        versions = _extract_version_values(ver_node, source_bytes)
+                    ver_vals = _extract_version_values(ver_node, const_values, source_bytes)
+                    if ver_vals is not None:
+                        versions = ver_vals
                 else:
                     paths = _extract_string_or_list(first, const_values, source_bytes)
         elif name == "Version" and args:
-            versions = _extract_version_values(args[0], source_bytes)
+            ver_vals = _extract_version_values(args[0], const_values, source_bytes)
+            if ver_vals is not None:
+                versions = ver_vals
     if not found:
         return None
     return paths, versions
@@ -843,7 +865,9 @@ def _extract_nestjs_routes(
                         for mp in m_paths:
                             route_specs.append((http_method, mp))
                     elif d_name == "Version" and d_args:
-                        method_versions = _extract_version_values(d_args[0], source_bytes)
+                        method_versions = _extract_version_values(
+                            d_args[0], const_values, source_bytes
+                        )
 
                 if not route_specs:
                     continue

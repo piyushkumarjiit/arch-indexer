@@ -364,3 +364,80 @@ def test_nestjs_object_controller_shorthand_path(tmp_path: Path) -> None:
 
     routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
     assert routes == {("GET", "/v1/users/:id")}
+
+
+def test_nestjs_versions_and_versioning_options_resolve_module_consts(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "const type = VersioningType.URI;\n"
+        "const DEFAULT_VERSION = '7';\n"
+        "const VERSION_PREFIX = 'ver';\n"
+        "async function bootstrap() {\n"
+        "  app.setGlobalPrefix('api');\n"
+        "  app.enableVersioning({\n"
+        "    type, prefix: VERSION_PREFIX, defaultVersion: DEFAULT_VERSION,\n"
+        "  });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get, Version } from '@nestjs/common';\n"
+        "import { IMPORTED_VERSION } from './versions';\n"
+        "const API_VERSION = '1';\n"
+        "const version = '2';\n"
+        "const V3 = '3';\n"
+        "@Controller({ path: 'users', version: API_VERSION })\n"
+        "export class UsersController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "\n"
+        "  @Version(V3)\n"
+        "  @Get('latest')\n"
+        "  latest() {}\n"
+        "}\n"
+        "@Controller({ path: 'teams', version })\n"
+        "export class TeamsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+        "@Version(IMPORTED_VERSION)\n"
+        "@Controller('orgs')\n"
+        "export class OrgsController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {
+        ("GET", "/api/ver1/users/:id"),
+        ("GET", "/api/ver3/users/latest"),
+        ("GET", "/api/ver2/teams"),
+        ("GET", "/api/ver7/orgs"),
+    }
+
+
+def test_nestjs_shorthand_non_uri_versioning_type_adds_no_segment(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.ts").write_text(
+        "import { VersioningType } from '@nestjs/common';\n"
+        "const type = VersioningType.HEADER;\n"
+        "async function bootstrap() {\n"
+        "  app.enableVersioning({ type, header: 'X-Version' });\n"
+        "}\n"
+        "bootstrap();\n"
+    )
+    (src_dir / "users.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller({ path: 'users', version: '1' })\n"
+        "export class UsersController {\n"
+        "  @Get()\n"
+        "  list() {}\n"
+        "}\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_nestjs_files(tmp_path)}
+    assert routes == {("GET", "/users")}
