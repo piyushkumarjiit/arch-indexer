@@ -825,6 +825,9 @@ class GoPlugin(LanguagePlugin):
             known_fqnames.update(s["fqname"] for s in symbol_records)
             known_names.update(build_name_table(symbol_records, file_records))
 
+        non_callable_fqnames = frozenset(
+            s["fqname"] for s in symbol_records if s["kind"] not in ("function", "method")
+        )
         internal_import_map = self._build_internal_import_map(unit, file_records, symbol_context)
 
         # Index struct field types per package module so `s.db.Query(...)` resolves across files.
@@ -877,6 +880,7 @@ class GoPlugin(LanguagePlugin):
                 fn_mounts=fn_mounts,
                 local_mounts=local_mounts,
                 ret_types=ret_types,
+                non_callable_fqnames=non_callable_fqnames,
             )
 
         return IndexResult(
@@ -1297,6 +1301,7 @@ class GoPlugin(LanguagePlugin):
         fn_mounts: dict[str, list[str]] | None = None,
         local_mounts: dict[tuple[str, str], list[str]] | None = None,
         ret_types: dict[str, str] | None = None,
+        non_callable_fqnames: frozenset[str] = frozenset(),
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
         ret_types = ret_types or {}
@@ -1508,6 +1513,30 @@ class GoPlugin(LanguagePlugin):
                 return known_names[fn_text], True
             return fn_text, False
 
+        def _is_indexed_callable(fq: str, is_int: bool) -> bool:
+            return is_int and fq in known_fqnames and fq not in non_callable_fqnames
+
+        def _is_handler_adapter(fn_txt: str) -> bool:
+            head, _, tail = fn_txt.rpartition(".")
+            if not head:
+                return tail == "HandlerFunc"
+            pkg = raw_imports_by_local.get(head, "")
+            if tail == "HandlerFunc":
+                return pkg == "net/http"
+            return tail in ("WrapF", "WrapH") and pkg.endswith("gin-gonic/gin")
+
+        def _callee_head(node: Node | None) -> str:
+            while node is not None:
+                if node.type == "identifier":
+                    return _get_node_text(node, source_bytes)
+                if node.type in ("call_expression", "type_instantiation_expression"):
+                    node = node.child_by_field_name("function")
+                elif node.type == "selector_expression":
+                    node = node.child_by_field_name("operand")
+                else:
+                    return ""
+            return ""
+
         def resolve_handler(
             arg_node: Node | None,
             enclosing_fq: str | None,
@@ -1516,59 +1545,58 @@ class GoPlugin(LanguagePlugin):
         ) -> tuple[str, str | None]:
             if arg_node is None:
                 return "", enclosing_fq
+            fallback = (
+                enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler",
+                enclosing_fq,
+            )
             if arg_node.type == "func_literal":
                 body = arg_node.child_by_field_name("body")
                 stmts = [c for c in body.named_children if c.type != "comment"] if body else []
-                if len(stmts) == 1 and stmts[0].type == "expression_statement":
-                    expr = stmts[0].named_children[0] if stmts[0].named_children else None
-                    params_node = arg_node.child_by_field_name("parameters")
-                    params = {
-                        _get_node_text(n, source_bytes)
-                        for decl in (params_node.named_children if params_node else [])
-                        for n in decl.children_by_field_name("name")
-                    }
-                    call_args = (
-                        _arg_nodes(expr.child_by_field_name("arguments"))
-                        if expr is not None and expr.type == "call_expression"
-                        else []
-                    )
-                    forwards = bool(call_args) and all(
-                        a.type == "identifier" and _get_node_text(a, source_bytes) in params
+                if len(stmts) != 1 or stmts[0].type != "expression_statement":
+                    return fallback
+                expr = stmts[0].named_children[0] if stmts[0].named_children else None
+                if expr is None or expr.type != "call_expression":
+                    return fallback
+                params_node = arg_node.child_by_field_name("parameters")
+                param_names = {
+                    _get_node_text(n, source_bytes)
+                    for decl in (params_node.named_children if params_node else [])
+                    for n in decl.children_by_field_name("name")
+                }
+                call_args = _arg_nodes(expr.child_by_field_name("arguments"))
+                target = expr.child_by_field_name("function")
+                if (
+                    not param_names
+                    or not call_args
+                    or not all(
+                        a.type == "identifier" and _get_node_text(a, source_bytes) in param_names
                         for a in call_args
                     )
-                    if forwards and expr is not None:
-                        target = expr.child_by_field_name("function")
-                        if target is not None and target.type == "call_expression":
-                            return resolve_handler(
-                                target, enclosing_fq, local_types, recv_struct_fq
-                            )
-                        return resolve_handler(expr, enclosing_fq, local_types, recv_struct_fq)
-                return (
-                    enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler",
-                    enclosing_fq,
-                )
+                    or _callee_head(target) in param_names
+                ):
+                    return fallback
+                inner = target if target is not None and target.type == "call_expression" else expr
+                return resolve_handler(inner, enclosing_fq, local_types, recv_struct_fq)
             if arg_node.type == "call_expression":
                 fn = arg_node.child_by_field_name("function")
                 if fn is not None and fn.type == "type_instantiation_expression":
                     fn = fn.child_by_field_name("function")
-                if fn is not None and fn.type in ("identifier", "selector_expression"):
-                    fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-                    c_args = _arg_nodes(arg_node.child_by_field_name("arguments"))
-                    if (
-                        fn_txt in ("http.HandlerFunc", "HandlerFunc", "gin.WrapF", "gin.WrapH")
-                        and len(c_args) == 1
-                    ):
-                        return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
-                    fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                    return fn_txt.rsplit(".", 1)[-1], fq if is_int else enclosing_fq
-            txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
+                if fn is None or fn.type not in ("identifier", "selector_expression"):
+                    return fallback
+                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                c_args = _arg_nodes(arg_node.child_by_field_name("arguments"))
+                if _is_handler_adapter(fn_txt) and len(c_args) == 1:
+                    return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
+                fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                if _is_indexed_callable(fq, is_int):
+                    return fn_txt.rsplit(".", 1)[-1], fq
+                return fallback
             if arg_node.type in ("identifier", "selector_expression"):
+                txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
                 fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
-                short = txt.rsplit(".", 1)[-1]
-                if is_int or "." in txt:
-                    return short, fq
-                return short, f"{module_name}.{short}" if module_name else short
-            return txt.rsplit(".", 1)[-1], enclosing_fq
+                if _is_indexed_callable(fq, is_int):
+                    return txt.rsplit(".", 1)[-1], fq
+            return fallback
 
         def router_info_from_type(type_text: str) -> str | None:
             low = type_text.lower()

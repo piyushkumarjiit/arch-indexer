@@ -343,3 +343,73 @@ func main() {
     assert by_route[("HEAD", "/image/*filepath")] == "main.main"
     s_symbols = {sym for (_m, route), sym in by_route.items() if route == "/s"}
     assert s_symbols == {"main.main"}
+
+
+def test_handler_symbol_is_indexed_callable_or_enclosing(tmp_path: Path) -> None:
+    repo = tmp_path / "callable_invariant"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n", encoding="utf-8")
+
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+\tginpkg "github.com/gin-gonic/gin"
+\t"github.com/go-chi/chi/v5"
+\t"github.com/prometheus/client_golang/prometheus/promhttp"
+\text "github.com/example/ext"
+)
+
+type CustomHandler struct{}
+
+func (h *CustomHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+
+func list(w http.ResponseWriter, r *http.Request) {}
+func getPlaylist() http.HandlerFunc { return nil }
+func directWrap(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tg := gin.Default()
+\tg.GET("/wrapf", gin.WrapF(list))
+\tg.GET("/alias", ginpkg.WrapF(list))
+\tmux := http.NewServeMux()
+\tg.GET("/mux", gin.WrapH(mux))
+\tfs := http.FileServer(http.Dir("/tmp"))
+\tg.GET("/fs", gin.WrapH(fs))
+\tg.GET("/metrics", gin.WrapH(promhttp.Handler()))
+\tch := &CustomHandler{}
+\tg.GET("/custom", gin.WrapH(ch))
+\tg.GET("/redirect", func(c *gin.Context) { c.Redirect(302, "/x") })
+\tg.GET("/shadow", func(a *gin.Context) { a.JSON(a) })
+
+\tr := chi.NewRouter()
+\tr.Get("/hf", http.HandlerFunc(list))
+\tvar localVar http.HandlerFunc
+\tr.Get("/localvar", http.HandlerFunc(localVar))
+\tr.Get("/playlist", func(w http.ResponseWriter, r *http.Request) { getPlaylist()(w, r) })
+\tr.Get("/direct", func(w http.ResponseWriter, r *http.Request) { directWrap(w, r) })
+\tr.Get("/ext", func(w http.ResponseWriter, r *http.Request) { ext.Handle(w, r) })
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {ep["route_or_trigger"]: ep["symbol_fqname"] for ep in eps}
+    for route in ("/wrapf", "/alias", "/hf"):
+        assert by_route[route] == "main.list", route
+    assert by_route["/playlist"] == "main.getPlaylist"
+    assert by_route["/direct"] == "main.directWrap"
+    for route in (
+        "/mux",
+        "/fs",
+        "/metrics",
+        "/custom",
+        "/redirect",
+        "/shadow",
+        "/localvar",
+        "/ext",
+    ):
+        assert by_route[route] == "main.main", route
