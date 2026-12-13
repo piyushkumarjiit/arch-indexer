@@ -193,8 +193,102 @@ def test_fastify_autoload_nested_routes_and_auto_prefix(tmp_path: Path) -> None:
     assert ("POST", "/api/tasks") in by_key
     assert ("GET", "/api/tasks/:id") in by_key
     assert ("GET", "/api/tasks/download/csv") in by_key
-    assert ("GET", "/v2/custom/ping") in by_key
+    assert ("GET", "/legacy/v2/custom/ping") in by_key
     assert len(routes) == 7
+
+
+def test_fastify_autoload_prefix_override_and_exported_only(tmp_path: Path) -> None:
+    """@fastify/autoload README: ``prefixOverride`` replaces the folder prefix ('' drops it),
+    ``autoPrefix`` is appended to it, and only exported values are read by autoload."""
+    routes_dir = tmp_path / "src" / "routes"
+    for sub in ("override", "dropped", "private", "cjs"):
+        (routes_dir / sub).mkdir(parents=True)
+    (tmp_path / "src" / "app.ts").write_text(
+        "import AutoLoad from '@fastify/autoload';\n"
+        "import { join } from 'node:path';\n"
+        "import { FastifyInstance } from 'fastify';\n"
+        "\n"
+        "export default async function app(fastify: FastifyInstance) {\n"
+        "  fastify.register(AutoLoad, {\n"
+        "    dir: join(__dirname, 'routes'),\n"
+        "    options: { prefix: '/api' },\n"
+        "  });\n"
+        "}\n"
+    )
+    (routes_dir / "override" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "export const prefixOverride = '/custom';\n"
+        "export default async function plugin(fastify: FastifyInstance) {\n"
+        "  fastify.get('/a', async () => 'a');\n"
+        "}\n"
+    )
+    (routes_dir / "dropped" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "export const prefixOverride = '';\n"
+        "export default async function plugin(fastify: FastifyInstance) {\n"
+        "  fastify.get('/b', async () => 'b');\n"
+        "}\n"
+    )
+    (routes_dir / "private" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "const autoPrefix = '/ignored';\n"
+        "export default async function plugin(fastify: FastifyInstance) {\n"
+        "  fastify.get('/c', async () => autoPrefix);\n"
+        "}\n"
+    )
+    (routes_dir / "cjs" / "index.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "module.exports = async function (fastify: FastifyInstance) {\n"
+        "  fastify.get('/d', async () => 'd');\n"
+        "};\n"
+        "module.exports.autoPrefix = '/v3';\n"
+    )
+    (tmp_path / "src" / "standalone.ts").write_text(
+        "import Fastify from 'fastify';\n"
+        "export const autoPrefix = '/not-autoloaded';\n"
+        "const app = Fastify();\n"
+        "app.get('/e', async () => 'e');\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_fastify_files(tmp_path)}
+
+    assert ("GET", "/api/custom/a") in routes
+    assert ("GET", "/api/b") in routes
+    assert ("GET", "/api/private/c") in routes
+    assert ("GET", "/api/cjs/v3/d") in routes
+    assert ("GET", "/e") in routes
+    assert not any("ignored" in r or "not-autoloaded" in r for _, r in routes)
+
+
+def test_fastify_inline_register_prefix_composes(tmp_path: Path) -> None:
+    """Fastify docs: ``register(plugin, { prefix })`` prefixes every route of ``plugin``
+    and nested registers compose outer-to-inner."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "server.ts").write_text(
+        "import Fastify, { FastifyInstance } from 'fastify';\n"
+        "\n"
+        "const V1 = '/v1';\n"
+        "const app = Fastify();\n"
+        "app.get('/health', async () => 'ok');\n"
+        "app.register(async (api) => {\n"
+        "  api.get('/users', async () => []);\n"
+        "  api.register(async (admin: FastifyInstance) => {\n"
+        "    admin.route({ method: 'DELETE', url: '/users/:id', handler: async () => null });\n"
+        "  }, { prefix: '/admin' });\n"
+        "}, { prefix: V1 });\n"
+        "app.register(async (open) => {\n"
+        "  open.get('/status', async () => 'up');\n"
+        "});\n"
+    )
+
+    routes = {(r["method"], r["route_or_trigger"]) for r in _index_fastify_files(tmp_path)}
+
+    assert routes == {
+        ("GET", "/health"),
+        ("GET", "/v1/users"),
+        ("DELETE", "/v1/admin/users/:id"),
+        ("GET", "/status"),
+    }
 
 
 def test_fastify_autoload_esm_url_and_mount_prefix(tmp_path: Path) -> None:
