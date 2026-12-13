@@ -296,6 +296,27 @@ def _extract_string_literal(node: Node | None, source_bytes: bytes) -> str | Non
     return value if isinstance(value, str) else None
 
 
+def _string_content_value(node: Node, source_bytes: bytes, raw: bool) -> str | None:
+    """Return the literal text of an f-string ``string_content`` node with escapes applied."""
+    parts: list[str] = []
+    pos = node.start_byte
+    for child in node.children:
+        parts.append(source_bytes[pos : child.start_byte].decode("utf-8", errors="replace"))
+        text = _get_node_text(child, source_bytes)
+        if child.type == "escape_interpolation":
+            parts.append(text[0])
+        elif child.type == "escape_sequence" and not raw:
+            try:
+                parts.append(ast.literal_eval(f'"{text}"'))
+            except (SyntaxError, ValueError):
+                return None
+        else:
+            parts.append(text)
+        pos = child.end_byte
+    parts.append(source_bytes[pos : node.end_byte].decode("utf-8", errors="replace"))
+    return "".join(parts)
+
+
 def _get_call_kwarg(
     call_node: Node, source_bytes: bytes, kwarg_names: tuple[str, ...]
 ) -> Node | None:
@@ -522,12 +543,17 @@ class _ModuleFacts:
     importable: str
     is_package: bool
     project: str
+    source_bytes: bytes = b""
     # local name -> importable dotted target of an import
     bindings: dict[str, str] = field(default_factory=dict)
     # module-level ``name = callee(...)`` -> callee text (None when not a call)
     variables: dict[str, str | None] = field(default_factory=dict)
     # module-level ``NAME = "/literal"`` -> string value
     string_constants: dict[str, str] = field(default_factory=dict)
+    # module-level ``NAME = <expr>`` AST nodes for non-literal string expressions
+    string_const_nodes: dict[str, Node] = field(default_factory=dict)
+    # ``(class_name, attr_name)`` -> default value AST node
+    class_attr_nodes: dict[tuple[str, str], Node] = field(default_factory=dict)
     # ``name = callee(...)`` in any scope (covers app factories such as ``create_app``)
     scoped_calls: dict[str, str] = field(default_factory=dict)
     functions: dict[str, _FunctionFacts] = field(default_factory=dict)
@@ -539,6 +565,8 @@ class _ModuleFacts:
     classes: dict[str, list[str]] = field(default_factory=dict)
     # ``router = APIRouter(prefix=...)`` -> literal prefix (``url_prefix`` for Flask)
     router_prefixes: dict[str, str] = field(default_factory=dict)
+    # ``router = APIRouter(prefix=<expr>)`` AST nodes for non-literal prefixes
+    router_prefix_nodes: dict[str, Node] = field(default_factory=dict)
     # ``router = APIRouter(dependencies=[...])`` -> ``(marker, dependency_text)``
     router_dependencies: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     # qualname (``fn`` or ``Cls.method``) -> ``(is_class_factory, raw_type_text)``
@@ -700,7 +728,7 @@ def _gather_module_facts(
     project: str,
 ) -> _ModuleFacts:
     """Collect the imports, variables, functions, classes and router facts a module defines."""
-    facts = _ModuleFacts(module, importable, is_package, project)
+    facts = _ModuleFacts(module, importable, is_package, project, source_bytes=source_bytes)
     stack: list[tuple[Node, bool, str | None]] = [(root, True, None)]
     while stack:
         node, module_level, class_scope = stack.pop()
@@ -718,6 +746,8 @@ def _gather_module_facts(
                     const_str = _extract_string_literal(right, source_bytes)
                     if const_str is not None:
                         facts.string_constants.setdefault(name, const_str)
+                    elif right is not None:
+                        facts.string_const_nodes.setdefault(name, right)
                     if right is not None and right.type == "subscript":
                         deps = [
                             (marker, text)
@@ -727,11 +757,13 @@ def _gather_module_facts(
                         if deps:
                             facts.aliases.setdefault(name, deps)
                     elif right is not None and right.type == "call":
-                        prefix = _get_call_kwarg_string(
-                            right, source_bytes, ("prefix", "url_prefix")
-                        )
-                        if prefix is not None:
-                            facts.router_prefixes.setdefault(name, prefix)
+                        prefix_node = _get_call_kwarg(right, source_bytes, ("prefix", "url_prefix"))
+                        if prefix_node is not None:
+                            prefix = _extract_string_literal(prefix_node, source_bytes)
+                            if prefix is not None:
+                                facts.router_prefixes.setdefault(name, prefix)
+                            else:
+                                facts.router_prefix_nodes.setdefault(name, prefix_node)
                         deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
                         if deps_val is not None:
                             deps = [
@@ -739,6 +771,19 @@ def _gather_module_facts(
                             ]
                             if deps:
                                 facts.router_dependencies.setdefault(name, deps)
+                elif class_scope is not None and right is not None:
+                    attr_node = right
+                    if (
+                        right.type == "call"
+                        and callee
+                        and callee.rsplit(".", 1)[-1] in ("Field", "field")
+                    ):
+                        default_arg = _get_call_kwarg(right, source_bytes, ("default",))
+                        if default_arg is None:
+                            default_arg = _nth_positional_arg(right, 0)
+                        if default_arg is not None:
+                            attr_node = default_arg
+                    facts.class_attr_nodes.setdefault((class_scope, name), attr_node)
                 if callee is not None:
                     facts.scoped_calls.setdefault(name, callee)
         elif node.type == "function_definition" and (module_level or class_scope is not None):
@@ -793,7 +838,11 @@ def _gather_module_facts(
                     stack.append((body, False, cls_name))
                 continue
         nested = module_level and node.type not in ("function_definition", "class_definition")
-        child_cls = class_scope if node.type in ("decorated_definition", "block") else None
+        child_cls = (
+            class_scope
+            if node.type in ("decorated_definition", "block", "expression_statement")
+            else None
+        )
         stack.extend((child, nested, child_cls) for child in reversed(node.children))
     return facts
 
@@ -951,15 +1000,172 @@ class _Resolver:
                 return self.resolve(module, rest, depth)
         return ("external", dotted, "")
 
-    def resolve_string_constant(self, module: str, expr_text: str) -> str | None:
-        """Resolve a module-level or imported top-level string constant expression."""
+    def _resolve_instance_class(self, module: str, obj_text: str) -> tuple[str, str] | None:
+        """Resolve a class or class-instance expression to ``(cls_module, cls_name)``."""
+        obj_target = self.resolve(module, obj_text)
+        if obj_target is not None and obj_target[0] == "internal":
+            obj_mod, obj_name = obj_target[1], obj_target[2]
+            obj_facts = self.facts(obj_mod)
+            if obj_facts is None:
+                return None
+            if obj_name in obj_facts.classes:
+                return (obj_mod, obj_name)
+            callee = obj_facts.variables.get(obj_name)
+            callee_mod = obj_mod
+        elif obj_target is None and "." not in obj_text:
+            mod_facts = self.facts(module)
+            callee = mod_facts.scoped_calls.get(obj_text) if mod_facts is not None else None
+            callee_mod = module
+        else:
+            return None
+
+        if not callee:
+            return None
+        callee_target = self.resolve(callee_mod, callee)
+        if callee_target is None or callee_target[0] != "internal":
+            return None
+        c_mod, c_name = callee_target[1], callee_target[2]
+        c_facts = self.facts(c_mod)
+        if c_facts is None:
+            return None
+        if c_name in c_facts.classes:
+            return (c_mod, c_name)
+        ret = c_facts.return_types.get(c_name)
+        if ret is not None:
+            ret_target = self.resolve(c_mod, ret[1])
+            if ret_target is not None and ret_target[0] == "internal":
+                r_facts = self.facts(ret_target[1])
+                if r_facts is not None and ret_target[2] in r_facts.classes:
+                    return (ret_target[1], ret_target[2])
+        return None
+
+    def _resolve_class_attr_string(
+        self, cls_mod: str, cls_name: str, attr: str, depth: int
+    ) -> str | None:
+        """Resolve a string attribute default on ``cls_mod.cls_name`` or its bases."""
+        cls_fq = f"{cls_mod}.{cls_name}"
+        visited: set[str] = set()
+        queue = [cls_fq]
+        for _ in range(6):
+            if not queue:
+                break
+            next_queue: list[str] = []
+            for cur_fq in queue:
+                if cur_fq in visited:
+                    continue
+                visited.add(cur_fq)
+                m_name, sep, c_name = cur_fq.rpartition(".")
+                if not sep:
+                    continue
+                facts = self.facts(m_name)
+                if facts is not None and (c_name, attr) in facts.class_attr_nodes:
+                    return self.resolve_string_expr(
+                        m_name,
+                        facts.class_attr_nodes[(c_name, attr)],
+                        facts.source_bytes,
+                        depth + 1,
+                    )
+                next_queue.extend(b for b in self.class_bases(cur_fq) if b not in visited)
+            queue = next_queue
+        return None
+
+    def resolve_string_constant(self, module: str, expr_text: str, depth: int = 0) -> str | None:
+        """Resolve a module-level, imported, or class/instance string constant expression."""
+        if depth > MAX_RESOLVE_DEPTH or not expr_text:
+            return None
         target = self.resolve(module, expr_text)
-        if target is None or target[0] != "internal":
+        if target is not None and target[0] == "internal":
+            facts = self.facts(target[1])
+            if facts is None:
+                return None
+            if target[2] in facts.string_constants:
+                return facts.string_constants[target[2]]
+            expr_node = facts.string_const_nodes.get(target[2])
+            if expr_node is not None:
+                return self.resolve_string_expr(target[1], expr_node, facts.source_bytes, depth + 1)
             return None
-        facts = self.facts(target[1])
-        if facts is None:
+
+        obj_text, dot, attr = expr_text.rpartition(".")
+        if not dot or not attr:
             return None
-        return facts.string_constants.get(target[2])
+        cls_info = self._resolve_instance_class(module, obj_text)
+        if cls_info is None:
+            return None
+        return self._resolve_class_attr_string(cls_info[0], cls_info[1], attr, depth)
+
+    def resolve_string_expr(
+        self, module: str, node: Node | None, source_bytes: bytes, depth: int = 0
+    ) -> str | None:
+        """Resolve a string literal, constant/attribute ref, f-string, or ``+`` concat."""
+        if node is None or depth > MAX_RESOLVE_DEPTH:
+            return None
+        while node is not None and node.type == "parenthesized_expression":
+            node = node.named_children[0] if node.named_children else None
+        if node is None:
+            return None
+
+        lit = _extract_string_literal(node, source_bytes)
+        if lit is not None:
+            return lit
+
+        if node.type == "concatenated_string":
+            parts: list[str] = []
+            for child in node.named_children:
+                if child.type == "comment":
+                    continue
+                part = self.resolve_string_expr(module, child, source_bytes, depth + 1)
+                if part is None:
+                    return None
+                parts.append(part)
+            return "".join(parts) if parts else None
+
+        if node.type == "string":
+            parts = []
+            raw = False
+            for child in node.children:
+                if child.type == "string_start":
+                    prefix = _get_node_text(child, source_bytes).lower()
+                    if "b" in prefix:
+                        return None
+                    raw = "r" in prefix
+                elif child.type == "string_content":
+                    content = _string_content_value(child, source_bytes, raw)
+                    if content is None:
+                        return None
+                    parts.append(content)
+                elif child.type == "interpolation":
+                    if any(
+                        c.type in ("format_specifier", "type_conversion") for c in child.children
+                    ):
+                        return None
+                    expr = child.child_by_field_name("expression")
+                    val = self.resolve_string_expr(module, expr, source_bytes, depth + 1)
+                    if val is None:
+                        return None
+                    parts.append(val)
+            return "".join(parts)
+
+        if node.type == "binary_operator":
+            op = node.child_by_field_name("operator")
+            if op is not None and _get_node_text(op, source_bytes) == "+":
+                left_val = self.resolve_string_expr(
+                    module, node.child_by_field_name("left"), source_bytes, depth + 1
+                )
+                if left_val is None:
+                    return None
+                right_val = self.resolve_string_expr(
+                    module, node.child_by_field_name("right"), source_bytes, depth + 1
+                )
+                if right_val is None:
+                    return None
+                return left_val + right_val
+            return None
+
+        if node.type in ("identifier", "attribute"):
+            expr_text = re.sub(r"\s+", "", _get_node_text(node, source_bytes))
+            return self.resolve_string_constant(module, expr_text, depth + 1)
+
+        return None
 
     def factory_kind(self, module: str, callee: str, depth: int = 0) -> str | None:
         """Kind of the object a factory call creates, or ``None`` when unresolved."""
@@ -1024,7 +1230,18 @@ class _Resolver:
         if target[0] != "internal":
             return ""
         facts = self.facts(target[1])
-        return (facts.router_prefixes.get(target[2], "") or "") if facts is not None else ""
+        if facts is None:
+            return ""
+        prefix = facts.router_prefixes.get(target[2])
+        if prefix is not None:
+            return prefix
+        prefix_node = facts.router_prefix_nodes.get(target[2])
+        if prefix_node is not None:
+            resolved = self.resolve_string_expr(target[1], prefix_node, facts.source_bytes)
+            if resolved is not None:
+                facts.router_prefixes[target[2]] = resolved
+                return resolved
+        return ""
 
     def get_router_dependencies(self, target: _Target) -> list[tuple[str, str, str]]:
         if target[0] != "internal":
@@ -2104,7 +2321,8 @@ class PythonPlugin(LanguagePlugin):
             )
 
         parent_target = resolver.resolve(module_name, receiver)
-        prefix = _get_call_kwarg_string(call, source_bytes, ("prefix", "url_prefix"))
+        prefix_node = _get_call_kwarg(call, source_bytes, ("prefix", "url_prefix"))
+        prefix = resolver.resolve_string_expr(module_name, prefix_node, source_bytes)
         mount_deps: list[tuple[str, str, str]] = []
         deps_val = _get_call_kwarg(call, source_bytes, ("dependencies",))
         if deps_val is not None:

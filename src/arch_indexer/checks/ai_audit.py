@@ -8,6 +8,7 @@ unprotected mutating routes, and potential secrets.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -41,6 +42,29 @@ _PUBLIC_AUTH_INFRA_SEGMENTS = frozenset(
         "callback",
     }
 )
+_PUBLIC_AUTH_COMPOUND_SEGMENTS = frozenset(
+    {
+        "reset-password",
+        "password-reset",
+        "forgot-password",
+        "password-forgot",
+        "password-recovery",
+        "recover-password",
+    }
+)
+_PUBLIC_AUTH_SEGMENT_PAIRS = frozenset(
+    {
+        ("reset", "password"),
+        ("password", "reset"),
+        ("forgot", "password"),
+        ("password", "forgot"),
+        ("recover", "password"),
+        ("password", "recover"),
+        ("recovery", "password"),
+        ("password", "recovery"),
+    }
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _HIGH_CONFIDENCE_SECRET_KINDS = frozenset(
     {
         "aws_access_key",
@@ -423,10 +447,22 @@ def _parse_auth_symbols(raw: Any) -> list[str]:
     return []
 
 
+def _norm_segment(seg: str) -> str:
+    return _CAMEL_BOUNDARY_RE.sub(r"\1-\2", seg).replace("_", "-").lower()
+
+
 def _is_public_allowlisted_route(route: str) -> bool:
-    path = route.split("?", 1)[0].strip().lower()
+    path = route.split("?", 1)[0].strip()
     segs = [s for s in path.split("/") if s]
-    return any(seg in _PUBLIC_AUTH_INFRA_SEGMENTS for seg in segs)
+    if any(seg.lower() in _PUBLIC_AUTH_INFRA_SEGMENTS for seg in segs):
+        return True
+    norm_segs = [_norm_segment(seg) for seg in segs]
+    if any(seg in _PUBLIC_AUTH_COMPOUND_SEGMENTS for seg in norm_segs):
+        return True
+    return any(
+        (norm_segs[i], norm_segs[i + 1]) in _PUBLIC_AUTH_SEGMENT_PAIRS
+        for i in range(len(norm_segs) - 1)
+    )
 
 
 def _collect_unprotected_mutating_routes(

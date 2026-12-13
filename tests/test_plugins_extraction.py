@@ -2102,18 +2102,24 @@ app.register_blueprint(parent_bp, url_prefix='/root')
 
 
 def test_python_literal_prefixes_and_ast_decorator_args(tmp_path: Path):
-    """Non-literal prefixes are ignored; AST decorator args handle nested calls and kwargs."""
+    """Static literal, concat, and class-default prefixes resolve; unresolvable dynamic
+    prefixes and None are ignored; AST decorator args handle nested calls and kwargs."""
     res = _run_single_file(
         PythonPlugin(),
         tmp_path,
         "api.py",
         b"""
+import os
 from fastapi import APIRouter, Depends, FastAPI
 
 def auth(): pass
 
+def get_prefix():
+    return "/dyn"
+
 class Settings:
     API_V1_STR = '/v1'
+    RUNTIME_PREFIX = os.getenv("API_PREFIX")
 
 settings = Settings()
 app = FastAPI()
@@ -2124,6 +2130,9 @@ concat_router = APIRouter(
     "/b"
 )
 bin_router = APIRouter(prefix='/x' + '/y')
+call_router = APIRouter(prefix=get_prefix())
+env_router = APIRouter(prefix=settings.RUNTIME_PREFIX)
+fstring_dyn_router = APIRouter(prefix=f"{get_prefix()}/v1")
 
 @dyn_router.get(dependencies=[Depends(auth)], path="/items")
 def dyn_items(): pass
@@ -2142,6 +2151,15 @@ def entries(): pass
 @bin_router.get("/bin")
 def bin_route(): pass
 
+@call_router.get("/call")
+def call_route(): pass
+
+@env_router.get("/env")
+def env_route(): pass
+
+@fstring_dyn_router.get("/fdyn")
+def fdyn_route(): pass
+
 def helper():
     concat_router = APIRouter(prefix="/shadowed")
 """,
@@ -2152,10 +2170,13 @@ def helper():
         if e["kind"] == "http"
     }
     assert routes == {
-        "dyn_items": ("GET", "/items"),
+        "dyn_items": ("GET", "/v1/items"),
         "status": ("GET", "/status"),
         "entries": ("POST,PUT", "/a/b/entries"),
-        "bin_route": ("GET", "/bin"),
+        "bin_route": ("GET", "/x/y/bin"),
+        "call_route": ("GET", "/call"),
+        "env_route": ("GET", "/env"),
+        "fdyn_route": ("GET", "/fdyn"),
     }
 
 
