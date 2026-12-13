@@ -208,3 +208,57 @@ def test_new_measured_store_and_sink_rules_pos_and_neg() -> None:
     for token, eco in negatives:
         hit = classify_token_rule(token, ecosystem=eco)
         assert hit is None, f"Unexpected match for {token!r} ({eco}): {hit}"
+
+
+def test_boto3_resource_derived_handles_keep_service(tmp_path: Path) -> None:
+    graph = _index(
+        tmp_path,
+        {
+            "app.py": (
+                "import boto3\n"
+                "\n"
+                "def save_user():\n"
+                '    ddb = boto3.resource("dynamodb")\n'
+                '    table = ddb.Table("users")\n'
+                "    table.put_item(Item={})\n"
+                "\n"
+                "def save_order():\n"
+                '    ddb = boto3.resource("dynamodb")\n'
+                '    if (orders := ddb.Table("orders")):\n'
+                "        orders.put_item(Item={})\n"
+            )
+        },
+    )
+    edges = _boundary_edges(graph)
+    targets = {t for _, t, _ in edges}
+
+    assert "ds:aws" not in targets
+    assert any("save_user" in s and t == "ds:dynamodb" and k == "writes" for s, t, k in edges)
+    assert any("save_order" in s and t == "ds:dynamodb" and k == "writes" for s, t, k in edges)
+
+
+def test_boto3_session_client_dispatch(tmp_path: Path) -> None:
+    graph = _index(
+        tmp_path,
+        {
+            "app.py": (
+                "import boto3\n"
+                "\n"
+                "def upload(buf):\n"
+                "    session = boto3.Session()\n"
+                '    s3 = session.client("s3")\n'
+                '    s3.upload_fileobj(buf, "bucket", "key")\n'
+                "\n"
+                "def enqueue():\n"
+                "    session = boto3.session.Session()\n"
+                '    sqs = session.client("sqs")\n'
+                '    sqs.send_message(QueueUrl="q", MessageBody="hi")\n'
+            )
+        },
+    )
+    edges = _boundary_edges(graph)
+    targets = {t for _, t, _ in edges}
+
+    assert "ds:aws" not in targets
+    assert any("upload" in s and t == "ds:s3" for s, t, _ in edges)
+    assert any("enqueue" in s and t == "ds:sqs" and k == "publishes" for s, t, k in edges)

@@ -267,6 +267,7 @@ class _ScopeBindings:
     ) -> int:
         idx = len(self.scopes)
         self.scopes.append(_Scope(start, end, parent, kind, {}))
+        self._scopes_by_line = None
         if kind == "function":
             cur = parent
             while cur is not None:
@@ -351,17 +352,25 @@ def _parse_python_bindings(
     sb.open_scope(1, root.end_point[0] + 1, None, "module")
     overrides = site_classified or {}
 
-    def resolve_factory_call(call_node: Node) -> str | None:
+    def resolve_factory_call(
+        call_node: Node,
+    ) -> tuple[str | None, tuple[str, str, str, str, str] | None]:
+        call_line = call_node.start_point[0] + 1
+        classified = overrides.get(call_line)
         callee = _dotted(call_node.child_by_field_name("function"), source)
         if not callee:
-            return None
+            return None, classified
         head, sep, tail = callee.partition(".")
+        head_classified = None
         if sep and head not in sb.imports:
-            head_type = sb.lookup(head, call_node.start_point[0] + 1)
+            head_type = sb.lookup(head, call_line)
             if head_type:
                 callee = f"{head_type}.{tail}"
+                head_classified = sb.lookup_classified(head, call_line)
         resolved = _resolve_through_imports(callee, sb.imports)
-        return resolved if resolved and _is_client_factory_callee(resolved) else None
+        if not (resolved and _is_client_factory_callee(resolved)):
+            return None, classified
+        return resolved, classified or head_classified
 
     def walk(node: Node, scope_idx: int) -> None:
         line = node.start_point[0] + 1
@@ -427,8 +436,7 @@ def _parse_python_bindings(
                             _unwrap_python_type(type_n, source) or "", sb.imports
                         )
                     elif right is not None and right.type == "call":
-                        bound = resolve_factory_call(right)
-                        bound_classified = overrides.get(right.start_point[0] + 1)
+                        bound, bound_classified = resolve_factory_call(right)
                 target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in names:
                     sb.add(target_scope, name, bound, line)
@@ -436,13 +444,10 @@ def _parse_python_bindings(
                         sb.add_classified(target_scope, name, bound_classified, line)
         elif node.type == "named_expression":
             value = _unwrap_await(node.child_by_field_name("value"))
-            bound = (
-                resolve_factory_call(value) if value is not None and value.type == "call" else None
-            )
-            bound_classified = (
-                overrides.get(value.start_point[0] + 1)
+            bound, bound_classified = (
+                resolve_factory_call(value)
                 if value is not None and value.type == "call"
-                else None
+                else (None, None)
             )
             target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
             for name in _python_target_names(node.child_by_field_name("name"), source):
@@ -476,13 +481,10 @@ def _parse_python_bindings(
                 target_n = val.child_by_field_name("alias") or next(
                     (c for c in val.named_children if c.type == "as_pattern_target"), None
                 )
-                bound = (
-                    resolve_factory_call(expr) if expr is not None and expr.type == "call" else None
-                )
-                bound_classified = (
-                    overrides.get(expr.start_point[0] + 1)
+                bound, bound_classified = (
+                    resolve_factory_call(expr)
                     if expr is not None and expr.type == "call"
-                    else None
+                    else (None, None)
                 )
                 target_scope = sb.nearest_scope(scope_idx, ("module", "function", "class"))
                 for name in _python_target_names(target_n, source):

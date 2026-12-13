@@ -2124,7 +2124,7 @@ boundary_kind = "filesystem"
 canonical = "s3"
 label = "Amazon S3"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "s3" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "s3" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(s3)"], negative = ["boto3.client(dynamodb)"] }
 
@@ -2135,7 +2135,7 @@ boundary_kind = "nosql"
 canonical = "dynamodb"
 label = "Amazon DynamoDB"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "dynamodb" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "dynamodb" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(dynamodb)"], negative = ["boto3.client(s3)"] }
 
@@ -2146,7 +2146,7 @@ boundary_kind = "queue"
 canonical = "sqs"
 label = "Amazon SQS"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sqs" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sqs" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(sqs)"], negative = ["boto3.client(sns)"] }
 
@@ -2157,7 +2157,7 @@ boundary_kind = "queue"
 canonical = "sns"
 label = "Amazon SNS"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sns" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "sns" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(sns)"], negative = ["boto3.client(sqs)"] }
 
@@ -2168,7 +2168,7 @@ boundary_kind = "queue"
 canonical = "kinesis"
 label = "Amazon Kinesis"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "kinesis" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "kinesis" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(kinesis)"], negative = ["boto3.client(sqs)"] }
 
@@ -2179,7 +2179,7 @@ boundary_kind = "email"
 canonical = "ses"
 label = "Amazon SES"
 ecosystems = ["pypi"]
-match = { call_arg = { call = ["boto3.client", "boto3.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "ses" } }
+match = { call_arg = { call = ["boto3.client", "boto3.resource", "boto3.Session.client", "boto3.Session.resource", "boto3.session.Session.client", "boto3.session.Session.resource", "aioboto3.Session.client", "aioboto3.Session.resource"], arg0 = "ses" } }
 confidence = "exact"
 examples = { positive = ["boto3.client(ses)"], negative = ["boto3.client(s3)"] }
 
