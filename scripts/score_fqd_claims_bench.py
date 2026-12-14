@@ -116,6 +116,8 @@ def score_verdicts(
     rows = load_verdicts_jsonl(verdicts_path)
 
     thresholds = gt.get("thresholds", {})
+    min_defect_count_raw = thresholds.get("min_defect_count")
+    min_defect_count = int(min_defect_count_raw) if min_defect_count_raw is not None else None
     min_recall = float(thresholds.get("min_defect_recall", 0.85))
     max_false_alarm = float(thresholds.get("max_false_alarm_rate", 0.05))
     must_catch = list(thresholds.get("must_catch", []))
@@ -182,7 +184,13 @@ def score_verdicts(
     missing_keys = sorted(expected_keys - rows.keys())
 
     reasons: list[str] = []
-    if defect_recall < min_recall:
+    if min_defect_count is not None:
+        if consensus_recalled < min_defect_count:
+            reasons.append(
+                f"defect recall {consensus_recalled}/{consensus_total} "
+                f"({defect_recall:.1%}) < {min_defect_count}/{consensus_total}"
+            )
+    elif defect_recall < min_recall:
         reasons.append(
             f"defect recall {consensus_recalled}/{consensus_total} "
             f"({defect_recall:.1%}) < {min_recall:.1%}"

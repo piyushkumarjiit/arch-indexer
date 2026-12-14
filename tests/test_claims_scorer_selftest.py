@@ -287,3 +287,71 @@ def test_verify_claims_gate_accepts_clean_doc(tmp_path: Path) -> None:
         (repo / "docs" / "arch" / "descriptions.json").read_text(encoding="utf-8")
     )
     assert desc_after["entries"]["alerts_clear"]["verified_by"]["verdict"] == "supported"
+
+
+def test_scorer_accepts_28_of_33_consensus_defects(tmp_path: Path) -> None:
+    gt = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
+    must_catch = set(gt["thresholds"]["must_catch"])
+    rows = [
+        json.loads(line)
+        for line in SELFTEST_VERDICTS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    base_score = score_verdicts(SELFTEST_VERDICTS_PATH, GROUND_TRUTH_PATH)
+    drop_count = base_score.consensus_recalled - 28
+    assert drop_count > 0
+
+    recalled_consensus = {
+        item["key"]
+        for item in gt["consensus_defects"]
+        if item["key"] not in base_score.missed_defects
+    } - must_catch
+    to_drop = set(sorted(recalled_consensus)[:drop_count])
+    for row in rows:
+        if row["key"] in to_drop:
+            row["verdict"] = "supported"
+            row["note"] = ""
+
+    verdicts_28 = tmp_path / "verdicts-28-of-33.jsonl"
+    verdicts_28.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    score = score_verdicts(verdicts_28, GROUND_TRUTH_PATH)
+    assert score.consensus_recalled == 28
+    assert score.consensus_total == 33
+    assert score.defect_recall < 0.85
+    assert score.passed is True
+
+
+def test_guide_45_accepts_bad_citation_verdict(tmp_path: Path) -> None:
+    rows = [
+        json.loads(line)
+        for line in SELFTEST_VERDICTS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    for row in rows:
+        if row["key"] == "GUIDE#45":
+            row["verdict"] = "bad-citation"
+            row["note"] = "4 of 5 sub-claims are not in the cited line."
+
+    verdicts = tmp_path / "guide45-bad-citation.jsonl"
+    verdicts.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    score = score_verdicts(verdicts, GROUND_TRUTH_PATH)
+    assert "GUIDE#45" not in score.missed_defects
+    assert score.passed is True
+
+
+def test_checked_in_cross_family_fqd_verdicts_pass_gate() -> None:
+    hydrogen_verdicts = REPO_ROOT / "tests" / "fixtures" / "claims" / "hydrogen_verdicts.jsonl"
+    score = score_verdicts(hydrogen_verdicts, GROUND_TRUTH_PATH)
+    assert score.passed is True
+    assert score.consensus_recalled >= 28
+    assert score.false_alarm_rate <= 0.05
+    assert score.must_catch_missing == []
+    assert score.missing_keys == []

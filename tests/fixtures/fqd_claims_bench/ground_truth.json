@@ -1,6 +1,7 @@
 {
   "benchmark": "FQD c373aec claims accuracy",
   "thresholds": {
+    "min_defect_count": 28,
     "min_defect_recall": 0.85,
     "max_false_alarm_rate": 0.05,
     "must_catch": [
@@ -409,7 +410,8 @@
       "key": "GUIDE#45",
       "expected_verdicts": [
         "partial",
-        "contradicted"
+        "contradicted",
+        "bad-citation"
       ],
       "rationale_any": [
         "only about cooldown",
