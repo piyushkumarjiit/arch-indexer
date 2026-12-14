@@ -1233,3 +1233,42 @@ def test_distill_identifier_uses_leading_source_model_family(tmp_path: Path) -> 
     )
     with pytest.raises(JudgeWriterConflictError, match="meta"):
         gate_claims(custom_distill, writer_model="llama-3.1-8b", judges=1)
+
+
+def test_judge_family_override_does_not_relabel_other_vendor_only_judges(tmp_path: Path) -> None:
+    # SPEC §8.5: `google/gemma-*` is a vendor-only `google` match; an override scoped to
+    # `--judge-model acme/local-judge` must not relabel it, so a Gemini writer is refused.
+    verdicts = _write_jsonl(
+        tmp_path / "panel.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "acme/local-judge", "verdict": "supported"},
+            {"key": "DESIGN#1", "judge_model": "google/gemma-3-27b", "verdict": "supported"},
+        ],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="google/gemma-3-27b.*'google'"):
+        gate_claims(
+            verdicts,
+            writer_model="gemini-2.5-pro",
+            judge_model="acme/local-judge",
+            judge_family="acme",
+            judges=2,
+        )
+
+
+def test_judge_family_without_judge_model_refused_for_several_vendor_only_judges(
+    tmp_path: Path,
+) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "panel.jsonl",
+        [
+            {"key": "DESIGN#1", "judge_model": "openai/acme-local-judge", "verdict": "supported"},
+            {"key": "DESIGN#1", "judge_model": "google/gemma-3-27b", "verdict": "supported"},
+        ],
+    )
+    with pytest.raises(ValueError, match="--judge-model"):
+        gate_claims(
+            verdicts,
+            writer_model="claude-opus-5-5",
+            judge_family="acme",
+            judges=2,
+        )

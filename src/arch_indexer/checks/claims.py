@@ -152,13 +152,15 @@ def _model_family(name: str) -> str:
     return _recognized_model_family(name) or norm
 
 
-def _resolve_family(name: str, override: str | None, *, role: str) -> str:
-    """Resolve a model family, overriding vendor-only or unrecognized names."""
+def _resolve_family(
+    name: str, override: str | None, *, role: str, vendor_override: bool = True
+) -> str:
+    """Resolve a model family, overriding unrecognized names and, when allowed, vendor-only ones."""
     recognized = _recognized_model_family_info(name)
     override_family = _model_family(override) if override and override.strip() else ""
     if recognized is not None:
         family, confidence = recognized
-        if confidence == "vendor" and override_family:
+        if confidence == "vendor" and override_family and vendor_override:
             return override_family
         return family
     if override_family:
@@ -822,6 +824,17 @@ def gate_claims(
 
     rows = _load_verdict_rows(verdicts_jsonl, default_judge_model=judge_model)
 
+    override_judge = judge_model.strip() if judge_model else ""
+    if judge_family and not override_judge:
+        row_judges = {str(row.get("judge_model") or "") for row in rows}
+        if len(row_judges) == 1:
+            override_judge = next(iter(row_judges))
+        elif any((_recognized_model_family_info(j) or ("", ""))[1] == "vendor" for j in row_judges):
+            raise ValueError(
+                "--judge-family is ambiguous across several judge models with a vendor-only "
+                "name: pass --judge-model to name the judge it applies to"
+            )
+
     seen_judges: list[str] = []
     seen_judge_set: set[str] = set()
     seen_votes: set[tuple[str, str]] = set()
@@ -829,7 +842,9 @@ def gate_claims(
 
     for row in rows:
         j_str = str(row.get("judge_model") or "")
-        row_family = _resolve_family(j_str, judge_family, role="judge")
+        row_family = _resolve_family(
+            j_str, judge_family, role="judge", vendor_override=j_str == override_judge
+        )
         if row_family == w_family:
             raise JudgeWriterConflictError(
                 f"Refusing gate: row {row['key']!r} judge_model ({j_str!r}, family {row_family!r}) "
