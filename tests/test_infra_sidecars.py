@@ -495,3 +495,155 @@ def test_url_literal_scoped_to_symbol_while_literal_const_is_file_wide(tmp_path:
     assert ("sym:src.fetch_models.unrelated_call", "ext:http") in http_pairs
     assert ("sym:src.fetch_models.unrelated_call", "ext:host:huggingface.co") not in http_pairs
     assert ("sym:com.example.OpenAiClient.summarize", "ext:host:openrouter.ai") in http_pairs
+
+
+def test_python_url_predicates_and_comparisons_do_not_bind_host(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    py_src = (
+        "import requests\n\n"
+        "def fetch_asset(url: str):\n"
+        '    if url.startswith("https://assets.example.org/"):\n'
+        "        return requests.get(url)\n"
+        '    if url.endswith("https://suffix.example.org/health"):\n'
+        "        return requests.get(url)\n"
+        '    cleaned = url.removeprefix("https://prefix.example.org/")\n'
+        '    cleaned = cleaned.removesuffix("https://trim.example.org/")\n'
+        '    if cleaned == "https://eq.example.org/":\n'
+        "        return requests.get(cleaned)\n"
+        '    if "https://neq.example.org/" != cleaned:\n'
+        "        return requests.get(cleaned)\n"
+        '    if cleaned in ("https://in-rhs.example.org/", "https://in-rhs2.example.org/"):\n'
+        "        return requests.get(cleaned)\n"
+        '    if "https://in-lhs.example.org/" in cleaned:\n'
+        "        return requests.get(cleaned)\n"
+        "    return requests.get(cleaned)\n\n"
+        "def fetch_real(flag: bool):\n"
+        "    if flag == True:\n"
+        '        return requests.get("https://real.example.org/api")\n'
+        "    return None\n"
+    )
+    (repo / "src" / "fetcher.py").write_text(py_src, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/fetcher.py",
+                    "language": "python",
+                    "sha256": "1" * 64,
+                    "line_count": len(py_src.splitlines()),
+                    "module": "mod.fetcher",
+                    "tier": "tree-sitter",
+                    "ecosystem": "pypi",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "src.fetcher.fetch_asset",
+                    "name": "fetch_asset",
+                    "kind": "function",
+                    "file_path": "src/fetcher.py",
+                    "start_line": 3,
+                    "end_line": 18,
+                    "body_sha256": "2" * 64,
+                },
+                {
+                    "fqname": "src.fetcher.fetch_real",
+                    "name": "fetch_real",
+                    "kind": "function",
+                    "file_path": "src/fetcher.py",
+                    "start_line": 20,
+                    "end_line": 23,
+                    "body_sha256": "3" * 64,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 4,
+                    "col": 8,
+                    "kind": "call",
+                    "name_text": "url.startswith",
+                    "receiver_text": "url",
+                    "args_json": json.dumps(
+                        [{"kind": "literal", "text": '"https://assets.example.org/"'}]
+                    ),
+                },
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 6,
+                    "col": 8,
+                    "kind": "call",
+                    "name_text": "url.endswith",
+                    "receiver_text": "url",
+                    "args_json": json.dumps(
+                        [{"kind": "literal", "text": '"https://suffix.example.org/health"'}]
+                    ),
+                },
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 8,
+                    "col": 15,
+                    "kind": "call",
+                    "name_text": "url.removeprefix",
+                    "receiver_text": "url",
+                    "args_json": json.dumps(
+                        [{"kind": "literal", "text": '"https://prefix.example.org/"'}]
+                    ),
+                },
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 9,
+                    "col": 15,
+                    "kind": "call",
+                    "name_text": "cleaned.removesuffix",
+                    "receiver_text": "cleaned",
+                    "args_json": json.dumps(
+                        [{"kind": "literal", "text": '"https://trim.example.org/"'}]
+                    ),
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 5,
+                    "raw_symbol": "requests.get",
+                    "language": "python",
+                    "ref_kind": "call",
+                },
+                {
+                    "file_path": "src/fetcher.py",
+                    "line": 22,
+                    "raw_symbol": "requests.get",
+                    "language": "python",
+                    "ref_kind": "call",
+                },
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    ext_ids = {s["id"] for s in graph["external_sinks"]}
+    for skipped_host in (
+        "assets.example.org",
+        "suffix.example.org",
+        "prefix.example.org",
+        "trim.example.org",
+        "eq.example.org",
+        "neq.example.org",
+        "in-rhs.example.org",
+        "in-rhs2.example.org",
+        "in-lhs.example.org",
+    ):
+        assert f"ext:host:{skipped_host}" not in ext_ids
+    assert "ext:http" in ext_ids
+    assert "ext:host:real.example.org" in ext_ids
+    http_pairs = {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == "http_request"}
+    assert ("sym:src.fetcher.fetch_asset", "ext:http") in http_pairs
+    assert ("sym:src.fetcher.fetch_real", "ext:host:real.example.org") in http_pairs
