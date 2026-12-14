@@ -144,6 +144,7 @@ _SKIP_URL_CALL_NAMES = frozenset(
 _URL_CMP_BEFORE_RE = re.compile(r"(?:==|!=|\b(?:not\s+)?in)\s*(?:[fFrRuUbB]{1,2})?$")
 _URL_IN_PREFIX_RE = re.compile(r"\b(?:not\s+)?in\s*$")
 _URL_CMP_AFTER_RE = re.compile(r"^(?:==|!=|(?:not\s+)?in\b)")
+_URL_FOR_IN_RE = re.compile(r"\bfor\s+(?:(?!\bin\b)[\w\s,()\[\]])+?\s+in\s*(?:[fFrRuUbB]{1,2})?$")
 _LOGGER_CALL_RE = re.compile(r"(?:^|\.)(?:log|logger|LOG)\.")
 
 
@@ -213,9 +214,12 @@ def _should_skip_url_line(line: str, url_start: int) -> bool:
         return False
 
     before_str = prefix[:str_start].rstrip()
-    if _URL_CMP_BEFORE_RE.search(before_str):
+    if _URL_CMP_BEFORE_RE.search(before_str) and not _URL_FOR_IN_RE.search(before_str):
         return True
-    if any(_URL_IN_PREFIX_RE.search(prefix[:open_idx]) for open_idx in bracket_stack):
+    if any(
+        _URL_IN_PREFIX_RE.search(prefix[:open_idx]) and not _URL_FOR_IN_RE.search(prefix[:open_idx])
+        for open_idx in bracket_stack
+    ):
         return True
 
     escaped = False
