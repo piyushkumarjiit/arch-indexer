@@ -128,8 +128,23 @@ _CFG_PROPS_PREFIX_RE = re.compile(
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
 _SKIP_URL_CALL_NAMES = frozenset(
-    {"header", "setHeader", "addHeader", "startsWith", "endsWith", "contains"}
+    {
+        "header",
+        "setHeader",
+        "addHeader",
+        "startsWith",
+        "endsWith",
+        "startswith",
+        "endswith",
+        "removeprefix",
+        "removesuffix",
+        "contains",
+    }
 )
+_URL_CMP_BEFORE_RE = re.compile(r"(?:==|!=|\b(?:not\s+)?in)\s*(?:[fFrRuUbB]{1,2})?$")
+_URL_IN_PREFIX_RE = re.compile(r"\b(?:not\s+)?in\s*$")
+_URL_CMP_AFTER_RE = re.compile(r"^(?:==|!=|(?:not\s+)?in\b)")
+_URL_FOR_IN_RE = re.compile(r"\bfor\s+(?:(?!\bin\b)[\w\s,()\[\]])+?\s+in\s*(?:[fFrRuUbB]{1,2})?$")
 _LOGGER_CALL_RE = re.compile(r"(?:^|\.)(?:log|logger|LOG)\.")
 
 
@@ -162,7 +177,9 @@ def _should_skip_url_line(line: str, url_start: int) -> bool:
         return True
 
     call_stack: list[str] = []
+    bracket_stack: list[int] = []
     quote: str | None = None
+    str_start: int | None = None
     escaped = False
     for idx, ch in enumerate(prefix):
         if quote is not None:
@@ -172,17 +189,50 @@ def _should_skip_url_line(line: str, url_start: int) -> bool:
                 escaped = True
             elif ch == quote:
                 quote = None
+                str_start = None
             continue
         if ch in ("'", '"', "`"):
             quote = ch
+            str_start = idx
         elif ch == "(":
             before = prefix[:idx].rstrip()
             m = re.search(r"([A-Za-z_.$][\w.$]*)$", before)
             call_stack.append(m.group(1) if m else "")
+            bracket_stack.append(idx)
+        elif ch in ("[", "{"):
+            bracket_stack.append(idx)
         elif ch == ")" and call_stack:
             call_stack.pop()
+            if bracket_stack:
+                bracket_stack.pop()
+        elif ch in ("]", "}") and bracket_stack:
+            bracket_stack.pop()
 
-    return any(c and _is_non_host_url_call(c) for c in call_stack)
+    if any(c and _is_non_host_url_call(c) for c in call_stack):
+        return True
+    if quote is None or str_start is None:
+        return False
+
+    before_str = prefix[:str_start].rstrip()
+    if _URL_CMP_BEFORE_RE.search(before_str) and not _URL_FOR_IN_RE.search(before_str):
+        return True
+    if any(
+        _URL_IN_PREFIX_RE.search(prefix[:open_idx]) and not _URL_FOR_IN_RE.search(prefix[:open_idx])
+        for open_idx in bracket_stack
+    ):
+        return True
+
+    escaped = False
+    for idx in range(url_start, len(line)):
+        ch = line[idx]
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == quote:
+            after_str = line[idx + 1 :].lstrip()
+            return bool(_URL_CMP_AFTER_RE.match(after_str))
+    return False
 
 
 def _row_dicts(store: IndexStore, query: str) -> list[dict[str, Any]]:
