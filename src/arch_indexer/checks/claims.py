@@ -99,12 +99,8 @@ def _model_token_matches(token: str, prefix: str) -> bool:
     return token[len(prefix)] == "-" or token[len(prefix)].isdigit()
 
 
-def _recognized_model_family(name: str) -> str | None:
-    """Return the canonical family for a recognizable model identifier, else ``None``."""
-    norm = name.strip().lower()
-    if not norm:
-        return None
-    tokens = [tok for tok in re.split(r"[^a-z0-9]+", norm) if tok]
+def _match_model_family_tokens(tokens: Sequence[str]) -> str | None:
+    """Return the canonical family for the rightmost model token in ``tokens``, else ``None``."""
     for token in reversed(tokens):
         model = _MODEL_FAMILY_MODEL_TOKENS.get(token)
         if model:
@@ -112,11 +108,40 @@ def _recognized_model_family(name: str) -> str | None:
         for prefix, family in _MODEL_FAMILY_PREFIXES:
             if _model_token_matches(token, prefix):
                 return family
+    return None
+
+
+def _recognized_model_family_info(name: str) -> tuple[str, str] | None:
+    """Return ``(family, confidence)`` for a recognizable model identifier, else ``None``.
+
+    ``confidence`` is ``"model"`` when a model-level token/prefix matches, or
+    ``"vendor"`` when only a provider/vendor token matches.
+    """
+    norm = name.strip().lower()
+    if not norm:
+        return None
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", norm) if tok]
+    if "distill" in tokens:
+        distill_idx = tokens.index("distill")
+        # Distilled models (e.g. DeepSeek-R1-Distill-Llama-70B) inherit the leading
+        # source-model family before ``distill`` rather than the student architecture.
+        source_family = _match_model_family_tokens(tokens[:distill_idx])
+        if source_family is not None:
+            return source_family, "model"
+    model_family = _match_model_family_tokens(tokens)
+    if model_family is not None:
+        return model_family, "model"
     for token in reversed(tokens):
         vendor = _MODEL_FAMILY_VENDORS.get(token)
         if vendor:
-            return vendor
+            return vendor, "vendor"
     return None
+
+
+def _recognized_model_family(name: str) -> str | None:
+    """Return the canonical family for a recognizable model identifier, else ``None``."""
+    info = _recognized_model_family_info(name)
+    return info[0] if info is not None else None
 
 
 def _model_family(name: str) -> str:
@@ -128,11 +153,14 @@ def _model_family(name: str) -> str:
 
 
 def _resolve_family(name: str, override: str | None, *, role: str) -> str:
-    """Resolve a model family, applying ``override`` only to unrecognized names."""
-    recognized = _recognized_model_family(name)
-    if recognized is not None:
-        return recognized
+    """Resolve a model family, overriding vendor-only or unrecognized names."""
+    recognized = _recognized_model_family_info(name)
     override_family = _model_family(override) if override and override.strip() else ""
+    if recognized is not None:
+        family, confidence = recognized
+        if confidence == "vendor" and override_family:
+            return override_family
+        return family
     if override_family:
         return override_family
     raise ValueError(

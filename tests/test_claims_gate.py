@@ -1109,3 +1109,127 @@ def test_plan_claims_keeps_uncited_sentences_on_one_line_distinct(tmp_path: Path
     )
     assert result.passed is True
     assert result.total_claims == 2
+
+
+def test_vendor_only_prefix_allows_family_override(tmp_path: Path) -> None:
+    verdicts = _write_jsonl(
+        tmp_path / "verdicts.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "openai/acme-local-judge", "verdict": "supported"}],
+    )
+    plan_path = _write_plan(tmp_path / "claims-plan.json", ["DESIGN#1"])
+
+    # Vendor-only prefix (`openai/` on unrecognized `acme-local-judge`) yields to --judge-family.
+    res = gate_claims(
+        verdicts,
+        writer_model="gpt-5",
+        judge_family="acme",
+        judges=1,
+        planned_keys=["DESIGN#1"],
+    )
+    assert res.passed is True
+
+    code = main(
+        [
+            "verify-claims",
+            "gate",
+            str(tmp_path),
+            "--verdicts",
+            str(verdicts),
+            "--writer-model",
+            "gpt-5",
+            "--judge-family",
+            "acme",
+            "--plan",
+            str(plan_path),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert code == EXIT_OK
+
+    with pytest.raises(JudgeWriterConflictError, match="acme"):
+        gate_claims(
+            verdicts,
+            writer_model="acme-writer",
+            writer_family="acme",
+            judge_family="acme",
+            judges=1,
+        )
+
+    # Without an override, the vendor prefix still resolves to `openai`.
+    with pytest.raises(JudgeWriterConflictError, match="openai"):
+        gate_claims(verdicts, writer_model="gpt-5", judges=1)
+
+    # Model-level matches still keep their detected family even when an override is passed.
+    claude_via_openai = _write_jsonl(
+        tmp_path / "claude.jsonl",
+        [{"key": "DESIGN#1", "judge_model": "openai/claude-sonnet-5-5", "verdict": "supported"}],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="anthropic"):
+        gate_claims(
+            claude_via_openai,
+            writer_model="claude-opus-5-5",
+            judge_family="acme",
+            judges=1,
+        )
+
+
+def test_distill_identifier_uses_leading_source_model_family(tmp_path: Path) -> None:
+    distill_llama = _write_jsonl(
+        tmp_path / "distill_llama.jsonl",
+        [
+            {
+                "key": "DESIGN#1",
+                "judge_model": "DeepSeek-R1-Distill-Llama-70B",
+                "verdict": "supported",
+            }
+        ],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="deepseek"):
+        gate_claims(distill_llama, writer_model="deepseek-chat", judges=1)
+
+    assert (
+        gate_claims(
+            distill_llama,
+            writer_model="llama-3.3-70b",
+            judges=1,
+            planned_keys=["DESIGN#1"],
+        ).passed
+        is True
+    )
+
+    distill_qwen = _write_jsonl(
+        tmp_path / "distill_qwen.jsonl",
+        [
+            {
+                "key": "DESIGN#1",
+                "judge_model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
+                "verdict": "supported",
+            }
+        ],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="deepseek"):
+        gate_claims(distill_qwen, writer_model="deepseek-r1", judges=1)
+    assert (
+        gate_claims(
+            distill_qwen,
+            writer_model="qwen-2.5-72b",
+            judges=1,
+            planned_keys=["DESIGN#1"],
+        ).passed
+        is True
+    )
+
+    # If no model token precedes `distill`, fall back to the full token list.
+    custom_distill = _write_jsonl(
+        tmp_path / "custom_distill.jsonl",
+        [
+            {
+                "key": "DESIGN#1",
+                "judge_model": "acme/custom-distill-llama-8b",
+                "verdict": "supported",
+            }
+        ],
+    )
+    with pytest.raises(JudgeWriterConflictError, match="meta"):
+        gate_claims(custom_distill, writer_model="llama-3.1-8b", judges=1)
