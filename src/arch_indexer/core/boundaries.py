@@ -685,33 +685,60 @@ def _type_simple_name(fqname: str) -> str:
     return fqname.rsplit(".", 1)[-1]
 
 
+def _skip_generic_args(text: str, idx: int) -> int:
+    """Advance past balanced ``<...>`` type arguments starting at ``idx``, if present."""
+    if idx >= len(text) or text[idx] != "<":
+        return idx
+    depth = 0
+    while idx < len(text):
+        if text[idx] == "<":
+            depth += 1
+        elif text[idx] == ">":
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+        idx += 1
+    return idx
+
+
 def _declares_typed_ident(line: str, col: int, type_name: str, ident: str) -> bool:
-    """Return True when ``type_name ident`` starts at ``col`` on the given line."""
+    """Return True when ``type_name ident`` or ``ident: Type`` matches at ``col``."""
     rest = line[col:]
     if not rest.startswith(type_name):
         return False
     i = len(type_name)
-    if i < len(rest) and rest[i] == "<":
-        depth = 0
-        while i < len(rest):
-            if rest[i] == "<":
-                depth += 1
-            elif rest[i] == ">":
-                depth -= 1
-                if depth == 0:
-                    i += 1
-                    break
-            i += 1
-    while i < len(rest) and rest[i].isspace():
-        i += 1
-    if not rest.startswith(ident, i):
+    if i < len(rest) and _IDENT_CHARS_RE.match(rest, i):
         return False
-    j = i + len(ident)
-    if j < len(rest) and _IDENT_CHARS_RE.match(rest, j):
+    i = _skip_generic_args(rest, i)
+
+    # Java-style: ``Type[<...>] ident [; = , )]``
+    java_i = i
+    while java_i < len(rest) and rest[java_i].isspace():
+        java_i += 1
+    if java_i > i and rest.startswith(ident, java_i):
+        j = java_i + len(ident)
+        if j >= len(rest) or not _IDENT_CHARS_RE.match(rest, j):
+            while j < len(rest) and rest[j].isspace():
+                j += 1
+            if j >= len(rest) or rest[j] in ";=,)":
+                return True
+
+    # Kotlin-style: ``ident: Type[<...>][?] [; = , ) { //]``
+    prefix = line[:col].rstrip()
+    if not prefix.endswith(":"):
         return False
-    while j < len(rest) and rest[j].isspace():
-        j += 1
-    return j >= len(rest) or rest[j] in ";=,)"
+    before_colon = prefix[:-1].rstrip()
+    if not before_colon.endswith(ident):
+        return False
+    start = len(before_colon) - len(ident)
+    if start > 0 and _IDENT_CHARS_RE.match(before_colon[start - 1]):
+        return False
+    kt_i = i
+    if kt_i < len(rest) and rest[kt_i] == "?":
+        kt_i += 1
+    while kt_i < len(rest) and rest[kt_i].isspace():
+        kt_i += 1
+    return kt_i >= len(rest) or rest[kt_i] in ";=,){" or rest[kt_i:].startswith("//")
 
 
 def _repository_stores(
@@ -848,7 +875,7 @@ def _repository_stores(
 
     field_repo_fq: dict[str, str] = {}
     for field_fq, field_sym in field_symbols_by_fqname.items():
-        if not field_sym["file_path"].endswith(_JAVA_SOURCE_SUFFIXES):
+        if not field_sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
             continue
         start = int(field_sym["start_line"])
         end = int(field_sym.get("end_line") or start)
