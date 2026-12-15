@@ -66,6 +66,13 @@ scope:
     - "**/*.test.jsx"
     - "benchmarks/keys/**"
     - "benchmarks/baselines/**"
+    - "**/*_test.*"
+    - "**/*.test.*"
+    - "**/*.spec.*"
+    - "**/tests/**"
+    - "**/test_*.py"
+    - "**/__tests__/**"
+    - "**/src/test/**"
   approval_paths:
     - "**/pom.xml"
     - "**/build.gradle"
