@@ -218,3 +218,23 @@ def test_cjs_default_require_singleton_uses_case_insensitive_class(tmp_path: Pat
         if r["file_path"] == "server/app.js" and r.get("symbol_fqname")
     }
     assert "server.database.Database.connect" in app_targets
+
+
+def test_cjs_anonymous_default_export_resolves_through_require(tmp_path: Path) -> None:
+    """``module.exports = () => ...`` is reachable via any local name bound by require()."""
+    result = _index_files(
+        tmp_path,
+        {
+            "lib/auth.js": "module.exports = () => true;\n",
+            "server/app.js": ('const verify = require("../lib/auth");\nverify();\n'),
+        },
+    )
+
+    assert "lib.auth.default" in {s["fqname"] for s in result.symbols}
+    app_refs = {
+        (r["ref_kind"], r.get("symbol_fqname"))
+        for r in result.references
+        if r["file_path"] == "server/app.js"
+    }
+    assert ("import", "lib.auth.default") in app_refs
+    assert ("call", "lib.auth.default") in app_refs

@@ -2526,7 +2526,11 @@ def _resolve_cjs_default_fqname(
     cand = f"{mod_key}.{local_name}"
     if cand in known_fqnames or (singleton_classes and cand in singleton_classes):
         return cand
-    return top_level_index.get(mod_key, local_name) or mod_key
+    found = top_level_index.get(mod_key, local_name)
+    if found:
+        return found
+    default_fq = f"{mod_key}.default"
+    return default_fq if default_fq in known_fqnames else mod_key
 
 
 def _namespace_alias(node: Node, source_bytes: bytes) -> str:
