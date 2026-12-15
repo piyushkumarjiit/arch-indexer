@@ -1,0 +1,171 @@
+"""Tests for manifest-driven and fallback Python source-root derivation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from arch_indexer.plugins.base import IndexUnit
+from arch_indexer.plugins.python_plugin import PythonPlugin, _module_info
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_manifest_source_roots_uv_setuptools_poetry_hatch_ruff_pyright(tmp_path: Path) -> None:
+    # 1. uv_build module-root
+    uv_repo = tmp_path / "uv_repo"
+    _write(uv_repo / "pyproject.toml", '[tool.uv.build-backend]\nmodule-root = "src/py"\n')
+    _write(uv_repo / "src/py/app/users.py", "def get_user():\n    pass\n")
+    assert _module_info(uv_repo, "src/py/app/users.py", {}) == (
+        "app.users",
+        "app.users",
+        False,
+        "",
+    )
+
+    # 2. setuptools package-dir and packages.find.where
+    st_repo = tmp_path / "st_repo"
+    _write(
+        st_repo / "pyproject.toml",
+        '[tool.setuptools]\npackage-dir = {"" = "src/py"}\n',
+    )
+    _write(st_repo / "src/py/app/models.py", "class User:\n    pass\n")
+    assert _module_info(st_repo, "src/py/app/models.py", {}) == (
+        "app.models",
+        "app.models",
+        False,
+        "",
+    )
+
+    st_find = tmp_path / "st_find"
+    _write(
+        st_find / "pyproject.toml",
+        '[tool.setuptools.packages.find]\nwhere = ["src/py"]\n',
+    )
+    _write(st_find / "src/py/app/views.py", "def index():\n    pass\n")
+    assert _module_info(st_find, "src/py/app/views.py", {}) == (
+        "app.views",
+        "app.views",
+        False,
+        "",
+    )
+
+    # 3. poetry packages[].from
+    po_repo = tmp_path / "po_repo"
+    _write(
+        po_repo / "pyproject.toml",
+        '[tool.poetry]\npackages = [{ include = "app", from = "src/py" }]\n',
+    )
+    _write(po_repo / "src/py/app/service.py", "class Svc:\n    pass\n")
+    assert _module_info(po_repo, "src/py/app/service.py", {}) == (
+        "app.service",
+        "app.service",
+        False,
+        "",
+    )
+
+    # 4. hatch sources & packages
+    ha_repo = tmp_path / "ha_repo"
+    _write(
+        ha_repo / "pyproject.toml",
+        '[tool.hatch.build.targets.wheel]\nsources = ["src/py"]\n',
+    )
+    _write(ha_repo / "src/py/app/api.py", "def handler():\n    pass\n")
+    assert _module_info(ha_repo, "src/py/app/api.py", {}) == (
+        "app.api",
+        "app.api",
+        False,
+        "",
+    )
+
+    ha_pkg = tmp_path / "ha_pkg"
+    _write(
+        ha_pkg / "pyproject.toml",
+        '[tool.hatch.build.targets.wheel]\npackages = ["src/py/app"]\n',
+    )
+    _write(ha_pkg / "src/py/app/cli.py", "def main():\n    pass\n")
+    assert _module_info(ha_pkg, "src/py/app/cli.py", {}) == (
+        "app.cli",
+        "app.cli",
+        False,
+        "",
+    )
+
+    # 5. ruff src & pyright extraPaths
+    rf_repo = tmp_path / "rf_repo"
+    _write(rf_repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src/py"]\n')
+    _write(rf_repo / "src/py/app/worker.py", "def run():\n    pass\n")
+    assert _module_info(rf_repo, "src/py/app/worker.py", {}) == (
+        "app.worker",
+        "app.worker",
+        False,
+        "",
+    )
+
+    pr_repo = tmp_path / "pr_repo"
+    _write(pr_repo / "pyproject.toml", '[tool.pyright]\nextraPaths = ["src/py"]\n')
+    _write(pr_repo / "src/py/app/tasks.py", "def job():\n    pass\n")
+    assert _module_info(pr_repo, "src/py/app/tasks.py", {}) == (
+        "app.tasks",
+        "app.tasks",
+        False,
+        "",
+    )
+
+
+def test_fallback_source_root_and_di_resolution_without_manifest_key(tmp_path: Path) -> None:
+    repo = tmp_path / "app_repo"
+    _write(repo / "pyproject.toml", '[project]\nname = "demo"\n')
+    _write(repo / "src/py/app/__init__.py", "")
+    _write(repo / "src/py/app/domain/__init__.py", "")
+    _write(
+        repo / "src/py/app/domain/services.py",
+        "class UserService:\n    def upload_avatar(self) -> None:\n        pass\n",
+    )
+    _write(
+        repo / "src/py/app/domain/controllers.py",
+        (
+            "from app.domain.services import UserService\n\n"
+            "class ProfileController:\n"
+            "    def upload_avatar(self, users_service: UserService) -> None:\n"
+            "        users_service.upload_avatar()\n"
+        ),
+    )
+
+    plugin = PythonPlugin()
+    py_files = sorted(repo.rglob("*.py"))
+    unit = IndexUnit(
+        unit_id="python:.", name="python", language="python", root_dir=repo, files=py_files
+    )
+    t2 = plugin.index_unit_tier2(unit)
+
+    unresolved_imports = [
+        r for r in t2.unresolved_refs if r["ref_kind"] == "import" and "app." in r["raw_symbol"]
+    ]
+    assert unresolved_imports == []
+
+    call_targets = {r["symbol_fqname"] for r in t2.references if r["ref_kind"] == "call"}
+    assert "app.domain.services.UserService.upload_avatar" in call_targets
+
+
+def test_sibling_projects_preserve_path_unique_stored_modules(tmp_path: Path) -> None:
+    _write(tmp_path / "svc_a/pyproject.toml", '[tool.uv.build-backend]\nmodule-root = "src/py"\n')
+    _write(tmp_path / "svc_a/src/py/app/mod.py", "x = 1\n")
+    _write(tmp_path / "svc_b/pyproject.toml", '[tool.uv.build-backend]\nmodule-root = "src/py"\n')
+    _write(tmp_path / "svc_b/src/py/app/mod.py", "x = 2\n")
+
+    cache: dict[tuple[str, ...], bool] = {}
+    assert _module_info(tmp_path, "svc_a/src/py/app/mod.py", cache) == (
+        "svc_a.app.mod",
+        "app.mod",
+        False,
+        "svc_a",
+    )
+    assert _module_info(tmp_path, "svc_b/src/py/app/mod.py", cache) == (
+        "svc_b.app.mod",
+        "app.mod",
+        False,
+        "svc_b",
+    )

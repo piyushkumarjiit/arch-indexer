@@ -178,7 +178,9 @@ def _load_emitted(db_path: Path | None) -> tuple[list[dict[str, Any]], list[dict
         ).fetchone()
         rows = list_entrypoints(conn) if has_ep else []
     http = [r for r in rows if str(r.get("kind") or "").strip().lower() == "http"]
-    other = [r for r in rows if str(r.get("kind") or "").strip().lower() != "http"]
+    other = [
+        r for r in rows if str(r.get("kind") or "").strip().lower() not in {"http", "api_call"}
+    ]
     return http, other
 
 

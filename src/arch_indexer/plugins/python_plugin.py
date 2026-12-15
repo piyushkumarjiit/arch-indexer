@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import configparser
+import contextlib
 import hashlib
 import json
 import os
@@ -138,8 +140,281 @@ DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 MAX_RESOLVE_DEPTH = 8
 
 
+_SKIP_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        "dist",
+        "build",
+    }
+)
+_IMPORT_TOP_RE = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+
+
+def _norm_src_root(raw: Any) -> tuple[str, ...] | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().replace("\\", "/").strip("/")
+    if not cleaned or cleaned == ".":
+        return ()
+    parts = [p for p in cleaned.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        return None
+    return tuple(parts)
+
+
+def _add_root(roots: list[tuple[str, ...]], raw: Any) -> None:
+    norm = _norm_src_root(raw)
+    if norm is not None and norm not in roots:
+        roots.append(norm)
+
+
+def _extract_hatch_roots(roots: list[tuple[str, ...]], section: dict[str, Any]) -> None:
+    sources = section.get("sources")
+    if isinstance(sources, list):
+        for item in sources:
+            _add_root(roots, item)
+    elif isinstance(sources, dict):
+        for src_key, dst_val in sources.items():
+            src_parts = _norm_src_root(src_key)
+            dst_parts = _norm_src_root(dst_val) if isinstance(dst_val, str) else None
+            if src_parts is None:
+                continue
+            if dst_parts == ():
+                if src_parts not in roots:
+                    roots.append(src_parts)
+            elif (
+                dst_parts
+                and len(src_parts) >= len(dst_parts)
+                and src_parts[-len(dst_parts) :] == dst_parts
+            ):
+                prefix = src_parts[: len(src_parts) - len(dst_parts)]
+                if prefix not in roots:
+                    roots.append(prefix)
+    packages = section.get("packages")
+    if isinstance(packages, list):
+        for pkg in packages:
+            pkg_parts = _norm_src_root(pkg)
+            if pkg_parts is not None:
+                parent = pkg_parts[:-1]
+                if parent not in roots:
+                    roots.append(parent)
+
+
+def _manifest_source_roots(project_dir: Path) -> list[tuple[str, ...]] | None:
+    """Parse Python manifest files in ``project_dir`` for declared source roots."""
+    roots: list[tuple[str, ...]] = []
+    declared = False
+
+    pyproject = project_dir / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+        tool = data.get("tool") if isinstance(data, dict) else None
+        if isinstance(tool, dict):
+            uv_bb = (
+                tool.get("uv", {}).get("build-backend")
+                if isinstance(tool.get("uv"), dict)
+                else None
+            )
+            if isinstance(uv_bb, dict) and "module-root" in uv_bb:
+                declared = True
+                _add_root(roots, uv_bb.get("module-root"))
+
+            st = tool.get("setuptools")
+            if isinstance(st, dict):
+                pkg_dir = st.get("package-dir")
+                if isinstance(pkg_dir, dict):
+                    declared = True
+                    for k, v in pkg_dir.items():
+                        if k == "":
+                            _add_root(roots, v)
+                        elif isinstance(v, str):
+                            vp = _norm_src_root(v)
+                            kp = tuple(k.strip().split("."))
+                            if vp and len(vp) >= len(kp) and vp[-len(kp) :] == kp:
+                                prefix = vp[: len(vp) - len(kp)]
+                                if prefix not in roots:
+                                    roots.append(prefix)
+                find_where = (
+                    st.get("packages", {}).get("find", {}).get("where")
+                    if isinstance(st.get("packages"), dict)
+                    and isinstance(st.get("packages", {}).get("find"), dict)
+                    else None
+                )
+                if isinstance(find_where, str):
+                    declared = True
+                    _add_root(roots, find_where)
+                elif isinstance(find_where, list):
+                    declared = True
+                    for w in find_where:
+                        _add_root(roots, w)
+
+            poetry = tool.get("poetry")
+            if isinstance(poetry, dict) and isinstance(poetry.get("packages"), list):
+                for entry in poetry["packages"]:
+                    if isinstance(entry, dict) and "from" in entry:
+                        declared = True
+                        _add_root(roots, entry.get("from"))
+
+            hatch_build = (
+                tool.get("hatch", {}).get("build") if isinstance(tool.get("hatch"), dict) else None
+            )
+            if isinstance(hatch_build, dict):
+                if "sources" in hatch_build or "packages" in hatch_build:
+                    declared = True
+                    _extract_hatch_roots(roots, hatch_build)
+                targets = hatch_build.get("targets")
+                if isinstance(targets, dict):
+                    for target_cfg in targets.values():
+                        if isinstance(target_cfg, dict) and (
+                            "sources" in target_cfg or "packages" in target_cfg
+                        ):
+                            declared = True
+                            _extract_hatch_roots(roots, target_cfg)
+
+            ruff = tool.get("ruff")
+            if isinstance(ruff, dict) and isinstance(ruff.get("src"), list):
+                declared = True
+                for s in ruff["src"]:
+                    _add_root(roots, s)
+
+            pyright = tool.get("pyright")
+            if isinstance(pyright, dict):
+                if isinstance(pyright.get("extraPaths"), list):
+                    declared = True
+                    for p in pyright["extraPaths"]:
+                        _add_root(roots, p)
+                if isinstance(pyright.get("executionEnvironments"), list):
+                    for env_cfg in pyright["executionEnvironments"]:
+                        if isinstance(env_cfg, dict) and isinstance(
+                            env_cfg.get("extraPaths"), list
+                        ):
+                            declared = True
+                            for p in env_cfg["extraPaths"]:
+                                _add_root(roots, p)
+
+    for ruff_name in ("ruff.toml", ".ruff.toml"):
+        ruff_file = project_dir / ruff_name
+        if ruff_file.is_file():
+            try:
+                rdata = tomllib.loads(ruff_file.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, tomllib.TOMLDecodeError):
+                rdata = {}
+            if isinstance(rdata, dict) and isinstance(rdata.get("src"), list):
+                declared = True
+                for s in rdata["src"]:
+                    _add_root(roots, s)
+
+    pyright_json = project_dir / "pyrightconfig.json"
+    if pyright_json.is_file():
+        try:
+            pdata = json.loads(pyright_json.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            pdata = {}
+        if isinstance(pdata, dict):
+            if isinstance(pdata.get("extraPaths"), list):
+                declared = True
+                for p in pdata["extraPaths"]:
+                    _add_root(roots, p)
+            if isinstance(pdata.get("executionEnvironments"), list):
+                for env_cfg in pdata["executionEnvironments"]:
+                    if isinstance(env_cfg, dict) and isinstance(env_cfg.get("extraPaths"), list):
+                        declared = True
+                        for p in env_cfg["extraPaths"]:
+                            _add_root(roots, p)
+
+    setup_cfg = project_dir / "setup.cfg"
+    if setup_cfg.is_file():
+        cp = configparser.ConfigParser()
+        with contextlib.suppress(OSError, configparser.Error):
+            cp.read(setup_cfg, encoding="utf-8")
+        if cp.has_option("options", "package_dir"):
+            declared = True
+            for line in cp.get("options", "package_dir").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if not k.strip():
+                        _add_root(roots, v)
+        if cp.has_option("options.packages.find", "where"):
+            declared = True
+            for item in re.split(r"[\s,]+", cp.get("options.packages.find", "where")):
+                if item:
+                    _add_root(roots, item)
+
+    if not declared:
+        setup_py = project_dir / "setup.py"
+        if setup_py.is_file():
+            try:
+                text = setup_py.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            m = re.search(r'package_dir\s*=\s*\{\s*["\']["\']\s*:\s*["\']([^"\']+)["\']', text)
+            if m:
+                declared = True
+                _add_root(roots, m.group(1))
+
+    return roots if declared else None
+
+
+def _fallback_source_roots(project_dir: Path) -> list[tuple[str, ...]]:
+    """Infer source roots from the shallowest directory whose child package is imported."""
+    pkg_parents: list[tuple[tuple[str, ...], str]] = []
+    imported_tops: set[str] = set()
+    for root, dirs, files in os.walk(project_dir):
+        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_SCAN_DIRS]
+        rel_dir = Path(root).relative_to(project_dir)
+        dir_parts = () if rel_dir == Path(".") else rel_dir.parts
+        for fname in files:
+            if not fname.endswith(".py"):
+                continue
+            if fname == "__init__.py" and dir_parts:
+                pkg_parents.append((dir_parts[:-1], dir_parts[-1]))
+            try:
+                text = (Path(root) / fname).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for m in _IMPORT_TOP_RE.finditer(text):
+                imported_tops.add(m.group(1))
+
+    matched = [
+        (d, pkg) for d, pkg in pkg_parents if pkg in imported_tops and pkg not in {"tests", "test"}
+    ]
+    if not matched:
+        matched = [(d, pkg) for d, pkg in pkg_parents if pkg in imported_tops]
+    if not matched:
+        return [("src",)]
+    min_depth = min(len(d) for d, _ in matched)
+    return sorted({d for d, _ in matched if len(d) == min_depth})
+
+
+def _project_source_roots(
+    repo_root: Path,
+    root_parts: list[str],
+    cache: dict[tuple[str, ...], Any] | None = None,
+) -> list[tuple[str, ...]]:
+    cache_key = ("__src_roots__", str(repo_root), *root_parts)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+    project_dir = repo_root.joinpath(*root_parts) if root_parts else repo_root
+    roots = _manifest_source_roots(project_dir)
+    if roots is None:
+        roots = _fallback_source_roots(project_dir)
+    if cache is not None:
+        cache[cache_key] = roots
+    return roots
+
+
 def _source_root_parts(
-    repo_root: Path, rel_path: str, cache: dict[tuple[str, ...], bool] | None = None
+    repo_root: Path, rel_path: str, cache: dict[tuple[str, ...], Any] | None = None
 ) -> list[str]:
     """Find the nearest Python project root for a repository-relative file."""
     parts = [part for part in Path(rel_path).parts if part]
@@ -158,13 +433,13 @@ def _source_root_parts(
 
 
 def _module_info(
-    repo_root: Path, rel_path: str, cache: dict[tuple[str, ...], bool] | None = None
+    repo_root: Path, rel_path: str, cache: dict[tuple[str, ...], Any] | None = None
 ) -> tuple[str, str, bool, str]:
     """Derive a file's module identity.
 
     Returns ``(stored_module, importable_module, is_package, project_root)``.
     ``importable_module`` is the name other code uses to import the file, relative
-    to the nearest Python project root (and its ``src/`` layout directory).
+    to the nearest Python project root (and its configured or inferred source root).
     ``stored_module`` prefixes it with the project root path so modules in sibling
     projects keep unique fqnames.
     """
@@ -176,8 +451,14 @@ def _module_info(
     root_parts = _source_root_parts(repo_root, rel_path, cache)
     if root_parts and parts[: len(root_parts)] == root_parts:
         parts = parts[len(root_parts) :]
-    if parts and parts[0] == "src":
-        parts = parts[1:]
+    src_roots = _project_source_roots(repo_root, root_parts, cache)
+    matched_sr = max(
+        (sr for sr in src_roots if len(parts) > len(sr) and tuple(parts[: len(sr)]) == sr),
+        key=len,
+        default=(),
+    )
+    if matched_sr:
+        parts = parts[len(matched_sr) :]
     importable = ".".join(parts)
     stored = ".".join([*root_parts, *parts])
     return stored, importable, is_package, "/".join(root_parts)

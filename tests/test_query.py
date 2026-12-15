@@ -3052,3 +3052,59 @@ if __name__ == "__main__":
     code, out, err = _query(capsys, str(repo), "reach", "leaf", "--json", "--cache-dir", str(cache))
     assert code == EXIT_OK
     assert "warnings" not in _json(out)
+
+
+def test_go_mod_module_path_stripping_in_resolve_symbol(tmp_path: Path) -> None:
+    """PR-W2-5: Go queries prefixed with go.mod module path resolve to indexed fqnames."""
+    import sqlite3
+
+    from arch_indexer.core.store import IndexStore
+    from arch_indexer.query import resolve_symbol
+
+    repo = tmp_path / "memos"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module github.com/usememos/memos\n\ngo 1.23\n", encoding="utf-8")
+    db_path = repo / ".arch-indexer" / "index.db"
+    db_path.parent.mkdir(parents=True)
+    with IndexStore(db_path) as store:
+        store.insert_files(
+            [
+                {
+                    "path": "server/router/api/v1/memo_service.go",
+                    "language": "go",
+                    "sha256": "abc",
+                    "line_count": 20,
+                    "module": "server.router.api.v1",
+                    "tier": "tree-sitter",
+                    "unit_id": "go:.",
+                    "ecosystem": "gomod",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "server.router.api.v1.APIV1Service.CreateMemo",
+                    "name": "CreateMemo",
+                    "kind": "method",
+                    "file_path": "server/router/api/v1/memo_service.go",
+                    "start_line": 10,
+                    "end_line": 18,
+                    "body_sha256": "s1",
+                }
+            ]
+        )
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        res = resolve_symbol(
+            conn, "github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo"
+        )
+        assert res.match_kind == "fqname"
+        assert res.fqnames == ["server.router.api.v1.APIV1Service.CreateMemo"]
+
+        res_ptr = resolve_symbol(
+            conn, "github.com/usememos/memos/server/router/api/v1.(*APIV1Service).CreateMemo"
+        )
+        assert res_ptr.match_kind == "fqname"
+        assert res_ptr.fqnames == ["server.router.api.v1.APIV1Service.CreateMemo"]

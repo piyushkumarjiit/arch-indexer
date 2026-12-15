@@ -323,6 +323,45 @@ def _strip_trailing_params(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+_GO_MOD_MODULE_RE = re.compile(r"^\s*module\s+(\S+)", re.MULTILINE)
+_GO_PTR_RECV_RE = re.compile(r"\(\*([^)]+)\)")
+
+
+def _go_mod_prefixes(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Return Go module paths declared in ``go.mod`` files near ``conn``'s DB."""
+    try:
+        db_rows = conn.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error:
+        return ()
+    db_file = next((str(r[2]) for r in db_rows if r[1] == "main" and r[2]), "")
+    if not db_file:
+        return ()
+    db_path = Path(db_file)
+    roots = [c for c in (db_path.parent, db_path.parent.parent) if c.is_dir()]
+    try:
+        unit_rows = conn.execute("SELECT unit_id FROM units WHERE unit_id LIKE 'go:%'").fetchall()
+    except sqlite3.Error:
+        unit_rows = []
+    gomods: list[Path] = []
+    for root in roots:
+        for sub in (".", *(str(r[0])[3:] for r in unit_rows)):
+            gm = (root if sub == "." else root / sub) / "go.mod"
+            if gm.is_file() and gm not in gomods:
+                gomods.append(gm)
+    prefixes: list[str] = []
+    for gm in gomods:
+        try:
+            m = _GO_MOD_MODULE_RE.search(gm.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if m:
+            mod_path = m.group(1).strip("\"'")
+            if mod_path and mod_path not in prefixes:
+                prefixes.append(mod_path)
+    prefixes.sort(key=len, reverse=True)
+    return tuple(prefixes)
+
+
 def _normalise_symbol_input(
     conn: sqlite3.Connection, text: str
 ) -> tuple[str, str | None, tuple[str, int] | None]:
@@ -345,6 +384,13 @@ def _normalise_symbol_input(
         if is_indexed_file:
             return f"{candidate_path}:{line_no}", None, (candidate_path, line_no)
     base, signature_hint = _strip_trailing_params(stripped)
+    for mod_path in _go_mod_prefixes(conn):
+        if base == mod_path:
+            base = ""
+            break
+        if base.startswith(f"{mod_path}/"):
+            base = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :]).replace("/", ".")
+            break
     normalised = base.replace("::", ".").replace("#", ".")
     return normalised, signature_hint, None
 
