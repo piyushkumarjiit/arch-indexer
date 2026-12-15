@@ -476,7 +476,8 @@ def _module_info(
         parts = parts[len(matched_sr) :]
         project_dir = repo_root.joinpath(*root_parts)
         if not any(
-            _has_module_file(project_dir.joinpath(*sr), parts)
+            _has_module_file(project_dir.joinpath(*sr), parts[:1])
+            or _has_module_file(project_dir.joinpath(*sr), parts)
             for sr in ((), *src_roots)
             if sr != matched_sr
         ):
@@ -490,8 +491,9 @@ class _ImportMap:
     """Map importable Python module names to stored (path-unique) module names."""
 
     def __init__(self) -> None:
-        self.by_project: dict[str, dict[str, list[str]]] = {}
+        self.by_project: dict[str, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
         self.unique: dict[str, str] = {}
+        self.src_root_by_path: dict[str, tuple[str, ...]] = {}
 
     @classmethod
     def build(
@@ -510,12 +512,18 @@ class _ImportMap:
             imp_parts = importable.split(".")
             stored_parts = stored.split(".")
             offset = len(stored_parts) - len(imp_parts)
+            path_parts = [p for p in record["path"].removesuffix(".py").split("/") if p]
+            if path_parts and path_parts[-1] == "__init__":
+                path_parts = path_parts[:-1]
+            root_len = len(project.split("/")) if project else 0
+            src_root = tuple(path_parts[root_len : len(path_parts) - len(imp_parts)])
+            result.src_root_by_path[record["path"]] = src_root
             for i in range(1, len(imp_parts) + 1):
                 name = ".".join(imp_parts[:i])
                 target = ".".join(stored_parts[: offset + i])
                 targets = project_map.setdefault(name, [])
-                if target not in targets:
-                    targets.append(target)
+                if all(t != target for t, _ in targets):
+                    targets.append((target, src_root))
                     targets.sort()
                 candidates.setdefault(name, set()).add(target)
         result.unique = {name: next(iter(t)) for name, t in candidates.items() if len(t) == 1}
@@ -526,20 +534,26 @@ class _ImportMap:
 
         The importing file's own project wins; otherwise a module name that only
         one project provides is used. When several of the project's modules share
-        the importable name, the one sharing the longest path prefix with the
-        importing file ``importer_path`` is chosen. Unknown names are returned unchanged.
+        the importable name, the one under the importing file's own source root
+        wins, then the one sharing the longest path prefix with ``importer_path``,
+        then the shallowest source root. Unknown names are returned unchanged.
         """
         if not dotted:
             return dotted
         parts = dotted.split(".")
         own = self.by_project.get(project, {})
         importer_parts = importer_path.removesuffix(".py").split("/") if importer_path else []
+        importer_root = self.src_root_by_path.get(importer_path)
         for i in range(len(parts), 0, -1):
             targets = own.get(".".join(parts[:i]))
             if targets:
-                target = max(
+                target, _ = max(
                     targets,
-                    key=lambda t: _common_prefix_len(t.split("."), importer_parts),
+                    key=lambda t: (
+                        t[1] == importer_root,
+                        _common_prefix_len(t[0].split("."), importer_parts),
+                        -len(t[1]),
+                    ),
                 )
                 return ".".join([target, *parts[i:]])
         for i in range(len(parts), 0, -1):

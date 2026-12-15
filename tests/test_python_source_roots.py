@@ -287,3 +287,39 @@ def test_import_resolves_within_fallback_sibling_root(tmp_path: Path) -> None:
     targets = _call_targets(repo)
     assert ("backend/app/x.py", "backend.app.y.h") in targets
     assert ("worker/app/x.py", "worker.app.y.h") in targets
+
+
+def test_mirrored_package_keeps_consistent_stored_hierarchy(tmp_path: Path) -> None:
+    """A submodule's stored module must sit under its package's stored module.
+
+    Oracle: Python package semantics, where ``pkg.a`` is a child of ``pkg``. When
+    ``tests/pkg`` mirrors ``src/pkg`` under ruff ``src = ["src", "tests"]``, the whole
+    ``src/pkg`` tree must become path-derived together, not just the colliding ``__init__``.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "src/pkg/__init__.py", "")
+    _write(repo / "src/pkg/a.py", "def f():\n    pass\n")
+    _write(repo / "tests/pkg/__init__.py", "")
+    cache: dict = {}
+    assert _module_info(repo, "src/pkg/__init__.py", cache)[:2] == ("src.pkg", "pkg")
+    assert _module_info(repo, "src/pkg/a.py", cache)[:2] == ("src.pkg.a", "pkg.a")
+    assert _module_info(repo, "tests/pkg/__init__.py", cache)[:2] == ("tests.pkg", "pkg")
+
+
+def test_top_level_script_imports_top_level_module_over_src_module(tmp_path: Path) -> None:
+    """A top-level script run from the project root imports the top-level ``utils.py``.
+
+    Oracle: Python puts the script's directory first on ``sys.path``, so ``app2.py`` at the
+    project root sees ``utils.py``, while ``src/app.py`` (on the ``src`` root) sees
+    ``src/utils.py``. Picking ``src.utils`` alphabetically for ``app2.py`` is wrong.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[project]\nname = "proj"\n')
+    _write(repo / "utils.py", "def u():\n    pass\n")
+    _write(repo / "src/utils.py", "def u():\n    pass\n")
+    _write(repo / "app2.py", "from utils import u\n\ndef main():\n    u()\n")
+    _write(repo / "src/app.py", "from utils import u\n\ndef run():\n    u()\n")
+    targets = _call_targets(repo)
+    assert ("app2.py", "utils.u") in targets
+    assert ("src/app.py", "src.utils.u") in targets
