@@ -238,3 +238,32 @@ def test_cjs_anonymous_default_export_resolves_through_require(tmp_path: Path) -
     }
     assert ("import", "lib.auth.default") in app_refs
     assert ("call", "lib.auth.default") in app_refs
+
+
+def test_cjs_named_default_export_resolves_under_different_local_name(tmp_path: Path) -> None:
+    """``require()`` yields ``module.exports`` itself, whatever local name binds it."""
+    result = _index_files(
+        tmp_path,
+        {
+            "lib/auth.js": "module.exports = function verifyToken() {\n    return true;\n};\n",
+            "lib/repo.js": (
+                "class UserRepo {\n    find() { return 1; }\n}\nmodule.exports = UserRepo;\n"
+            ),
+            "server/app.js": (
+                'const verify = require("../lib/auth");\n'
+                'const Repo = require("../lib/repo");\n'
+                "verify();\n"
+                "Repo.find();\n"
+            ),
+        },
+    )
+
+    app_refs = {
+        (r["ref_kind"], r.get("symbol_fqname"))
+        for r in result.references
+        if r["file_path"] == "server/app.js"
+    }
+    assert ("import", "lib.auth.verifyToken") in app_refs
+    assert ("import", "lib.repo.UserRepo") in app_refs
+    assert ("call", "lib.auth.verifyToken") in app_refs
+    assert ("call", "lib.repo.UserRepo.find") in app_refs

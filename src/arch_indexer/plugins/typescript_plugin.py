@@ -2143,7 +2143,7 @@ def _collect_module_singletons(
     out: dict[str, str],
     imported_files: set[str] | None = None,
     ts_resolver: TsConfigResolver | None = None,
-    top_level_index: _TopLevelFqnameIndex | None = None,
+    cjs_defaults: _CjsDefaultResolver | None = None,
 ) -> None:
     """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
     curr_dir = os.path.dirname(rel_path)
@@ -2189,12 +2189,8 @@ def _collect_module_singletons(
                         file_imports[lname] = (
                             f"{mod_key}.{sname}"
                             if sname is not None
-                            else _resolve_cjs_default_fqname(
-                                mod_key,
-                                lname,
-                                known_fqnames,
-                                top_level_index or _TopLevelFqnameIndex(known_fqnames),
-                                out,
+                            else (cjs_defaults or _CjsDefaultResolver(known_fqnames)).resolve(
+                                mod_key, resolved_path, lname, out
                             )
                         )
 
@@ -2493,14 +2489,46 @@ def _require_bound_names(declarator: Node, source_bytes: bytes) -> list[str]:
     return [local_name for _, local_name in _collect_cjs_bindings(target, source_bytes)]
 
 
-class _TopLevelFqnameIndex:
-    """Lazily map each module key to ``{lowercased top-level name: fqname}``."""
+def _cjs_default_export_name(root: Node, source_bytes: bytes) -> str | None:
+    """Return the Tier-1 symbol name a top-level ``module.exports = ...`` points to."""
+    name: str | None = None
+    for child in root.children:
+        if child.type != "expression_statement":
+            continue
+        for expr in child.children:
+            if expr.type != "assignment_expression":
+                continue
+            left = expr.child_by_field_name("left")
+            right = _unwrap_ts_value(expr.child_by_field_name("right"))
+            if (
+                left is None
+                or right is None
+                or _get_node_text(left, source_bytes).strip() != "module.exports"
+            ):
+                continue
+            if right.type == "identifier":
+                name = _get_node_text(right, source_bytes)
+            elif right.type in ("class", "function_expression", "arrow_function"):
+                name_node = right.child_by_field_name("name")
+                name = _get_node_text(name_node, source_bytes) if name_node else "default"
+            else:
+                name = None
+    return name
 
-    def __init__(self, known_fqnames: set[str]) -> None:
+
+class _CjsDefaultResolver:
+    """Resolve default ``const x = require("./mod")`` bindings to a class/function fqname."""
+
+    def __init__(
+        self,
+        known_fqnames: set[str],
+        default_export_name: Callable[[str], str | None] | None = None,
+    ) -> None:
         self._known_fqnames = known_fqnames
+        self._default_export_name = default_export_name
         self._index: dict[str, dict[str, str]] | None = None
 
-    def get(self, mod_key: str, name: str) -> str | None:
+    def _top_level(self, mod_key: str, name: str) -> str | None:
         if self._index is None:
             index: dict[str, dict[str, str]] = {}
             for fq in self._known_fqnames:
@@ -2514,23 +2542,24 @@ class _TopLevelFqnameIndex:
             self._index = index
         return self._index.get(mod_key, {}).get(name.lower())
 
+    def resolve(
+        self,
+        mod_key: str,
+        resolved_path: str,
+        local_name: str,
+        singleton_classes: dict[str, str] | None,
+    ) -> str:
+        def known(fq: str) -> bool:
+            return fq in self._known_fqnames or bool(singleton_classes and fq in singleton_classes)
 
-def _resolve_cjs_default_fqname(
-    mod_key: str,
-    local_name: str,
-    known_fqnames: set[str],
-    top_level_index: _TopLevelFqnameIndex,
-    singleton_classes: dict[str, str] | None,
-) -> str:
-    """Resolve a default ``const x = require("./mod")`` binding to a class/module fqname."""
-    cand = f"{mod_key}.{local_name}"
-    if cand in known_fqnames or (singleton_classes and cand in singleton_classes):
-        return cand
-    found = top_level_index.get(mod_key, local_name)
-    if found:
-        return found
-    default_fq = f"{mod_key}.default"
-    return default_fq if default_fq in known_fqnames else mod_key
+        if self._default_export_name is not None:
+            exported = self._default_export_name(resolved_path)
+            if exported and known(f"{mod_key}.{exported}"):
+                return f"{mod_key}.{exported}"
+        cand = f"{mod_key}.{local_name}"
+        if known(cand):
+            return cand
+        return self._top_level(mod_key, local_name) or mod_key
 
 
 def _namespace_alias(node: Node, source_bytes: bytes) -> str:
@@ -3334,7 +3363,6 @@ class TypeScriptPlugin(LanguagePlugin):
             known_names = build_name_table(symbol_records, file_records)
             for f in file_records:
                 known_files.add(f["path"])
-        top_level_index = _TopLevelFqnameIndex(known_fqnames)
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -3347,9 +3375,34 @@ class TypeScriptPlugin(LanguagePlugin):
         scanned_singletons: set[str] = set()
         imported_targets: set[str] = set()
         reexport_cache: dict[str, _BarrelReexports] = {}
+        cjs_default_cache: dict[str, str | None] = {}
         tsconfig_rel = unit.metadata.get("tsconfig")
         unit_dir = (repo_root / tsconfig_rel).parent if tsconfig_rel else unit.root_dir
         ts_resolver = TsConfigResolver.from_unit_dir(unit_dir, repo_root)
+
+        def _get_cjs_default(target_rel: str) -> str | None:
+            if target_rel in cjs_default_cache:
+                return cjs_default_cache[target_rel]
+            cjs_default_cache[target_rel] = None
+            if (
+                not target_rel.endswith(TS_EXTENSIONS)
+                or is_excluded_by_scope(target_rel, scope_options)
+                or is_minified_or_bundled_js(target_rel)
+            ):
+                return None
+            try:
+                target_bytes = (repo_root / target_rel).read_bytes()
+            except OSError:
+                return None
+            if is_minified_or_bundled_js(target_rel, target_bytes):
+                return None
+            target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
+            cjs_default_cache[target_rel] = _cjs_default_export_name(
+                target_tree.root_node, target_bytes
+            )
+            return cjs_default_cache[target_rel]
+
+        cjs_defaults = _CjsDefaultResolver(known_fqnames, _get_cjs_default)
 
         for full_path in unit.files:
             try:
@@ -3367,6 +3420,7 @@ class TypeScriptPlugin(LanguagePlugin):
             parser = self._get_parser_for_path(rel_path)
             tree = parser.parse(source_bytes)
             parsed_files.append((rel_path, module_name, source_bytes, tree))
+            cjs_default_cache[rel_path] = _cjs_default_export_name(tree.root_node, source_bytes)
             reexport_cache[rel_path] = _collect_barrel_reexports(
                 tree.root_node, source_bytes, rel_path, known_files, ts_resolver=ts_resolver
             )
@@ -3382,7 +3436,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 singleton_classes,
                 imported_targets,
                 ts_resolver=ts_resolver,
-                top_level_index=top_level_index,
+                cjs_defaults=cjs_defaults,
             )
             _collect_class_bases(
                 tree.root_node,
@@ -3420,7 +3474,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_files,
                 singleton_classes,
                 ts_resolver=ts_resolver,
-                top_level_index=top_level_index,
+                cjs_defaults=cjs_defaults,
             )
             _collect_class_bases(
                 target_tree.root_node,
@@ -3495,7 +3549,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
                 ts_resolver=ts_resolver,
-                top_level_index=top_level_index,
+                cjs_defaults=cjs_defaults,
             )
 
         entrypoints.extend(
@@ -3546,7 +3600,7 @@ class TypeScriptPlugin(LanguagePlugin):
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
-        top_level_index: _TopLevelFqnameIndex | None = None,
+        cjs_defaults: _CjsDefaultResolver | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -3809,12 +3863,8 @@ class TypeScriptPlugin(LanguagePlugin):
                         for sym_name, local_name in bindings:
                             if sym_name is None:
                                 fq = (
-                                    _resolve_cjs_default_fqname(
-                                        mod_key,
-                                        local_name,
-                                        known_fqnames,
-                                        top_level_index or _TopLevelFqnameIndex(known_fqnames),
-                                        singleton_classes,
+                                    (cjs_defaults or _CjsDefaultResolver(known_fqnames)).resolve(
+                                        mod_key, _resolved_path, local_name, singleton_classes
                                     )
                                     if target_matched
                                     else import_path
