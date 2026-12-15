@@ -255,7 +255,7 @@ def handle_flow_trace(
     include_external = _h._opt_bool(arguments, "include_external", False)
     limit = _h._opt_int(arguments, "limit", 200, 1, 1000)
 
-    store, _ = handlers.open_store()
+    store, resolved_root = handlers.open_store()
     graph = handlers.load_graph()
     graph_index = handlers.get_graph_index()
     parsed_route = _parse_route_target(target)
@@ -306,7 +306,7 @@ def handle_flow_trace(
             include_external=include_external,
         )
     else:
-        res = resolve_symbol(store.conn, target)
+        res = resolve_symbol(store.conn, target, repo_root=resolved_root)
         if not res.fqnames:
             return empty
         seeds = list(res.fqnames)

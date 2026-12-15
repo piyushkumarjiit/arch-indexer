@@ -391,7 +391,7 @@ def _fallback_source_roots(project_dir: Path) -> list[tuple[str, ...]]:
     if not matched:
         matched = [(d, pkg) for d, pkg in pkg_parents if pkg in imported_tops]
     if not matched:
-        return [("src",)]
+        return []
     min_depth = min(len(d) for d, _ in matched)
     return sorted({d for d, _ in matched if len(d) == min_depth})
 
@@ -408,6 +408,8 @@ def _project_source_roots(
     roots = _manifest_source_roots(project_dir)
     if roots is None:
         roots = _fallback_source_roots(project_dir)
+    if ("src",) not in roots:
+        roots = [*roots, ("src",)]
     if cache is not None:
         cache[cache_key] = roots
     return roots

@@ -169,3 +169,26 @@ def test_sibling_projects_preserve_path_unique_stored_modules(tmp_path: Path) ->
         False,
         "svc_b",
     )
+
+
+def test_src_layout_still_stripped_when_unrelated_manifest_key_declared(tmp_path: Path) -> None:
+    """A pyright ``extraPaths`` entry unrelated to packaging must not stop ``src/`` stripping.
+
+    Oracle: PyPA src-layout makes ``src/mypkg/x.py`` importable as ``mypkg.x``; previous
+    releases stripped ``src/`` unconditionally.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.pyright]\nextraPaths = ["scripts"]\n')
+    _write(repo / "src/mypkg/x.py", "def f():\n    pass\n")
+    assert _module_info(repo, "src/mypkg/x.py", {}) == ("mypkg.x", "mypkg.x", False, "")
+
+
+def test_src_layout_stripped_when_fallback_matches_shallower_package(tmp_path: Path) -> None:
+    repo = tmp_path / "mixed"
+    _write(repo / "pyproject.toml", '[project]\nname = "mixed"\n')
+    _write(repo / "tools/__init__.py", "")
+    _write(repo / "tools/run.py", "import tools\nimport mypkg\n")
+    _write(repo / "src/mypkg/__init__.py", "")
+    _write(repo / "src/mypkg/core.py", "x = 1\n")
+    assert _module_info(repo, "src/mypkg/core.py", {})[1] == "mypkg.core"
+    assert _module_info(repo, "tools/run.py", {})[1] == "tools.run"

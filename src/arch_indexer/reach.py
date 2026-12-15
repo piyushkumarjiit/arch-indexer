@@ -765,7 +765,9 @@ def query_reach(
     if prev_factory is None:
         conn.row_factory = sqlite3.Row
     try:
-        resolution = resolve_symbol(conn, symbol)
+        resolution = resolve_symbol(
+            conn, symbol, repo_root=Path(repo) if repo is not None else None
+        )
         if not resolution.fqnames:
             raise SymbolNotFoundError(
                 symbol, resolution.normalised, _suggest_symbols(conn, resolution.normalised)

@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.source_scope import in_scope
@@ -456,6 +457,7 @@ def compute_single_target_blast_radius(
     include_tests: bool = False,
     max_nodes: int = 1000,
     graph_index: _GraphIndex | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Compute blast radius for a single file path or symbol query (MCP parity)."""
     fsyms = conn.execute(
@@ -470,7 +472,7 @@ def compute_single_target_blast_radius(
         seeds = [r["fqname"] for r in fsyms]
         seed_files = {file_or_symbol}
     else:
-        res = resolve_symbol(conn, file_or_symbol)
+        res = resolve_symbol(conn, file_or_symbol, repo_root=repo_root)
         if not res.fqnames:
             return {
                 "target": file_or_symbol,

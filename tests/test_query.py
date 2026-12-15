@@ -3054,57 +3054,107 @@ if __name__ == "__main__":
     assert "warnings" not in _json(out)
 
 
-def test_go_mod_module_path_stripping_in_resolve_symbol(tmp_path: Path) -> None:
-    """PR-W2-5: Go queries prefixed with go.mod module path resolve to indexed fqnames."""
-    import sqlite3
-
-    from arch_indexer.core.store import IndexStore
-    from arch_indexer.query import resolve_symbol
-
-    repo = tmp_path / "memos"
-    repo.mkdir()
-    (repo / "go.mod").write_text("module github.com/usememos/memos\n\ngo 1.23\n", encoding="utf-8")
-    db_path = repo / ".arch-indexer" / "index.db"
-    db_path.parent.mkdir(parents=True)
-    with IndexStore(db_path) as store:
+def _seed_go_index(repo: Path, cache: Path, units: list[str], symbols: list[tuple[str, str]]):
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        for unit_id in units:
+            store.insert_unit_record(
+                unit_id=unit_id, language="go", tier="tree-sitter", files_count=1
+            )
         store.insert_files(
             [
                 {
-                    "path": "server/router/api/v1/memo_service.go",
+                    "path": path,
                     "language": "go",
-                    "sha256": "abc",
+                    "sha256": "a" * 64,
                     "line_count": 20,
-                    "module": "server.router.api.v1",
+                    "module": fqname.rsplit(".", 2)[0],
                     "tier": "tree-sitter",
-                    "unit_id": "go:.",
-                    "ecosystem": "gomod",
                 }
+                for fqname, path in symbols
             ]
         )
         store.insert_symbols(
             [
                 {
-                    "fqname": "server.router.api.v1.APIV1Service.CreateMemo",
-                    "name": "CreateMemo",
+                    "fqname": fqname,
+                    "name": fqname.rsplit(".", 1)[1],
                     "kind": "method",
-                    "file_path": "server/router/api/v1/memo_service.go",
+                    "file_path": path,
                     "start_line": 10,
                     "end_line": 18,
-                    "body_sha256": "s1",
+                    "body_sha256": fqname,
                 }
+                for fqname, path in symbols
             ]
         )
 
-    with sqlite3.connect(str(db_path)) as conn:
-        conn.row_factory = sqlite3.Row
-        res = resolve_symbol(
-            conn, "github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo"
-        )
-        assert res.match_kind == "fqname"
-        assert res.fqnames == ["server.router.api.v1.APIV1Service.CreateMemo"]
 
-        res_ptr = resolve_symbol(
-            conn, "github.com/usememos/memos/server/router/api/v1.(*APIV1Service).CreateMemo"
+def test_go_mod_module_path_stripping_in_resolve_symbol(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: a go.mod-prefixed Go query resolves against an index in the default cache layout.
+
+    Oracle: Go import paths are ``<go.mod module>/<dir relative to go.mod>`` (Go module spec),
+    and the Go plugin stores fqnames by repo-relative directory, so the root-module query
+    ``github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo`` names
+    ``server.router.api.v1.APIV1Service.CreateMemo``.
+    """
+    repo = tmp_path / "memos"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module github.com/usememos/memos\n\ngo 1.23\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:root"],
+        [
+            (
+                "server.router.api.v1.APIV1Service.CreateMemo",
+                "server/router/api/v1/memo_service.go",
+            )
+        ],
+    )
+
+    for spelling in (
+        "github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo",
+        "github.com/usememos/memos/server/router/api/v1.(*APIV1Service).CreateMemo",
+    ):
+        code, out, _ = _query(
+            capsys, str(repo), "def", spelling, "--json", "--cache-dir", str(cache)
         )
-        assert res_ptr.match_kind == "fqname"
-        assert res_ptr.fqnames == ["server.router.api.v1.APIV1Service.CreateMemo"]
+        assert code == EXIT_OK, spelling
+        assert [d["fqname"] for d in _json(out)["definitions"]] == [
+            "server.router.api.v1.APIV1Service.CreateMemo"
+        ]
+
+
+def test_go_nested_module_prefix_maps_to_module_directory(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: a nested go.mod module path maps to its directory, not to the repo root.
+
+    Oracle: per the Go module spec, ``example.com/svc/internal/x`` inside a module rooted at
+    ``backend/`` is directory ``backend/internal/x``, stored as ``backend.internal.x``. A
+    same-named ``internal.x.Svc.Foo`` at the repo root must not be returned.
+    """
+    repo = tmp_path / "mono"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "go.mod").write_text("module example.com/svc\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:backend", "go:root"],
+        [
+            ("backend.internal.x.Svc.Foo", "backend/internal/x/y.go"),
+            ("internal.x.Svc.Foo", "internal/x/y.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys,
+        str(repo),
+        "def",
+        "example.com/svc/internal/x.Svc.Foo",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.internal.x.Svc.Foo"]
