@@ -169,3 +169,52 @@ def test_cjs_extensions_and_express_app_pattern(tmp_path: Path) -> None:
 
     routes = {(e["method"], e["route_or_trigger"], e["symbol_fqname"]) for e in result.entrypoints}
     assert ("GET", "/articles", "routes.articles.listArticles") in routes
+
+
+def test_cjs_dynamic_require_binding_shadows_repo_symbol(tmp_path: Path) -> None:
+    """A non-literal require() still binds its local name, so calls don't hit repo symbols."""
+    result = _index_files(
+        tmp_path,
+        {
+            "server/handler.js": (
+                "function handler() {\n    return 1;\n}\nmodule.exports = handler;\n"
+            ),
+            "server/app.js": (
+                'const path = require("path");\n'
+                'const handler = require(path.join(__dirname, "plugins", "h"));\n'
+                "handler();\n"
+            ),
+        },
+    )
+
+    app_targets = {
+        r["symbol_fqname"]
+        for r in result.references
+        if r["file_path"] == "server/app.js" and r.get("symbol_fqname")
+    }
+    assert "server.handler.handler" not in app_targets
+
+
+def test_cjs_default_require_singleton_uses_case_insensitive_class(tmp_path: Path) -> None:
+    """A singleton built from a lowercase default require binds to the module's class."""
+    result = _index_files(
+        tmp_path,
+        {
+            "server/database.js": (
+                "module.exports = class Database {\n    connect() { return 1; }\n};\n"
+            ),
+            "server/db.js": (
+                'const database = require("./database");\n'
+                "const db = new database();\n"
+                "module.exports = { db };\n"
+            ),
+            "server/app.js": ('const { db } = require("./db");\ndb.connect();\n'),
+        },
+    )
+
+    app_targets = {
+        r["symbol_fqname"]
+        for r in result.references
+        if r["file_path"] == "server/app.js" and r.get("symbol_fqname")
+    }
+    assert "server.database.Database.connect" in app_targets

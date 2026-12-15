@@ -2143,6 +2143,7 @@ def _collect_module_singletons(
     out: dict[str, str],
     imported_files: set[str] | None = None,
     ts_resolver: TsConfigResolver | None = None,
+    top_level_index: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
     curr_dir = os.path.dirname(rel_path)
@@ -2173,6 +2174,7 @@ def _collect_module_singletons(
                     continue
                 req = _require_import_info(decl, source_bytes)
                 if req is None:
+                    bound_names.update(_require_bound_names(decl, source_bytes))
                     continue
                 imp_path, bindings, _call = req
                 for _, lname in bindings:
@@ -2184,12 +2186,13 @@ def _collect_module_singletons(
                     if imported_files is not None:
                         imported_files.add(resolved_path)
                     for sname, lname in bindings:
-                        if sname is not None:
-                            file_imports[lname] = f"{mod_key}.{sname}"
-                        elif f"{mod_key}.{lname}" in known_fqnames:
-                            file_imports[lname] = f"{mod_key}.{lname}"
-                        else:
-                            file_imports[lname] = mod_key
+                        file_imports[lname] = (
+                            f"{mod_key}.{sname}"
+                            if sname is not None
+                            else _resolve_cjs_default_fqname(
+                                mod_key, lname, known_fqnames, top_level_index or {}, out
+                            )
+                        )
 
     mod_prefixes = (
         (module_name, module_name[: -len(".index")])
@@ -2460,33 +2463,54 @@ def _require_import_info(
     return None
 
 
+def _is_require_call(node: Node | None, source_bytes: bytes) -> bool:
+    """Return True for any ``require(...)`` call, whatever its argument."""
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    return (
+        fn is not None and fn.type == "identifier" and _get_node_text(fn, source_bytes) == "require"
+    )
+
+
 def _require_bound_names(declarator: Node, source_bytes: bytes) -> list[str]:
     """Return local names bound by ``const x = require(...)`` style declarations."""
     info = _require_import_info(declarator, source_bytes)
-    if info is None:
+    if info is not None:
+        return [local_name for _, local_name in info[1]]
+    target = declarator.child_by_field_name("name")
+    value = _unwrap_ts_value(declarator.child_by_field_name("value"))
+    if target is None or value is None:
         return []
-    return [local_name for _, local_name in info[1]]
+    if value.type == "member_expression":
+        value = _unwrap_ts_value(value.child_by_field_name("object"))
+    if not _is_require_call(value, source_bytes):
+        return []
+    return [local_name for _, local_name in _collect_cjs_bindings(target, source_bytes)]
+
+
+def _top_level_fqname_index(known_fqnames: set[str]) -> dict[str, dict[str, str]]:
+    """Map each module key to ``{lowercased top-level name: fqname}``."""
+    index: dict[str, dict[str, str]] = {}
+    for fq in sorted(known_fqnames):
+        mod_key, sep, name = fq.rpartition(".")
+        if sep:
+            index.setdefault(mod_key, {}).setdefault(name.lower(), fq)
+    return index
 
 
 def _resolve_cjs_default_fqname(
     mod_key: str,
     local_name: str,
     known_fqnames: set[str],
+    top_level_index: dict[str, dict[str, str]],
     singleton_classes: dict[str, str] | None,
 ) -> str:
     """Resolve a default ``const x = require("./mod")`` binding to a class/module fqname."""
     cand = f"{mod_key}.{local_name}"
     if cand in known_fqnames or (singleton_classes and cand in singleton_classes):
         return cand
-    prefix = f"{mod_key}."
-    for kf in known_fqnames:
-        if (
-            kf.startswith(prefix)
-            and "." not in kf[len(prefix) :]
-            and kf[len(prefix) :].lower() == local_name.lower()
-        ):
-            return kf
-    return mod_key
+    return top_level_index.get(mod_key, {}).get(local_name.lower(), mod_key)
 
 
 def _namespace_alias(node: Node, source_bytes: bytes) -> str:
@@ -3290,6 +3314,7 @@ class TypeScriptPlugin(LanguagePlugin):
             known_names = build_name_table(symbol_records, file_records)
             for f in file_records:
                 known_files.add(f["path"])
+        top_level_index = _top_level_fqname_index(known_fqnames)
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -3337,6 +3362,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 singleton_classes,
                 imported_targets,
                 ts_resolver=ts_resolver,
+                top_level_index=top_level_index,
             )
             _collect_class_bases(
                 tree.root_node,
@@ -3374,6 +3400,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_files,
                 singleton_classes,
                 ts_resolver=ts_resolver,
+                top_level_index=top_level_index,
             )
             _collect_class_bases(
                 target_tree.root_node,
@@ -3448,6 +3475,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
                 ts_resolver=ts_resolver,
+                top_level_index=top_level_index,
             )
 
         entrypoints.extend(
@@ -3498,6 +3526,7 @@ class TypeScriptPlugin(LanguagePlugin):
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
+        top_level_index: dict[str, dict[str, str]] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -3761,7 +3790,11 @@ class TypeScriptPlugin(LanguagePlugin):
                             if sym_name is None:
                                 fq = (
                                     _resolve_cjs_default_fqname(
-                                        mod_key, local_name, known_fqnames, singleton_classes
+                                        mod_key,
+                                        local_name,
+                                        known_fqnames,
+                                        top_level_index or {},
+                                        singleton_classes,
                                     )
                                     if target_matched
                                     else import_path
@@ -3813,6 +3846,8 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "ref_role": RefRole.IMPORT.value,
                             }
                         )
+                else:
+                    bound_names.update(_require_bound_names(node, source_bytes))
                 express_receiver = _express_receiver_name(node, source_bytes)
                 if express_receiver:
                     express_receivers.add(express_receiver)
