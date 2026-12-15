@@ -192,3 +192,21 @@ def test_src_layout_stripped_when_fallback_matches_shallower_package(tmp_path: P
     _write(repo / "src/mypkg/core.py", "x = 1\n")
     assert _module_info(repo, "src/mypkg/core.py", {})[1] == "mypkg.core"
     assert _module_info(repo, "tools/run.py", {})[1] == "tools.run"
+
+
+def test_fallback_ignores_packages_of_nested_projects(tmp_path: Path) -> None:
+    """A workspace root's inferred source root must not be shadowed by a member project.
+
+    Oracle: ``pkgs/foo`` has its own ``pyproject.toml`` and is therefore a separate project;
+    the root project's ``src/py/app/x.py`` is imported as ``app.x`` by its sibling module.
+    """
+    repo = tmp_path / "ws"
+    _write(repo / "pyproject.toml", '[project]\nname = "ws"\n')
+    _write(repo / "src/py/app/__init__.py", "")
+    _write(repo / "src/py/app/x.py", "import foo\n")
+    _write(repo / "src/py/app/y.py", "from app.x import *\n")
+    _write(repo / "pkgs/foo/pyproject.toml", '[project]\nname = "foo"\n')
+    _write(repo / "pkgs/foo/foo/__init__.py", "")
+    _write(repo / "pkgs/__init__.py", "")
+    _write(repo / "pkgs/foo/__init__.py", "")
+    assert _module_info(repo, "src/py/app/x.py", {})[1] == "app.x"

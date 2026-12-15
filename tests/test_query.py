@@ -3158,3 +3158,31 @@ def test_go_nested_module_prefix_maps_to_module_directory(tmp_path: Path, capsys
     )
     assert code == EXIT_OK
     assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.internal.x.Svc.Foo"]
+
+
+def test_go_module_root_package_symbol_maps_to_module_directory(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: ``<module>.Symbol`` names the package in the go.mod directory itself.
+
+    Oracle: per the Go module spec the package at a module's root directory has import path
+    equal to the module path, so ``example.com/svc.Svc.Bar`` with ``backend/go.mod`` is the
+    symbol defined in ``backend/`` (stored ``backend.Svc.Bar``), not ``other.Svc.Bar``.
+    """
+    repo = tmp_path / "mono"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "go.mod").write_text("module example.com/svc\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:backend", "go:root"],
+        [
+            ("backend.Svc.Bar", "backend/svc.go"),
+            ("other.Svc.Bar", "other/svc.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys, str(repo), "def", "example.com/svc.Svc.Bar", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.Svc.Bar"]

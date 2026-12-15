@@ -385,6 +385,10 @@ def _normalise_symbol_input(
             rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :]).replace("/", ".")
             base = f"{mod_dir}.{rest}" if mod_dir else rest
             break
+        if base.startswith(f"{mod_path}.") and "/" not in base[len(mod_path) + 1 :]:
+            rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :])
+            base = f"{mod_dir}.{rest}" if mod_dir else rest
+            break
     normalised = base.replace("::", ".").replace("#", ".")
     return normalised, signature_hint, None
 

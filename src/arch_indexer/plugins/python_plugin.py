@@ -370,7 +370,12 @@ def _fallback_source_roots(project_dir: Path) -> list[tuple[str, ...]]:
     pkg_parents: list[tuple[tuple[str, ...], str]] = []
     imported_tops: set[str] = set()
     for root, dirs, files in os.walk(project_dir):
-        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_SCAN_DIRS]
+        dirs[:] = [
+            d
+            for d in sorted(dirs)
+            if d not in _SKIP_SCAN_DIRS
+            and not any((Path(root) / d / marker).is_file() for marker in PROJECT_MARKERS)
+        ]
         rel_dir = Path(root).relative_to(project_dir)
         dir_parts = () if rel_dir == Path(".") else rel_dir.parts
         for fname in files:
