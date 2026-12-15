@@ -2611,6 +2611,100 @@ def _is_express_receiver(receiver: str, tracked: set[str]) -> bool:
     return local_name.endswith(("app", "router"))
 
 
+def _inline_callback_node(node: Node | None) -> Node | None:
+    """Return an inline function node directly or passed inside a wrapper call."""
+    unwrapped = _unwrap_ts_value(node)
+    if unwrapped is None:
+        return None
+    if unwrapped.type in ("arrow_function", "function_expression", "function"):
+        return unwrapped
+    if unwrapped.type == "call_expression":
+        for arg in _arg_nodes(unwrapped.child_by_field_name("arguments")):
+            inner = _unwrap_ts_value(arg)
+            if inner is not None and inner.type in (
+                "arrow_function",
+                "function_expression",
+                "function",
+            ):
+                return inner
+    return None
+
+
+def _resolve_express_handler_ref(
+    handler_node: Node | None,
+    call_node: Node,
+    module_name: str,
+    line: int,
+    file_imports: dict[str, str],
+    singleton_classes: dict[str, str] | None,
+    source_bytes: bytes,
+) -> tuple[str, str | None, int | None]:
+    """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``."""
+    target = _unwrap_ts_value(handler_node)
+    if target is not None and target.type == "identifier":
+        h_name = _get_node_text(target, source_bytes)
+        return h_name, file_imports.get(h_name, f"{module_name}.{h_name}"), None
+    if target is not None and target.type == "member_expression":
+        parts = _get_node_text(target, source_bytes).strip().split(".", 1)
+        if len(parts) == 2:
+            if parts[0] == "this":
+                cls_fq = _enclosing_class_fqname(call_node, module_name, source_bytes)
+                if cls_fq:
+                    return parts[1], f"{cls_fq}.{parts[1]}", None
+            else:
+                base = file_imports.get(parts[0], f"{module_name}.{parts[0]}")
+                if singleton_classes and base in singleton_classes:
+                    base = singleton_classes[base]
+                return parts[1], f"{base}.{parts[1]}", None
+    cb = _inline_callback_node(target)
+    if cb is not None:
+        cb_name_node = cb.child_by_field_name("name")
+        h_name = _get_node_text(cb_name_node, source_bytes) if cb_name_node is not None else ""
+        return h_name, f"{module_name}.<module>#L{line}", cb.end_point[0] + 1
+    h_name, h_fq = _fastify_enclosing_handler(call_node, module_name, source_bytes)
+    return h_name, h_fq, None
+
+
+def _apply_express_mount_prefixes(
+    entrypoints: list[dict[str, Any]],
+    express_mounts: list[tuple[str, str, str, str, str]],
+) -> None:
+    """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes."""
+    local_parent: dict[tuple[str, str], tuple[str, str]] = {}
+    file_parent: dict[str, tuple[str, str, str]] = {}
+    for parent_file, parent_recv, prefix, kind, target in express_mounts:
+        if kind == "local":
+            local_parent.setdefault((parent_file, target), (parent_recv, prefix))
+        elif kind == "file":
+            file_parent.setdefault(target, (parent_file, parent_recv, prefix))
+
+    for ep in entrypoints:
+        recv = ep.pop("_express_receiver", None)
+        if recv is None:
+            continue
+        prefixes: list[str] = []
+        cur_file = ep["file_path"]
+        cur_recv = recv
+        visited: set[tuple[str, str]] = set()
+        while (cur_file, cur_recv) not in visited:
+            visited.add((cur_file, cur_recv))
+            if (cur_file, cur_recv) in local_parent:
+                parent_recv, prefix = local_parent[(cur_file, cur_recv)]
+                prefixes.append(prefix)
+                cur_recv = parent_recv
+            elif cur_file in file_parent:
+                parent_file, parent_recv, prefix = file_parent[cur_file]
+                prefixes.append(prefix)
+                cur_file, cur_recv = parent_file, parent_recv
+            else:
+                break
+        if prefixes:
+            new_route = _normalize_route_path(*reversed(prefixes), ep["route_or_trigger"])
+            if ep["name"] == ep["route_or_trigger"]:
+                ep["name"] = new_route
+            ep["route_or_trigger"] = new_route
+
+
 def _imported_local_names(node: Node, source_bytes: bytes) -> list[str]:
     """Return the local names bound by a TypeScript/JavaScript import statement."""
     specifiers, namespace_alias = _import_specifiers(node, source_bytes)
@@ -3526,6 +3620,7 @@ class TypeScriptPlugin(LanguagePlugin):
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
         )
+        express_mounts: list[tuple[str, str, str, str, str]] = []
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
@@ -3550,7 +3645,10 @@ class TypeScriptPlugin(LanguagePlugin):
                 barrel_resolver=_barrel_resolver,
                 ts_resolver=ts_resolver,
                 cjs_defaults=cjs_defaults,
+                express_mounts=express_mounts,
             )
+
+        _apply_express_mount_prefixes(entrypoints, express_mounts)
 
         entrypoints.extend(
             _extract_package_json_bins(
@@ -3601,10 +3699,12 @@ class TypeScriptPlugin(LanguagePlugin):
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
+        express_mounts: list[tuple[str, str, str, str, str]] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
         file_imports: dict[str, str] = {}
+        import_file_targets: dict[str, str] = {}
         internal_specifiers: set[str] = set()
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
@@ -3770,6 +3870,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
+                                import_file_targets[local_name] = _resolved_path
                             else:
                                 unresolved_refs.append(
                                     {
@@ -3808,6 +3909,7 @@ class TypeScriptPlugin(LanguagePlugin):
 
                         if namespace_alias and target_matched:
                             file_imports[namespace_alias] = mod_key
+                            import_file_targets[namespace_alias] = _resolved_path
                     else:
                         # Third-party external import (kept separate so bare calls stay
                         # local while class fields resolve `this.x`).
@@ -3890,6 +3992,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
+                                import_file_targets[local_name] = _resolved_path
                             else:
                                 unresolved_refs.append(
                                     {
@@ -4084,8 +4187,8 @@ class TypeScriptPlugin(LanguagePlugin):
                     if fastify_eps is not None:
                         entrypoints.extend(fastify_eps)
 
-                    # 3b. Express route entrypoint detection:
-                    # app.get('/path', ...), router.post('/path', ...), app.use(...)
+                    # 3b. Express route entrypoint detection and sub-router mounting:
+                    # app.get('/path', ...), router.post('/path', ...), app.use('/prefix', router)
                     express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
                     if (
                         fastify_eps is None
@@ -4094,12 +4197,9 @@ class TypeScriptPlugin(LanguagePlugin):
                         and args_node
                         and _is_express_receiver(express_match.group(1), express_receivers)
                     ):
+                        express_recv = express_match.group(1)
                         http_method = express_match.group(2).upper()
-                        arg_nodes = [
-                            c
-                            for c in args_node.children
-                            if c.type not in ("(", ")", ",", "comment")
-                        ]
+                        arg_nodes = _arg_nodes(args_node)
                         first_arg = arg_nodes[0] if arg_nodes else None
                         route_path = None
                         if first_arg is not None and first_arg.type in (
@@ -4108,29 +4208,93 @@ class TypeScriptPlugin(LanguagePlugin):
                         ):
                             route_path = _get_node_text(first_arg, source_bytes).strip("'\"`")
 
-                        has_handler = len(arg_nodes) >= 2
-                        if route_path is not None and (http_method == "USE" or has_handler):
-                            handler_name = ""
-                            handler_fqname = None
-                            last_arg = arg_nodes[-1] if arg_nodes else None
-                            if last_arg is not None and last_arg.type == "identifier":
-                                handler_name = _get_node_text(last_arg, source_bytes)
-                                handler_fqname = file_imports.get(
-                                    handler_name, f"{module_name}.{handler_name}"
+                        if http_method == "USE":
+                            if (
+                                route_path is not None
+                                and len(arg_nodes) >= 2
+                                and express_mounts is not None
+                            ):
+                                mount_target = _unwrap_ts_value(arg_nodes[-1])
+                                if (
+                                    mount_target is not None
+                                    and mount_target.type == "call_expression"
+                                ):
+                                    req_fn = mount_target.child_by_field_name("function")
+                                    req_args = _arg_nodes(
+                                        mount_target.child_by_field_name("arguments")
+                                    )
+                                    req_path = (
+                                        _string_value(req_args[0], source_bytes)
+                                        if req_args
+                                        else None
+                                    )
+                                    if (
+                                        req_fn is not None
+                                        and _get_node_text(req_fn, source_bytes).strip()
+                                        == "require"
+                                        and req_path
+                                    ):
+                                        m_ok, m_resolved, _ = _resolve_ts_import(
+                                            req_path, curr_dir, known_files, ts_resolver
+                                        )
+                                        if m_ok:
+                                            express_mounts.append(
+                                                (
+                                                    rel_path,
+                                                    express_recv,
+                                                    route_path,
+                                                    "file",
+                                                    m_resolved,
+                                                )
+                                            )
+                                elif mount_target is not None and mount_target.type == "identifier":
+                                    target_name = _get_node_text(mount_target, source_bytes)
+                                    if target_name in express_receivers:
+                                        express_mounts.append(
+                                            (
+                                                rel_path,
+                                                express_recv,
+                                                route_path,
+                                                "local",
+                                                target_name,
+                                            )
+                                        )
+                                    elif target_name in import_file_targets:
+                                        express_mounts.append(
+                                            (
+                                                rel_path,
+                                                express_recv,
+                                                route_path,
+                                                "file",
+                                                import_file_targets[target_name],
+                                            )
+                                        )
+                        elif route_path is not None and len(arg_nodes) >= 2:
+                            handler_name, handler_fqname, block_end_line = (
+                                _resolve_express_handler_ref(
+                                    arg_nodes[-1],
+                                    node,
+                                    module_name,
+                                    line,
+                                    file_imports,
+                                    singleton_classes,
+                                    source_bytes,
                                 )
-
-                            entrypoints.append(
-                                {
-                                    "kind": "http",
-                                    "name": handler_name or route_path,
-                                    "method": "ALL" if http_method == "USE" else http_method,
-                                    "route_or_trigger": route_path,
-                                    "file_path": rel_path,
-                                    "line": line,
-                                    "symbol_fqname": handler_fqname,
-                                    "auth_symbols_json": "[]",
-                                }
                             )
+                            ep_dict: dict[str, Any] = {
+                                "kind": "http",
+                                "name": handler_name or route_path,
+                                "method": http_method,
+                                "route_or_trigger": route_path,
+                                "file_path": rel_path,
+                                "line": line,
+                                "symbol_fqname": handler_fqname,
+                                "auth_symbols_json": "[]",
+                                "_express_receiver": express_recv,
+                            }
+                            if block_end_line is not None:
+                                ep_dict["block_end_line"] = block_end_line
+                            entrypoints.append(ep_dict)
 
                     # 4. Frontend API callers: fetch and axios. The URL comes from the
                     # URL argument (or a config object's ``url``), never later args.

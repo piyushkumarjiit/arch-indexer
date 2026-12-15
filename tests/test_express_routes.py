@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for Express .use() filtering, sub-router prefixing, and inline-handler linking."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from arch_indexer.cli import main
+from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
+from arch_indexer.reach import query_reach
+
+
+def _index_ts(tmp_path: Path) -> list[dict]:
+    files = sorted(
+        p
+        for p in tmp_path.rglob("*")
+        if p.is_file() and p.suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+    )
+    unit = IndexUnit(
+        unit_id="ts:express",
+        name="express",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = TypeScriptPlugin().index_unit_tier2(unit, {})
+    return [ep for ep in res.entrypoints if ep["kind"] == "http"]
+
+
+def test_express_use_filters_static_and_middleware(tmp_path: Path) -> None:
+    (tmp_path / "server.js").write_text(
+        "const express = require('express');\n"
+        "const cors = require('cors');\n"
+        "const helmet = require('helmet');\n"
+        "const app = express();\n"
+        "function getHealth(req, res) { res.send('ok'); }\n"
+        "function anyCatch(req, res) { res.send('any'); }\n"
+        "app.use('/static', express.static('public'));\n"
+        "app.use('/assets', serveStatic('dist'));\n"
+        "app.use('/api', cors());\n"
+        "app.use('/api', helmet());\n"
+        "app.use('/api', (req, res, next) => { next(); });\n"
+        "app.use('/err', (err, req, res, next) => { res.status(500).end(); });\n"
+        "app.get('/health', getHealth);\n"
+        "app.all('/any', anyCatch);\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_key = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert by_key == {("GET", "/health"), ("ALL", "/any")}
+
+
+def test_express_same_file_and_nested_subrouter_prefix(tmp_path: Path) -> None:
+    (tmp_path / "app.js").write_text(
+        "const express = require('express');\n"
+        "const app = express();\n"
+        "const apiRouter = express.Router();\n"
+        "const v1Router = express.Router();\n"
+        "function listItems(req, res) { res.json([]); }\n"
+        "function health(req, res) { res.send('ok'); }\n"
+        "v1Router.get('/items', listItems);\n"
+        "apiRouter.use('/v1', v1Router);\n"
+        "app.use('/api', apiRouter);\n"
+        "app.get('/health', health);\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_key = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert by_key == {("GET", "/api/v1/items"), ("GET", "/health")}
+
+
+def test_express_cross_file_cjs_and_esm_subrouters_keep_routes(tmp_path: Path) -> None:
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "routes" / "users.js").write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "function getUser(req, res) { res.json({}); }\n"
+        "router.get('/:id', getUser);\n"
+        "module.exports = router;\n"
+    )
+    (tmp_path / "routes" / "orders.js").write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "function listOrders(req, res) { res.json([]); }\n"
+        "router.get('/', listOrders);\n"
+        "module.exports = router;\n"
+    )
+    (tmp_path / "routes" / "auth.ts").write_text(
+        "import { Router } from 'express';\n"
+        "const authRouter = Router();\n"
+        "function login(req: any, res: any) { res.json({}); }\n"
+        "authRouter.post('/login', login);\n"
+        "export default authRouter;\n"
+    )
+    (tmp_path / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import authRouter from './routes/auth';\n"
+        "const usersRouter = require('./routes/users');\n"
+        "const app = express();\n"
+        "app.use('/users', usersRouter);\n"
+        "app.use('/orders', require('./routes/orders'));\n"
+        "app.use('/auth', authRouter);\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_key = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert by_key == {
+        ("GET", "/users/:id"),
+        ("GET", "/orders"),
+        ("POST", "/auth/login"),
+    }
+
+
+def test_express_inline_handler_synthetic_linking_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "server").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "express-inline-test", "dependencies": {"express": "^4.18.0"}})
+    )
+    (repo / "server" / "db.js").write_text(
+        "exports.fetchInfo = function fetchInfo() { return { ok: true }; };\n"
+        "exports.saveOrder = function saveOrder() { return { id: 1 }; };\n"
+    )
+    (repo / "server" / "routes.js").write_text(
+        "const express = require('express');\n"
+        "const { fetchInfo, saveOrder } = require('./db');\n"
+        "const router = express.Router();\n"
+        "\n"
+        "function registerRoutes(app) {\n"
+        "  router.get('/info', async (req, res) => {\n"
+        "    const data = fetchInfo();\n"
+        "    res.json(data);\n"
+        "  });\n"
+        "\n"
+        "  router.post('/orders', (req, res) => {\n"
+        "    const order = saveOrder();\n"
+        "    res.json(order);\n"
+        "  });\n"
+        "\n"
+        "  app.use('/api', router);\n"
+        "}\n"
+        "\n"
+        "module.exports = { registerRoutes };\n"
+    )
+    cache = tmp_path / "cache"
+    main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    db_path = next((cache / "repos").glob("*/index.db"))
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT method, route_or_trigger, symbol_fqname, block_end_line "
+            "FROM entrypoints WHERE kind = 'http' ORDER BY route_or_trigger"
+        ).fetchall()
+        assert len(rows) == 2
+        by_route = {r[1]: r for r in rows}
+        assert "/api/info" in by_route
+        assert "/api/orders" in by_route
+        info_fq = by_route["/api/info"][2]
+        orders_fq = by_route["/api/orders"][2]
+        assert info_fq is not None
+        assert orders_fq is not None
+        assert info_fq != orders_fq
+        assert by_route["/api/info"][3] is not None
+        assert by_route["/api/orders"][3] is not None
+
+        info_reach = query_reach(conn, "server.db.fetchInfo")
+        info_eps = {
+            (c["entrypoint"]["method"], c["entrypoint"]["route_or_trigger"])
+            for c in info_reach["chains"]
+        }
+        assert ("GET", "/api/info") in info_eps
+        assert ("POST", "/api/orders") not in info_eps
+
+        orders_reach = query_reach(conn, "server.db.saveOrder")
+        orders_eps = {
+            (c["entrypoint"]["method"], c["entrypoint"]["route_or_trigger"])
+            for c in orders_reach["chains"]
+        }
+        assert ("POST", "/api/orders") in orders_eps
+        assert ("GET", "/api/info") not in orders_eps
