@@ -596,6 +596,122 @@ class GoPlugin(LanguagePlugin):
     def name(self) -> str:
         return "go"
 
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Widen partial Tier-2 to same-package siblings and reverse-importing Go files."""
+        if not changed_rels or not path_by_rel:
+            return changed_rels
+
+        sample_rel, sample_path = next(iter(path_by_rel.items()))
+        mod_path = ""
+        cur = sample_path.parent
+        for _ in range(len(PurePosixPath(sample_rel).parts) + 1):
+            gomod = cur / "go.mod"
+            if gomod.is_file():
+                mod_path = _parse_go_mod_module(gomod)
+                break
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+
+        changed_dirs: set[str] = set()
+        exported_dirs: set[str] = set()
+        for rel in changed_rels:
+            pkg_dir = PurePosixPath(rel).parent.as_posix()
+            changed_dirs.add(pkg_dir)
+            p = path_by_rel.get(rel)
+            if p is None:
+                exported_dirs.add(pkg_dir)
+                continue
+            try:
+                data = p.read_bytes()
+            except OSError:
+                exported_dirs.add(pkg_dir)
+                continue
+            if self._go_file_has_cross_file_surface(data):
+                exported_dirs.add(pkg_dir)
+
+        widened = set(changed_rels)
+        exported_bytes = [d.encode("utf-8") for d in exported_dirs if d != "."]
+        has_root_export = "." in exported_dirs
+
+        for other_rel, other_path in path_by_rel.items():
+            if other_rel in widened:
+                continue
+            other_dir = PurePosixPath(other_rel).parent.as_posix()
+            if other_dir in changed_dirs:
+                widened.add(other_rel)
+                continue
+            if not exported_dirs:
+                continue
+            try:
+                data = other_path.read_bytes()
+            except OSError:
+                continue
+            if b"import" not in data:
+                continue
+            if not has_root_export and not any(eb in data for eb in exported_bytes):
+                continue
+            root = self.parser.parse(data).root_node
+            for child in root.named_children:
+                if child.type != "import_declaration":
+                    continue
+                for _spec, raw_path, _alias in self._collect_import_bindings(child, data, {}, {}):
+                    if mod_path and raw_path == mod_path:
+                        imp_dir = "."
+                    elif mod_path and raw_path.startswith(f"{mod_path}/"):
+                        imp_dir = raw_path[len(mod_path) + 1 :]
+                    else:
+                        imp_dir = ""
+                    if imp_dir and imp_dir in exported_dirs:
+                        widened.add(other_rel)
+                        break
+                    if any(
+                        d != "." and (raw_path == d or raw_path.endswith(f"/{d}"))
+                        for d in exported_dirs
+                    ):
+                        widened.add(other_rel)
+                        break
+                if other_rel in widened:
+                    break
+
+        return sorted(widened)
+
+    def _go_file_has_cross_file_surface(self, data: bytes) -> bool:
+        """Return True if a Go file defines exported symbols or router/mount wrappers."""
+        if b".Mount(" in data:
+            return True
+        root = self.parser.parse(data).root_node
+        for child in root.named_children:
+            if child.type in ("function_declaration", "method_declaration"):
+                name_node = child.child_by_field_name("name")
+                if name_node is not None:
+                    name = _get_node_text(name_node, data).strip()
+                    if name[:1].isupper():
+                        return True
+                res_node = child.child_by_field_name("result")
+                if res_node is not None and _is_router_type(_get_node_text(res_node, data)):
+                    return True
+            elif child.type == "type_declaration":
+                for spec in child.named_children:
+                    if spec.type == "type_spec":
+                        name_node = spec.child_by_field_name("name")
+                        if (
+                            name_node is not None
+                            and _get_node_text(name_node, data).strip()[:1].isupper()
+                        ):
+                            return True
+            elif child.type in ("const_declaration", "var_declaration"):
+                for spec in child.named_children:
+                    for sub in spec.named_children:
+                        if (
+                            sub.type == "identifier"
+                            and _get_node_text(sub, data).strip()[:1].isupper()
+                        ):
+                            return True
+        return False
+
     def detect(
         self,
         repo: Path,
@@ -1069,15 +1185,23 @@ class GoPlugin(LanguagePlugin):
                 repo_root, rel_path, source_bytes, unit, tree_root=root
             )
             parsed_files.append((rel_path, source_bytes, root, module_name))
+
+        extra_context_files = self._collect_context_parsed_files(
+            unit, repo_root, parsed_files, file_records, internal_import_map, symbol_context
+        )
+        context_parsed_files = parsed_files + extra_context_files
+        for _rel, source_bytes, root, module_name in context_parsed_files:
             self._collect_struct_fields(
                 root, source_bytes, module_name, internal_import_map, struct_fields
             )
-        pkg_consts = self._collect_pkg_consts(parsed_files, internal_import_map, include_tests)
+        pkg_consts = self._collect_pkg_consts(
+            context_parsed_files, internal_import_map, include_tests
+        )
         fn_mounts, local_mounts, ret_types = self._collect_chi_mounts(
-            parsed_files, internal_import_map, pkg_consts, include_tests
+            context_parsed_files, internal_import_map, pkg_consts, include_tests
         )
         route_helpers = self._collect_route_helpers(
-            parsed_files, internal_import_map, pkg_consts, include_tests
+            context_parsed_files, internal_import_map, pkg_consts, include_tests
         )
 
         references: list[dict[str, Any]] = []
@@ -1111,6 +1235,38 @@ class GoPlugin(LanguagePlugin):
                 helper_handlers=helper_handlers,
                 pending_handlers=pending_handlers,
             )
+        if pending_handlers and extra_context_files:
+            extra_by_rel = {item[0]: item for item in extra_context_files}
+            needed_rels = {
+                hk[0]
+                for _ep, hk in pending_handlers
+                if hk not in helper_handlers and hk[0] in extra_by_rel
+            }
+            for h_rel in sorted(needed_rels):
+                _, source_bytes, root, module_name = extra_by_rel[h_rel]
+                self._analyze_file(
+                    root,
+                    source_bytes,
+                    h_rel,
+                    module_name,
+                    known_fqnames,
+                    known_names,
+                    internal_import_map,
+                    struct_fields,
+                    [],
+                    [],
+                    [],
+                    [],
+                    include_tests=include_tests,
+                    pkg_consts=pkg_consts,
+                    fn_mounts=fn_mounts,
+                    local_mounts=local_mounts,
+                    ret_types=ret_types,
+                    non_callable_fqnames=non_callable_fqnames,
+                    route_helpers=route_helpers,
+                    helper_handlers=helper_handlers,
+                    pending_handlers=[],
+                )
         for ep, hk in pending_handlers:
             if (resolved := helper_handlers.get(hk)) is not None:
                 ep["name"] = resolved[0] or ep["route_or_trigger"]
@@ -1132,6 +1288,100 @@ class GoPlugin(LanguagePlugin):
             facts=facts,
             symbol_relations=relations_from_inherits_facts(facts),
         )
+
+    def _collect_context_parsed_files(
+        self,
+        unit: IndexUnit,
+        repo_root: Path,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        file_records: list[dict[str, Any]],
+        internal_import_map: dict[str, str],
+        symbol_context: dict[str, Any] | None,
+    ) -> list[tuple[str, bytes, Node, str]]:
+        """Parse imported and same-package sibling Go files for partial Tier-2 context."""
+        if not symbol_context:
+            return []
+        full_unit_files = symbol_context.get("unit_files", {}).get(unit.unit_id)
+        if not full_unit_files:
+            return []
+
+        target_rels = {rel for rel, _, _, _ in parsed_files}
+        full_by_rel: dict[str, Path] = {}
+        dir_to_rels: dict[str, list[str]] = {}
+        for full_path in full_unit_files:
+            try:
+                rel_path = full_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_path = str(full_path)
+            if rel_path in target_rels:
+                continue
+            full_by_rel[rel_path] = full_path
+            dir_to_rels.setdefault(PurePosixPath(rel_path).parent.as_posix(), []).append(rel_path)
+
+        if not full_by_rel:
+            return []
+
+        mod_to_rels: dict[str, list[str]] = {}
+        all_go_records = list(file_records) + list(
+            symbol_context.get("file_records", {}).get("go", ())
+        )
+        for rec in all_go_records:
+            r_path = rec.get("path")
+            r_mod = rec.get("module")
+            if r_path in full_by_rel and r_mod:
+                mod_to_rels.setdefault(r_mod, []).append(r_path)
+
+        visited = set(target_rels)
+        extra: list[tuple[str, bytes, Node, str]] = []
+        queue: list[tuple[str, bytes, Node, str]] = list(parsed_files)
+
+        def _enqueue_rel(rel: str) -> None:
+            if rel in visited or rel not in full_by_rel:
+                return
+            visited.add(rel)
+            try:
+                src = full_by_rel[rel].read_bytes()
+            except OSError:
+                return
+            root = self.parser.parse(src).root_node
+            mod = _module_for_go_file(repo_root, rel, src, unit, tree_root=root)
+            item = (rel, src, root, mod)
+            extra.append(item)
+            queue.append(item)
+
+        target_dirs = {PurePosixPath(rel).parent.as_posix() for rel in target_rels}
+        for d in target_dirs:
+            for rel in dir_to_rels.get(d, ()):
+                _enqueue_rel(rel)
+
+        # Also include any unit file that mounts a router, as fn_mounts flows from caller -> callee.
+        for rel, full_path in full_by_rel.items():
+            if rel in visited:
+                continue
+            try:
+                src = full_path.read_bytes()
+            except OSError:
+                continue
+            if b".Mount(" in src:
+                _enqueue_rel(rel)
+
+        idx = 0
+        while idx < len(queue):
+            _rel, src, root, _mod = queue[idx]
+            idx += 1
+            for child in root.named_children:
+                if child.type != "import_declaration":
+                    continue
+                for _spec, raw_path, _alias in self._collect_import_bindings(
+                    child, src, internal_import_map, {}
+                ):
+                    target_mod = internal_import_map.get(raw_path)
+                    if not target_mod:
+                        continue
+                    for imp_rel in mod_to_rels.get(target_mod, ()):
+                        _enqueue_rel(imp_rel)
+
+        return extra
 
     def _collect_struct_fields(
         self,
