@@ -606,7 +606,9 @@ class GoPlugin(LanguagePlugin):
         sample_rel, sample_path = next(iter(path_by_rel.items()))
         mod_path = ""
         mod_dir = "."
-        for cur, rel_dir in zip(sample_path.parents, PurePosixPath(sample_rel).parents):
+        for cur, rel_dir in zip(
+            sample_path.parents, PurePosixPath(sample_rel).parents, strict=False
+        ):
             gomod = cur / "go.mod"
             if gomod.is_file():
                 mod_path = _parse_go_mod_module(gomod)
