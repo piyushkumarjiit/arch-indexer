@@ -1668,9 +1668,13 @@ def _resolve_relative_import(
         ".tsx",
         ".js",
         ".jsx",
+        ".cjs",
+        ".mjs",
         "/index.ts",
         "/index.tsx",
         "/index.js",
+        "/index.cjs",
+        "/index.mjs",
     ):
         candidates.append(f"{resolved_path}{ext}")
 
@@ -2163,6 +2167,29 @@ def _collect_module_singletons(
                         sname = _get_node_text(n_node or sp, source_bytes)
                         lname = _get_node_text(a_node, source_bytes) if a_node else sname
                         file_imports[lname] = f"{mod_key}.{sname}"
+        elif child.type in ("lexical_declaration", "variable_declaration"):
+            for decl in child.children:
+                if decl.type != "variable_declarator":
+                    continue
+                req = _require_import_info(decl, source_bytes)
+                if req is None:
+                    continue
+                imp_path, bindings, _call = req
+                for _, lname in bindings:
+                    bound_names.add(lname)
+                matched, resolved_path, mod_key = _resolve_ts_import(
+                    imp_path, curr_dir, known_files, ts_resolver
+                )
+                if matched:
+                    if imported_files is not None:
+                        imported_files.add(resolved_path)
+                    for sname, lname in bindings:
+                        if sname is not None:
+                            file_imports[lname] = f"{mod_key}.{sname}"
+                        elif f"{mod_key}.{lname}" in known_fqnames:
+                            file_imports[lname] = f"{mod_key}.{lname}"
+                        else:
+                            file_imports[lname] = mod_key
 
     mod_prefixes = (
         (module_name, module_name[: -len(".index")])
@@ -2376,33 +2403,90 @@ def _object_property(node: Node | None, key: str, source_bytes: bytes) -> Node |
     return None
 
 
-def _require_bound_names(declarator: Node, source_bytes: bytes) -> list[str]:
-    """Return local names bound by ``const x = require(...)`` style declarations."""
-    value = declarator.child_by_field_name("value")
-    if value is None or value.type != "call_expression":
-        return []
-    fn = value.child_by_field_name("function")
-    if fn is None or _get_node_text(fn, source_bytes) != "require":
-        return []
-    target = declarator.child_by_field_name("name")
-    if target is None:
-        return []
+def _collect_cjs_bindings(target: Node, source_bytes: bytes) -> list[tuple[str | None, str]]:
+    """Extract ``(exported_name_or_None, local_name)`` bindings from a CJS LHS target."""
     if target.type == "identifier":
-        return [_get_node_text(target, source_bytes)]
-    names: list[str] = []
+        return [(None, _get_node_text(target, source_bytes))]
+    bindings: list[tuple[str | None, str]] = []
     if target.type == "object_pattern":
         for child in target.children:
             if child.type == "shorthand_property_identifier_pattern":
-                names.append(_get_node_text(child, source_bytes))
+                name = _get_node_text(child, source_bytes)
+                bindings.append((name, name))
             elif child.type == "pair_pattern":
+                key = child.child_by_field_name("key")
                 bound = child.child_by_field_name("value")
-                if bound is not None and bound.type == "identifier":
-                    names.append(_get_node_text(bound, source_bytes))
+                if key is not None and bound is not None and bound.type == "identifier":
+                    sym = _get_node_text(key, source_bytes).strip("'\"`")
+                    bindings.append((sym, _get_node_text(bound, source_bytes)))
             elif child.type == "object_assignment_pattern":
                 left = child.child_by_field_name("left")
-                if left is not None:
-                    names.append(_get_node_text(left, source_bytes))
-    return names
+                if left is not None and left.type == "identifier":
+                    name = _get_node_text(left, source_bytes)
+                    bindings.append((name, name))
+    return bindings
+
+
+def _require_call_path(node: Node | None, source_bytes: bytes) -> str | None:
+    """Return the string literal path of a ``require("...")`` call, or None."""
+    if node is None or node.type != "call_expression":
+        return None
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "identifier" or _get_node_text(fn, source_bytes) != "require":
+        return None
+    args = _arg_nodes(node.child_by_field_name("arguments"))
+    return _string_value(args[0], source_bytes) if args else None
+
+
+def _require_import_info(
+    declarator: Node, source_bytes: bytes
+) -> tuple[str, list[tuple[str | None, str]], Node] | None:
+    """Parse ``const x = require("...")`` or ``const x = require("...").prop``."""
+    target = declarator.child_by_field_name("name")
+    value = _unwrap_ts_value(declarator.child_by_field_name("value"))
+    if target is None or value is None:
+        return None
+    import_path = _require_call_path(value, source_bytes)
+    if import_path:
+        return import_path, _collect_cjs_bindings(target, source_bytes), value
+    if value.type == "member_expression" and target.type == "identifier":
+        obj = _unwrap_ts_value(value.child_by_field_name("object"))
+        prop = value.child_by_field_name("property")
+        import_path = _require_call_path(obj, source_bytes)
+        if import_path and obj is not None and prop is not None:
+            prop_name = _get_node_text(prop, source_bytes)
+            local_name = _get_node_text(target, source_bytes)
+            return import_path, [(prop_name, local_name)], obj
+    return None
+
+
+def _require_bound_names(declarator: Node, source_bytes: bytes) -> list[str]:
+    """Return local names bound by ``const x = require(...)`` style declarations."""
+    info = _require_import_info(declarator, source_bytes)
+    if info is None:
+        return []
+    return [local_name for _, local_name in info[1]]
+
+
+def _resolve_cjs_default_fqname(
+    mod_key: str,
+    local_name: str,
+    known_fqnames: set[str],
+    singleton_classes: dict[str, str] | None,
+) -> str:
+    """Resolve a default ``const x = require("./mod")`` binding to a class/module fqname."""
+    cand = f"{mod_key}.{local_name}"
+    if cand in known_fqnames or (singleton_classes and cand in singleton_classes):
+        return cand
+    prefix = f"{mod_key}."
+    for kf in known_fqnames:
+        if (
+            kf.startswith(prefix)
+            and "." not in kf[len(prefix) :]
+            and kf[len(prefix) :].lower() == local_name.lower()
+        ):
+            return kf
+    return mod_key
 
 
 def _namespace_alias(node: Node, source_bytes: bytes) -> str:
@@ -3076,8 +3160,106 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
 
+                elif child.type == "expression_statement":
+                    self._collect_cjs_export_definitions(
+                        child, source_bytes, rel_path, scope, symbols, stack, extras
+                    )
+
                 elif child.type in ("program", "statement_block", "class_body"):
                     stack.append((child, scope, is_exported))
+
+    def _collect_cjs_export_definitions(
+        self,
+        stmt: Node,
+        source_bytes: bytes,
+        rel_path: str,
+        scope: str,
+        symbols: list[dict[str, Any]],
+        stack: list[tuple[Node, str, bool]],
+        extras: Callable[[Node], dict[str, Any]],
+    ) -> None:
+        """Extract symbols from ``exports.<fn> = ...`` and ``module.exports = ...``."""
+
+        def emit_fn_or_class(name: str, val_node: Node, span_node: Node) -> None:
+            fqname = f"{scope}.{name}" if scope else name
+            if val_node.type in ("arrow_function", "function_expression"):
+                body_node = val_node.child_by_field_name("body") or val_node
+                body_hash = hashlib.sha256(
+                    source_bytes[body_node.start_byte : body_node.end_byte]
+                ).hexdigest()
+                symbols.append(
+                    {
+                        "fqname": fqname,
+                        "name": name,
+                        "kind": "function",
+                        "file_path": rel_path,
+                        "start_line": span_node.start_point[0] + 1,
+                        "end_line": span_node.end_point[0] + 1,
+                        "body_sha256": body_hash,
+                        "visibility": "public",
+                        "decorators_json": "[]",
+                        **extras(span_node),
+                    }
+                )
+            elif val_node.type == "class":
+                body = val_node.child_by_field_name("body")
+                body_node = body or val_node
+                body_hash = hashlib.sha256(
+                    source_bytes[body_node.start_byte : body_node.end_byte]
+                ).hexdigest()
+                symbols.append(
+                    {
+                        "fqname": fqname,
+                        "name": name,
+                        "kind": "class",
+                        "file_path": rel_path,
+                        "start_line": span_node.start_point[0] + 1,
+                        "end_line": span_node.end_point[0] + 1,
+                        "body_sha256": body_hash,
+                        "visibility": "public",
+                        "decorators_json": "[]",
+                        **extras(span_node),
+                    }
+                )
+                if body is not None:
+                    stack.append((body, fqname, False))
+
+        for expr in stmt.children:
+            if expr.type != "assignment_expression":
+                continue
+            left = expr.child_by_field_name("left")
+            right = _unwrap_ts_value(expr.child_by_field_name("right"))
+            if left is None or right is None:
+                continue
+            left_text = _get_node_text(left, source_bytes).strip()
+            if left_text == "module.exports":
+                if right.type == "object":
+                    for pair in right.children:
+                        if pair.type != "pair":
+                            continue
+                        key_node = pair.child_by_field_name("key")
+                        pair_val = _unwrap_ts_value(pair.child_by_field_name("value"))
+                        if key_node is None or pair_val is None:
+                            continue
+                        prop_name = _get_node_text(key_node, source_bytes).strip("'\"`")
+                        if prop_name:
+                            emit_fn_or_class(prop_name, pair_val, pair)
+                elif right.type in ("class", "function_expression", "arrow_function"):
+                    name_node = (
+                        right.child_by_field_name("name")
+                        if right.type in ("class", "function_expression")
+                        else None
+                    )
+                    sym_name = _get_node_text(name_node, source_bytes) if name_node else "default"
+                    emit_fn_or_class(sym_name, right, expr)
+            else:
+                prop_name: str | None = None
+                if left_text.startswith("exports."):
+                    prop_name = left_text[len("exports.") :]
+                elif left_text.startswith("module.exports."):
+                    prop_name = left_text[len("module.exports.") :]
+                if prop_name and "." not in prop_name:
+                    emit_fn_or_class(prop_name, right, expr)
 
     def index_unit_tier2(
         self,
@@ -3327,6 +3509,7 @@ class TypeScriptPlugin(LanguagePlugin):
         create_root_vars: set[str] = set()
         this_fields: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
+        handled_require_calls: set[tuple[int, int]] = set()
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
@@ -3561,7 +3744,75 @@ class TypeScriptPlugin(LanguagePlugin):
 
             elif node.type == "variable_declarator":
                 # CommonJS bindings shadow repo-level names just like ES imports.
-                bound_names.update(_require_bound_names(node, source_bytes))
+                req_info = _require_import_info(node, source_bytes)
+                if req_info is not None:
+                    import_path, bindings, req_call = req_info
+                    handled_require_calls.add((req_call.start_byte, req_call.end_byte))
+                    bound_names.update(local_name for _, local_name in bindings)
+                    line = req_call.start_point[0] + 1
+                    col = columns.col(req_call.start_point[0], req_call.start_point[1])
+                    target_matched, _resolved_path, mod_key = _resolve_ts_import(
+                        import_path, curr_dir, known_files, ts_resolver
+                    )
+                    if import_path.startswith(".") or target_matched:
+                        if target_matched and not import_path.startswith("."):
+                            internal_specifiers.add(import_path)
+                        for sym_name, local_name in bindings:
+                            if sym_name is None:
+                                fq = (
+                                    _resolve_cjs_default_fqname(
+                                        mod_key, local_name, known_fqnames, singleton_classes
+                                    )
+                                    if target_matched
+                                    else import_path
+                                )
+                            else:
+                                fq = f"{mod_key}.{sym_name}"
+                                if (
+                                    target_matched
+                                    and fq not in known_fqnames
+                                    and (not singleton_classes or fq not in singleton_classes)
+                                    and barrel_resolver is not None
+                                ):
+                                    fq = barrel_resolver(_resolved_path, mod_key, sym_name) or fq
+                            if target_matched:
+                                references.append(
+                                    {
+                                        "symbol_fqname": fq,
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "col": col,
+                                        "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
+                                    }
+                                )
+                                file_imports[local_name] = fq
+                            else:
+                                unresolved_refs.append(
+                                    {
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "raw_symbol": fq,
+                                        "language": "typescript",
+                                        "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
+                                    }
+                                )
+                    else:
+                        for sym_name, local_name in bindings:
+                            external_type_imports[local_name] = (
+                                f"{import_path}.{sym_name}" if sym_name else import_path
+                            )
+                        unresolved_refs.append(
+                            {
+                                "file_path": rel_path,
+                                "line": line,
+                                "raw_symbol": import_path,
+                                "language": "typescript",
+                                "ref_kind": "import",
+                                "ref_role": RefRole.IMPORT.value,
+                            }
+                        )
                 express_receiver = _express_receiver_name(node, source_bytes)
                 if express_receiver:
                     express_receivers.add(express_receiver)
@@ -3669,6 +3920,40 @@ class TypeScriptPlugin(LanguagePlugin):
                                 }
                             )
                 elif fn_node:
+                    if (
+                        fn_node.type == "identifier"
+                        and _get_node_text(fn_node, source_bytes) == "require"
+                        and (node.start_byte, node.end_byte) not in handled_require_calls
+                    ):
+                        import_path = _require_call_path(node, source_bytes)
+                        if import_path:
+                            target_matched, _resolved_path, mod_key = _resolve_ts_import(
+                                import_path, curr_dir, known_files, ts_resolver
+                            )
+                            if target_matched:
+                                references.append(
+                                    {
+                                        "symbol_fqname": mod_key,
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "col": columns.col(
+                                            node.start_point[0], node.start_point[1]
+                                        ),
+                                        "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
+                                    }
+                                )
+                            else:
+                                unresolved_refs.append(
+                                    {
+                                        "file_path": rel_path,
+                                        "line": line,
+                                        "raw_symbol": import_path,
+                                        "language": "typescript",
+                                        "ref_kind": "import",
+                                        "ref_role": RefRole.IMPORT.value,
+                                    }
+                                )
                     fn_text = record_ts_call(node, fn_node)
 
                     # 3a. Fastify route entrypoint detection (shorthand & .route({...}))
