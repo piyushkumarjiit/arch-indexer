@@ -244,3 +244,46 @@ def test_fallback_sibling_roots_keep_stored_modules_path_unique(tmp_path: Path) 
     worker = _module_info(repo, "worker/app/x.py", cache)
     assert backend[1] == worker[1] == "app.x"
     assert backend[0] != worker[0]
+
+
+def _call_targets(repo: Path) -> set[tuple[str, str]]:
+    plugin = PythonPlugin()
+    unit = IndexUnit(
+        unit_id="python:.",
+        name="python",
+        language="python",
+        root_dir=repo,
+        files=sorted(repo.rglob("*.py")),
+    )
+    t2 = plugin.index_unit_tier2(unit)
+    return {(r["file_path"], r["symbol_fqname"]) for r in t2.references if r["ref_kind"] == "call"}
+
+
+def test_import_resolves_to_importers_root_when_roots_share_module_names(tmp_path: Path) -> None:
+    """``from utils import f`` binds to the ``utils`` on the importer's own source root.
+
+    Oracle: with ruff ``src = ["src", "tests"]`` each root is on ``sys.path`` for its own
+    files, so ``src/app.py`` sees ``src/utils.py`` and ``tests/test_app.py`` sees
+    ``tests/utils.py``. Resolving to a module name no file is stored under (``utils.f``) or to
+    the other root's file is wrong.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "src/utils.py", "def f():\n    pass\n")
+    _write(repo / "tests/utils.py", "def f():\n    pass\n")
+    _write(repo / "src/app.py", "from utils import f\n\ndef g():\n    f()\n")
+    _write(repo / "tests/test_app.py", "from utils import f\n\ndef test_g():\n    f()\n")
+    targets = _call_targets(repo)
+    assert ("src/app.py", "src.utils.f") in targets
+    assert ("tests/test_app.py", "tests.utils.f") in targets
+
+
+def test_import_resolves_within_fallback_sibling_root(tmp_path: Path) -> None:
+    repo = tmp_path / "mono"
+    for svc in ("backend", "worker"):
+        _write(repo / f"{svc}/app/__init__.py", "")
+        _write(repo / f"{svc}/app/y.py", "def h():\n    pass\n")
+        _write(repo / f"{svc}/app/x.py", "from app.y import h\n\ndef run():\n    h()\n")
+    targets = _call_targets(repo)
+    assert ("backend/app/x.py", "backend.app.y.h") in targets
+    assert ("worker/app/x.py", "worker.app.y.h") in targets

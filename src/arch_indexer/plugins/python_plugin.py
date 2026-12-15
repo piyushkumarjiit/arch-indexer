@@ -490,7 +490,7 @@ class _ImportMap:
     """Map importable Python module names to stored (path-unique) module names."""
 
     def __init__(self) -> None:
-        self.by_project: dict[str, dict[str, str]] = {}
+        self.by_project: dict[str, dict[str, list[str]]] = {}
         self.unique: dict[str, str] = {}
 
     @classmethod
@@ -503,37 +503,59 @@ class _ImportMap:
         result = cls()
         candidates: dict[str, set[str]] = {}
         for record in file_records:
-            _, importable, _, project = _module_info(repo_root, record["path"], cache)
+            stored, importable, _, project = _module_info(repo_root, record["path"], cache)
             if not importable:
                 continue
             project_map = result.by_project.setdefault(project, {})
             imp_parts = importable.split(".")
-            root_parts = project.split("/") if project else []
+            stored_parts = stored.split(".")
+            offset = len(stored_parts) - len(imp_parts)
             for i in range(1, len(imp_parts) + 1):
                 name = ".".join(imp_parts[:i])
-                target = ".".join([*root_parts, *imp_parts[:i]])
-                project_map[name] = target
+                target = ".".join(stored_parts[: offset + i])
+                targets = project_map.setdefault(name, [])
+                if target not in targets:
+                    targets.append(target)
+                    targets.sort()
                 candidates.setdefault(name, set()).add(target)
         result.unique = {name: next(iter(t)) for name, t in candidates.items() if len(t) == 1}
         return result
 
-    def translate(self, dotted: str, project: str) -> str:
+    def translate(self, dotted: str, project: str, importer_path: str = "") -> str:
         """Rewrite an importable dotted name to its stored fqname.
 
         The importing file's own project wins; otherwise a module name that only
-        one project provides is used. Unknown names are returned unchanged.
+        one project provides is used. When several of the project's modules share
+        the importable name, the one sharing the longest path prefix with the
+        importing file ``importer_path`` is chosen. Unknown names are returned unchanged.
         """
         if not dotted:
             return dotted
         parts = dotted.split(".")
         own = self.by_project.get(project, {})
-        for table in (own, self.unique):
-            for i in range(len(parts), 0, -1):
-                prefix = ".".join(parts[:i])
-                target = table.get(prefix)
-                if target is not None:
-                    return ".".join([target, *parts[i:]])
+        importer_parts = importer_path.removesuffix(".py").split("/") if importer_path else []
+        for i in range(len(parts), 0, -1):
+            targets = own.get(".".join(parts[:i]))
+            if targets:
+                target = max(
+                    targets,
+                    key=lambda t: _common_prefix_len(t.split("."), importer_parts),
+                )
+                return ".".join([target, *parts[i:]])
+        for i in range(len(parts), 0, -1):
+            target = self.unique.get(".".join(parts[:i]))
+            if target is not None:
+                return ".".join([target, *parts[i:]])
         return dotted
+
+
+def _common_prefix_len(a: list[str], b: list[str]) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
 
 
 def _resolve_relative_module(
@@ -1479,7 +1501,7 @@ class _Resolver:
         parser: Parser,
         repo_root: Path,
         file_records: list[dict[str, Any]],
-        translate: Callable[[str, str], str],
+        translate: Callable[[str, str, str], str],
         root_cache: dict[tuple[str, ...], bool],
     ) -> None:
         self.parser = parser
@@ -1649,7 +1671,7 @@ class _Resolver:
         target = facts.bindings.get(head)
         if target is None:
             return None
-        dotted = self.translate(target, facts.project)
+        dotted = self.translate(target, facts.project, self.paths.get(facts.module, ""))
         return self.resolve_dotted(f"{dotted}.{rest}" if rest else dotted, depth + 1)
 
     def resolve_dotted(self, dotted: str, depth: int = 0) -> _Target | None:
@@ -2335,7 +2357,9 @@ def _resolve_django_include_targets(
     if mod_str is None and curr.type not in ("list", "tuple"):
         mod_str = resolver.resolve_string_expr(module_name, curr, source_bytes)
     if mod_str is not None:
-        target = resolver.resolve_dotted(resolver.translate(mod_str, facts.project))
+        target = resolver.resolve_dotted(
+            resolver.translate(mod_str, facts.project, resolver.paths.get(facts.module, ""))
+        )
         if target is not None and target[0] == "module":
             return [("internal", target[1], "urlpatterns")]
         if target is not None and target[0] == "internal":
@@ -3088,7 +3112,9 @@ class PythonPlugin(LanguagePlugin):
                 module_name,
                 importable,
                 is_package,
-                lambda dotted, project=project: import_map.translate(dotted, project),
+                lambda dotted, project=project, rel_path=rel_path: import_map.translate(
+                    dotted, project, rel_path
+                ),
                 resolver,
                 known_fqnames,
                 known_names,
