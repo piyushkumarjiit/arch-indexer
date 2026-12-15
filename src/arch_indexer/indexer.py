@@ -1106,6 +1106,11 @@ def run_index(
         "files": repo_files,
         "file_records": files_by_language,
         "scope_options": scope_options,
+        "unit_files": {
+            plan.unit.unit_id: list(plan.unit.files)
+            for plan in unit_plans
+            if plan.action == "partial_tier2"
+        },
     }
     phase_timings["plan"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 

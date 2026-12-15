@@ -7,6 +7,8 @@ import contextlib
 import json
 import os
 import platform
+import random
+import re
 import shutil
 import signal
 import subprocess
@@ -109,8 +111,51 @@ def _clean_dir(path: Path) -> Path:
     return path
 
 
-def _apply_synthetic_edit(repo_dir: Path) -> str | None:
-    sources = [
+_RETURN_TYPE_PATTERNS: dict[str, tuple[re.Pattern[str], dict[str, str]]] = {
+    ".go": (
+        re.compile(
+            r"^([ \t]*func\s+(?:\([^)]+\)\s+)?[A-Za-z_]\w*\([^)]*\)\s+)"
+            r"(string|int|bool|int64|float64)(\s*\{)",
+            re.MULTILINE,
+        ),
+        {"string": "int", "int": "string", "bool": "int", "int64": "string", "float64": "string"},
+    ),
+    ".py": (
+        re.compile(
+            r"^([ \t]*def\s+[A-Za-z_]\w*\([^)]*\)\s*->\s*)(str|int|bool|float)(\s*:)",
+            re.MULTILINE,
+        ),
+        {"str": "int", "int": "str", "bool": "int", "float": "str"},
+    ),
+    ".ts": (
+        re.compile(
+            r"^([ \t]*(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_]\w*\([^)]*\)\s*:\s*)"
+            r"(string|number|boolean)(\s*\{)",
+            re.MULTILINE,
+        ),
+        {"string": "number", "number": "string", "boolean": "number"},
+    ),
+    ".rs": (
+        re.compile(
+            r"^([ \t]*(?:pub\s+)?(?:async\s+)?fn\s+[A-Za-z_]\w*\([^)]*\)\s*->\s*)"
+            r"(String|i32|i64|usize|bool)(\s*\{)",
+            re.MULTILINE,
+        ),
+        {"String": "i32", "i32": "String", "i64": "String", "usize": "String", "bool": "i32"},
+    ),
+    ".java": (
+        re.compile(
+            r"^([ \t]*(?:public|private|protected)?\s*(?:static\s+)?)"
+            r"(String|int|boolean|long)(\s+[A-Za-z_]\w*\([^)]*\)\s*\{)",
+            re.MULTILINE,
+        ),
+        {"String": "int", "int": "String", "boolean": "int", "long": "int"},
+    ),
+}
+
+
+def _eligible_edit_sources(repo_dir: Path) -> list[Path]:
+    return [
         repo_dir / rel
         for rel in get_repo_files(repo_dir, include_tests=False)
         if (repo_dir / rel).is_file()
@@ -119,9 +164,38 @@ def _apply_synthetic_edit(repo_dir: Path) -> str | None:
         and not is_tool_config_file(rel)
         and not any(part.startswith(".") for part in Path(rel).parts)
     ]
-    target = next(
+
+
+def _apply_return_type_edit(target: Path) -> bool:
+    spec = _RETURN_TYPE_PATTERNS.get(target.suffix)
+    if spec is None:
+        return False
+    pattern, replacements = spec
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    match = pattern.search(text)
+    if match is None:
+        return False
+    new_type = replacements.get(match.group(2))
+    if not new_type:
+        return False
+    updated = (
+        text[: match.start()] + f"{match.group(1)}{new_type}{match.group(3)}" + text[match.end() :]
+    )
+    target.write_text(updated, encoding="utf-8")
+    return True
+
+
+def _synthetic_edit_target(sources: list[Path]) -> Path | None:
+    return next(
         (p for p in sources if "test" not in p.name.lower()), sources[0] if sources else None
     )
+
+
+def _apply_synthetic_edit(repo_dir: Path) -> str | None:
+    target = _synthetic_edit_target(_eligible_edit_sources(repo_dir))
     if target is None:
         return None
     with target.open("a", encoding="utf-8") as fh:
@@ -157,11 +231,72 @@ def _run_index(
     return rc, wall, rss, timed_out, err
 
 
-def _check_edit_equivalence(
-    entry: CorpusEntry, repo_dir: Path, scratch_dir: Path, prefix: list[str], timeout_sec: int
+def _run_single_edit_check(
+    prefix: list[str],
+    inc_repo: Path,
+    inc_cache: Path,
+    inc_docs: Path,
+    full_repo: Path,
+    full_cache: Path,
+    full_docs: Path,
+    rel_path: str,
+    kind: str,
+    timeout_sec: int,
 ) -> dict[str, Any]:
-    inc_repo = scratch_dir / "edit-check" / "inc" / entry.slug
-    full_repo = scratch_dir / "edit-check" / "full" / entry.slug
+    target = inc_repo / rel_path
+    if kind == "return_type":
+        if not _apply_return_type_edit(target):
+            return {"file": rel_path, "kind": kind, "passed": True, "skipped": True}
+    else:
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(_EDIT_SNIPPETS[target.suffix])
+
+    rc, _, _, timed_out, _ = _run_index(prefix, inc_repo, inc_cache, inc_docs, timeout_sec)
+    if timed_out or rc not in (0, 2):
+        return {
+            "file": rel_path,
+            "kind": kind,
+            "passed": False,
+            "reason": f"incremental edit index failed (rc={rc})",
+        }
+    if full_repo.exists():
+        shutil.rmtree(full_repo)
+    shutil.copytree(inc_repo, full_repo, symlinks=True)
+    rc, _, _, timed_out, _ = _run_index(
+        prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True
+    )
+    if timed_out or rc not in (0, 2):
+        return {
+            "file": rel_path,
+            "kind": kind,
+            "passed": False,
+            "reason": f"full edit-check index failed (rc={rc})",
+        }
+
+    inc_graph = json.loads((inc_docs / "graph.json").read_text(encoding="utf-8"))
+    full_graph = json.loads((full_docs / "graph.json").read_text(encoding="utf-8"))
+    equal = inc_graph == full_graph
+    return {
+        "file": rel_path,
+        "kind": kind,
+        "passed": equal,
+        "reason": "ok" if equal else "graph.json diff",
+    }
+
+
+def _check_edit_equivalence(
+    entry: CorpusEntry,
+    repo_dir: Path,
+    scratch_dir: Path,
+    prefix: list[str],
+    timeout_sec: int,
+    *,
+    edit_sample: int = 1,
+    edit_seed: int = 0,
+) -> dict[str, Any]:
+    base_dir = scratch_dir / "edit-check"
+    inc_repo = base_dir / "inc" / entry.slug
+    full_repo = base_dir / "full" / entry.slug
     for p in (inc_repo, full_repo):
         if p.exists():
             shutil.rmtree(p)
@@ -169,36 +304,94 @@ def _check_edit_equivalence(
     full_repo.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(repo_dir, inc_repo, symlinks=True)
 
-    inc_cache = _clean_dir(scratch_dir / "edit-check" / "cache-inc" / entry.slug)
-    inc_docs = _clean_dir(scratch_dir / "edit-check" / "docs-inc" / entry.slug)
-    full_cache = _clean_dir(scratch_dir / "edit-check" / "cache-full" / entry.slug)
-    full_docs = _clean_dir(scratch_dir / "edit-check" / "docs-full" / entry.slug)
+    inc_cache = _clean_dir(base_dir / "cache-inc" / entry.slug)
+    inc_docs = _clean_dir(base_dir / "docs-inc" / entry.slug)
+    full_cache = _clean_dir(base_dir / "cache-full" / entry.slug)
+    full_docs = _clean_dir(base_dir / "docs-full" / entry.slug)
 
     rc, _, _, timed_out, _ = _run_index(
         prefix, inc_repo, inc_cache, inc_docs, timeout_sec, force_full=True
     )
     if timed_out or rc not in (0, 2):
         return {"passed": False, "reason": f"initial edit-check index failed (rc={rc})"}
-    edited_rel = _apply_synthetic_edit(inc_repo)
-    if edited_rel is None:
-        return {"passed": True, "skipped": True, "reason": "no supported tracked source file"}
-    rc, _, _, timed_out, _ = _run_index(prefix, inc_repo, inc_cache, inc_docs, timeout_sec)
-    if timed_out or rc not in (0, 2):
-        return {"passed": False, "reason": f"incremental edit index failed (rc={rc})"}
-    shutil.copytree(inc_repo, full_repo, symlinks=True)
-    rc, _, _, timed_out, _ = _run_index(
-        prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True
-    )
-    if timed_out or rc not in (0, 2):
-        return {"passed": False, "reason": f"full edit-check index failed (rc={rc})"}
 
-    inc_graph = json.loads((inc_docs / "graph.json").read_text(encoding="utf-8"))
-    full_graph = json.loads((full_docs / "graph.json").read_text(encoding="utf-8"))
-    equal = inc_graph == full_graph
+    sources = _eligible_edit_sources(inc_repo)
+    if not sources:
+        return {"passed": True, "skipped": True, "reason": "no supported tracked source file"}
+
+    if edit_sample <= 1 and edit_seed == 0:
+        target = _synthetic_edit_target(sources)
+        assert target is not None
+        res = _run_single_edit_check(
+            prefix,
+            inc_repo,
+            inc_cache,
+            inc_docs,
+            full_repo,
+            full_cache,
+            full_docs,
+            str(target.relative_to(inc_repo)),
+            "append",
+            timeout_sec,
+        )
+        return {"passed": res["passed"], "edited_file": res["file"], "reason": res["reason"]}
+
+    rng = random.Random(edit_seed)
+    k = min(max(1, edit_sample), len(sources))
+    sampled = rng.sample(sorted(sources, key=lambda p: p.as_posix()), k)
+    edits: list[tuple[str, str]] = [(str(p.relative_to(inc_repo)), "append") for p in sampled]
+    for candidate in sampled + [p for p in sources if p not in sampled]:
+        spec = _RETURN_TYPE_PATTERNS.get(candidate.suffix)
+        if spec is not None and spec[0].search(
+            candidate.read_text(encoding="utf-8", errors="ignore")
+        ):
+            edits.append((str(candidate.relative_to(inc_repo)), "return_type"))
+            break
+
+    snap_repo = _clean_dir(base_dir / "snap-repo" / entry.slug)
+    snap_cache = _clean_dir(base_dir / "snap-cache" / entry.slug)
+    snap_docs = _clean_dir(base_dir / "snap-docs" / entry.slug)
+    shutil.rmtree(snap_repo)
+    shutil.rmtree(snap_cache)
+    shutil.rmtree(snap_docs)
+    shutil.copytree(inc_repo, snap_repo, symlinks=True)
+    shutil.copytree(inc_cache, snap_cache, symlinks=True)
+    shutil.copytree(inc_docs, snap_docs, symlinks=True)
+
+    sample_results: list[dict[str, Any]] = []
+    for idx, (rel_path, kind) in enumerate(edits):
+        if idx > 0:
+            for d in (inc_repo, inc_cache, inc_docs, full_cache, full_docs):
+                if d.exists():
+                    shutil.rmtree(d)
+            shutil.copytree(snap_repo, inc_repo, symlinks=True)
+            shutil.copytree(snap_cache, inc_cache, symlinks=True)
+            shutil.copytree(snap_docs, inc_docs, symlinks=True)
+            full_cache.mkdir(parents=True, exist_ok=True)
+            full_docs.mkdir(parents=True, exist_ok=True)
+        res = _run_single_edit_check(
+            prefix,
+            inc_repo,
+            inc_cache,
+            inc_docs,
+            full_repo,
+            full_cache,
+            full_docs,
+            rel_path,
+            kind,
+            timeout_sec,
+        )
+        sample_results.append(res)
+
+    diffs = [r for r in sample_results if not r["passed"]]
     return {
-        "passed": equal,
-        "edited_file": edited_rel,
-        "reason": "ok" if equal else "graph.json diff",
+        "passed": len(diffs) == 0,
+        "edited_file": sample_results[0]["file"],
+        "edited_files": [r["file"] for r in sample_results],
+        "samples_checked": len(sample_results),
+        "edit_seed": edit_seed,
+        "diffs": diffs,
+        "reason": "ok" if not diffs else f"graph.json diff ({len(diffs)}/{len(sample_results)})",
     }
 
 
@@ -209,6 +402,8 @@ def benchmark_repo(
     cmd_prefix: list[str] | None = None,
     *,
     repo_root: Path | None = None,
+    edit_sample: int = 1,
+    edit_seed: int = 0,
 ) -> dict[str, Any]:
     """Run the full deterministic Tier-2 benchmark pipeline for a single repo."""
     prefix = cmd_prefix or [sys.executable, "-m", "arch_indexer.cli"]
@@ -249,7 +444,15 @@ def benchmark_repo(
         and bool(delta_counts)
         and all(v == 0 for v in delta_counts.values())
     )
-    edit_eq = _check_edit_equivalence(entry, repo_dir, scratch_dir, prefix, timeout_sec)
+    edit_eq = _check_edit_equivalence(
+        entry,
+        repo_dir,
+        scratch_dir,
+        prefix,
+        timeout_sec,
+        edit_sample=edit_sample,
+        edit_seed=edit_seed,
+    )
 
     audit_cmd = [
         *prefix,
@@ -327,6 +530,8 @@ def run_benchmark(
     repos: list[str] | None = None,
     timeout_sec: int = 300,
     cmd_prefix: list[str] | None = None,
+    edit_sample: int = 1,
+    edit_seed: int = 0,
 ) -> dict[str, Any]:
     """Execute benchmark over selected corpus entries and write schema v2.1 JSON."""
     entries = load_corpus(corpus_path, track=track, repos=repos)
@@ -338,7 +543,13 @@ def run_benchmark(
     for e in entries:
         try:
             results[e.slug] = benchmark_repo(
-                e, scratch_dir, timeout_sec, cmd_prefix, repo_root=repo_root
+                e,
+                scratch_dir,
+                timeout_sec,
+                cmd_prefix,
+                repo_root=repo_root,
+                edit_sample=edit_sample,
+                edit_seed=edit_seed,
             )
         except Exception as exc:
             results[e.slug] = {
@@ -380,6 +591,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repos", default=None, help="Comma-separated repo slugs")
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON to compare")
     parser.add_argument("--timeout-sec", type=int, default=300)
+    parser.add_argument(
+        "--edit-sample",
+        type=int,
+        default=1,
+        help="Random non-test source files per repo for edit-equivalence (default: 1)",
+    )
+    parser.add_argument(
+        "--edit-seed",
+        type=int,
+        default=0,
+        help="RNG seed for --edit-sample file selection (default: 0)",
+    )
     args = parser.parse_args(argv)
 
     repo_list = [r.strip() for r in args.repos.split(",") if r.strip()] if args.repos else None
@@ -390,6 +613,8 @@ def main(argv: list[str] | None = None) -> int:
         track=args.track,
         repos=repo_list,
         timeout_sec=args.timeout_sec,
+        edit_sample=args.edit_sample,
+        edit_seed=args.edit_seed,
     )
     if args.compare:
         baseline = json.loads(args.compare.read_text(encoding="utf-8"))
