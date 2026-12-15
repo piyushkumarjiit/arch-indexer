@@ -439,6 +439,13 @@ def _source_root_parts(
     return []
 
 
+def _has_module_file(base: Path, parts: list[str]) -> bool:
+    module_dir = base.joinpath(*parts)
+    return (module_dir / "__init__.py").is_file() or module_dir.with_name(
+        f"{parts[-1]}.py"
+    ).is_file()
+
+
 def _module_info(
     repo_root: Path, rel_path: str, cache: dict[tuple[str, ...], Any] | None = None
 ) -> tuple[str, str, bool, str]:
@@ -464,10 +471,18 @@ def _module_info(
         key=len,
         default=(),
     )
+    stored_parts = parts
     if matched_sr:
         parts = parts[len(matched_sr) :]
+        project_dir = repo_root.joinpath(*root_parts)
+        if not any(
+            _has_module_file(project_dir.joinpath(*sr), parts)
+            for sr in ((), *src_roots)
+            if sr != matched_sr
+        ):
+            stored_parts = parts
     importable = ".".join(parts)
-    stored = ".".join([*root_parts, *parts])
+    stored = ".".join([*root_parts, *stored_parts])
     return stored, importable, is_package, "/".join(root_parts)
 
 

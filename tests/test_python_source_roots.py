@@ -210,3 +210,37 @@ def test_fallback_ignores_packages_of_nested_projects(tmp_path: Path) -> None:
     _write(repo / "pkgs/__init__.py", "")
     _write(repo / "pkgs/foo/__init__.py", "")
     assert _module_info(repo, "src/py/app/x.py", {})[1] == "app.x"
+
+
+def test_multiple_declared_roots_keep_stored_modules_path_unique(tmp_path: Path) -> None:
+    """Two files must never share a stored module (fqnames are keyed by it).
+
+    Oracle: with ruff ``src = ["src", "tests"]``, ``conftest.py`` and ``tests/conftest.py`` are
+    both importable as ``conftest`` (ruff/pytest rootdir semantics), but they are distinct files.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "conftest.py", "x = 1\n")
+    _write(repo / "tests/conftest.py", "y = 1\n")
+    _write(repo / "tests/helpers.py", "z = 1\n")
+    _write(repo / "src/mypkg/core.py", "w = 1\n")
+    cache: dict = {}
+    top = _module_info(repo, "conftest.py", cache)
+    nested = _module_info(repo, "tests/conftest.py", cache)
+    assert nested[1] == "conftest"
+    assert top[0] != nested[0]
+    assert _module_info(repo, "tests/helpers.py", cache)[:2] == ("helpers", "helpers")
+    assert _module_info(repo, "src/mypkg/core.py", cache)[:2] == ("mypkg.core", "mypkg.core")
+
+
+def test_fallback_sibling_roots_keep_stored_modules_path_unique(tmp_path: Path) -> None:
+    repo = tmp_path / "mono"
+    for svc in ("backend", "worker"):
+        _write(repo / f"{svc}/app/__init__.py", "")
+        _write(repo / f"{svc}/app/x.py", "from app import y\n")
+        _write(repo / f"{svc}/app/y.py", "v = 1\n")
+    cache: dict = {}
+    backend = _module_info(repo, "backend/app/x.py", cache)
+    worker = _module_info(repo, "worker/app/x.py", cache)
+    assert backend[1] == worker[1] == "app.x"
+    assert backend[0] != worker[0]

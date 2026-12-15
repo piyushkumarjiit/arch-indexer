@@ -3186,3 +3186,30 @@ def test_go_module_root_package_symbol_maps_to_module_directory(tmp_path: Path, 
     )
     assert code == EXIT_OK
     assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.Svc.Bar"]
+
+
+def test_bare_identifier_go_module_does_not_rewrite_python_names(tmp_path: Path, capsys) -> None:
+    """A local ``module api`` go.mod must not hijack a non-Go dotted name ``api.routes.handler``.
+
+    Oracle: Go import paths with module prefixes are slash-separated (Go module spec), so a
+    dotted Python fqname is never a Go import path and must resolve exactly as stored.
+    """
+    repo = tmp_path / "poly"
+    (repo / "services" / "api").mkdir(parents=True)
+    (repo / "services" / "api" / "go.mod").write_text("module api\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:services/api"],
+        [
+            ("api.routes.handler", "api/routes.py"),
+            ("services.api.routes.handler", "services/api/routes.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys, str(repo), "def", "api.routes.handler", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["api.routes.handler"]

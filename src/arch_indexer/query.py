@@ -378,14 +378,18 @@ def _normalise_symbol_input(
             return f"{candidate_path}:{line_no}", None, (candidate_path, line_no)
     base, signature_hint = _strip_trailing_params(stripped)
     for mod_path, mod_dir in _go_mod_prefixes(conn, repo_root):
-        if base == mod_path:
+        if "/" in mod_path and base == mod_path:
             base = mod_dir
             break
         if base.startswith(f"{mod_path}/"):
             rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :]).replace("/", ".")
             base = f"{mod_dir}.{rest}" if mod_dir else rest
             break
-        if base.startswith(f"{mod_path}.") and "/" not in base[len(mod_path) + 1 :]:
+        if (
+            "/" in mod_path
+            and base.startswith(f"{mod_path}.")
+            and "/" not in base[len(mod_path) + 1 :]
+        ):
             rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :])
             base = f"{mod_dir}.{rest}" if mod_dir else rest
             break
