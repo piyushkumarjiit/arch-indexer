@@ -2143,7 +2143,7 @@ def _collect_module_singletons(
     out: dict[str, str],
     imported_files: set[str] | None = None,
     ts_resolver: TsConfigResolver | None = None,
-    top_level_index: dict[str, dict[str, str]] | None = None,
+    top_level_index: _TopLevelFqnameIndex | None = None,
 ) -> None:
     """Record top-level ``[export] const x = new ClassName(...)`` bindings."""
     curr_dir = os.path.dirname(rel_path)
@@ -2190,7 +2190,11 @@ def _collect_module_singletons(
                             f"{mod_key}.{sname}"
                             if sname is not None
                             else _resolve_cjs_default_fqname(
-                                mod_key, lname, known_fqnames, top_level_index or {}, out
+                                mod_key,
+                                lname,
+                                known_fqnames,
+                                top_level_index or _TopLevelFqnameIndex(known_fqnames),
+                                out,
                             )
                         )
 
@@ -2489,28 +2493,40 @@ def _require_bound_names(declarator: Node, source_bytes: bytes) -> list[str]:
     return [local_name for _, local_name in _collect_cjs_bindings(target, source_bytes)]
 
 
-def _top_level_fqname_index(known_fqnames: set[str]) -> dict[str, dict[str, str]]:
-    """Map each module key to ``{lowercased top-level name: fqname}``."""
-    index: dict[str, dict[str, str]] = {}
-    for fq in sorted(known_fqnames):
-        mod_key, sep, name = fq.rpartition(".")
-        if sep:
-            index.setdefault(mod_key, {}).setdefault(name.lower(), fq)
-    return index
+class _TopLevelFqnameIndex:
+    """Lazily map each module key to ``{lowercased top-level name: fqname}``."""
+
+    def __init__(self, known_fqnames: set[str]) -> None:
+        self._known_fqnames = known_fqnames
+        self._index: dict[str, dict[str, str]] | None = None
+
+    def get(self, mod_key: str, name: str) -> str | None:
+        if self._index is None:
+            index: dict[str, dict[str, str]] = {}
+            for fq in self._known_fqnames:
+                key, sep, top = fq.rpartition(".")
+                if sep:
+                    names = index.setdefault(key, {})
+                    lowered = top.lower()
+                    prev = names.get(lowered)
+                    if prev is None or fq < prev:
+                        names[lowered] = fq
+            self._index = index
+        return self._index.get(mod_key, {}).get(name.lower())
 
 
 def _resolve_cjs_default_fqname(
     mod_key: str,
     local_name: str,
     known_fqnames: set[str],
-    top_level_index: dict[str, dict[str, str]],
+    top_level_index: _TopLevelFqnameIndex,
     singleton_classes: dict[str, str] | None,
 ) -> str:
     """Resolve a default ``const x = require("./mod")`` binding to a class/module fqname."""
     cand = f"{mod_key}.{local_name}"
     if cand in known_fqnames or (singleton_classes and cand in singleton_classes):
         return cand
-    return top_level_index.get(mod_key, {}).get(local_name.lower(), mod_key)
+    return top_level_index.get(mod_key, local_name) or mod_key
 
 
 def _namespace_alias(node: Node, source_bytes: bytes) -> str:
@@ -3314,7 +3330,7 @@ class TypeScriptPlugin(LanguagePlugin):
             known_names = build_name_table(symbol_records, file_records)
             for f in file_records:
                 known_files.add(f["path"])
-        top_level_index = _top_level_fqname_index(known_fqnames)
+        top_level_index = _TopLevelFqnameIndex(known_fqnames)
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -3526,7 +3542,7 @@ class TypeScriptPlugin(LanguagePlugin):
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
-        top_level_index: dict[str, dict[str, str]] | None = None,
+        top_level_index: _TopLevelFqnameIndex | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -3793,7 +3809,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                         mod_key,
                                         local_name,
                                         known_fqnames,
-                                        top_level_index or {},
+                                        top_level_index or _TopLevelFqnameIndex(known_fqnames),
                                         singleton_classes,
                                     )
                                     if target_matched
