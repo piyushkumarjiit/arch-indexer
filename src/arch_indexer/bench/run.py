@@ -188,11 +188,14 @@ def _apply_return_type_edit(target: Path) -> bool:
     return True
 
 
-def _apply_synthetic_edit(repo_dir: Path) -> str | None:
-    sources = _eligible_edit_sources(repo_dir)
-    target = next(
+def _synthetic_edit_target(sources: list[Path]) -> Path | None:
+    return next(
         (p for p in sources if "test" not in p.name.lower()), sources[0] if sources else None
     )
+
+
+def _apply_synthetic_edit(repo_dir: Path) -> str | None:
+    target = _synthetic_edit_target(_eligible_edit_sources(repo_dir))
     if target is None:
         return None
     with target.open("a", encoding="utf-8") as fh:
@@ -317,27 +320,21 @@ def _check_edit_equivalence(
         return {"passed": True, "skipped": True, "reason": "no supported tracked source file"}
 
     if edit_sample <= 1 and edit_seed == 0:
-        edited_rel = _apply_synthetic_edit(inc_repo)
-        if edited_rel is None:
-            return {"passed": True, "skipped": True, "reason": "no supported tracked source file"}
-        rc, _, _, timed_out, _ = _run_index(prefix, inc_repo, inc_cache, inc_docs, timeout_sec)
-        if timed_out or rc not in (0, 2):
-            return {"passed": False, "reason": f"incremental edit index failed (rc={rc})"}
-        shutil.copytree(inc_repo, full_repo, symlinks=True)
-        rc, _, _, timed_out, _ = _run_index(
-            prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True
+        target = _synthetic_edit_target(sources)
+        assert target is not None
+        res = _run_single_edit_check(
+            prefix,
+            inc_repo,
+            inc_cache,
+            inc_docs,
+            full_repo,
+            full_cache,
+            full_docs,
+            str(target.relative_to(inc_repo)),
+            "append",
+            timeout_sec,
         )
-        if timed_out or rc not in (0, 2):
-            return {"passed": False, "reason": f"full edit-check index failed (rc={rc})"}
-
-        inc_graph = json.loads((inc_docs / "graph.json").read_text(encoding="utf-8"))
-        full_graph = json.loads((full_docs / "graph.json").read_text(encoding="utf-8"))
-        equal = inc_graph == full_graph
-        return {
-            "passed": equal,
-            "edited_file": edited_rel,
-            "reason": "ok" if equal else "graph.json diff",
-        }
+        return {"passed": res["passed"], "edited_file": res["file"], "reason": res["reason"]}
 
     rng = random.Random(edit_seed)
     k = min(max(1, edit_sample), len(sources))

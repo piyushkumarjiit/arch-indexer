@@ -161,6 +161,59 @@ func Routes(r chi.Router) {
     assert inc_graph == full_graph
 
 
+def test_go_partial_tier2_reverse_import_widening_nested_go_mod_edit_equiv(
+    tmp_path: Path,
+) -> None:
+    """Reverse-import widening works when go.mod lives below the repo root."""
+    repo = tmp_path / "inc" / "app"
+    mod = repo / "backend"
+    (mod / "model").mkdir(parents=True)
+    (mod / "service").mkdir(parents=True)
+    (mod / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n", encoding="utf-8")
+    model_file = mod / "model" / "routes.go"
+    model_file.write_text(
+        """package model
+
+const BaseRoute = "/v1"
+""",
+        encoding="utf-8",
+    )
+    (mod / "service" / "handler.go").write_text(
+        """package service
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+\t"example.com/svc/model"
+)
+
+func Routes(r chi.Router) {
+\tr.Get(model.BaseRoute+"/items", func(w http.ResponseWriter, req *http.Request) {})
+}
+""",
+        encoding="utf-8",
+    )
+
+    inc_cache = tmp_path / "inc_cache"
+    inc_docs = tmp_path / "inc_docs"
+    _index_and_read_graph(repo, inc_cache, inc_docs, force_full=True)
+
+    model_file.write_text(
+        model_file.read_text(encoding="utf-8").replace('"/v1"', '"/v2"'), encoding="utf-8"
+    )
+    inc_graph = _index_and_read_graph(repo, inc_cache, inc_docs, force_full=False)
+
+    full_repo = tmp_path / "full" / "app"
+    full_repo.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(repo, full_repo)
+    full_graph = _index_and_read_graph(
+        full_repo, tmp_path / "full_cache", tmp_path / "full_docs", force_full=True
+    )
+
+    assert "/v2/items" in json.dumps(full_graph)
+    assert inc_graph == full_graph
+
+
 def test_apply_return_type_edit_go_and_python(tmp_path: Path) -> None:
     """_apply_return_type_edit mutates scalar return types for reverse-widening sweeps."""
     go_file = tmp_path / "svc.go"

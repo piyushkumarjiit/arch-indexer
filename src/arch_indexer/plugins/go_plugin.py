@@ -605,15 +605,33 @@ class GoPlugin(LanguagePlugin):
 
         sample_rel, sample_path = next(iter(path_by_rel.items()))
         mod_path = ""
-        cur = sample_path.parent
-        for _ in range(len(PurePosixPath(sample_rel).parts) + 1):
+        mod_dir = "."
+        for cur, rel_dir in zip(sample_path.parents, PurePosixPath(sample_rel).parents):
             gomod = cur / "go.mod"
             if gomod.is_file():
                 mod_path = _parse_go_mod_module(gomod)
+                mod_dir = rel_dir.as_posix()
                 break
-            if cur.parent == cur:
-                break
-            cur = cur.parent
+
+        def _import_to_dir(raw: str) -> str:
+            if not mod_path:
+                return ""
+            if raw == mod_path:
+                return mod_dir
+            if raw.startswith(f"{mod_path}/"):
+                return (PurePosixPath(mod_dir) / raw[len(mod_path) + 1 :]).as_posix()
+            return ""
+
+        def _dir_to_import(d: str) -> str:
+            if not mod_path:
+                return ""
+            if d == mod_dir:
+                return mod_path
+            if mod_dir == ".":
+                return f"{mod_path}/{d}"
+            if d.startswith(f"{mod_dir}/"):
+                return f"{mod_path}/{d[len(mod_dir) + 1 :]}"
+            return ""
 
         changed_dirs: set[str] = set()
         exported_dirs: set[str] = set()
@@ -633,8 +651,12 @@ class GoPlugin(LanguagePlugin):
                 exported_dirs.add(pkg_dir)
 
         widened = set(changed_rels)
-        exported_bytes = [d.encode("utf-8") for d in exported_dirs if d != "."]
-        has_root_export = "." in exported_dirs
+        exported_tokens = {
+            tok.encode("utf-8")
+            for d in exported_dirs
+            for tok in (_dir_to_import(d), d if d != "." else "")
+            if tok
+        }
 
         for other_rel, other_path in path_by_rel.items():
             if other_rel in widened:
@@ -651,19 +673,14 @@ class GoPlugin(LanguagePlugin):
                 continue
             if b"import" not in data:
                 continue
-            if not has_root_export and not any(eb in data for eb in exported_bytes):
+            if not any(tok in data for tok in exported_tokens):
                 continue
             root = self.parser.parse(data).root_node
             for child in root.named_children:
                 if child.type != "import_declaration":
                     continue
                 for _spec, raw_path, _alias in self._collect_import_bindings(child, data, {}, {}):
-                    if mod_path and raw_path == mod_path:
-                        imp_dir = "."
-                    elif mod_path and raw_path.startswith(f"{mod_path}/"):
-                        imp_dir = raw_path[len(mod_path) + 1 :]
-                    else:
-                        imp_dir = ""
+                    imp_dir = _import_to_dir(raw_path)
                     if imp_dir and imp_dir in exported_dirs:
                         widened.add(other_rel)
                         break
