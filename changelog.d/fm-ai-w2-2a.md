@@ -1,4 +1,3 @@
----
 type: added
----
-Extract CommonJS `require(...)` import references (relative and external) and `exports.*` / `module.exports` symbols in `TypeScriptPlugin`, enabling datastore boundary detection and cross-file call resolution for CommonJS modules.
+
+TypeScript and JavaScript indexing now records CommonJS `require(...)` imports (relative, path-alias and external packages) and symbols exported through `exports.*` and `module.exports`. Datastore boundaries and cross-file calls are now detected in CommonJS modules.
