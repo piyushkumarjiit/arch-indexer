@@ -293,3 +293,51 @@ def test_express_incremental_reindex_keeps_cross_file_prefix(tmp_path: Path) -> 
     )
     run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
     assert _routes() == {("GET", "/members/:id"), ("DELETE", "/members/:id")}
+
+
+def test_express_bound_controller_method_binds_method_not_receiver(tmp_path: Path) -> None:
+    (tmp_path / "routes.js").write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "function create(req, res) { res.end(); }\n"
+        "const schema = {};\n"
+        "const userController = { getAll(req, res) { res.json([]); } };\n"
+        "router.get('/all', userController.getAll.bind(userController));\n"
+        "router.post('/new', withSchema(create, schema));\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_route = {r["route_or_trigger"]: (r["name"], r["symbol_fqname"]) for r in routes}
+    assert by_route == {
+        "/all": ("getAll", "routes.userController.getAll"),
+        "/new": ("create", "routes.create"),
+    }
+
+
+def test_express_partial_reindex_widens_only_express_files(tmp_path: Path) -> None:
+    files = {
+        "app.js": (
+            "const express = require('express');\n"
+            "const users = require('./users');\n"
+            "const app = express();\n"
+            "app.use('/users', users);\n"
+        ),
+        "users.js": (
+            "const { Router } = require('express');\n"
+            "const router = Router();\n"
+            "module.exports = router;\n"
+        ),
+        "a.tsx": "import { useRouter } from 'next/router';\nexport const A = () => useRouter();\n",
+        "b.tsx": (
+            "import i18n from 'i18next';\n"
+            "import { useRouter } from 'next/router';\n"
+            "i18n.use(plugin);\n"
+            "export const B = () => useRouter();\n"
+        ),
+    }
+    path_by_rel = {}
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+        path_by_rel[rel] = tmp_path / rel
+    plugin = TypeScriptPlugin()
+    assert plugin.partial_reindex_paths(path_by_rel, ["a.tsx"]) == ["a.tsx"]
+    assert plugin.partial_reindex_paths(path_by_rel, ["users.js"]) == ["app.js", "users.js"]

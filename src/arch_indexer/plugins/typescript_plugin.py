@@ -67,7 +67,10 @@ EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|optio
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
 _FASTIFY_PLUGIN_TYPE_PREFIXES = ("FastifyPluginAsync", "FastifyPluginCallback")
-_EXPRESS_MOUNT_MARKERS = (b".use(", b"Router(", b"express(")
+_EXPRESS_MOUNT_MARKER = re.compile(
+    rb"""(?<![\w$])(?:express\s*\(|(?:express\.)?Router\s*\()|\.use\s*\(""",
+)
+_EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
 _FASTIFY_ROUTE_MARKERS = (
     b"fastify",
@@ -2647,11 +2650,18 @@ def _resolve_express_handler_ref(
         and target.type == "call_expression"
         and _inline_callback_node(target) is None
     ):
-        for arg in reversed(_arg_nodes(target.child_by_field_name("arguments"))):
-            inner = _unwrap_ts_value(arg)
-            if inner is not None and inner.type in ("identifier", "member_expression"):
-                target = inner
-                break
+        fn = target.child_by_field_name("function")
+        prop = fn.child_by_field_name("property") if fn is not None else None
+        if (
+            fn is not None
+            and fn.type == "member_expression"
+            and prop is not None
+            and _get_node_text(prop, source_bytes) in ("bind", "call", "apply")
+        ):
+            target = _unwrap_ts_value(fn.child_by_field_name("object"))
+        else:
+            args = _arg_nodes(target.child_by_field_name("arguments"))
+            target = _unwrap_ts_value(args[0]) if args else None
     if target is not None and target.type == "identifier":
         h_name = _get_node_text(target, source_bytes)
         return h_name, file_imports.get(h_name, f"{module_name}.{h_name}"), None
@@ -2929,7 +2939,7 @@ class TypeScriptPlugin(LanguagePlugin):
             return any(marker in data for marker in _FASTIFY_ROUTE_MARKERS)
 
         def _is_express(data: bytes) -> bool:
-            return any(marker in data for marker in _EXPRESS_MOUNT_MARKERS)
+            return bool(_EXPRESS_MODULE_MARKER.search(data) and _EXPRESS_MOUNT_MARKER.search(data))
 
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
