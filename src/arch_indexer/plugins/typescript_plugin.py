@@ -67,6 +67,7 @@ EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|optio
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
 _FASTIFY_PLUGIN_TYPE_PREFIXES = ("FastifyPluginAsync", "FastifyPluginCallback")
+_EXPRESS_MOUNT_MARKERS = (b".use(", b"Router(", b"express(")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
 _FASTIFY_ROUTE_MARKERS = (
     b"fastify",
@@ -2641,6 +2642,16 @@ def _resolve_express_handler_ref(
 ) -> tuple[str, str | None, int | None]:
     """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``."""
     target = _unwrap_ts_value(handler_node)
+    if (
+        target is not None
+        and target.type == "call_expression"
+        and _inline_callback_node(target) is None
+    ):
+        for arg in reversed(_arg_nodes(target.child_by_field_name("arguments"))):
+            inner = _unwrap_ts_value(arg)
+            if inner is not None and inner.type in ("identifier", "member_expression"):
+                target = inner
+                break
     if target is not None and target.type == "identifier":
         h_name = _get_node_text(target, source_bytes)
         return h_name, file_imports.get(h_name, f"{module_name}.{h_name}"), None
@@ -2661,22 +2672,34 @@ def _resolve_express_handler_ref(
         cb_name_node = cb.child_by_field_name("name")
         h_name = _get_node_text(cb_name_node, source_bytes) if cb_name_node is not None else ""
         return h_name, f"{module_name}.<module>#L{line}", cb.end_point[0] + 1
-    h_name, h_fq = _fastify_enclosing_handler(call_node, module_name, source_bytes)
-    return h_name, h_fq, None
+    return "", None, None
 
 
 def _apply_express_mount_prefixes(
     entrypoints: list[dict[str, Any]],
-    express_mounts: list[tuple[str, str, str, str, str]],
+    express_mounts: list[tuple[str, str, str, str, str, str | None]],
 ) -> None:
-    """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes."""
+    """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes.
+
+    A cross-file mount of a named import prefixes only the receiver exported under
+    that name; a default/``require`` mount prefixes the file's receivers only when
+    the file has exactly one distinct default mount.
+    """
     local_parent: dict[tuple[str, str], tuple[str, str]] = {}
-    file_parent: dict[str, tuple[str, str, str]] = {}
-    for parent_file, parent_recv, prefix, kind, target in express_mounts:
+    named_parent: dict[tuple[str, str], tuple[str, str, str]] = {}
+    default_parents: dict[str, set[tuple[str, str, str]]] = {}
+    for parent_file, parent_recv, prefix, kind, target, binding in express_mounts:
         if kind == "local":
             local_parent.setdefault((parent_file, target), (parent_recv, prefix))
-        elif kind == "file":
-            file_parent.setdefault(target, (parent_file, parent_recv, prefix))
+        elif binding is None:
+            default_parents.setdefault(target, set()).add((parent_file, parent_recv, prefix))
+        else:
+            named_parent.setdefault((target, binding), (parent_file, parent_recv, prefix))
+    default_parent = {
+        target: next(iter(parents))
+        for target, parents in default_parents.items()
+        if len(parents) == 1
+    }
 
     for ep in entrypoints:
         recv = ep.pop("_express_receiver", None)
@@ -2692,8 +2715,12 @@ def _apply_express_mount_prefixes(
                 parent_recv, prefix = local_parent[(cur_file, cur_recv)]
                 prefixes.append(prefix)
                 cur_recv = parent_recv
-            elif cur_file in file_parent:
-                parent_file, parent_recv, prefix = file_parent[cur_file]
+            elif (cur_file, cur_recv) in named_parent:
+                parent_file, parent_recv, prefix = named_parent[(cur_file, cur_recv)]
+                prefixes.append(prefix)
+                cur_file, cur_recv = parent_file, parent_recv
+            elif cur_file in default_parent:
+                parent_file, parent_recv, prefix = default_parent[cur_file]
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             else:
@@ -2879,7 +2906,8 @@ class TypeScriptPlugin(LanguagePlugin):
         Controller routes depend on ``setGlobalPrefix``/``enableVersioning`` (and
         ``registerAs`` defaults) in other files of the unit. A changed controller needs
         those bootstrap files re-parsed; a changed bootstrap file needs every controller
-        re-extracted so their stored routes do not go stale.
+        re-extracted so their stored routes do not go stale. Express sub-router
+        prefixes likewise span the files that create, mount, and are mounted as routers.
         """
         cache: dict[str, bytes] = {}
 
@@ -2900,26 +2928,35 @@ class TypeScriptPlugin(LanguagePlugin):
         def _is_fastify_route(data: bytes) -> bool:
             return any(marker in data for marker in _FASTIFY_ROUTE_MARKERS)
 
+        def _is_express(data: bytes) -> bool:
+            return any(marker in data for marker in _EXPRESS_MOUNT_MARKERS)
+
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
+        changed_express = any(_is_express(_read(rel)) for rel in changed_rels)
         if (
             not changed_bootstrap
             and not changed_controller
             and not changed_autoload
             and not changed_fastify
+            and not changed_express
         ):
             return changed_rels
         widened = set(changed_rels)
         for rel in path_by_rel:
             data = _read(rel)
             if (
-                (changed_bootstrap or changed_controller)
-                and (_is_bootstrap(data) or (changed_bootstrap and b"Controller" in data))
-            ) or (
-                (changed_autoload or changed_fastify)
-                and (_is_autoload(data) or (changed_autoload and _is_fastify_route(data)))
+                (
+                    (changed_bootstrap or changed_controller)
+                    and (_is_bootstrap(data) or (changed_bootstrap and b"Controller" in data))
+                )
+                or (
+                    (changed_autoload or changed_fastify)
+                    and (_is_autoload(data) or (changed_autoload and _is_fastify_route(data)))
+                )
+                or (changed_express and _is_express(data))
             ):
                 widened.add(rel)
         return sorted(widened)
@@ -3620,7 +3657,7 @@ class TypeScriptPlugin(LanguagePlugin):
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
         )
-        express_mounts: list[tuple[str, str, str, str, str]] = []
+        express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
@@ -3699,12 +3736,12 @@ class TypeScriptPlugin(LanguagePlugin):
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
-        express_mounts: list[tuple[str, str, str, str, str]] | None = None,
+        express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
         file_imports: dict[str, str] = {}
-        import_file_targets: dict[str, str] = {}
+        import_file_targets: dict[str, tuple[str, str | None]] = {}
         internal_specifiers: set[str] = set()
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
@@ -3870,7 +3907,12 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
-                                import_file_targets[local_name] = _resolved_path
+                                import_file_targets[local_name] = (
+                                    _resolved_path,
+                                    sym_name
+                                    if sp.type == "import_specifier" and sym_name != "default"
+                                    else None,
+                                )
                             else:
                                 unresolved_refs.append(
                                     {
@@ -3909,7 +3951,6 @@ class TypeScriptPlugin(LanguagePlugin):
 
                         if namespace_alias and target_matched:
                             file_imports[namespace_alias] = mod_key
-                            import_file_targets[namespace_alias] = _resolved_path
                     else:
                         # Third-party external import (kept separate so bare calls stay
                         # local while class fields resolve `this.x`).
@@ -3992,7 +4033,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
-                                import_file_targets[local_name] = _resolved_path
+                                import_file_targets[local_name] = (_resolved_path, sym_name)
                             else:
                                 unresolved_refs.append(
                                     {
@@ -4245,6 +4286,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                                     route_path,
                                                     "file",
                                                     m_resolved,
+                                                    None,
                                                 )
                                             )
                                 elif mount_target is not None and mount_target.type == "identifier":
@@ -4257,6 +4299,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                                 route_path,
                                                 "local",
                                                 target_name,
+                                                None,
                                             )
                                         )
                                     elif target_name in import_file_targets:
@@ -4266,7 +4309,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                                 express_recv,
                                                 route_path,
                                                 "file",
-                                                import_file_targets[target_name],
+                                                *import_file_targets[target_name],
                                             )
                                         )
                         elif route_path is not None and len(arg_nodes) >= 2:

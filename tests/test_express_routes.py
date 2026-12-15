@@ -8,9 +8,13 @@ import sqlite3
 from pathlib import Path
 
 from arch_indexer.cli import main
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.indexer import run_index
 from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
 from arch_indexer.reach import query_reach
+from arch_indexer.store import IndexStore
 
 
 def _index_ts(tmp_path: Path) -> list[dict]:
@@ -177,3 +181,115 @@ def test_express_inline_handler_synthetic_linking_and_reach(tmp_path: Path) -> N
         }
         assert ("POST", "/api/orders") in orders_eps
         assert ("GET", "/api/info") not in orders_eps
+
+
+def test_express_named_router_imports_get_their_own_mount_prefix(tmp_path: Path) -> None:
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "routes" / "admin.js").write_text(
+        "const express = require('express');\n"
+        "const publicRouter = express.Router();\n"
+        "const adminRouter = express.Router();\n"
+        "function listPublic(req, res) { res.json([]); }\n"
+        "function listUsers(req, res) { res.json([]); }\n"
+        "publicRouter.get('/items', listPublic);\n"
+        "adminRouter.get('/users', listUsers);\n"
+        "module.exports = { publicRouter, adminRouter };\n"
+    )
+    (tmp_path / "auth.ts").write_text(
+        "import { Router } from 'express';\n"
+        "export function authenticate(req: any, res: any, next: any) { next(); }\n"
+        "export const authRouter = Router();\n"
+        "function login(req: any, res: any) { res.json({}); }\n"
+        "authRouter.post('/login', login);\n"
+    )
+    (tmp_path / "app.js").write_text(
+        "const express = require('express');\n"
+        "const { publicRouter, adminRouter } = require('./routes/admin');\n"
+        "const { authenticate, authRouter } = require('./auth');\n"
+        "const app = express();\n"
+        "app.use('/public', publicRouter);\n"
+        "app.use('/admin', adminRouter);\n"
+        "app.use('/secure', authenticate);\n"
+        "app.use('/auth', authRouter);\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_key = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert by_key == {
+        ("GET", "/public/items"),
+        ("GET", "/admin/users"),
+        ("POST", "/auth/login"),
+    }
+
+
+def test_express_wrapped_handler_binds_wrapped_function(tmp_path: Path) -> None:
+    (tmp_path / "routes.js").write_text(
+        "const express = require('express');\n"
+        "const asyncHandler = require('express-async-handler');\n"
+        "const router = express.Router();\n"
+        "function getUser(req, res) { res.json({}); }\n"
+        "function registerRoutes(app) {\n"
+        "  router.get('/user', asyncHandler(getUser));\n"
+        "  router.get('/opaque', makeHandler());\n"
+        "  app.use('/api', router);\n"
+        "}\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_route = {r["route_or_trigger"]: (r["name"], r["symbol_fqname"]) for r in routes}
+    assert by_route == {
+        "/api/user": ("getUser", "routes.getUser"),
+        "/api/opaque": ("/api/opaque", None),
+    }
+
+
+def test_express_incremental_reindex_keeps_cross_file_prefix(tmp_path: Path) -> None:
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "package.json").write_text('{"name": "express-inc", "version": "1.0.0"}\n')
+    users_file = tmp_path / "routes" / "users.js"
+    users_file.write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "function getUser(req, res) { res.json({}); }\n"
+        "router.get('/:id', getUser);\n"
+        "module.exports = router;\n"
+    )
+    app_file = tmp_path / "app.js"
+    app_file.write_text(
+        "const express = require('express');\n"
+        "const usersRouter = require('./routes/users');\n"
+        "const app = express();\n"
+        "app.use('/users', usersRouter);\n"
+    )
+    cache_dir = tmp_path / ".cache"
+    index_db = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+
+    def _routes() -> set[tuple[str, str]]:
+        with IndexStore(index_db) as store:
+            return {
+                (ep["method"], ep["route_or_trigger"])
+                for ep in list_entrypoints(store.conn)
+                if ep["kind"] == "http"
+            }
+
+    run_index(tmp_path, offline=True, force_full=True, cache_dir=cache_dir)
+    assert _routes() == {("GET", "/users/:id")}
+
+    users_file.write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "function getUser(req, res) { res.json({ v: 2 }); }\n"
+        "function delUser(req, res) { res.end(); }\n"
+        "router.get('/:id', getUser);\n"
+        "router.delete('/:id', delUser);\n"
+        "module.exports = router;\n"
+    )
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    assert _routes() == {("GET", "/users/:id"), ("DELETE", "/users/:id")}
+
+    app_file.write_text(
+        "const express = require('express');\n"
+        "const usersRouter = require('./routes/users');\n"
+        "const app = express();\n"
+        "app.use('/members', usersRouter);\n"
+    )
+    run_index(tmp_path, offline=True, force_full=False, cache_dir=cache_dir)
+    assert _routes() == {("GET", "/members/:id"), ("DELETE", "/members/:id")}
