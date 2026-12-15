@@ -2634,6 +2634,33 @@ def _inline_callback_node(node: Node | None) -> Node | None:
     return None
 
 
+def _express_handler_ref(
+    target: Node | None,
+    call_node: Node,
+    module_name: str,
+    file_imports: dict[str, str],
+    singleton_classes: dict[str, str] | None,
+    source_bytes: bytes,
+) -> tuple[str, str] | None:
+    """Resolve an identifier/member handler reference to ``(name, symbol_fqname)``."""
+    if target is not None and target.type == "identifier":
+        h_name = _get_node_text(target, source_bytes)
+        return h_name, file_imports.get(h_name, f"{module_name}.{h_name}")
+    if target is not None and target.type == "member_expression":
+        parts = _get_node_text(target, source_bytes).strip().split(".", 1)
+        if len(parts) == 2:
+            if parts[0] == "this":
+                cls_fq = _enclosing_class_fqname(call_node, module_name, source_bytes)
+                if cls_fq:
+                    return parts[1], f"{cls_fq}.{parts[1]}"
+            else:
+                base = file_imports.get(parts[0], f"{module_name}.{parts[0]}")
+                if singleton_classes and base in singleton_classes:
+                    base = singleton_classes[base]
+                return parts[1], f"{base}.{parts[1]}"
+    return None
+
+
 def _resolve_express_handler_ref(
     handler_node: Node | None,
     call_node: Node,
@@ -2641,15 +2668,26 @@ def _resolve_express_handler_ref(
     line: int,
     file_imports: dict[str, str],
     singleton_classes: dict[str, str] | None,
+    known_fqnames: set[str],
     source_bytes: bytes,
 ) -> tuple[str, str | None, int | None]:
-    """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``."""
+    """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``.
+
+    A call-wrapped handler binds only to an argument (or the callee before
+    ``.bind``/``.call``/``.apply``) that resolves to a known symbol.
+    """
     target = _unwrap_ts_value(handler_node)
-    if (
-        target is not None
-        and target.type == "call_expression"
-        and _inline_callback_node(target) is None
-    ):
+    ref = _express_handler_ref(
+        target, call_node, module_name, file_imports, singleton_classes, source_bytes
+    )
+    if ref is not None:
+        return ref[0], ref[1], None
+    cb = _inline_callback_node(target)
+    if cb is not None:
+        cb_name_node = cb.child_by_field_name("name")
+        h_name = _get_node_text(cb_name_node, source_bytes) if cb_name_node is not None else ""
+        return h_name, f"{module_name}.<module>#L{line}", cb.end_point[0] + 1
+    if target is not None and target.type == "call_expression":
         fn = target.child_by_field_name("function")
         prop = fn.child_by_field_name("property") if fn is not None else None
         if (
@@ -2658,30 +2696,20 @@ def _resolve_express_handler_ref(
             and prop is not None
             and _get_node_text(prop, source_bytes) in ("bind", "call", "apply")
         ):
-            target = _unwrap_ts_value(fn.child_by_field_name("object"))
+            candidates = [fn.child_by_field_name("object")]
         else:
-            args = _arg_nodes(target.child_by_field_name("arguments"))
-            target = _unwrap_ts_value(args[0]) if args else None
-    if target is not None and target.type == "identifier":
-        h_name = _get_node_text(target, source_bytes)
-        return h_name, file_imports.get(h_name, f"{module_name}.{h_name}"), None
-    if target is not None and target.type == "member_expression":
-        parts = _get_node_text(target, source_bytes).strip().split(".", 1)
-        if len(parts) == 2:
-            if parts[0] == "this":
-                cls_fq = _enclosing_class_fqname(call_node, module_name, source_bytes)
-                if cls_fq:
-                    return parts[1], f"{cls_fq}.{parts[1]}", None
-            else:
-                base = file_imports.get(parts[0], f"{module_name}.{parts[0]}")
-                if singleton_classes and base in singleton_classes:
-                    base = singleton_classes[base]
-                return parts[1], f"{base}.{parts[1]}", None
-    cb = _inline_callback_node(target)
-    if cb is not None:
-        cb_name_node = cb.child_by_field_name("name")
-        h_name = _get_node_text(cb_name_node, source_bytes) if cb_name_node is not None else ""
-        return h_name, f"{module_name}.<module>#L{line}", cb.end_point[0] + 1
+            candidates = _arg_nodes(target.child_by_field_name("arguments"))
+        for cand in candidates:
+            ref = _express_handler_ref(
+                _unwrap_ts_value(cand),
+                call_node,
+                module_name,
+                file_imports,
+                singleton_classes,
+                source_bytes,
+            )
+            if ref is not None and ref[1] in known_fqnames:
+                return ref[0], ref[1], None
     return "", None, None
 
 
@@ -4331,6 +4359,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     line,
                                     file_imports,
                                     singleton_classes,
+                                    known_fqnames,
                                     source_bytes,
                                 )
                             )

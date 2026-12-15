@@ -1,3 +1,3 @@
 type: fixed
 
-Filter Express `.use()` static/middleware mounts from leaf HTTP entrypoints, compose same-file and cross-file sub-router `.use(prefix, router)` prefixes onto mounted routes, and emit synthetic block symbols (`block_end_line` + `symbol_fqname`) for inline Express route callbacks so `reach` traces through them.
+Filter Express `.use()` static/middleware mounts from leaf HTTP entrypoints, compose same-file and cross-file sub-router `.use(prefix, router)` prefixes onto mounted routes (keyed by the mounted binding), and emit synthetic block symbols (`block_end_line` + `symbol_fqname`) for inline Express route callbacks so `reach` traces through them. Express routes whose handler is an identifier, member, `.bind()` call, or a wrapper around a known function now get that handler's name and `symbol_fqname`, and incremental reindex re-extracts the unit's other Express files so cross-file prefixes stay correct.

@@ -301,15 +301,21 @@ def test_express_bound_controller_method_binds_method_not_receiver(tmp_path: Pat
         "const router = express.Router();\n"
         "function create(req, res) { res.end(); }\n"
         "const schema = {};\n"
-        "const userController = { getAll(req, res) { res.json([]); } };\n"
+        "class UserController {\n"
+        "  getAll(req, res) { res.json([]); }\n"
+        "}\n"
+        "const userController = new UserController();\n"
+        "const userService = {};\n"
         "router.get('/all', userController.getAll.bind(userController));\n"
         "router.post('/new', withSchema(create, schema));\n"
+        "router.get('/users', makeListUsers(userService));\n"
     )
     routes = _index_ts(tmp_path)
     by_route = {r["route_or_trigger"]: (r["name"], r["symbol_fqname"]) for r in routes}
     assert by_route == {
-        "/all": ("getAll", "routes.userController.getAll"),
+        "/all": ("getAll", "routes.UserController.getAll"),
         "/new": ("create", "routes.create"),
+        "/users": ("/users", None),
     }
 
 
