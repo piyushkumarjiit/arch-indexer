@@ -636,6 +636,14 @@ def _evaluate_audit(
     )
     unprotected_mutating_routes = _collect_unprotected_mutating_routes(conn, has_ep_table)
     potential_secrets = _collect_potential_secrets(conn, repo_root, include_tests=include_tests)
+    coverage_diagnostics = [
+        dict(d) for d in graph.get("coverage_diagnostics", ()) if isinstance(d, Mapping)
+    ]
+    for diag in coverage_diagnostics:
+        limitations.append(
+            f"{diag.get('unit_id', 'repo')}: {diag.get('reason', 'unknown')} "
+            f"({diag.get('framework', 'unknown')})"
+        )
     return {
         "include_infra": include_infra,
         "index_db_used": conn is not None,
@@ -644,6 +652,7 @@ def _evaluate_audit(
         "unwired_handlers": unwired_handlers,
         "unprotected_mutating_routes": unprotected_mutating_routes,
         "potential_secrets": potential_secrets,
+        "coverage_diagnostics": coverage_diagnostics,
         "limitations": limitations,
         "summary": {
             "dead_fe_routes": len(dead_fe),

@@ -581,6 +581,15 @@ def build_parser() -> argparse.ArgumentParser:
     q_units.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_units.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # query coverage
+    q_cov = query_sub.add_parser(
+        "coverage", help="List manifest-vs-route framework coverage diagnostics"
+    )
+    q_cov.add_argument(
+        "--docs-dir", default=DEFAULT_DOCS_DIR, help="Docs directory containing graph.json"
+    )
+    q_cov.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
+
     # query module-summary
     q_mod = query_sub.add_parser("module-summary", help="Summarize module contents and flows")
     q_mod.add_argument("module", help="Module identifier")
@@ -1326,7 +1335,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     )
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                     sys.stderr.write(f"Warning: Toolchain ensure failed: {exc}\n")
-            return run_index(
+            rc = run_index(
                 args.repo,
                 offline=args.offline,
                 strict_tier1=args.strict_tier1,
@@ -1349,6 +1358,18 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 gradle_args=args.gradle_args,
                 gradle_online=args.gradle_online,
             )
+            graph_path = Path(args.repo) / args.docs_dir / "graph.json"
+            if graph_path.is_file():
+                try:
+                    diags = json.loads(graph_path.read_text(encoding="utf-8")).get(
+                        "coverage_diagnostics", ()
+                    )
+                    for d in diags:
+                        uid, reason, fw = d.get("unit_id"), d.get("reason"), d.get("framework")
+                        sys.stderr.write(f"Warning: {uid}: {reason} ({fw})\n")
+                except (OSError, ValueError):
+                    pass
+            return rc
         except (OSError, RuntimeError, ValueError) as e:
             sys.stderr.write(f"Error during indexing: {e}\n")
             return EXIT_ERROR
@@ -1383,6 +1404,24 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return EXIT_ERROR
 
     elif args.command == "query":
+        if args.query_action == "coverage":
+            graph_path = Path(args.repo) / args.docs_dir / "graph.json"
+            if not graph_path.is_file():
+                sys.stderr.write(f"Error: graph.json not found at {graph_path}\n")
+                return EXIT_ERROR
+            diags = json.loads(graph_path.read_text(encoding="utf-8")).get(
+                "coverage_diagnostics", []
+            )
+            if args.json:
+                sys.stdout.write(json.dumps(diags, indent=2) + "\n")
+            else:
+                for d in diags:
+                    ev = d.get("manifest_evidence") or {}
+                    sys.stdout.write(
+                        f"{d.get('unit_id')}\t{d.get('reason')}\t{d.get('framework')}\t"
+                        f"{ev.get('file', '')}:{ev.get('line', '')}\n"
+                    )
+            return EXIT_OK
         try:
             return run_query(
                 args.repo,
