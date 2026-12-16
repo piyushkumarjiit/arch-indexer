@@ -174,7 +174,7 @@ def _parse_json_value(raw: Any) -> Any:
 
 
 def _read_quoted_literal(s: str, start: int) -> tuple[str, int]:
-    """Read a quoted JS/TS string literal starting at ``start`` and return ``(value, next_index)``."""
+    """Read a quoted JS/TS string literal at ``start``; return ``(value, next_index)``."""
     quote = s[start]
     i = start + 1
     n = len(s)
