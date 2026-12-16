@@ -385,3 +385,253 @@ service ItemService {
         ("GET", "/api/v1/items/{param}"),
         ("POST", "/api/v1/items"),
     }
+
+
+def test_connectrpc_wired_emits_post_routes_and_excludes_unimplemented_and_generated(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "connect-eliza"
+    _write(repo / "go.mod", "module example.com/eliza\n\ngo 1.22\n")
+    _write(
+        repo / "proto/eliza/v1/eliza.proto",
+        """syntax = "proto3";
+package connectrpc.eliza.v1;
+
+service ElizaService {
+  rpc Say(SayRequest) returns (SayResponse) {}
+  rpc Converse(stream ConverseRequest) returns (stream ConverseResponse);
+}
+""",
+    )
+    _write(
+        repo / "gen/connectrpc/eliza/v1/elizav1connect/eliza.connect.go",
+        """package elizav1connect
+func NewElizaServiceHandler(svc any) (string, any) { return "", nil }
+type UnimplementedElizaServiceHandler struct{}
+func (UnimplementedElizaServiceHandler) Say() {}
+func (UnimplementedElizaServiceHandler) Converse() {}
+""",
+    )
+    _write(
+        repo / "server/excluded.go",
+        """package server
+type UnimplementedElizaServiceServer struct{}
+func (UnimplementedElizaServiceServer) Say() {}
+func (UnimplementedElizaServiceServer) Converse() {}
+type ElizaServiceClient struct{}
+func (ElizaServiceClient) Say() {}
+func (ElizaServiceClient) Converse() {}
+""",
+    )
+    _write(
+        repo / "mock/mock_eliza.go",
+        """package mock
+type MockEliza struct{}
+func (MockEliza) Say() {}
+func (MockEliza) Converse() {}
+""",
+    )
+    _write(
+        repo / "server/eliza.go",
+        """package server
+type elizaServer struct{}
+func (s *elizaServer) Say() {}
+func (s *elizaServer) Converse() {}
+func Wire() {
+    NewElizaServiceHandler(&elizaServer{})
+}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    http_eps = [e for e in eps if e.get("kind") == "http"]
+    assert {(e["method"], e["route_or_trigger"]) for e in http_eps} == {
+        ("POST", "/connectrpc.eliza.v1.ElizaService/Say"),
+        ("POST", "/connectrpc.eliza.v1.ElizaService/Converse"),
+    }
+    for ep in http_eps:
+        sym = str(ep.get("symbol_fqname") or "")
+        assert "elizaServer" in sym
+        assert "Unimplemented" not in sym
+        assert "Client" not in sym
+        assert "Mock" not in sym
+        assert ep.get("confidence") == "exact"
+        assert ep.get("rule_id") == "route_source:proto"
+
+
+def test_grpc_wired_register_server_and_multi_service_disambiguation(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "grpc-multi"
+    _write(repo / "go.mod", "module example.com/shop\n\ngo 1.22\n")
+    _write(
+        repo / "proto/shop/v1/shop.proto",
+        """syntax = "proto3";
+package shop.v1;
+
+service UserService {
+  rpc Get(GetUserRequest) returns (User);
+  rpc Delete(DeleteUserRequest) returns (Empty);
+}
+
+service OrderService {
+  rpc Get(GetOrderRequest) returns (Order);
+  rpc Create(CreateOrderRequest) returns (Order);
+}
+""",
+    )
+    _write(
+        repo / "server/handlers.go",
+        """package server
+type UserServer struct{}
+func (s *UserServer) Get() {}
+func (s *UserServer) Delete() {}
+
+type OrderServer struct{}
+func (s *OrderServer) Get() {}
+func (s *OrderServer) Create() {}
+
+func RegisterAll(srv any) {
+    RegisterUserServiceServer(srv, &UserServer{})
+    RegisterOrderServiceServer(srv, &OrderServer{})
+}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    by_route = {
+        (e["method"], e["route_or_trigger"]): str(e.get("symbol_fqname") or "")
+        for e in eps
+        if e.get("kind") == "http"
+    }
+    assert set(by_route) == {
+        ("POST", "/shop.v1.UserService/Get"),
+        ("POST", "/shop.v1.UserService/Delete"),
+        ("POST", "/shop.v1.OrderService/Get"),
+        ("POST", "/shop.v1.OrderService/Create"),
+    }
+    assert "UserServer.Get" in by_route[("POST", "/shop.v1.UserService/Get")]
+    assert "UserServer.Delete" in by_route[("POST", "/shop.v1.UserService/Delete")]
+    assert "OrderServer.Get" in by_route[("POST", "/shop.v1.OrderService/Get")]
+    assert "OrderServer.Create" in by_route[("POST", "/shop.v1.OrderService/Create")]
+
+
+def test_unwired_connect_proto_with_generated_and_test_wiring_emits_zero_routes(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "unwired-connect"
+    _write(repo / "go.mod", "module example.com/unwired\n\ngo 1.22\n")
+    _write(
+        repo / "proto/greet/v1/greet.proto",
+        """syntax = "proto3";
+package greet.v1;
+
+service GreetService {
+  rpc Greet(GreetRequest) returns (GreetResponse) {}
+}
+""",
+    )
+    _write(
+        repo / "gen/greet/v1/greetv1connect/greet.connect.go",
+        """package greetv1connect
+func NewGreetServiceHandler(svc any) {}
+""",
+    )
+    _write(
+        repo / "server/greet_test.go",
+        """package server
+func TestGreet() {
+    NewGreetServiceHandler(nil)
+    RegisterGreetServiceServer(nil, nil)
+}
+""",
+    )
+    _write(
+        repo / "server/fake.go",
+        """package server
+type UnimplementedGreetServiceServer struct{}
+func (UnimplementedGreetServiceServer) Greet() {}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    assert [e for e in eps if e.get("kind") == "http"] == []
+
+
+def test_incremental_connectrpc_edit_equivalence(tmp_path: Path) -> None:
+    repo = tmp_path / "connect-inc"
+    _write(repo / "go.mod", "module example.com/connectinc\n\ngo 1.22\n")
+    proto_path = repo / "proto/v1/echo.proto"
+    _write(
+        proto_path,
+        """syntax = "proto3";
+package echo.v1;
+
+service EchoService {
+  rpc Echo(EchoReq) returns (EchoResp) {}
+}
+""",
+    )
+    _write(
+        repo / "server/echo.go",
+        """package server
+type EchoHandler struct{}
+func (h *EchoHandler) Echo() {}
+func (h *EchoHandler) Ping() {}
+func Wire() { NewEchoServiceHandler(&EchoHandler{}) }
+""",
+    )
+
+    inc_cache = tmp_path / "cache-inc"
+    _index_and_read(repo, inc_cache, force_full=True)
+
+    _write(
+        proto_path,
+        """syntax = "proto3";
+package echo.v1;
+
+service EchoService {
+  rpc Echo(EchoReq) returns (EchoResp) {}
+  rpc Ping(PingReq) returns (PingResp) {}
+}
+""",
+    )
+    inc_graph, inc_eps = _index_and_read(repo, inc_cache, force_full=False)
+    cold_graph, cold_eps = _index_and_read(repo, tmp_path / "cache-cold", force_full=True)
+    assert _normalize_graph(inc_graph) == _normalize_graph(cold_graph)
+    assert inc_eps == cold_eps
+    assert {(e["method"], e["route_or_trigger"]) for e in inc_eps if e["kind"] == "http"} == {
+        ("POST", "/echo.v1.EchoService/Echo"),
+        ("POST", "/echo.v1.EchoService/Ping"),
+    }
+
+
+def test_connectrpc_v2_register_handler_wiring(tmp_path: Path) -> None:
+    repo = tmp_path / "connect-v2"
+    _write(repo / "go.mod", "module example.com/connectv2\n\ngo 1.22\n")
+    _write(
+        repo / "proto/greet/v1/greet.proto",
+        """syntax = "proto3";
+package greet.v1;
+
+service GreetService {
+  rpc Greet(GreetReq) returns (GreetResp) {}
+}
+""",
+    )
+    _write(
+        repo / "cmd/server/main.go",
+        """package main
+type greetServer struct{}
+func (s *greetServer) Greet() {}
+func main() {
+    RegisterGreetServiceHandler(nil, &greetServer{})
+}
+""",
+    )
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    http_eps = [e for e in eps if e.get("kind") == "http"]
+    assert len(http_eps) == 1
+    assert http_eps[0]["method"] == "POST"
+    assert http_eps[0]["route_or_trigger"] == "/greet.v1.GreetService/Greet"
+    assert "greetServer.Greet" in str(http_eps[0]["symbol_fqname"])

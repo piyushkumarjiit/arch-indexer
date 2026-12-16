@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from arch_indexer.core.plugin_types import IndexUnit
@@ -23,7 +23,22 @@ logger = logging.getLogger(__name__)
 _MAX_PROTO_BYTES = 2 * 1024 * 1024
 _HTTP_VERB_FIELDS = frozenset({"get", "post", "put", "delete", "patch"})
 _AIP_VAR_RE = re.compile(r"\{([A-Za-z0-9_.]+)=([^}]+)\}")
-_GENERATED_SUFFIXES = (".pb.go", ".pb.gw.go", ".connect.go", "_pb2.py", "_pb2_grpc.py")
+_GENERATED_SUFFIXES = (
+    ".pb.go",
+    ".pb.gw.go",
+    ".connect.go",
+    ".grpc.pb.go",
+    "_pb2.py",
+    "_pb2_grpc.py",
+    "_pb.ts",
+    "_connect.ts",
+    "_pb.js",
+    "_connect.js",
+    "_mock.go",
+    "_mock.py",
+    "_mock.ts",
+)
+_TYPE_ARG_RE = re.compile(r"(?:&\s*|new\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[{(]")
 _CODE_EXTS = frozenset({".go", ".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".cs"})
 
 
@@ -315,7 +330,7 @@ def parse_proto_text(text: str) -> ProtoFile:
 
 
 def discover_proto_files(repo_root: Path) -> list[tuple[str, ProtoFile]]:
-    """Discover and parse ``.proto`` files containing ``google.api.http`` under ``repo_root``."""
+    """Discover and parse ``.proto`` files defining services/RPCs under ``repo_root``."""
     results: list[tuple[str, ProtoFile]] = []
     for root, dirs, files in os.walk(repo_root):
         dirs[:] = sorted(d for d in dirs if d not in _IGNORE_DIRS and not d.startswith("."))
@@ -332,42 +347,67 @@ def discover_proto_files(repo_root: Path) -> list[tuple[str, ProtoFile]]:
                 text = fpath.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if "google.api.http" not in text:
+            if "service" not in text or "rpc" not in text:
                 continue
             parsed = parse_proto_text(text)
-            if any(r.http_bindings for s in parsed.services for r in s.rpcs):
+            if any(s.rpcs for s in parsed.services):
                 results.append((rel, parsed))
     return results
 
 
 def _is_generated_or_excluded_file(fp: str) -> bool:
+    posix = PurePosixPath(fp.replace("\\", "/"))
+    parts_lower = [p.lower() for p in posix.parts[:-1]]
     return (
         fp.endswith(_GENERATED_SUFFIXES)
         or ".generated." in fp
+        or posix.name.lower().startswith("mock_")
+        or any(p in {"mock", "mocks"} for p in parts_lower)
         or is_test_path(fp)
         or is_vendor_path(fp)
     )
 
 
 def _is_excluded_symbol(owner_or_name: str) -> bool:
-    return owner_or_name.startswith("Unimplemented") or owner_or_name.endswith(
-        ("Client", "ClientImpl", "Stub", "ImplBase")
+    return owner_or_name.startswith(("Unimplemented", "Mock")) or owner_or_name.endswith(
+        ("Client", "ClientImpl", "Stub", "ImplBase", "Mock")
     )
+
+
+@dataclass
+class _WiredServices:
+    http_svcs: set[str]
+    rpc_svcs: set[str]
+    impl_hints: dict[str, set[str]]
+
+
+def _extract_impl_hints(args_text: str) -> set[str]:
+    return {
+        m.group(1) for m in _TYPE_ARG_RE.finditer(args_text) if not _is_excluded_symbol(m.group(1))
+    }
 
 
 def _detect_wired_services(
     repo_root: Path, conn: sqlite3.Connection, service_names: set[str]
-) -> set[str]:
-    """Identify which protobuf service names have non-test server wiring in the repo."""
+) -> _WiredServices:
+    """Identify protobuf services wired in non-test, non-generated code."""
     if not service_names:
-        return set()
-    wired: set[str] = set()
+        return _WiredServices(set(), set(), {})
+    http_svcs: set[str] = set()
+    rpc_svcs: set[str] = set()
+    impl_hints: dict[str, set[str]] = {}
     svc_alt = "|".join(re.escape(s) for s in sorted(service_names))
-    wire_re = re.compile(
-        rf"\b(?:Register({svc_alt})(?:Handler(?:FromEndpoint|Server|Client)?|Server)"
-        rf"|New({svc_alt})Handler"
-        rf"|add_({svc_alt})Servicer_to_server"
+    rpc_wire_re = re.compile(
+        rf"\b(?:New({svc_alt})Handler"
+        rf"|Register({svc_alt})Handler(?!(?:FromEndpoint|Server|Client)\b)"
+        rf"|Register({svc_alt})Server"
+        rf"|add_({svc_alt})Servicer_to_server)"
+        rf"\s*(?:\(([^)]*)\))?"
+    )
+    http_wire_re = re.compile(
+        rf"\b(?:Register({svc_alt})Handler(?:FromEndpoint|Server|Client)?"
         rf"|({svc_alt})(?:ImplBase|Servicer|Server))\b"
+        rf"(?:\s*\(([^)]*)\))?"
     )
 
     for src, tgt, fp in conn.execute(
@@ -388,7 +428,8 @@ def _detect_wired_services(
                 f"{svc}ImplBase",
                 f"{svc}Servicer",
             }:
-                wired.add(svc)
+                http_svcs.add(svc)
+                impl_hints.setdefault(svc, set()).add(src_name)
 
     for (fp,) in conn.execute("SELECT path FROM files"):
         rel = str(fp)
@@ -398,13 +439,20 @@ def _detect_wired_services(
             text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in wire_re.finditer(text):
-            for grp in m.groups():
-                if grp:
-                    wired.add(grp)
-        if wired == service_names:
-            break
-    return wired
+        for m in rpc_wire_re.finditer(text):
+            svc = next((g for g in m.groups()[:4] if g), "")
+            if svc:
+                rpc_svcs.add(svc)
+                http_svcs.add(svc)
+                if m.group(5):
+                    impl_hints.setdefault(svc, set()).update(_extract_impl_hints(m.group(5)))
+        for m in http_wire_re.finditer(text):
+            svc = next((g for g in m.groups()[:2] if g), "")
+            if svc:
+                http_svcs.add(svc)
+                if m.group(3):
+                    impl_hints.setdefault(svc, set()).update(_extract_impl_hints(m.group(3)))
+    return _WiredServices(http_svcs, rpc_svcs, impl_hints)
 
 
 def _build_callable_index(
@@ -427,6 +475,7 @@ def _build_callable_index(
             continue
         rec = dict(row)
         rec["unit_id"] = resolver.unit_for_file(fp)
+        rec["parent_name"] = parent_name
         by_name.setdefault(str(row["name"]).lower(), []).append(rec)
 
     plugin_routes = {
@@ -443,23 +492,84 @@ def _build_callable_index(
     return by_name, plugin_routes
 
 
+def _single_fqname(cands: list[dict[str, Any]]) -> str | None:
+    fqs = {str(c["fqname"]) for c in cands}
+    return next(iter(fqs)) if len(fqs) == 1 else None
+
+
 def _link_rpc_handler(
     rpc_name: str,
+    svc_name: str,
     by_name: dict[str, list[dict[str, Any]]],
     proto_units: set[str],
     allow_cross: bool,
+    impl_hints: dict[str, set[str]] | None = None,
 ) -> str | None:
     cands = by_name.get(rpc_name.lower(), [])
     if not cands:
         return None
     in_unit = [c for c in cands if c["unit_id"] in proto_units]
     scoped = in_unit if in_unit else (cands if allow_cross else [])
-    fqs = {str(c["fqname"]) for c in scoped}
-    return next(iter(fqs)) if len(fqs) == 1 else None
+    if not scoped:
+        return None
+    if (single := _single_fqname(scoped)) is not None:
+        return single
+    hints = {h.lower() for h in (impl_hints or {}).get(svc_name, ())}
+    if (
+        hints
+        and (
+            single := _single_fqname(
+                [c for c in scoped if str(c.get("parent_name") or "").lower() in hints]
+            )
+        )
+        is not None
+    ):
+        return single
+    stem = (
+        svc_name[:-7].lower()
+        if svc_name.endswith("Service") and len(svc_name) > 7
+        else svc_name.lower()
+    )
+    if (
+        len(stem) >= 3
+        and (
+            single := _single_fqname(
+                [c for c in scoped if stem in str(c.get("parent_name") or "").lower()]
+            )
+        )
+        is not None
+    ):
+        return single
+    return _single_fqname([c for c in scoped if c.get("kind") == "method"])
+
+
+def _make_proto_entrypoint(
+    svc_name: str,
+    rpc_name: str,
+    method: str,
+    route_or_trigger: str,
+    file_path: str,
+    line: int,
+    sym_fq: str | None,
+) -> dict[str, Any]:
+    return {
+        "kind": "http",
+        "name": f"{svc_name}.{rpc_name}",
+        "method": method,
+        "route_or_trigger": route_or_trigger,
+        "file_path": file_path,
+        "line": line,
+        "col": 0,
+        "block_end_line": None,
+        "symbol_fqname": sym_fq,
+        "auth_symbols_json": "[]",
+        "confidence": "exact" if sym_fq is not None else "heuristic",
+        "rule_id": "route_source:proto",
+    }
 
 
 class ProtoRouteSource:
-    """Extract HTTP entrypoints from ``.proto`` ``google.api.http`` annotations."""
+    """Extract HTTP entrypoints from ``.proto`` ``google.api.http`` and ConnectRPC/gRPC services."""
 
     def extract_routes(
         self, repo_root: Path, conn: sqlite3.Connection, units: list[IndexUnit]
@@ -468,18 +578,13 @@ class ProtoRouteSource:
         if not protos:
             return []
 
-        all_svcs = {
-            svc.name
-            for _, pf in protos
-            for svc in pf.services
-            if any(r.http_bindings for r in svc.rpcs)
-        }
+        all_svcs = {svc.name for _, pf in protos for svc in pf.services if svc.rpcs}
         if not all_svcs:
             return []
 
         resolver = _UnitScopeResolver(repo_root, conn, units)
         by_name, existing_routes = _build_callable_index(conn, resolver)
-        wired_svcs = _detect_wired_services(repo_root, conn, all_svcs)
+        wired = _detect_wired_services(repo_root, conn, all_svcs)
         results: list[dict[str, Any]] = []
 
         for rel_path, pf in protos:
@@ -487,44 +592,60 @@ class ProtoRouteSource:
             allow_cross = (not proto_units) or is_root
 
             for svc in pf.services:
+                if not svc.rpcs:
+                    continue
                 bindings = [
                     (rpc, b, normalize_aip_path(b.path))
                     for rpc in svc.rpcs
                     for b in rpc.http_bindings
                 ]
-                if not bindings:
-                    continue
-                corroborated = svc.name in wired_svcs or any(
-                    (u, b.method, canonical_route_path(norm_path)) in existing_routes
-                    for _, b, norm_path in bindings
-                    for u in proto_units
+                http_corroborated = bool(bindings) and (
+                    svc.name in wired.http_svcs
+                    or any(
+                        (u, b.method, canonical_route_path(norm_path)) in existing_routes
+                        for _, b, norm_path in bindings
+                        for u in proto_units
+                    )
                 )
-                if not corroborated:
+                rpc_corroborated = svc.name in wired.rpc_svcs
+                if not http_corroborated and not rpc_corroborated:
                     logger.info(
                         "spec_proto: skipped %s service %s (no_verified_server_wiring)",
                         rel_path,
                         svc.name,
                     )
                     continue
+                full_svc = f"{pf.package}.{svc.name}" if pf.package else svc.name
                 for rpc in svc.rpcs:
-                    if not rpc.http_bindings:
+                    emit_http = http_corroborated and bool(rpc.http_bindings)
+                    if not emit_http and not rpc_corroborated:
                         continue
-                    sym_fq = _link_rpc_handler(rpc.name, by_name, proto_units, allow_cross)
-                    for b in rpc.http_bindings:
+                    sym_fq = _link_rpc_handler(
+                        rpc.name, svc.name, by_name, proto_units, allow_cross, wired.impl_hints
+                    )
+                    if emit_http:
+                        for b in rpc.http_bindings:
+                            results.append(
+                                _make_proto_entrypoint(
+                                    svc.name,
+                                    rpc.name,
+                                    b.method,
+                                    normalize_aip_path(b.path),
+                                    rel_path,
+                                    b.line,
+                                    sym_fq,
+                                )
+                            )
+                    if rpc_corroborated:
                         results.append(
-                            {
-                                "kind": "http",
-                                "name": f"{svc.name}.{rpc.name}",
-                                "method": b.method,
-                                "route_or_trigger": normalize_aip_path(b.path),
-                                "file_path": rel_path,
-                                "line": b.line,
-                                "col": 0,
-                                "block_end_line": None,
-                                "symbol_fqname": sym_fq,
-                                "auth_symbols_json": "[]",
-                                "confidence": "exact" if sym_fq is not None else "heuristic",
-                                "rule_id": "route_source:proto",
-                            }
+                            _make_proto_entrypoint(
+                                svc.name,
+                                rpc.name,
+                                "POST",
+                                f"/{full_svc}/{rpc.name}",
+                                rel_path,
+                                rpc.line,
+                                sym_fq,
+                            )
                         )
         return results
