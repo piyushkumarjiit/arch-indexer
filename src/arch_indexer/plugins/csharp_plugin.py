@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,16 @@ _CSHARP_LANGUAGE = Language(tscsharp.language())
 _SLN_PROJECT_RE = re.compile(
     r'Project\("[^"]+"\)\s*=\s*"([^"]+)"\s*,\s*"([^"]+\.csproj)"', re.IGNORECASE
 )
+# .csproj files come from untrusted repositories, so they are scanned with bounded
+# regexes instead of an XML parser: DTDs are dropped and entities never expanded.
+_CSPROJ_MAX_BYTES = 1 << 20
+_CSPROJ_SKIP_RE = re.compile(
+    r"<!--.*?-->|<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>", re.DOTALL | re.IGNORECASE
+)
+_CSPROJ_TEXT_RE = re.compile(r"<(?:[\w.-]+:)?(AssemblyName|RootNamespace)(?:\s[^<>]*)?>([^<]*)</")
+_CSPROJ_REF_RE = re.compile(r"<(?:[\w.-]+:)?(PackageReference|ProjectReference)(\s[^<>]*)?/?>")
+_CSPROJ_ATTR_RE = re.compile(r"""(?<![\w.:-])(Include|Update)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_XML_ESCAPES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
 _TYPE_NODE_KINDS = {
     "class_declaration": "class",
     "interface_declaration": "interface",
@@ -52,32 +61,40 @@ def _rel_to(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _xml_unescape(val: str) -> str:
+    for esc, ch in _XML_ESCAPES:
+        val = val.replace(esc, ch)
+    return val.strip()
+
+
 def _parse_csproj(path: Path) -> dict[str, Any]:
     """Extract assembly name, root namespace, and package/project references."""
     asm = ns = ""
     pkgs: list[str] = []
     projs: list[str] = []
     try:
-        root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ET.ParseError):
-        return {
-            "name": path.stem,
-            "root_namespace": path.stem,
-            "package_references": pkgs,
-            "project_references": projs,
-        }
-    for elem in root.iter():
-        tag, val = elem.tag.rsplit("}", 1)[-1], (elem.text or "").strip()
+        with path.open("rb") as fh:
+            raw = fh.read(_CSPROJ_MAX_BYTES)
+    except OSError:
+        raw = b""
+    text = _CSPROJ_SKIP_RE.sub("", raw.decode("utf-8", errors="replace"))
+    for match in _CSPROJ_TEXT_RE.finditer(text):
+        tag, val = match.group(1), _xml_unescape(match.group(2))
         if tag == "AssemblyName" and val and not asm:
             asm = val
         elif tag == "RootNamespace" and val and not ns:
             ns = val
-        elif tag == "PackageReference":
-            inc = (elem.attrib.get("Include") or elem.attrib.get("Update") or "").strip()
+    for match in _CSPROJ_REF_RE.finditer(text):
+        attrs = {
+            m.group(1): _xml_unescape(m.group(2) if m.group(2) is not None else m.group(3))
+            for m in _CSPROJ_ATTR_RE.finditer(match.group(2) or "")
+        }
+        if match.group(1) == "PackageReference":
+            inc = attrs.get("Include") or attrs.get("Update") or ""
             if inc and inc not in pkgs:
                 pkgs.append(inc)
-        elif tag == "ProjectReference":
-            inc = (elem.attrib.get("Include") or "").strip().replace("\\", "/")
+        else:
+            inc = (attrs.get("Include") or "").replace("\\", "/")
             if inc and inc not in projs:
                 projs.append(inc)
     return {

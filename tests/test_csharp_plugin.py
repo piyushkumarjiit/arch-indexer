@@ -9,7 +9,7 @@ from tree_sitter import Language, Parser
 
 from arch_indexer.core.toolchain import detect_languages
 from arch_indexer.indexer import run_index
-from arch_indexer.plugins.csharp_plugin import CSharpPlugin
+from arch_indexer.plugins.csharp_plugin import CSharpPlugin, _parse_csproj
 
 
 def test_csharp_abi14_parser_smoke() -> None:
@@ -128,3 +128,64 @@ def test_csharp_multi_csproj_indexing(tmp_path: Path) -> None:
         "Domain.Models.IUserRepository",
         "implements",
     ) in rels
+
+
+def test_parse_csproj_extracts_values(tmp_path: Path) -> None:
+    proj = tmp_path / "Api.csproj"
+    proj.write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <!-- <AssemblyName>Ignored</AssemblyName> -->\n"
+        "  <PropertyGroup>\n"
+        "    <TargetFramework>net8.0</TargetFramework>\n"
+        "    <AssemblyName>Acme.Api</AssemblyName>\n"
+        "    <RootNamespace>Acme.Api.Root</RootNamespace>\n"
+        "  </PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        '    <ProjectReference Include="..\\Domain\\Domain.csproj" />\n'
+        '    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />\n'
+        "    <PackageReference Update='Serilog' Version=\"3.0.0\"></PackageReference>\n"
+        '    <PackageReference Include="Newtonsoft.Json" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    assert _parse_csproj(proj) == {
+        "name": "Acme.Api",
+        "root_namespace": "Acme.Api.Root",
+        "package_references": ["Newtonsoft.Json", "Serilog"],
+        "project_references": ["../Domain/Domain.csproj"],
+    }
+
+
+def test_parse_csproj_ignores_entities(tmp_path: Path) -> None:
+    import time
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP-SECRET", encoding="utf-8")
+    lol = '  <!ENTITY lol0 "lol">\n' + "".join(
+        f'  <!ENTITY lol{i} "{f"&lol{i - 1};" * 10}">\n' for i in range(1, 10)
+    )
+    proj = tmp_path / "Bomb.csproj"
+    proj.write_text(
+        '<?xml version="1.0"?>\n'
+        "<!DOCTYPE Project [\n"
+        f"{lol}"
+        f'  <!ENTITY xxe SYSTEM "file://{secret.as_posix()}">\n'
+        "]>\n"
+        "<Project>\n"
+        "  <PropertyGroup>\n"
+        "    <AssemblyName>&lol9;</AssemblyName>\n"
+        "    <RootNamespace>&xxe;</RootNamespace>\n"
+        "  </PropertyGroup>\n"
+        '  <ItemGroup><PackageReference Include="&xxe;" /></ItemGroup>\n'
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    start = time.monotonic()
+    result = _parse_csproj(proj)
+    assert time.monotonic() - start < 1.0
+    assert "TOP-SECRET" not in json.dumps(result)
+    assert "lollol" not in json.dumps(result)
+    assert result["name"] == "&lol9;"
+    assert result["root_namespace"] == "&xxe;"
+    assert result["package_references"] == ["&xxe;"]
