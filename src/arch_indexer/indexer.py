@@ -40,6 +40,7 @@ from arch_indexer.core.spec_openapi import (
     RouteSource,
     deduplicate_route_entrypoints,
 )
+from arch_indexer.core.spec_proto import ProtoRouteSource
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
@@ -779,7 +780,7 @@ def _execute_tier2_plans(
     return {idx: res for (idx, _plan, _target_unit), res in zip(jobs, ordered_results, strict=True)}
 
 
-DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (OpenAPIRouteSource(),)
+DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (OpenAPIRouteSource(), ProtoRouteSource())
 
 
 def _run_route_sources(
