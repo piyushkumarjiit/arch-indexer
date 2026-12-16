@@ -9,6 +9,7 @@ from typing import Any
 
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.route_rules import (
+    DeclarativeRouteSource,
     evaluate_route_example,
     generate_coverage_matrix,
     load_builtin_route_packs,
@@ -246,3 +247,128 @@ def test_litestar_incremental_edit_equivalence(tmp_path: Path) -> None:
     assert {(e["method"], e["route_or_trigger"], e["symbol_fqname"]) for e in inc_eps} == {
         (e["method"], e["route_or_trigger"], e["symbol_fqname"]) for e in full_eps
     }
+
+
+def test_litestar_ignores_non_python_symbols_in_polyglot_repo(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "polyglot"\ndependencies = ["litestar>=2.0"]\n',
+    )
+    store = IndexStore(":memory:")
+    try:
+        with store.conn:
+            store.conn.execute(
+                "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("web/ctrl.ts", "typescript", "deadbeef", 10, "web.ctrl", "tree_sitter"),
+            )
+            store.conn.execute(
+                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("web.ctrl.TsController", "TsController", "class", "web/ctrl.ts", 1, 8, "abc"),
+            )
+            store.conn.execute(
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, decorators_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "web.ctrl.TsController.list_users",
+                    "list_users",
+                    "method",
+                    "web/ctrl.ts",
+                    3,
+                    6,
+                    "def",
+                    json.dumps(['@Get("/ts-users")']),
+                ),
+            )
+            store.conn.execute(
+                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("web.ctrl.TsController", "Controller", "extends", "web/ctrl.ts", 1, "tree_sitter"),
+            )
+            store.conn.execute(
+                "INSERT INTO unresolved_refs (file_path, line, raw_symbol, language, ref_kind) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("web/ctrl.ts", 1, "litestar", "typescript", "import"),
+            )
+        routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
+        assert routes == []
+    finally:
+        store.close()
+
+
+def test_litestar_inherits_path_through_short_base_name(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["litestar>=2.0"]\n',
+    )
+    _write(
+        repo / "app" / "base.py",
+        (
+            "from litestar import Controller\n\n"
+            "class ApiBaseController(Controller):\n"
+            '    path = "/api"\n'
+        ),
+    )
+    _write(
+        repo / "app" / "users.py",
+        (
+            "from litestar import get\n\n"
+            "class UsersController(ApiBaseController):\n"
+            '    @get("/users")\n'
+            "    async def list_users(self) -> list[str]:\n"
+            "        return []\n"
+        ),
+    )
+    store = IndexStore(":memory:")
+    try:
+        with store.conn:
+            for fp, mod in (("app/base.py", "app.base"), ("app/users.py", "app.users")):
+                store.conn.execute(
+                    "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (fp, "python", "deadbeef", 10, mod, "tree_sitter"),
+                )
+            store.conn.execute(
+                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("app.base.ApiBaseController", "ApiBaseController", "class", "app/base.py", 3, 4, "a"),
+            )
+            store.conn.execute(
+                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("app.users.UsersController", "UsersController", "class", "app/users.py", 3, 6, "b"),
+            )
+            store.conn.execute(
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, decorators_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "app.users.UsersController.list_users",
+                    "list_users",
+                    "method",
+                    "app/users.py",
+                    4,
+                    6,
+                    "c",
+                    json.dumps(['@get("/users")']),
+                ),
+            )
+            store.conn.execute(
+                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("app.base.ApiBaseController", "litestar.Controller", "extends", "app/base.py", 3, "tree_sitter"),
+            )
+            store.conn.execute(
+                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("app.users.UsersController", "ApiBaseController", "extends", "app/users.py", 3, "tree_sitter"),
+            )
+        routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
+        got = {(r["method"], r["route_or_trigger"], r["symbol_fqname"]) for r in routes}
+        assert got == {("GET", "/api/users", "app.users.UsersController.list_users")}
+    finally:
+        store.close()

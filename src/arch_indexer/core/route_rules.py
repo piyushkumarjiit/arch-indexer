@@ -250,14 +250,27 @@ def _matches_prefix(token: str, prefixes: tuple[str, ...]) -> bool:
 
 def _is_pack_active(pack: RoutePack, repo_root: Path, conn: sqlite3.Connection) -> bool:
     for (raw_sym,) in conn.execute(
-        "SELECT DISTINCT raw_symbol FROM unresolved_refs WHERE ref_kind = 'import'"
+        "SELECT DISTINCT u.raw_symbol FROM unresolved_refs u "
+        "JOIN files f ON f.path = u.file_path "
+        "WHERE u.ref_kind = 'import' AND f.language = ?",
+        (pack.language,),
     ):
         if _matches_prefix(str(raw_sym), pack.import_prefixes):
             return True
-    for (sym_fq,) in conn.execute('SELECT DISTINCT symbol_fqname FROM "references"'):
+    for (sym_fq,) in conn.execute(
+        'SELECT DISTINCT r.symbol_fqname FROM "references" r '
+        "JOIN files f ON f.path = r.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
         if _matches_prefix(str(sym_fq), pack.import_prefixes):
             return True
-    for (tgt,) in conn.execute("SELECT DISTINCT target_fqname FROM symbol_relations"):
+    for (tgt,) in conn.execute(
+        "SELECT DISTINCT sr.target_fqname FROM symbol_relations sr "
+        "JOIN files f ON f.path = sr.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
         t = str(tgt)
         if _matches_prefix(t, pack.import_prefixes):
             return True
@@ -319,15 +332,20 @@ def _resolve_controller_classes(
     class_rows = {
         str(fq): (str(name), str(fp), int(sl), int(el))
         for fq, name, fp, sl, el in conn.execute(
-            "SELECT fqname, name, file_path, start_line, end_line FROM symbols WHERE kind = 'class'"
+            "SELECT s.fqname, s.name, s.file_path, s.start_line, s.end_line "
+            "FROM symbols s JOIN files f ON f.path = s.file_path "
+            "WHERE s.kind = 'class' AND f.language = ?",
+            (pack.language,),
         )
         if not is_test_path(str(fp)) and not is_vendor_path(str(fp))
     }
     parents_by_child: dict[str, list[str]] = {}
     children_by_parent: dict[str, list[str]] = {}
     for src, tgt in conn.execute(
-        "SELECT source_fqname, target_fqname FROM symbol_relations "
-        "WHERE kind IN ('extends', 'implements')"
+        "SELECT sr.source_fqname, sr.target_fqname FROM symbol_relations sr "
+        "JOIN files f ON f.path = sr.file_path "
+        "WHERE sr.kind IN ('extends', 'implements') AND f.language = ?",
+        (pack.language,),
     ):
         s, t = str(src), str(tgt)
         parents_by_child.setdefault(s, []).append(t)
@@ -391,8 +409,13 @@ def _resolve_controller_classes(
             return ""
         seen.add(fq)
         for p in parents_by_child.get(fq, ()):
-            if p in controllers:
-                val = _inherited_path(p, seen)
+            parent_fq = p
+            if parent_fq not in controllers:
+                cands = short_to_fqs.get(p, ())
+                if len(cands) == 1:
+                    parent_fq = cands[0]
+            if parent_fq in controllers:
+                val = _inherited_path(parent_fq, seen)
                 if val:
                     return val
         return ""
@@ -403,11 +426,19 @@ def _resolve_controller_classes(
 def _files_importing_pack(pack: RoutePack, conn: sqlite3.Connection) -> set[str]:
     files: set[str] = set()
     for fp, raw_sym in conn.execute(
-        "SELECT file_path, raw_symbol FROM unresolved_refs WHERE ref_kind = 'import'"
+        "SELECT u.file_path, u.raw_symbol FROM unresolved_refs u "
+        "JOIN files f ON f.path = u.file_path "
+        "WHERE u.ref_kind = 'import' AND f.language = ?",
+        (pack.language,),
     ):
         if _matches_prefix(str(raw_sym), pack.import_prefixes):
             files.add(str(fp))
-    for fp, sym_fq in conn.execute('SELECT file_path, symbol_fqname FROM "references"'):
+    for fp, sym_fq in conn.execute(
+        'SELECT r.file_path, r.symbol_fqname FROM "references" r '
+        "JOIN files f ON f.path = r.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
         if _matches_prefix(str(sym_fq), pack.import_prefixes):
             files.add(str(fp))
     return files
@@ -433,8 +464,12 @@ def _extract_controller_decorator_pack(
 
     routes: list[dict[str, Any]] = []
     for fq, name, kind, fp, sl, el, sc, dec_raw in conn.execute(
-        "SELECT fqname, name, kind, file_path, start_line, end_line, start_col, decorators_json "
-        "FROM symbols WHERE kind IN ('method', 'function') AND decorators_json IS NOT NULL"
+        "SELECT s.fqname, s.name, s.kind, s.file_path, s.start_line, s.end_line, "
+        "s.start_col, s.decorators_json "
+        "FROM symbols s JOIN files f ON f.path = s.file_path "
+        "WHERE s.kind IN ('method', 'function') AND s.decorators_json IS NOT NULL "
+        "AND f.language = ?",
+        (pack.language,),
     ):
         fp_s = str(fp)
         if is_test_path(fp_s) or is_vendor_path(fp_s):
