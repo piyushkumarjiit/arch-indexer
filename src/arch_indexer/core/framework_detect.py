@@ -11,7 +11,6 @@ import json
 import os
 import re
 import tomllib
-import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,8 +176,10 @@ def _find_line(
     return 1
 
 
-def _read_text(path: Path) -> str | None:
+def _read_text(path: Path, max_bytes: int | None = None) -> str | None:
     try:
+        if max_bytes is not None and path.stat().st_size > max_bytes:
+            return None
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
@@ -328,45 +329,60 @@ def _parse_cargo_toml(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit
     return hits
 
 
-def _xml_local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
+# pom.xml comes from untrusted repositories, so it is never handed to an XML
+# parser: a bounded tag scanner extracts the few values we need and DOCTYPE /
+# ENTITY declarations are dropped without ever expanding entities.
+_POM_MAX_BYTES = 2 * 1024 * 1024
+_XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_XML_DOCTYPE_RE = re.compile(r"<!DOCTYPE(?:[^\[>]*\[.*?\])?[^>]*>", re.DOTALL | re.IGNORECASE)
+_XML_TAG_RE = re.compile(r"<(/?)(?:[A-Za-z_][\w.\-]*:)?([A-Za-z_][\w.\-]*)(?:\s[^<>]*?)?(/?)>")
+_POM_DEP_PATH = ("dependencies", "dependency")
+
+
+def _pom_dependencies(text: str) -> list[dict[str, str]]:
+    """Return direct ``<project><dependencies><dependency>`` child values."""
+    text = _XML_DOCTYPE_RE.sub("", _XML_COMMENT_RE.sub("", text))
+    stack: list[str] = []
+    text_start = 0
+    deps: list[dict[str, str]] = []
+    for m in _XML_TAG_RE.finditer(text):
+        closing, name, self_closing = m.group(1), m.group(2), m.group(3)
+        if closing:
+            if name not in stack:
+                continue
+            if len(stack) == 4 and tuple(stack[1:3]) == _POM_DEP_PATH and stack[3] == name:
+                value = text[text_start : m.start()]
+                if "<" not in value:
+                    deps[-1][name] = value.strip()
+            while stack.pop() != name:
+                pass
+        elif not self_closing:
+            stack.append(name)
+            text_start = m.end()
+            if len(stack) == 3 and tuple(stack[1:]) == _POM_DEP_PATH:
+                deps.append({})
+    return deps
 
 
 def _parse_pom_xml(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
-        return []
     catalog = _FRAMEWORK_CATALOG["maven"]
     lines = text.splitlines()
     hits: list[_ManifestHit] = []
-    for child in root:
-        if _xml_local(child.tag) != "dependencies":
+    for dep in _pom_dependencies(text):
+        artifact_id = dep.get("artifactId")
+        if dep.get("scope", "").lower() == "test" or not artifact_id or artifact_id not in catalog:
             continue
-        for dep in child:
-            if _xml_local(dep.tag) != "dependency":
-                continue
-            artifact_id: str | None = None
-            scope: str | None = None
-            for sub in dep:
-                local = _xml_local(sub.tag)
-                if local == "artifactId" and sub.text:
-                    artifact_id = sub.text.strip()
-                elif local == "scope" and sub.text:
-                    scope = sub.text.strip().lower()
-            if scope == "test" or not artifact_id or artifact_id not in catalog:
-                continue
-            fw, supported = catalog[artifact_id]
-            hits.append(
-                _ManifestHit(
-                    "maven",
-                    dir_prefix,
-                    fw,
-                    supported,
-                    rel,
-                    _find_line(lines, artifact_id),
-                )
+        fw, supported = catalog[artifact_id]
+        hits.append(
+            _ManifestHit(
+                "maven",
+                dir_prefix,
+                fw,
+                supported,
+                rel,
+                _find_line(lines, artifact_id),
             )
+        )
     return hits
 
 
@@ -416,7 +432,10 @@ def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[
             elif fname == "Cargo.toml" and (text := _read_text(fpath)) is not None:
                 manifest_dirs.setdefault("cargo", set()).add(dir_prefix)
                 hits.extend(_parse_cargo_toml(rel, dir_prefix, text))
-            elif fname == "pom.xml" and (text := _read_text(fpath)) is not None:
+            elif (
+                fname == "pom.xml"
+                and (text := _read_text(fpath, max_bytes=_POM_MAX_BYTES)) is not None
+            ):
                 manifest_dirs.setdefault("maven", set()).add(dir_prefix)
                 hits.extend(_parse_pom_xml(rel, dir_prefix, text))
             elif (

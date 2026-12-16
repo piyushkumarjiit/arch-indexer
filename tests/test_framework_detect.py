@@ -328,7 +328,9 @@ def test_shared_manifest_and_monorepo_suppress_false_positives(tmp_path: Path) -
     (tmp_path / "crates" / "domain" / "Cargo.toml").write_text(
         '[package]\nname = "domain"\nversion = "0.1.0"\n', encoding="utf-8"
     )
-    (tmp_path / "crates" / "domain" / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+    (tmp_path / "crates" / "domain" / "src" / "lib.rs").write_text(
+        "pub fn f() {}\n", encoding="utf-8"
+    )
 
     store = _seed_store(
         tmp_path,
@@ -490,3 +492,53 @@ def test_null_and_corrupt_coverage_diagnostics_handled(tmp_path: Path, capsys) -
     (docs_dir / "graph.json").write_text("{not-json", encoding="utf-8")
     assert main(["query", str(tmp_path), "coverage"]) != 0
 
+
+def test_pom_dependencies_extractor_matches_manifest_values() -> None:
+    from arch_indexer.core.framework_detect import _pom_dependencies
+
+    pom = (
+        '<?xml version="1.0"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+        "  <parent><artifactId>parent-pom</artifactId></parent>\n"
+        "  <packaging>jar</packaging>\n"
+        "  <dependencyManagement><dependencies><dependency>"
+        "<artifactId>managed</artifactId></dependency></dependencies></dependencyManagement>\n"
+        "  <dependencies>\n"
+        "    <!-- <dependency><artifactId>commented</artifactId></dependency> -->\n"
+        "    <dependency><groupId>io.quarkus</groupId>"
+        "<artifactId> quarkus-rest </artifactId><scope>Test</scope>\n"
+        "      <exclusions><exclusion><artifactId>excluded</artifactId></exclusion></exclusions>\n"
+        "    </dependency>\n"
+        "    <dependency><groupId>g</groupId><artifactId>spring-web</artifactId></dependency>\n"
+        "  </dependencies>\n</project>\n"
+    )
+    assert _pom_dependencies(pom) == [
+        {"groupId": "io.quarkus", "artifactId": "quarkus-rest", "scope": "Test"},
+        {"groupId": "g", "artifactId": "spring-web"},
+    ]
+
+
+def test_pom_xml_entities_are_never_expanded_or_resolved(tmp_path: Path) -> None:
+    import time
+
+    from arch_indexer.core.framework_detect import _parse_pom_xml, _pom_dependencies
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("quarkus-rest", encoding="utf-8")
+    entities = ['<!ENTITY lol0 "lol">'] + [
+        f'<!ENTITY lol{i} "{f"&lol{i - 1};" * 10}">' for i in range(1, 10)
+    ]
+    pom = (
+        '<?xml version="1.0"?>\n<!DOCTYPE project [\n  '
+        + "\n  ".join(entities)
+        + f'\n  <!ENTITY ext SYSTEM "file://{secret}">\n]>\n'
+        "<project><dependencies>\n"
+        "  <dependency><artifactId>&ext;</artifactId></dependency>\n"
+        "  <dependency><artifactId>&lol9;</artifactId></dependency>\n"
+        "  <dependency><artifactId>quarkus-rest</artifactId></dependency>\n"
+        "</dependencies></project>\n"
+    )
+    start = time.monotonic()
+    hits = _parse_pom_xml("pom.xml", "", pom)
+    assert time.monotonic() - start < 1.0
+    assert [(h.framework, h.line) for h in hits] == [("quarkus", 18)]
+    assert [d["artifactId"] for d in _pom_dependencies(pom)] == ["&ext;", "&lol9;", "quarkus-rest"]
