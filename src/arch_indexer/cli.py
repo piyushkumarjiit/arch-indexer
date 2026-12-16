@@ -1224,6 +1224,16 @@ def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[
     return tokens
 
 
+def _read_coverage_diagnostics(graph_path: Path) -> list[dict[str, Any]]:
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("graph.json root must be a JSON object")
+    raw = data.get("coverage_diagnostics")
+    if not isinstance(raw, list):
+        return []
+    return [d for d in raw if isinstance(d, dict)]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for arch-indexer."""
     parser = build_parser()
@@ -1358,17 +1368,15 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 gradle_args=args.gradle_args,
                 gradle_online=args.gradle_online,
             )
-            graph_path = Path(args.repo) / args.docs_dir / "graph.json"
-            if graph_path.is_file():
-                try:
-                    diags = json.loads(graph_path.read_text(encoding="utf-8")).get(
-                        "coverage_diagnostics", ()
-                    )
-                    for d in diags:
-                        uid, reason, fw = d.get("unit_id"), d.get("reason"), d.get("framework")
-                        sys.stderr.write(f"Warning: {uid}: {reason} ({fw})\n")
-                except (OSError, ValueError):
-                    pass
+            if rc == EXIT_OK:
+                graph_path = Path(args.repo) / args.docs_dir / "graph.json"
+                if graph_path.is_file():
+                    try:
+                        for d in _read_coverage_diagnostics(graph_path):
+                            uid, reason, fw = d.get("unit_id"), d.get("reason"), d.get("framework")
+                            sys.stderr.write(f"Warning: {uid}: {reason} ({fw})\n")
+                    except (OSError, ValueError):
+                        pass
             return rc
         except (OSError, RuntimeError, ValueError) as e:
             sys.stderr.write(f"Error during indexing: {e}\n")
@@ -1409,17 +1417,20 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             if not graph_path.is_file():
                 sys.stderr.write(f"Error: graph.json not found at {graph_path}\n")
                 return EXIT_ERROR
-            diags = json.loads(graph_path.read_text(encoding="utf-8")).get(
-                "coverage_diagnostics", []
-            )
+            try:
+                diags = _read_coverage_diagnostics(graph_path)
+            except (OSError, ValueError) as e:
+                sys.stderr.write(f"Error reading {graph_path}: {e}\n")
+                return EXIT_ERROR
             if args.json:
                 sys.stdout.write(json.dumps(diags, indent=2) + "\n")
             else:
                 for d in diags:
-                    ev = d.get("manifest_evidence") or {}
+                    ev = d.get("manifest_evidence")
+                    ev_map = ev if isinstance(ev, dict) else {}
                     sys.stdout.write(
                         f"{d.get('unit_id')}\t{d.get('reason')}\t{d.get('framework')}\t"
-                        f"{ev.get('file', '')}:{ev.get('line', '')}\n"
+                        f"{ev_map.get('file', '')}:{ev_map.get('line', '')}\n"
                     )
             return EXIT_OK
         try:

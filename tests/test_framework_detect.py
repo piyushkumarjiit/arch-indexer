@@ -295,3 +295,198 @@ def test_java_pom_and_requirements_txt_detection(tmp_path: Path) -> None:
     assert by_unit["java:root"]["manifest_evidence"] == {"file": "pom.xml", "line": 5}
     assert by_unit["python:py"]["framework"] == "sanic"
     assert by_unit["python:py"]["manifest_evidence"] == {"file": "py/requirements.txt", "line": 1}
+
+
+def test_shared_manifest_and_monorepo_suppress_false_positives(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "app"\ndependencies = ["fastapi>=0.110"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "app").mkdir(parents=True)
+    (tmp_path / "src" / "app" / "routes.py").write_text("def health(): pass\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "seed.py").write_text("def seed(): pass\n", encoding="utf-8")
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "root", "dependencies": {"express": "^4.18.0"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "packages" / "utils" / "src").mkdir(parents=True)
+    (tmp_path / "packages" / "utils" / "package.json").write_text(
+        json.dumps({"name": "utils", "dependencies": {"lodash": "^4.17.21"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "packages" / "utils" / "src" / "index.ts").write_text(
+        "export const x = 1;\n", encoding="utf-8"
+    )
+
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\naxum = "0.7"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "crates" / "domain" / "src").mkdir(parents=True)
+    (tmp_path / "crates" / "domain" / "Cargo.toml").write_text(
+        '[package]\nname = "domain"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "crates" / "domain" / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "src/app/routes.py",
+                "language": "python",
+                "unit_id": "python:src.app",
+                "ecosystem": "pypi",
+            },
+            {
+                "path": "scripts/seed.py",
+                "language": "python",
+                "unit_id": "python:scripts",
+                "ecosystem": "pypi",
+            },
+            {
+                "path": "packages/utils/src/index.ts",
+                "language": "typescript",
+                "unit_id": "ts:packages.utils",
+                "ecosystem": "npm",
+            },
+            {
+                "path": "crates/domain/src/lib.rs",
+                "language": "rust",
+                "unit_id": "rust:crates.domain",
+                "ecosystem": "cargo",
+            },
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "GET /health",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "src/app/routes.py",
+                "line": 1,
+                "symbol_fqname": "src.app.routes.health",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []
+
+
+def test_pom_xml_single_line_dependency_management_and_exclusions(tmp_path: Path) -> None:
+    (tmp_path / "pom.xml").write_text(
+        '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+        "  <dependencyManagement>\n    <dependencies>\n"
+        "      <dependency><groupId>org.springframework</groupId>"
+        "<artifactId>spring-web</artifactId></dependency>\n"
+        "    </dependencies>\n  </dependencyManagement>\n"
+        "  <dependencies>\n"
+        "    <dependency><groupId>io.quarkus</groupId>"
+        "<artifactId>quarkus-rest</artifactId></dependency>\n"
+        "    <dependency>\n"
+        "      <groupId>com.example</groupId>\n"
+        "      <artifactId>wrapper</artifactId>\n"
+        "      <exclusions><exclusion><groupId>org.springframework</groupId>"
+        "<artifactId>spring-web</artifactId></exclusion></exclusions>\n"
+        "    </dependency>\n"
+        "  </dependencies>\n</project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "main" / "java").mkdir(parents=True)
+    (tmp_path / "src" / "main" / "java" / "App.java").write_text("class App {}\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "src/main/java/App.java",
+                "language": "java",
+                "unit_id": "java:root",
+                "ecosystem": "maven",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert [d["framework"] for d in graph["coverage_diagnostics"]] == ["quarkus"]
+
+
+def test_spec_routes_resolved_via_symbol_fqname(tmp_path: Path) -> None:
+    (tmp_path / "go.mod").write_text(
+        "module example.com/svc\n\nrequire connectrpc.com/connect v1.16.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "internal" / "server").mkdir(parents=True)
+    (tmp_path / "internal" / "server" / "user.go").write_text("package server\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "internal/server/user.go",
+                "language": "go",
+                "unit_id": "go:internal.server",
+                "ecosystem": "go",
+            }
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "UserService.GetUser",
+                "method": "POST",
+                "route_or_trigger": "/user.v1.UserService/GetUser",
+                "file_path": "proto/user.proto",
+                "line": 10,
+                "symbol_fqname": "internal.server.GetUser",
+            }
+        ],
+    )
+    store.insert_symbols(
+        [
+            {
+                "fqname": "internal.server.GetUser",
+                "name": "GetUser",
+                "kind": "function",
+                "language": "go",
+                "file_path": "internal/server/user.go",
+                "start_line": 1,
+                "end_line": 3,
+                "signature": "func GetUser()",
+            }
+        ]
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []
+
+
+def test_null_and_corrupt_coverage_diagnostics_handled(tmp_path: Path, capsys) -> None:
+    audit = run_ai_audit(
+        {"schema_version": SCHEMA_VERSION, "nodes": [], "edges": [], "coverage_diagnostics": None},
+        tmp_path,
+    )
+    assert audit["coverage_diagnostics"] == []
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "graph.json").write_text(
+        json.dumps({"schema_version": SCHEMA_VERSION, "coverage_diagnostics": None}),
+        encoding="utf-8",
+    )
+    assert main(["query", str(tmp_path), "coverage", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    (docs_dir / "graph.json").write_text("{not-json", encoding="utf-8")
+    assert main(["query", str(tmp_path), "coverage"]) != 0
+

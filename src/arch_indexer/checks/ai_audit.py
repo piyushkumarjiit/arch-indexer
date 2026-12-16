@@ -636,8 +636,11 @@ def _evaluate_audit(
     )
     unprotected_mutating_routes = _collect_unprotected_mutating_routes(conn, has_ep_table)
     potential_secrets = _collect_potential_secrets(conn, repo_root, include_tests=include_tests)
+    raw_diags = graph.get("coverage_diagnostics")
     coverage_diagnostics = [
-        dict(d) for d in graph.get("coverage_diagnostics", ()) if isinstance(d, Mapping)
+        dict(d)
+        for d in (raw_diags if isinstance(raw_diags, (list, tuple)) else ())
+        if isinstance(d, Mapping)
     ]
     for diag in coverage_diagnostics:
         limitations.append(

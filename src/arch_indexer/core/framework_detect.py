@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tomllib
+import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,7 +143,6 @@ _FRAMEWORK_CATALOG = _build_catalog()
 _PEP503_RE = re.compile(r"[-_.]+")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _REQ_DEV_RE = re.compile(r"(?:^|[-_])(dev|test|lint|docs?)(?:[-_.]|$)", re.IGNORECASE)
-_POM_ARTIFACT_RE = re.compile(r"<artifactId>\s*([^<\s]+)\s*</artifactId>")
 _GRADLE_DEP_RE = re.compile(
     r"""^\s*(?:implementation|api|compileOnly|runtimeOnly)\b[^#\n]*["']([^"']+)["']"""
 )
@@ -305,60 +305,68 @@ def _parse_cargo_toml(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return []
+    deps = data.get("dependencies")
+    if not isinstance(deps, dict):
+        return []
     lines = text.splitlines()
     catalog = _FRAMEWORK_CATALOG["cargo"]
     hits: list[_ManifestHit] = []
-    dep_maps: list[tuple[dict[str, Any], int]] = []
-    if isinstance(data.get("dependencies"), dict):
-        start = next((i for i, ln in enumerate(lines) if ln.strip() == "[dependencies]"), 0)
-        dep_maps.append((data["dependencies"], start))
-    ws_deps = (data.get("workspace") or {}).get("dependencies")
-    if isinstance(ws_deps, dict):
-        start = next(
-            (i for i, ln in enumerate(lines) if ln.strip() == "[workspace.dependencies]"), 0
-        )
-        dep_maps.append((ws_deps, start))
-    for dep_map, start in dep_maps:
-        for pkg in dep_map:
-            if pkg in catalog:
-                fw, supported = catalog[pkg]
-                hits.append(
-                    _ManifestHit(
-                        "cargo",
-                        dir_prefix,
-                        fw,
-                        supported,
-                        rel,
-                        _find_line(lines, pkg, start_idx=start),
-                    )
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == "[dependencies]"), 0)
+    for pkg in deps:
+        if pkg in catalog:
+            fw, supported = catalog[pkg]
+            hits.append(
+                _ManifestHit(
+                    "cargo",
+                    dir_prefix,
+                    fw,
+                    supported,
+                    rel,
+                    _find_line(lines, pkg, start_idx=start),
                 )
+            )
     return hits
 
 
+def _xml_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
 def _parse_pom_xml(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
     catalog = _FRAMEWORK_CATALOG["maven"]
-    hits: list[_ManifestHit] = []
     lines = text.splitlines()
-    in_dep = False
-    block_lines: list[tuple[int, str]] = []
-    for lineno, raw in enumerate(lines, start=1):
-        if "<dependency>" in raw:
-            in_dep = True
-            block_lines = [(lineno, raw)]
-        elif in_dep:
-            block_lines.append((lineno, raw))
-            if "</dependency>" in raw:
-                in_dep = False
-                block_text = "\n".join(txt for _, txt in block_lines)
-                if "<scope>test</scope>" not in block_text:
-                    for b_line, b_txt in block_lines:
-                        if m := _POM_ARTIFACT_RE.search(b_txt):
-                            art = m.group(1)
-                            if art in catalog:
-                                fw, supported = catalog[art]
-                                hits.append(
-                                    _ManifestHit("maven", dir_prefix, fw, supported, rel, b_line)
-                                )
+    hits: list[_ManifestHit] = []
+    for child in root:
+        if _xml_local(child.tag) != "dependencies":
+            continue
+        for dep in child:
+            if _xml_local(dep.tag) != "dependency":
+                continue
+            artifact_id: str | None = None
+            scope: str | None = None
+            for sub in dep:
+                local = _xml_local(sub.tag)
+                if local == "artifactId" and sub.text:
+                    artifact_id = sub.text.strip()
+                elif local == "scope" and sub.text:
+                    scope = sub.text.strip().lower()
+            if scope == "test" or not artifact_id or artifact_id not in catalog:
+                continue
+            fw, supported = catalog[artifact_id]
+            hits.append(
+                _ManifestHit(
+                    "maven",
+                    dir_prefix,
+                    fw,
+                    supported,
+                    rel,
+                    _find_line(lines, artifact_id),
+                )
+            )
     return hits
 
 
@@ -376,10 +384,11 @@ def _parse_gradle(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
     return hits
 
 
-def _scan_manifests(repo_root: Path) -> list[_ManifestHit]:
+def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[str]]]:
     if not repo_root.is_dir():
-        return []
+        return [], {}
     hits: list[_ManifestHit] = []
+    manifest_dirs: dict[str, set[str]] = {}
     for root, dirs, files in os.walk(repo_root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in _IGNORE_DIRS and not d.startswith("."))
         rel_dir = Path(root).relative_to(repo_root).as_posix()
@@ -388,6 +397,7 @@ def _scan_manifests(repo_root: Path) -> list[_ManifestHit]:
             rel = fname if not dir_prefix else f"{dir_prefix}/{fname}"
             fpath = Path(root) / fname
             if fname == "pyproject.toml" and (text := _read_text(fpath)) is not None:
+                manifest_dirs.setdefault("pypi", set()).add(dir_prefix)
                 hits.extend(_parse_pyproject(rel, dir_prefix, text))
             elif (
                 fname.startswith("requirements")
@@ -395,21 +405,27 @@ def _scan_manifests(repo_root: Path) -> list[_ManifestHit]:
                 and not _REQ_DEV_RE.search(fname)
                 and (text := _read_text(fpath)) is not None
             ):
+                manifest_dirs.setdefault("pypi", set()).add(dir_prefix)
                 hits.extend(_parse_requirements(rel, dir_prefix, text))
             elif fname == "package.json" and (text := _read_text(fpath)) is not None:
+                manifest_dirs.setdefault("npm", set()).add(dir_prefix)
                 hits.extend(_parse_package_json(rel, dir_prefix, text))
             elif fname == "go.mod" and (text := _read_text(fpath)) is not None:
+                manifest_dirs.setdefault("go", set()).add(dir_prefix)
                 hits.extend(_parse_go_mod(rel, dir_prefix, text))
             elif fname == "Cargo.toml" and (text := _read_text(fpath)) is not None:
+                manifest_dirs.setdefault("cargo", set()).add(dir_prefix)
                 hits.extend(_parse_cargo_toml(rel, dir_prefix, text))
             elif fname == "pom.xml" and (text := _read_text(fpath)) is not None:
+                manifest_dirs.setdefault("maven", set()).add(dir_prefix)
                 hits.extend(_parse_pom_xml(rel, dir_prefix, text))
             elif (
                 fname in ("build.gradle", "build.gradle.kts")
                 and (text := _read_text(fpath)) is not None
             ):
+                manifest_dirs.setdefault("maven", set()).add(dir_prefix)
                 hits.extend(_parse_gradle(rel, dir_prefix, text))
-    return hits
+    return hits, manifest_dirs
 
 
 def _candidate_route_files(unit_files: list[str]) -> list[str]:
@@ -431,6 +447,7 @@ def detect_framework_coverage(
     repo_root: Path,
     file_rows: Iterable[Mapping[str, Any]],
     entrypoint_rows: Iterable[Mapping[str, Any]],
+    symbol_rows: Iterable[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Compare manifest-declared web frameworks against extracted HTTP routes per unit."""
     unit_files: dict[str, list[str]] = {}
@@ -452,38 +469,60 @@ def detect_framework_coverage(
     if not unit_files:
         return []
 
+    symbol_to_file: dict[str, str] = {
+        str(s["fqname"]): str(s["file_path"])
+        for s in symbol_rows
+        if s.get("fqname") and s.get("file_path")
+    }
+
     http_routes_by_unit: dict[str, int] = {}
     for ep in entrypoint_rows:
         if str(ep.get("kind") or "").lower() != "http":
             continue
         uid = file_to_unit.get(str(ep.get("file_path") or ""))
+        if not uid and (sym := str(ep.get("symbol_fqname") or "")):
+            uid = file_to_unit.get(symbol_to_file.get(sym, ""))
         if uid:
             http_routes_by_unit[uid] = http_routes_by_unit.get(uid, 0) + 1
 
-    manifest_hits = _scan_manifests(repo_root)
+    manifest_hits, manifest_dirs = _scan_manifests(repo_root)
     if not manifest_hits:
         return []
 
-    diagnostics: list[dict[str, Any]] = []
+    unit_closest_hits: dict[str, list[_ManifestHit]] = {}
+    manifest_files_with_routes: set[str] = set()
     for uid in sorted(unit_files):
-        if http_routes_by_unit.get(uid, 0) > 0:
-            continue
         eco = unit_ecosystem.get(uid, "")
         files = unit_files[uid]
-        matching = [
+        enclosing_dirs = [
+            d
+            for d in manifest_dirs.get(eco, ())
+            if not d or any(p.startswith(d + "/") for p in files)
+        ]
+        if not enclosing_dirs:
+            continue
+        max_depth = max(len(d) for d in enclosing_dirs)
+        closest = [
             h
             for h in manifest_hits
             if h.ecosystem == eco
+            and len(h.dir_prefix) == max_depth
             and (not h.dir_prefix or any(p.startswith(h.dir_prefix + "/") for p in files))
         ]
-        if not matching:
+        if closest:
+            unit_closest_hits[uid] = closest
+            if http_routes_by_unit.get(uid, 0) > 0:
+                for h in closest:
+                    manifest_files_with_routes.add(h.file)
+
+    diagnostics: list[dict[str, Any]] = []
+    for uid, closest in unit_closest_hits.items():
+        if http_routes_by_unit.get(uid, 0) > 0:
             continue
-        max_depth = max(len(h.dir_prefix) for h in matching)
-        closest = [h for h in matching if len(h.dir_prefix) == max_depth]
         seen_fw: set[str] = set()
-        candidates = _candidate_route_files(files)
+        candidates = _candidate_route_files(unit_files[uid])
         for hit in sorted(closest, key=lambda h: (h.framework, h.file, h.line)):
-            if hit.framework in seen_fw:
+            if hit.file in manifest_files_with_routes or hit.framework in seen_fw:
                 continue
             seen_fw.add(hit.framework)
             reason = "framework_detected_no_routes" if hit.supported else "unsupported_framework"

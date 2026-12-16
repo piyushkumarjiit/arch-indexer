@@ -2862,7 +2862,9 @@ def build_graph(
 
     from arch_indexer.core.framework_detect import detect_framework_coverage
 
-    coverage_diagnostics = detect_framework_coverage(repo, file_rows, entrypoint_rows)
+    coverage_diagnostics = detect_framework_coverage(
+        repo, file_rows, entrypoint_rows, symbol_rows=symbol_rows
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,
