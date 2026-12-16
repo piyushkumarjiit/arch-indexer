@@ -264,13 +264,15 @@ def test_litestar_ignores_non_python_symbols_in_polyglot_repo(tmp_path: Path) ->
                 ("web/ctrl.ts", "typescript", "deadbeef", 10, "web.ctrl", "tree_sitter"),
             )
             store.conn.execute(
-                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 ("web.ctrl.TsController", "TsController", "class", "web/ctrl.ts", 1, 8, "abc"),
             )
             store.conn.execute(
                 "INSERT INTO symbols "
-                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, decorators_json) "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, "
+                "decorators_json) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     "web.ctrl.TsController.list_users",
@@ -284,7 +286,8 @@ def test_litestar_ignores_non_python_symbols_in_polyglot_repo(tmp_path: Path) ->
                 ),
             )
             store.conn.execute(
-                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "INSERT INTO symbol_relations "
+                "(source_fqname, target_fqname, kind, file_path, line, tier) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 ("web.ctrl.TsController", "Controller", "extends", "web/ctrl.ts", 1, "tree_sitter"),
             )
@@ -333,18 +336,37 @@ def test_litestar_inherits_path_through_short_base_name(tmp_path: Path) -> None:
                     (fp, "python", "deadbeef", 10, mod, "tree_sitter"),
                 )
             store.conn.execute(
-                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("app.base.ApiBaseController", "ApiBaseController", "class", "app/base.py", 3, 4, "a"),
-            )
-            store.conn.execute(
-                "INSERT INTO symbols (fqname, name, kind, file_path, start_line, end_line, body_sha256) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("app.users.UsersController", "UsersController", "class", "app/users.py", 3, 6, "b"),
+                (
+                    "app.base.ApiBaseController",
+                    "ApiBaseController",
+                    "class",
+                    "app/base.py",
+                    3,
+                    4,
+                    "a",
+                ),
             )
             store.conn.execute(
                 "INSERT INTO symbols "
-                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, decorators_json) "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "app.users.UsersController",
+                    "UsersController",
+                    "class",
+                    "app/users.py",
+                    3,
+                    6,
+                    "b",
+                ),
+            )
+            store.conn.execute(
+                "INSERT INTO symbols "
+                "(fqname, name, kind, file_path, start_line, end_line, body_sha256, "
+                "decorators_json) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     "app.users.UsersController.list_users",
@@ -358,14 +380,30 @@ def test_litestar_inherits_path_through_short_base_name(tmp_path: Path) -> None:
                 ),
             )
             store.conn.execute(
-                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "INSERT INTO symbol_relations "
+                "(source_fqname, target_fqname, kind, file_path, line, tier) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                ("app.base.ApiBaseController", "litestar.Controller", "extends", "app/base.py", 3, "tree_sitter"),
+                (
+                    "app.base.ApiBaseController",
+                    "litestar.Controller",
+                    "extends",
+                    "app/base.py",
+                    3,
+                    "tree_sitter",
+                ),
             )
             store.conn.execute(
-                "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line, tier) "
+                "INSERT INTO symbol_relations "
+                "(source_fqname, target_fqname, kind, file_path, line, tier) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                ("app.users.UsersController", "ApiBaseController", "extends", "app/users.py", 3, "tree_sitter"),
+                (
+                    "app.users.UsersController",
+                    "ApiBaseController",
+                    "extends",
+                    "app/users.py",
+                    3,
+                    "tree_sitter",
+                ),
             )
         routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
         got = {(r["method"], r["route_or_trigger"], r["symbol_fqname"]) for r in routes}
