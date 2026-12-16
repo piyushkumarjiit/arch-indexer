@@ -403,7 +403,8 @@ def _collect_boundaries(
         if is_override:
             classified = override[0]
         else:
-            classified = classify(classify_as or token, ecos.get(file_path))
+            effective_token = classify_as or ("fetch" if token in _GLOBAL_HTTP_CALLEES else token)
+            classified = classify(effective_token, ecos.get(file_path))
         if classified is None:
             return
         boundary, kind, canonical, _label, rule_id = classified

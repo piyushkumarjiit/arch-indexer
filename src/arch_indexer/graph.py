@@ -1424,10 +1424,21 @@ def _collect_infra_boundaries(
             )
         return single_client_cache[fp]
 
+    def _binding_matches_text(
+        fp: str, hit: tuple[str, str, int, str], text: str, tokens: set[str]
+    ) -> bool:
+        host, key_or_lit, line_no, _ = hit
+        if ("://" in key_or_lit or "." in key_or_lit) and key_or_lit in text:
+            return True
+        idents = set(file_host_idents.get((fp, line_no, host), ()))
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_or_lit):
+            idents.add(key_or_lit)
+        return bool(idents & tokens)
+
     def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
         if _is_single_client_file(fp):
             return True
-        host, key_or_lit, line_no, _ = hit
+        _host, _key_or_lit, line_no, _ = hit
         sym = symbols_by_fqname.get(source_fq)
         s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)
         if s_start and s_end and s_start <= line_no <= s_end:
@@ -1446,12 +1457,7 @@ def _collect_infra_boundaries(
             )
             body_cache[source_fq] = (body, set(re.findall(r"\w+", body)))
         body, tokens = body_cache[source_fq]
-        if ("://" in key_or_lit or "." in key_or_lit) and key_or_lit in body:
-            return True
-        idents = set(file_host_idents.get((fp, line_no, host), ()))
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_or_lit):
-            idents.add(key_or_lit)
-        return bool(idents & tokens)
+        return _binding_matches_text(fp, hit, body, tokens)
 
     def best_host_for(
         source_fq: str, file_path: str, line: int | None = None
@@ -1462,20 +1468,28 @@ def _collect_infra_boundaries(
                 if ev.get("path") == file_path and ev.get("line") == line:
                     return host, ev
         f_hits = file_host_bindings.get(file_path)
-        if f_hits:
-            eligible = [h for h in f_hits if _hit_eligible(source_fq, file_path, h)]
-            if line is not None:
-                for host, _k, line_no, ev_path in eligible:
-                    if line_no == line and host not in _LOCAL_HOSTS:
-                        return host, {"path": ev_path, "line": line_no}
+        eligible = [h for h in f_hits if _hit_eligible(source_fq, file_path, h)] if f_hits else []
+        if eligible and line is not None:
             for host, _k, line_no, ev_path in eligible:
-                if host in sidecars_by_host:
+                if line_no == line and host not in _LOCAL_HOSTS:
                     return host, {"path": ev_path, "line": line_no}
-            for host, _k, line_no, ev_path in eligible:
-                if host not in _LOCAL_HOSTS:
-                    return host, {"path": ev_path, "line": line_no}
+            lines = file_lines_by_path.get(file_path, ())
+            if 1 <= line <= len(lines):
+                call_line = lines[line - 1]
+                call_tokens = set(re.findall(r"\w+", call_line))
+                for h in eligible:
+                    if h[0] not in _LOCAL_HOSTS and _binding_matches_text(
+                        file_path, h, call_line, call_tokens
+                    ):
+                        return h[0], {"path": h[3], "line": h[2]}
         if sym_hits:
             return sym_hits[0]
+        for host, _k, line_no, ev_path in eligible:
+            if host in sidecars_by_host:
+                return host, {"path": ev_path, "line": line_no}
+        for host, _k, line_no, ev_path in eligible:
+            if host not in _LOCAL_HOSTS:
+                return host, {"path": ev_path, "line": line_no}
         return None
 
     for cand in boundary_candidates:
@@ -2414,9 +2428,11 @@ def build_graph(
         repo=repo,
         analysis=wrapper_analysis,
     )
+    kept_wrapper_ids: set[str] = set()
     for wc in wrapper_calls:
         if wc["file"] in non_frontend_files or _is_non_local_http_url(str(wc.get("path") or "")):
             continue
+        kept_wrapper_ids.add(wc["id"])
         entrypoint_nodes.append(
             {
                 "id": wc["id"],
@@ -2435,6 +2451,9 @@ def build_graph(
                 },
             }
         )
+    wrapper_caller_edges = [
+        edge for edge in wrapper_caller_edges if edge["fe_id"] in kept_wrapper_ids
+    ]
 
     plugin_api_calls = [
         {

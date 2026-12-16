@@ -183,3 +183,72 @@ def test_non_frontend_relative_url_not_frontend_caller(tmp_path: Path) -> None:
     graph, _ = _index_and_graph(repo, tmp_path)
     fe_nodes = [n for n in graph.get("nodes", []) if n.get("kind") == "frontend_caller"]
     assert fe_nodes == [], f"non-frontend unit must not emit frontend_caller, got {fe_nodes}"
+
+
+def test_filtered_wrapper_caller_emits_no_dangling_edges(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "frontend" / "src" / "http.ts",
+        (
+            "export async function request(url: string) {\n"
+            "  return fetch(url);\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "frontend" / "src" / "App.tsx",
+        (
+            'import { request } from "./http";\n'
+            "export async function loadExternal() {\n"
+            '  return request("https://cdn.example.com/config.json");\n'
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    node_ids = {n["id"] for n in graph.get("nodes", [])}
+    dangling = [
+        e for e in graph.get("edges", []) if e["source"] not in node_ids or e["target"] not in node_ids
+    ]
+    assert dangling == [], f"expected no dangling edges, got {dangling}"
+
+
+def test_global_fetch_variants_classify_as_ext_host(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "server" / "clients.ts",
+        (
+            "export async function callAll() {\n"
+            '  await window.fetch("https://api.stripe.com/v1/charges");\n'
+            '  await globalThis.fetch("https://api.github.com/user");\n'
+            '  await self.fetch("https://slack.com/api/chat.postMessage");\n'
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    sink_targets = {e["target"] for e in graph.get("edges", []) if e.get("kind") == "http_request"}
+    for host in ("api.stripe.com", "api.github.com", "slack.com"):
+        assert f"ext:host:{host}" in sink_targets, f"missing ext:host:{host} in {sink_targets}"
+
+
+def test_best_host_for_prefers_symbol_binding_over_unrelated_class_url(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "server" / "billing.ts",
+        (
+            'import axios from "axios";\n'
+            "export class BillingClient {\n"
+            '  baseUrl = "https://api.example.com";\n'
+            "  async charge(payload: unknown) {\n"
+            '    const url = "https://api.stripe.com/v1/charges";\n'
+            "    return axios.post(url, payload);\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    sink_targets = {e["target"] for e in graph.get("edges", []) if e.get("kind") == "http_request"}
+    assert "ext:host:api.stripe.com" in sink_targets
+    assert "ext:host:api.example.com" not in sink_targets
