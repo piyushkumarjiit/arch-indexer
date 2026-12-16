@@ -53,6 +53,7 @@ _DEC_PATH_RE = re.compile(
     r"@?(?:RequestMapping|Path|Controller|Route)\s*\(\s*"
     r'(?:(?:value|path)\s*=\s*)?(?:\{\s*)?["\']([^"\']+)["\']'
 )
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}:]*(?::([^}]*))?\}")
 _AIP_RE = re.compile(r"\{[A-Za-z0-9_.]+=([^}]+)\}")
 _META_KEYS = ("tsconfig", "go_mod", "pom", "gradle", "cargo_toml")
 _EXT_KEYS = ("x-eov-operation-handler", "x-swagger-router-controller", "x-handler", "x-mojo-to")
@@ -254,7 +255,7 @@ def _ctrl_base_path(decorators_json: str | None) -> str:
         decs = [decorators_json]
     for d in decs if isinstance(decs, list) else ():
         if m := _DEC_PATH_RE.search(str(d)):
-            return m.group(1).strip()
+            return _PLACEHOLDER_RE.sub(lambda p: p.group(1) or "", m.group(1)).strip()
     return ""
 
 

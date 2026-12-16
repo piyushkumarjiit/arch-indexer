@@ -197,6 +197,66 @@ public class PetsController implements PetsApi {
     assert openapi_eps[("GET", "/status")]["confidence"] == "heuristic"
 
 
+@pytest.mark.parametrize(
+    ("mapping", "expected_route"),
+    [
+        ("${openapi.petstore.base-path:/v2}", "/v2/pet"),
+        ("${openapi.petstore.base-path}", "/pet"),
+    ],
+)
+def test_spring_property_placeholder_base_path_resolves_to_default(
+    tmp_path: Path, mapping: str, expected_route: str
+) -> None:
+    """openapi-generator's spring generator emits ${key:default} in @RequestMapping;
+    Spring resolves it to the default, and an unresolvable key contributes no prefix."""
+    repo = tmp_path / "petstore"
+    _write(
+        repo / "src/main/resources/openapi.yml",
+        """openapi: 3.0.3
+info:
+  title: Petstore
+  version: 1.0.0
+paths:
+  /pet:
+    get:
+      operationId: listPets
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetApi.java",
+        """package com.example;
+public interface PetApi {
+    String listPets();
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetApiController.java",
+        f"""package com.example;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("{mapping}")
+public class PetApiController implements PetApi {{
+    @Override
+    public String listPets() {{
+        return "pets";
+    }}
+}}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache")
+    routes = {
+        (ep["method"], ep["route_or_trigger"]): ep
+        for ep in eps
+        if ep.get("rule_id") == "route_source:openapi"
+    }
+    assert set(routes) == {("GET", expected_route)}
+    assert routes[("GET", expected_route)]["symbol_fqname"].endswith("PetApiController.listPets")
+
+
 # ---------------------------------------------------------------------------
 # Req Test (2): Express/JS with x-eov-operation-handler or dotted operationId
 # ---------------------------------------------------------------------------
