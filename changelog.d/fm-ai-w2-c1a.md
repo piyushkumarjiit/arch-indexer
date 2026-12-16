@@ -1,1 +1,4 @@
-- **C# language foundation (`PR-W2-C1a`)**: Pin `tree-sitter-c-sharp==0.23.0` (ABI 14), add `.sln`/`.csproj` unit discovery and NuGet `PackageReference` manifest parsing across core plumbing (`plugin_types`, `module_identity`, `toolchain`, `parts`, `dependencies`, `units_hash`, `planner`, `storage/state`, `indexer`), and implement `CSharpPlugin` Part 1 (namespaces, types, records, methods, `using`, and `implements` relations).
+type: added
+
+`index` now detects C# projects (`.csproj` files, with names taken from `.sln` solutions) and indexes their namespaces, types, records, methods, `using` imports and `implements` relations with the Tier 2 tree-sitter parser.
+NuGet package references from `.csproj`, `Directory.Packages.props` and `packages.config` files now appear in `docs/arch/dependencies.json` under the `nuget` ecosystem.

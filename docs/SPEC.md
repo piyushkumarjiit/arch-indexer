@@ -2,7 +2,7 @@
 
 ## 1. Objective & Design Principles
 
-`arch-indexer` is a **standalone Python CLI package** in its own repository with zero dependency on Firstmate. It deterministically indexes multi-language codebases (Python, TypeScript, Java (Maven and Gradle), Go, Rust, plus infrastructure files), tracks deltas, exports a control- and data-flow graph, renders Mermaid diagrams and an offline HTML viewer, and verifies documentation citations—all with **zero LLM tokens**.
+`arch-indexer` is a **standalone Python CLI package** in its own repository with zero dependency on Firstmate. It deterministically indexes multi-language codebases (Python, TypeScript, Java (Maven and Gradle), Go, Rust, C#, plus infrastructure files), tracks deltas, exports a control- and data-flow graph, renders Mermaid diagrams and an offline HTML viewer, and verifies documentation citations—all with **zero LLM tokens**.
 
 A thin Firstmate skill invokes `arch-indexer` and instructs the Firstmate orchestrator to dispatch bounded, parallel documentation workers that write prose explanations on top of the deterministic index, graph, and diagrams.
 
@@ -66,6 +66,7 @@ arch-indexer/
 │   │   ├── java_plugin.py           # Tier 1: scip-java | Tier 2: tree-sitter-java
 │   │   ├── go_plugin.py             # Tier 1: scip-go | Tier 2: tree-sitter-go
 │   │   ├── rust_plugin.py           # Tier 2: tree-sitter-rust (Cargo crates, workspaces & standalone *.rs)
+│   │   ├── csharp_plugin.py         # Tier 2: tree-sitter-c-sharp (.csproj projects, .sln names & standalone *.cs)
 │   │   └── infra_scanner.py         # Dockerfile, Compose, K8s, *.sh, *.tf/*.hcl, CI, config bindings, SQL, gateway routes
 │   ├── units_hash.py                # Per-unit manifest/file hashing for incremental planning
 │   ├── indexer.py                   # Two-tier indexing orchestration, incremental plans & fallback recording
@@ -204,6 +205,7 @@ Volatile files (`index.db`, `*.scip`, `index-delta.json`, `docs/.drafts/`, `docs
 - **Java (Maven / Gradle)**: `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `*.java`
 - **Go**: `go.mod`, `*.go` (excluding `vendor/`)
 - **Rust**: `Cargo.toml`, `Cargo.lock`, `*.rs` (excluding `target/`)
+- **C#**: `*.cs`, `*.csproj`, `*.sln`, `packages.config`, `Directory.Packages.props` (excluding `bin/` and `obj/`)
 - **Infra** (always active, pure Python): `Dockerfile*`, `*compose*.y*ml`, `*.sh`, `*.tf`, `*.hcl`, `.github/workflows/*.y*ml`, Kubernetes manifests (YAML with `apiVersion` and a `Deployment`/`StatefulSet`/`DaemonSet`/`Service` kind), Spring/env config bindings (`application*.yml`/`*.yaml`/`*.properties`, `.env.example`, `*.env.sample`), and SQL schema migrations: any `*.sql` file, plus `*.xml`/`*.yaml`/`*.yml`/`*.json` descriptors under a `flyway`/`liquibase` directory or under a `db`/`database`/`sql`/`schema` directory that also carries a `migration(s)`/`changelog(s)` segment (project manifests such as `pom.xml`, `package.json` and `tsconfig*.json` never count)
 
 ### 3.2 Pinned Tool Manifest (`toolchain.toml`)
@@ -228,6 +230,7 @@ All external tools and parsers are pinned to exact versions:
 | `tree-sitter-java` | `0.23.5` | `arch-indexer` venv | Tier 2 Java grammar |
 | `tree-sitter-go` | `0.23.4` | `arch-indexer` venv | Tier 2 Go grammar |
 | `tree-sitter-rust` | `0.23.2` | `arch-indexer` venv | Tier 2 Rust grammar |
+| `tree-sitter-c-sharp` | `0.23.0` | `arch-indexer` venv | Tier 2 C# grammar |
 
 ### 3.3 Installation & Network Boundary
 - `arch-indexer toolchain ensure --repo <path>` detects languages in `<path>` and installs only the missing pinned indexers into `<cache>/tools/`.
@@ -243,7 +246,7 @@ All external tools and parsers are pinned to exact versions:
 
 ### 4.1 Language Plugin Contract
 Each language implements a uniform interface:
-1. `detect(repo) -> list[IndexUnit]`: discovers logical units (e.g., Python top-level packages, each `tsconfig.json` project, each Maven `<module>` or Gradle subproject, each `go.mod` module, each `Cargo.toml` crate).
+1. `detect(repo) -> list[IndexUnit]`: discovers logical units (e.g., Python top-level packages, each `tsconfig.json` project, each Maven `<module>` or Gradle subproject, each `go.mod` module, each `Cargo.toml` crate, each `.csproj` project).
 2. `prepare_tier1(units, limits) -> None`: optional pre-pass run once before the plugin's first Tier 1 attempt, for work shared by all its units (Java's Maven reactor run and multi-project Gradle root builds); the base implementation does nothing.
 3. `index_unit_tier1(unit, limits) -> IndexResult | FallbackSignal`: attempts precise SCIP indexing within memory/timeout limits, without installing project dependencies.
 4. `index_unit_tier2(unit) -> IndexResult`: parses all unit files with `tree-sitter` to extract definitions (classes, methods, functions, interfaces, routes/annotations), imports, call expressions, and basic cross-file symbol resolution.
@@ -257,6 +260,7 @@ Each language implements a uniform interface:
 | **Go** | Per `go.mod` module (fallback root unit for standalone `*.go` files, skipping `vendor/`) | `scip-go index --module-root .` run offline (`GOPROXY=off`, `GOSUMDB=off`, `--skip-tests` unless `--include-tests`) | Missing/too-old host `go`, missing `scip-go` binary, missing `go.mod`, build failure, or timeout |
 | **Java / Gradle** | Per Gradle subproject (`build.gradle` / `build.gradle.kts` / `settings.gradle*` `include` modules) | `scip-java index --build-tool=gradle` run with `--no-daemon clean compileJava` (plus `compileTestJava` with `--include-tests`) and `--offline` by default; a subproject always runs from its Gradle root with project-qualified tasks (`:sub:clean :sub:compileJava`), so `./gradlew` is looked up in the same directory it is executed from; `--gradle-online` drops `--offline` and repeatable `--gradle-arg=<arg>` forwards extra Gradle arguments; multi-project builds sharing a `settings.gradle*` root run once at the root and split the output per subproject, falling back to per-subproject runs if the root run fails or omits a subproject | Unresolved offline Gradle artifacts (`gradle_unresolved_artifact`; prime once with `arch-indexer toolchain prime`), build failure, missing/too-old JDK or Gradle without `./gradlew`, OOM, or timeout |
 | **Rust** | Per `Cargo.toml` crate (expanding workspace `members` globs; fallback root unit for standalone `*.rs` files, skipping `target/`), plus one unit per custom `[lib]` `path` ending in `lib.rs` or `[[bin]]` `path` ending in `main.rs` whose directory lies inside the crate but is neither the crate directory nor its `src/`; that unit holds the `*.rs` files under the target's directory, and its crate name (the root of its symbols' fully qualified names) is the target `name` with `-` mapped to `_`, otherwise the package name | None (`has_tier1_indexer = False`) | Always Tier 2 `tree-sitter-rust` (`fallback_reason="tool_unavailable"`) |
+| **C#** | Per `.csproj` project (each `*.cs` file joins the project in its nearest enclosing directory; project names come from `<AssemblyName>` or the `.sln` entry, and namespaces from `<RootNamespace>`; fallback root unit for `*.cs` files outside any project; skipping `bin/` and `obj/`) | None (`has_tier1_indexer = False`) | Always Tier 2 `tree-sitter-c-sharp` (`fallback_reason="tool_unavailable"`) |
 
 Tier 1 is gated on the unit's build manifest. A unit with none — the fallback root unit of standalone Java, TypeScript or Go files that has no `pom.xml`/`build.gradle*`, `tsconfig*.json` or `go.mod` — is never handed to SCIP: it is indexed by Tier 2 immediately and recorded with `fallback_reason="no_manifest"`, so a manifest-less tree cannot report a spurious build failure.
 
@@ -518,7 +522,7 @@ Generated deterministically by `arch-indexer index` (zero LLM involvement):
 
 - **Part derivation (`src/arch_indexer/core/parts.py`, `derive_parts`)**:
   - Returns `[]` when `modules` is empty; otherwise assigns every `mod:*` module to exactly one part deterministically.
-  - Scans repo manifests (`Dockerfile`/`*.dockerfile`, `package.json` `workspaces`/boot scripts/UI deps, `pyproject.toml` scripts, `pom.xml` reactor `<modules>`, `build.gradle*` and `settings.gradle*` `include`, `Cargo.toml` bins, `go.mod` + `cmd/*`, `*.csproj` `Exe`), Compose/K8s `service` `build` contexts in `infra_artifacts`, and non-frontend entrypoints (`process`/`main`/`cli` as boot signals, `http`/`scheduled`/`event`/`queue` as service signals); root `.` is excluded as a deployable root when child manifests or `workspaces` exist.
+  - Scans repo manifests (`Dockerfile`/`*.dockerfile`, `package.json` `workspaces`/boot scripts/UI deps, `pyproject.toml` scripts, `pom.xml` reactor `<modules>`, `build.gradle*` and `settings.gradle*` `include`, `Cargo.toml` bins, `go.mod` + `cmd/*`, `*.csproj` `Exe` or `Microsoft.NET.Sdk.Web`), Compose/K8s `service` `build` contexts in `infra_artifacts`, and non-frontend entrypoints (`process`/`main`/`cli` as boot signals, `http`/`scheduled`/`event`/`queue` as service signals); root `.` is excluded as a deployable root when child manifests or `workspaces` exist.
   - Assigns modules in precedence order:
     1. `[parts."<name>"] paths` glob overrides in `.arch-indexer.toml` (plurality of a module's files wins; ties break alphabetically).
     2. Multi-module Maven or Gradle reactors owning `> 12` unassigned non-infra modules subdivide by immediate child directory under the reactor (collapsing one level deeper by the module name's first segment if only one subdirectory exists); subdirectories with entrypoints take the directory name while entry-less ones merge into `shared`.
@@ -527,7 +531,7 @@ Generated deterministically by `arch-indexer index` (zero LLM involvement):
   - Each part slugifies its bucket name into `part:<slug>` (lowercased `[a-z0-9-]+`, `-2`/`-3` suffix on collision), infers `kind` (`infra | scripts | ui | service | worker | library`), sets `root` to `commonpath` of non-`.` roots (else `.`), aggregates `counts`, and picks deterministic `evidence[]` (up to `3` entrypoints, else deployable manifest hint, else first file line `1`, else module path line `1`).
 
 ### 6.4 Dependency Catalog (`docs/arch/dependencies.json`)
-`index` also writes a deterministic package dependency catalog next to the graph (`docs/arch/dependencies.json`, schema version `1.0`). It groups the union of import facts, unresolved references and build-manifest declarations (`pyproject.toml`, `requirements*.txt`, `package.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `gradle/libs.versions.toml`, `go.mod`, `Cargo.toml`) by `(ecosystem, package)` after canonicalising to the package root (a Go import path canonicalises to its three-segment module root with any `/vN` major-version suffix removed), and drops in-repo modules, including any Go package under a `go.mod` `module` path and any Rust crate declared in `Cargo.toml`. Each package entry records its ecosystem (`pypi`, `npm`, `maven`, `go`, `cargo` or `unknown`), at most 20 `sites` (`path`, `line`) plus the untruncated `site_count`, the matched boundary `classification` (`rule_id`, `boundary`, `kind`, `label`, or `null`) and the rule `source` (`builtin`, `repo` or `none`). Packages are sorted by ecosystem and package and the file carries no timestamps, so repeated runs over an unchanged tree are byte-identical.
+`index` also writes a deterministic package dependency catalog next to the graph (`docs/arch/dependencies.json`, schema version `1.0`). It groups the union of import facts, unresolved references and build-manifest declarations (`pyproject.toml`, `requirements*.txt`, `package.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `gradle/libs.versions.toml`, `go.mod`, `Cargo.toml`, `*.csproj`, `Directory.Packages.props`, `packages.config`) by `(ecosystem, package)` after canonicalising to the package root (a Go import path canonicalises to its three-segment module root with any `/vN` major-version suffix removed, and a NuGet package id is lowercased), and drops in-repo modules, including any Go package under a `go.mod` `module` path and any Rust crate declared in `Cargo.toml`. Each package entry records its ecosystem (`pypi`, `npm`, `maven`, `go`, `cargo`, `nuget` or `unknown`), at most 20 `sites` (`path`, `line`) plus the untruncated `site_count`, the matched boundary `classification` (`rule_id`, `boundary`, `kind`, `label`, or `null`) and the rule `source` (`builtin`, `repo` or `none`). Packages are sorted by ecosystem and package and the file carries no timestamps, so repeated runs over an unchanged tree are byte-identical.
 
 ---
 
