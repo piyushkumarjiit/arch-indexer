@@ -1,1 +1,3 @@
-Added declarative route-pack engine (`core/route_rules.py`), `rules/routes.toml` with the `controller_decorator` primitive and Litestar pack, deterministic coverage matrix generator, and `DeclarativeRouteSource` registration in `DEFAULT_ROUTE_SOURCES`.
+type: added
+
+Indexing now detects Litestar HTTP routes: methods of `Controller`, `SecureController` and `PublicController` subclasses prefixed by the class `path`, and module-level `@get`/`@post`/`@route` handlers in files that import Litestar. Framework route detection is driven by declarative packs in `rules/routes.toml`.
