@@ -327,6 +327,15 @@ def _scope(cands: list[Any], getter: Any, spec_units: set[str], allow_cross: boo
     return in_unit if in_unit else (cands if allow_cross else [])
 
 
+def _path_names(file_path: str, hint: str) -> bool:
+    stem = file_path.rsplit(".", 1)[0] if "." in file_path.rsplit("/", 1)[-1] else file_path
+    return any(p == hint or p.endswith("/" + hint) for p in (file_path, stem))
+
+
+def _sole(cands: list[Any], fqname_of: Any) -> Any:
+    return cands[0] if len({fqname_of(c) for c in cands}) == 1 else None
+
+
 def _link_operation(
     op: dict[str, Any],
     path_item: dict[str, Any],
@@ -339,8 +348,8 @@ def _link_operation(
         hits = _scope(
             hidx["ctrl"].get(op_id, []), lambda x: x[0]["unit_id"], spec_units, allow_cross
         )
-        if hits:
-            return str(hits[0][0]["fqname"]), True, hits[0][1]
+        if hit := _sole(hits, lambda x: x[0]["fqname"]):
+            return str(hit[0]["fqname"]), True, hit[1]
 
     ext = next(
         (
@@ -354,22 +363,28 @@ def _link_operation(
     if ext:
         mod_hint, target = ext.split("#", 1) if "#" in ext else (ext, op_id)
         if target:
-            hint = mod_hint.strip().replace("\\", "/").lower()
+            hint = mod_hint.strip().replace("\\", "/").lower().removeprefix("./").strip("/")
             hnorm = _norm_qual(hint)
             matched = [
                 s
                 for s in hidx["by_name"].get(target, [])
-                if hint in str(s["file_path"]).lower()
-                or (hnorm and hnorm in _norm_qual(str(s["fqname"])).lower())
+                if _path_names(str(s["file_path"]).lower(), hint)
+                or (
+                    hnorm
+                    and (mod := _norm_qual(str(s["fqname"])).lower().rsplit(".", 1)[0])
+                    and (mod == hnorm or mod.endswith("." + hnorm))
+                )
             ]
-            if scoped := _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross):
-                return str(scoped[0]["fqname"]), False, ""
+            scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
+            if hit := _sole(scoped, lambda s: s["fqname"]):
+                return str(hit["fqname"]), False, ""
 
     if op_id and ("." in op_id or ":" in op_id) and "." in (op_norm := _norm_qual(op_id)):
         suf = "." + op_norm
         matched = [s for fq_n, s in hidx["all"] if fq_n == op_norm or fq_n.endswith(suf)]
-        if scoped := _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross):
-            return str(scoped[0]["fqname"]), False, ""
+        scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
+        if hit := _sole(scoped, lambda s: s["fqname"]):
+            return str(hit["fqname"]), False, ""
 
     return None, False, ""
 

@@ -313,6 +313,75 @@ paths:
     assert by_route[("GET", "/v1/users/{id}")]["confidence"] == "exact"
 
 
+def test_extension_hint_links_only_the_named_module_and_never_guesses(tmp_path: Path) -> None:
+    """express-openapi-validator resolves ``x-eov-operation-handler: handlers/pets`` to the
+    module file ``<operationHandlers>/handlers/pets.js``, so a same-named export in another
+    file is not the handler; when the hint names two files equally, nothing is linked."""
+    repo = tmp_path / "eov-app"
+    _write(
+        repo / "package.json",
+        json.dumps({"name": "eov-app", "version": "1.0.0", "dependencies": {"express": "4"}}),
+    )
+    for rel in ("src/db/pets.js", "src/handlers/pets.js", "src/handlers/pets-legacy.js"):
+        _write(
+            repo / rel,
+            """export function listPets(req, res) {
+    return [];
+}
+export function countPets(req, res) {
+    return 0;
+}
+""",
+        )
+    _write(
+        repo / "src/admin/stats.js",
+        """export function countPets(req, res) {
+    return 0;
+}
+""",
+    )
+    _write(
+        repo / "src/public/stats.js",
+        """export function countPets(req, res) {
+    return 0;
+}
+""",
+    )
+    _write(
+        repo / "openapi.yaml",
+        """openapi: 3.0.3
+info:
+  title: Pets
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      x-eov-operation-handler: handlers/pets
+  /pets/count:
+    get:
+      operationId: countPets
+      x-eov-operation-handler: stats
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache")
+    routes = {
+        (ep["method"], ep["route_or_trigger"]): ep
+        for ep in eps
+        if ep.get("rule_id") == "route_source:openapi"
+    }
+    listed = routes[("GET", "/pets")]
+    assert listed["symbol_fqname"] is not None
+    assert "handlers" in listed["symbol_fqname"]
+    assert "legacy" not in listed["symbol_fqname"]
+    assert listed["confidence"] == "exact"
+
+    counted = routes[("GET", "/pets/count")]
+    assert counted["symbol_fqname"] is None
+    assert counted["confidence"] == "heuristic"
+
+
 # ---------------------------------------------------------------------------
 # Req Test (3): Client-only SDK with axios + bare-name wrapper -> 0 routes + log
 # ---------------------------------------------------------------------------
