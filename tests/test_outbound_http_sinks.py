@@ -252,3 +252,19 @@ def test_best_host_for_prefers_symbol_binding_over_unrelated_class_url(tmp_path:
     sink_targets = {e["target"] for e in graph.get("edges", []) if e.get("kind") == "http_request"}
     assert "ext:host:api.stripe.com" in sink_targets
     assert "ext:host:api.example.com" not in sink_targets
+
+
+def test_python_self_fetch_not_classified_as_http_sink(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "server" / "cache.py",
+        (
+            "class CacheClient:\n"
+            "    def get_item(self, key: str):\n"
+            "        return self.fetch(key)\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    http_edges = [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+    assert http_edges == [], f"Python self.fetch must not emit http_request edge, got {http_edges}"
