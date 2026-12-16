@@ -372,3 +372,46 @@ def test_pr_w2_3_npm_pypi_and_sql_dialect_rules(tmp_path: Path) -> None:
     targets = {t for _, t, _ in edges}
     assert {"ds:sqlite", "ds:postgres", "ds:mariadb", "ds:sqlserver"} <= targets, edges
     assert not any("initDynamic" in s and t == "ds:sqlite" for s, t, _ in edges)
+
+
+def test_call_arg_nested_and_shadowing_kwargs(tmp_path: Path) -> None:
+    """Nested object properties and unrelated kwargs must not shadow real dialect/service args."""
+    graph = _index(
+        tmp_path,
+        {
+            "db.js": (
+                "const { DataSource } = require('typeorm');\n"
+                "\n"
+                "function nestedTypeBeforeTopLevel() {\n"
+                "  return new DataSource({ cache: { type: 'redis' }, type: 'postgres' });\n"
+                "}\n"
+                "function nestedClientShadow() {\n"
+                "  return new DataSource({ type: 'postgres', extra: { client: 'sqlite3' } });\n"
+                "}\n"
+                "function unrelatedTopLevelClient() {\n"
+                "  return new DataSource({ client: 'my-app', type: 'mssql' });\n"
+                "}\n"
+            ),
+            "aws.py": (
+                "import boto3\n"
+                "\n"
+                "def positional_with_unrelated_kwarg():\n"
+                '    ddb = boto3.client("dynamodb", type="custom")\n'
+                '    ddb.put_item(TableName="users", Item={})\n'
+                "\n"
+                "def second_matching_kwarg():\n"
+                '    sqs = boto3.client(type="custom", service_name="sqs")\n'
+                '    sqs.send_message(QueueUrl="q", MessageBody="hi")\n'
+            ),
+        },
+        name="shadowing",
+    )
+    edges = _boundary_edges(graph)
+    assert any("nestedTypeBeforeTopLevel" in s and t == "ds:postgres" for s, t, _ in edges), edges
+    assert any("nestedClientShadow" in s and t == "ds:postgres" for s, t, _ in edges), edges
+    assert not any("nestedClientShadow" in s and t == "ds:sqlite" for s, t, _ in edges), edges
+    assert any("unrelatedTopLevelClient" in s and t == "ds:sqlserver" for s, t, _ in edges), edges
+    assert any(
+        "positional_with_unrelated_kwarg" in s and t == "ds:dynamodb" for s, t, _ in edges
+    ), edges
+    assert any("second_matching_kwarg" in s and t == "ds:sqs" for s, t, _ in edges), edges
