@@ -35,6 +35,11 @@ from arch_indexer.core.source_scope import (
     is_test_path,
     is_vendor_path,
 )
+from arch_indexer.core.spec_openapi import (
+    OpenAPIRouteSource,
+    RouteSource,
+    deduplicate_route_entrypoints,
+)
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
@@ -774,6 +779,41 @@ def _execute_tier2_plans(
     return {idx: res for (idx, _plan, _target_unit), res in zip(jobs, ordered_results, strict=True)}
 
 
+DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (OpenAPIRouteSource(),)
+
+
+def _run_route_sources(
+    route_sources: Sequence[RouteSource],
+    repo_root: Path,
+    store: IndexStore,
+    units: list[IndexUnit],
+    existing_eps: list[dict[str, Any]],
+    scope_options: ScopeOptions | None,
+) -> list[dict[str, Any]]:
+    """Invoke post-merge RouteSource providers, deduplicate, and persist new routes."""
+    candidate_routes: list[dict[str, Any]] = []
+    for source in route_sources:
+        candidate_routes.extend(source.extract_routes(repo_root, store.conn, units))
+    if not candidate_routes:
+        return existing_eps
+    new_routes = deduplicate_route_entrypoints(
+        existing_eps,
+        candidate_routes,
+        repo_root=repo_root,
+        conn=store.conn,
+        units=units,
+    )
+    new_routes = filter_rows(new_routes, True, scope_options=scope_options)
+    if new_routes:
+        store.insert_unit_data(entrypoints=new_routes)
+        return filter_rows(
+            store.get_entrypoint_records(),
+            True,
+            scope_options=scope_options,
+        )
+    return existing_eps
+
+
 def _collect_register_call_edges(
     store: IndexStore,
     callers_by_file: dict[str, Any],
@@ -1300,6 +1340,7 @@ def run_index(
         modules_by_language.clear()
         names_by_language.clear()
         files_by_language.clear()
+        indexed_units = [plan.unit for plan in unit_plans]
         repo_files.clear()
         unit_plans.clear()
         tier1_results.clear()
@@ -1390,6 +1431,14 @@ def run_index(
                 True,
                 scope_options=scope_options,
             )
+        existing_eps = _run_route_sources(
+            DEFAULT_ROUTE_SOURCES,
+            target_repo,
+            store,
+            indexed_units,
+            existing_eps,
+            scope_options,
+        )
         phase_timings["persist_and_rules"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
         t_phase = time.perf_counter()
