@@ -189,11 +189,7 @@ def test_filtered_wrapper_caller_emits_no_dangling_edges(tmp_path: Path) -> None
     repo = tmp_path / "repo"
     _write(
         repo / "frontend" / "src" / "http.ts",
-        (
-            "export async function request(url: string) {\n"
-            "  return fetch(url);\n"
-            "}\n"
-        ),
+        ("export async function request(url: string) {\n  return fetch(url);\n}\n"),
     )
     _write(
         repo / "frontend" / "src" / "App.tsx",
@@ -208,7 +204,9 @@ def test_filtered_wrapper_caller_emits_no_dangling_edges(tmp_path: Path) -> None
     graph, _ = _index_and_graph(repo, tmp_path)
     node_ids = {n["id"] for n in graph.get("nodes", [])}
     dangling = [
-        e for e in graph.get("edges", []) if e["source"] not in node_ids or e["target"] not in node_ids
+        e
+        for e in graph.get("edges", [])
+        if e["source"] not in node_ids or e["target"] not in node_ids
     ]
     assert dangling == [], f"expected no dangling edges, got {dangling}"
 
@@ -258,11 +256,7 @@ def test_python_self_fetch_not_classified_as_http_sink(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     _write(
         repo / "server" / "cache.py",
-        (
-            "class CacheClient:\n"
-            "    def get_item(self, key: str):\n"
-            "        return self.fetch(key)\n"
-        ),
+        ("class CacheClient:\n    def get_item(self, key: str):\n        return self.fetch(key)\n"),
     )
 
     graph, _ = _index_and_graph(repo, tmp_path)
