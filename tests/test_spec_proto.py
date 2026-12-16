@@ -166,6 +166,35 @@ service MemoService {
     assert http_eps == []
 
 
+def test_unwired_proto_with_test_servicer_fake_emits_zero_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "proto-test-fake"
+    _write(
+        repo / "proto/order/v1/order.proto",
+        """syntax = "proto3";
+package order.v1;
+
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order) {
+    option (google.api.http) = { get: "/api/v1/orders/{id}" };
+  }
+}
+""",
+    )
+    _write(
+        repo / "tests/test_order.py",
+        """class OrderServiceServicer:
+    pass
+
+
+class FakeOrder(OrderServiceServicer):
+    pass
+""",
+    )
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    http_eps = [e for e in eps if e.get("kind") == "http"]
+    assert http_eps == []
+
+
 def test_proto_google_api_http_dedupes_against_openapi_and_excludes_generated(
     tmp_path: Path,
 ) -> None:
@@ -220,10 +249,10 @@ info: {title: Memos, version: '1.0'}
 paths:
   /api/v1/memos:
     get:
-      operationId: MemoService_ListMemos
+      operationId: APIV1Service.ListMemos
   /api/v1/memos/{memo}:
     get:
-      operationId: MemoService_GetMemo
+      operationId: APIV1Service.GetMemo
 """,
     )
     # Real Go server wiring & handler struct
@@ -249,8 +278,12 @@ func (s *APIV1Service) DeleteMemo() {}
         (str(e.get("method")).upper(), canonical_route_path(str(e.get("route_or_trigger"))))
         for e in http_eps
     ]
-    # Zero duplicates between openapi.yaml and .proto
+    # Zero duplicates between openapi.yaml and .proto, and both route sources contributed
     assert len(keys) == len(set(keys))
+    assert {e.get("rule_id") for e in http_eps} == {
+        "route_source:openapi",
+        "route_source:proto",
+    }
     assert set(keys) == {
         ("GET", "/api/v1/memos"),
         ("GET", "/api/v1/users/{param}/memos"),

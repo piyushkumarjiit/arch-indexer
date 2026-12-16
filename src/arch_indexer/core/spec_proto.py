@@ -370,10 +370,15 @@ def _detect_wired_services(
         rf"|({svc_alt})(?:ImplBase|Servicer|Server))\b"
     )
 
-    for (tgt,) in conn.execute(
-        "SELECT target_fqname FROM symbol_relations "
+    for src, tgt, fp in conn.execute(
+        "SELECT source_fqname, target_fqname, file_path FROM symbol_relations "
         "WHERE kind IN ('implements', 'extends', 'inherits')"
     ):
+        if _is_generated_or_excluded_file(str(fp)):
+            continue
+        src_name = str(src).split("<", 1)[0].rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        if _is_excluded_symbol(src_name):
+            continue
         base = str(tgt).split("<", 1)[0].rsplit(".", 1)[-1].rsplit("::", 1)[-1]
         for svc in service_names:
             if base in {
@@ -433,7 +438,7 @@ def _build_callable_index(
         for m, rt, fp in conn.execute(
             "SELECT method, route_or_trigger, file_path FROM entrypoints WHERE kind = 'http'"
         )
-        if not is_test_path(str(fp)) and not is_vendor_path(str(fp))
+        if not _is_generated_or_excluded_file(str(fp))
     }
     return by_name, plugin_routes
 
