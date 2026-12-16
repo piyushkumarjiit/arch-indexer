@@ -236,10 +236,8 @@ def discover_openapi_specs(repo_root: Path) -> list[tuple[str, dict[str, Any], s
     return specs
 
 
-def _is_excluded(name: str, owner: str = "") -> bool:
-    return any(
-        p and ("Client" in p or "Stub" in p or p.startswith("Unimplemented")) for p in (name, owner)
-    )
+def _is_excluded(owner: str) -> bool:
+    return owner.endswith(("Client", "ClientImpl", "Stub")) or owner.startswith("Unimplemented")
 
 
 def _norm_qual(value: str) -> str:
@@ -300,7 +298,7 @@ def _build_handler_index(conn: sqlite3.Connection, resolver: _UnitScopeResolver)
             fq.rsplit("::", 1)[0] if "::" in fq else (fq.rsplit(".", 1)[0] if "." in fq else "")
         )
         parent_name = parent_fq.rsplit("::", 1)[-1].rsplit(".", 1)[-1] if parent_fq else ""
-        if _is_excluded(str(s["name"]), parent_name):
+        if _is_excluded(parent_name or str(s["name"])):
             continue
         s["unit_id"] = resolver.unit_for_file(fp)
         by_name.setdefault(str(s["name"]), []).append(s)

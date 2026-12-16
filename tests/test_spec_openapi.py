@@ -366,6 +366,110 @@ paths:
     )
 
 
+def test_client_resource_handlers_link_but_client_classes_stay_excluded(tmp_path: Path) -> None:
+    """A server controller for a 'client' resource is a real handler; only client/stub
+    classes (``*Client``, ``*Stub``) are excluded from linking."""
+    repo = tmp_path / "clients"
+    _write(
+        repo / "src/main/resources/openapi.yml",
+        """openapi: 3.0.3
+info:
+  title: Clients
+  version: 1.0.0
+paths:
+  /clients:
+    get:
+      operationId: listClients
+    post:
+      operationId: createClient
+  /clients/{id}:
+    get:
+      operationId: getClient
+  /pets:
+    get:
+      operationId: listPets
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/ClientsApi.java",
+        """package com.example;
+public interface ClientsApi {
+    String listClients();
+    String createClient();
+    String getClient(String id);
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/ClientsController.java",
+        """package com.example;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class ClientsController implements ClientsApi {
+    @Override
+    public String listClients() {
+        return "all";
+    }
+
+    @Override
+    public String createClient() {
+        return "new";
+    }
+
+    @Override
+    public String getClient(String id) {
+        return id;
+    }
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetsApi.java",
+        """package com.example;
+public interface PetsApi {
+    String listPets();
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetsApiClient.java",
+        """package com.example;
+public class PetsApiClient implements PetsApi {
+    public String listPets() {
+        return "remote";
+    }
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetsStub.java",
+        """package com.example;
+public class PetsStub implements PetsApi {
+    public String listPets() {
+        return "stub";
+    }
+}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache")
+    routes = {
+        (ep["method"], ep["route_or_trigger"]): ep
+        for ep in eps
+        if ep.get("rule_id") == "route_source:openapi"
+    }
+    for key, handler in (
+        (("GET", "/clients"), "ClientsController.listClients"),
+        (("POST", "/clients"), "ClientsController.createClient"),
+        (("GET", "/clients/{id}"), "ClientsController.getClient"),
+    ):
+        assert routes[key]["symbol_fqname"].endswith(handler)
+        assert routes[key]["confidence"] == "exact"
+    assert routes[("GET", "/pets")]["symbol_fqname"] is None
+    assert routes[("GET", "/pets")]["confidence"] == "heuristic"
+
+
 # ---------------------------------------------------------------------------
 # Req Test (4): Monorepo with two services both declaring GET /health
 # ---------------------------------------------------------------------------
