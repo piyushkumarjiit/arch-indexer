@@ -635,3 +635,37 @@ func main() {
     assert http_eps[0]["method"] == "POST"
     assert http_eps[0]["route_or_trigger"] == "/greet.v1.GreetService/Greet"
     assert "greetServer.Greet" in str(http_eps[0]["symbol_fqname"])
+
+
+def test_rpc_wiring_rejects_prefix_sharing_identifiers(tmp_path: Path) -> None:
+    repo = tmp_path / "rpc-prefix-collision"
+    _write(repo / "go.mod", "module example.com/prefix\n\ngo 1.22\n")
+    _write(
+        repo / "proto/greet/v1/greet.proto",
+        """syntax = "proto3";
+package greet.v1;
+
+service GreetService {
+  rpc Greet(GreetReq) returns (GreetResp) {}
+}
+""",
+    )
+    _write(
+        repo / "server/helpers.go",
+        """package server
+func Setup() {
+    _ = NewGreetServiceHandlerOption()
+    _ = NewGreetServiceHandlerClient()
+    RegisterGreetServiceServerMock(nil)
+    RegisterGreetServiceHandlerFromEndpointV2(nil)
+}
+""",
+    )
+    _write(
+        repo / "server/helpers.py",
+        """def setup():
+    add_GreetServiceServicer_to_server_helper(None, None)
+""",
+    )
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    assert [e for e in eps if e.get("kind") == "http"] == []

@@ -399,10 +399,10 @@ def _detect_wired_services(
     svc_alt = "|".join(re.escape(s) for s in sorted(service_names))
     rpc_wire_re = re.compile(
         rf"\b(?:New({svc_alt})Handler"
-        rf"|Register({svc_alt})Handler(?!(?:FromEndpoint|Server|Client)\b)"
+        rf"|Register({svc_alt})Handler"
         rf"|Register({svc_alt})Server"
-        rf"|add_({svc_alt})Servicer_to_server)"
-        rf"\s*(?:\(([^)]*)\))?"
+        rf"|add_({svc_alt})Servicer_to_server)\b"
+        rf"(?:\s*\(([^)]*)\))?"
     )
     http_wire_re = re.compile(
         rf"\b(?:Register({svc_alt})Handler(?:FromEndpoint|Server|Client)?"
