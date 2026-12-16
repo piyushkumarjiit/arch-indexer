@@ -415,3 +415,26 @@ def test_call_arg_nested_and_shadowing_kwargs(tmp_path: Path) -> None:
         "positional_with_unrelated_kwarg" in s and t == "ds:dynamodb" for s, t, _ in edges
     ), edges
     assert any("second_matching_kwarg" in s and t == "ds:sqs" for s, t, _ in edges), edges
+
+
+def test_call_arg_line_comment_in_multiline_object(tmp_path: Path) -> None:
+    """A ``//`` comment line inside a multi-line config object must not hide the dialect key."""
+    graph = _index(
+        tmp_path,
+        {
+            "db.js": (
+                "const knex = require('knex');\n"
+                "\n"
+                "function commentedOutClient() {\n"
+                "  return knex({\n"
+                "    // client: 'pg',\n"
+                "    client: 'mysql2',\n"
+                "  });\n"
+                "}\n"
+            )
+        },
+        name="line-comment",
+    )
+    edges = _boundary_edges(graph)
+    assert any("commentedOutClient" in s and t == "ds:mysql" for s, t, _ in edges), edges
+    assert not any("commentedOutClient" in s and t == "ds:postgres" for s, t, _ in edges), edges

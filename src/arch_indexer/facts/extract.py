@@ -182,6 +182,31 @@ def _text(node: Node | None, source: bytes) -> str:
     return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
+def _text_without_comments(node: Node, source: bytes) -> str:
+    """Return ``node`` source text with comment nodes removed.
+
+    Compacting drops newlines, so a ``//`` line comment would otherwise swallow the rest of
+    the expression for any downstream parser of the stored text.
+    """
+    spans: list[tuple[int, int]] = []
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "comment":
+            spans.append((cur.start_byte, cur.end_byte))
+            continue
+        stack.extend(cur.children)
+    if not spans:
+        return _text(node, source)
+    parts: list[bytes] = []
+    pos = node.start_byte
+    for start, end in sorted(spans):
+        parts.append(source[pos:start])
+        pos = end
+    parts.append(source[pos : node.end_byte])
+    return b" ".join(parts).decode("utf-8", errors="replace")
+
+
 def _compact(text: str) -> str:
     return re.sub(r"\s+", "", text)[:_MAX_TEXT]
 
@@ -913,7 +938,7 @@ class _Extractor:
             # original whitespace so downstream classifiers can still parse them.
             text = _text(node, self.source)[:_MAX_TEXT]
         else:
-            text = _compact(_text(node, self.source))
+            text = _compact(_text_without_comments(node, self.source))
         item: dict[str, Any] = {"kind": kind, "text": text}
         if name:
             item["name"] = name
