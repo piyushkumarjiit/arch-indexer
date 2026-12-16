@@ -2672,7 +2672,7 @@ def _resolve_express_handler_ref(
 ) -> tuple[str, str | None, int | None]:
     """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``.
 
-    Other than inline callbacks and ``.bind``/``.call``/``.apply`` on a member,
+    Other than inline callbacks and ``.bind`` on a member,
     call-wrapped handlers stay unbound.
     """
     target = _unwrap_ts_value(handler_node)
@@ -2693,7 +2693,7 @@ def _resolve_express_handler_ref(
             fn is not None
             and fn.type == "member_expression"
             and prop is not None
-            and _get_node_text(prop, source_bytes) in ("bind", "call", "apply")
+            and _get_node_text(prop, source_bytes) == "bind"
         ):
             bound = _unwrap_ts_value(fn.child_by_field_name("object"))
             if bound is not None and bound.type == "member_expression":

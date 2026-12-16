@@ -373,3 +373,24 @@ def test_express_wrapper_calls_stay_unbound_except_bind_and_inline(tmp_path: Pat
     assert routes["/all"]["name"] == "getAll"
     assert routes["/x"]["symbol_fqname"] == "ctrl.<module>#L11"
     assert routes["/x"]["block_end_line"] == 13
+
+
+def test_express_call_and_apply_handlers_stay_unbound(tmp_path: Path) -> None:
+    (tmp_path / "routes.js").write_text(
+        "const express = require('express');\n"
+        "const router = express.Router();\n"
+        "const userService = {};\n"
+        "const ctrl = {\n"
+        "  makeListUsers(svc) { return (req, res) => res.json([]); },\n"
+        "  makeGetUser(svc) { return (req, res) => res.json({}); },\n"
+        "  getAll(req, res) { res.json([]); },\n"
+        "};\n"
+        "router.get('/users', ctrl.makeListUsers.call(ctrl, userService));\n"
+        "router.get('/user', ctrl.makeGetUser.apply(ctrl, [userService]));\n"
+        "router.get('/all', ctrl.getAll.bind(ctrl));\n"
+    )
+    routes = {r["route_or_trigger"]: r for r in _index_ts(tmp_path)}
+    assert set(routes) == {"/users", "/user", "/all"}
+    assert routes["/users"]["symbol_fqname"] is None
+    assert routes["/user"]["symbol_fqname"] is None
+    assert routes["/all"]["symbol_fqname"] == "routes.ctrl.getAll"
