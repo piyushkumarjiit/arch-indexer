@@ -197,7 +197,7 @@ def test_parse_nuget_xml_extracts_packages_and_ignores_entities(tmp_path: Path) 
     props = tmp_path / "Directory.Packages.props"
     props.write_text(
         "<Project>\n"
-        "  <!-- <PackageVersion Include=\"Ignored\" /> -->\n"
+        '  <!-- <PackageVersion Include="Ignored" /> -->\n'
         "  <ItemGroup>\n"
         '    <PackageVersion Include="Serilog" Version="3.1.1" />\n'
         '    <PackageReference Update="Dapper" Version="2.1.35" />\n'
@@ -232,7 +232,7 @@ def test_parse_nuget_xml_extracts_packages_and_ignores_entities(tmp_path: Path) 
 
 
 def test_csharp_positional_record_namespace_using_and_type_resolution(tmp_path: Path) -> None:
-    (tmp_path / "App.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\" />\n", encoding="utf-8")
+    (tmp_path / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk" />\n', encoding="utf-8")
     (tmp_path / "Base.cs").write_text(
         "namespace Domain.Models;\n\n"
         "public record User(int Id);\n\n"
@@ -285,7 +285,13 @@ def test_csharp_positional_record_namespace_using_and_type_resolution(tmp_path: 
     assert ("Api.Services.PartialWorker", "Domain.Models.BaseService", "extends") in rels
     assert ("Api.Services.PartialWorker", "Api.Services.PartialBase", "extends") in rels
     assert ("Api.Services.MethodNamedBase", "ExternalMethod", "extends") in rels
-    assert ("Api.Services.MethodNamedBase", "Domain.Models.BaseService.ExternalMethod", "extends") not in rels
+    assert (
+        "Api.Services.MethodNamedBase",
+        "Domain.Models.BaseService.ExternalMethod",
+        "extends",
+    ) not in rels
 
-    import_refs = {(r["file_path"], r["symbol_fqname"]) for r in res.references if r["ref_kind"] == "import"}
+    import_refs = {
+        (r["file_path"], r["symbol_fqname"]) for r in res.references if r["ref_kind"] == "import"
+    }
     assert ("PartA.cs", "Domain.Models") in import_refs

@@ -266,12 +266,8 @@ _NUGET_XML_MAX_BYTES = 1 << 20
 _NUGET_SKIP_RE = re.compile(
     r"<!--.*?-->|<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>", re.DOTALL | re.IGNORECASE
 )
-_NUGET_PKG_RE = re.compile(
-    r"<(?:[\w.-]+:)?(PackageReference|PackageVersion|package)(\s[^<>]*)?/?>"
-)
-_NUGET_ATTR_RE = re.compile(
-    r"""(?<![\w.:-])(Include|Update|id)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
-)
+_NUGET_PKG_RE = re.compile(r"<(?:[\w.-]+:)?(PackageReference|PackageVersion|package)(\s[^<>]*)?/?>")
+_NUGET_ATTR_RE = re.compile(r"""(?<![\w.:-])(Include|Update|id)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _NUGET_XML_ESCAPES = (
     ("&lt;", "<"),
     ("&gt;", ">"),
