@@ -810,8 +810,6 @@ def test_api_call_url_comes_from_url_argument(tmp_path: Path):
     ]
     assert calls == [
         (2, "PUT", "/api/a"),
-        (3, "POST", "axios"),
-        (4, "GET", "axios"),
         (5, "POST", "/api/x"),
         (6, "DELETE", "/api/y"),
         (7, "PATCH", "/api/z"),

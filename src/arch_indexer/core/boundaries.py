@@ -16,6 +16,7 @@ from arch_indexer.core.rule_engine import BoundaryRule, is_request_call
 from arch_indexer.enclosing import resolve_enclosing_symbol
 
 _REVERSE_DOMAIN_TLDS = REVERSE_DOMAIN_TLDS
+_GLOBAL_HTTP_CALLEES = frozenset({"fetch", "window.fetch", "globalThis.fetch", "self.fetch"})
 _enclosing_symbol = resolve_enclosing_symbol
 
 
@@ -446,7 +447,9 @@ def _collect_boundaries(
         fqname = row["symbol_fqname"]
         if fqname in symbols_by_fqname:
             continue
-        if _external_root(fqname) in external_roots:
+        if _external_root(fqname) in external_roots or (
+            row.get("ref_kind") == "call" and fqname in _GLOBAL_HTTP_CALLEES
+        ):
             consider(
                 fqname,
                 row["file_path"],

@@ -1196,6 +1196,16 @@ confidence = "exact"
 examples = { positive = ["got.send"], negative = ["com.unrelated.noop"] }
 
 [[rule]]
+id = "builtin:ky"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { sink_token = "ky" }
+confidence = "exact"
+examples = { positive = ["ky.post"], negative = ["com.unrelated.noop"] }
+
+[[rule]]
 id = "builtin:http.client"
 kind = "external"
 boundary_kind = "http_api"
