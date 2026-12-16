@@ -92,6 +92,10 @@ def compose_route_path(prefix: str, path: str) -> str:
     return pre if p == "/" else pre + p
 
 
+def _unit_dir_sort_key(item: tuple[str, str]) -> tuple[int, str]:
+    return (-len(item[0]), item[1])
+
+
 class _UnitScopeResolver:
     """Map repo-relative file paths to their owning IndexUnit.unit_id."""
 
@@ -117,7 +121,7 @@ class _UnitScopeResolver:
             pre = self._dir_prefix(u, root_res, rels)
             if pre is not None:
                 dirs.add((pre, u.unit_id))
-        self._unit_dirs = sorted(dirs, key=lambda x: (-len(x[0]), x[1]))
+        self._unit_dirs = sorted(dirs, key=_unit_dir_sort_key)
 
     @staticmethod
     def _dir_prefix(unit: IndexUnit, root_res: Path, rels: list[str]) -> str | None:
