@@ -223,6 +223,8 @@ def _segments_by_file(
             if len(parts) > 1 and PurePosixPath(path).stem not in ("lib", "main", "mod"):
                 parts = parts[:-1]
             result[path] = tuple(parts)
+        elif language == "csharp":
+            result[path] = tuple(_strip_roots(_split_dots(row["module"])))
         else:
             result[path] = _package_segments(path, _strip_roots(_split_dots(row["module"])))
     return result

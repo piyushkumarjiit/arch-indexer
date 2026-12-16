@@ -23,6 +23,7 @@ _LANGUAGE_ECOSYSTEM = {
     "java": "maven",
     "go": "go",
     "rust": "cargo",
+    "csharp": "nuget",
 }
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -261,6 +262,33 @@ def _cargo_package_names(manifests: list[tuple[str, Path]]) -> frozenset[str]:
     return frozenset(names)
 
 
+def _parse_nuget_xml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    """Extract NuGet PackageReference / PackageVersion / package ids from MSBuild XML."""
+    out: list[tuple[str, str, int]] = []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return out
+    lines = raw.splitlines()
+    for elem in root.iter():
+        tag = elem.tag.rsplit("}", 1)[-1]
+        if tag in ("PackageReference", "PackageVersion"):
+            pkg = (elem.attrib.get("Include") or elem.attrib.get("Update") or "").strip()
+        elif tag == "package":
+            pkg = (elem.attrib.get("id") or "").strip()
+        else:
+            continue
+        if not pkg or pkg.startswith("$("):
+            continue
+        line_no = next((i for i, ln in enumerate(lines, start=1) if pkg in ln), 1)
+        out.append(("nuget", pkg, line_no))
+    return out
+
+
 def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str, Path]]:
     """Return ``(rel_path, full_path)`` for supported package manifest files in ``rel_paths``."""
     out: list[tuple[str, Path]] = []
@@ -272,7 +300,8 @@ def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str,
             in ("package.json", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts")
             or norm_rel == "gradle/libs.versions.toml"
             or norm_rel.endswith("/gradle/libs.versions.toml")
-            or name in ("go.mod", "Cargo.toml")
+            or name in ("go.mod", "Cargo.toml", "Directory.Packages.props", "packages.config")
+            or name.lower().endswith(".csproj")
             or (name.startswith("requirements") and name.endswith(".txt"))
         ):
             full = repo_path / rel
@@ -302,6 +331,11 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
             rows = _parse_gradle_catalog(full, rel)
         elif name.startswith("requirements") and name.endswith(".txt"):
             rows = _parse_requirements_txt(full, rel)
+        elif name.lower().endswith(".csproj") or name in (
+            "Directory.Packages.props",
+            "packages.config",
+        ):
+            rows = _parse_nuget_xml(full, rel)
         else:
             rows = []
         for eco, pkg, line in rows:
@@ -359,7 +393,11 @@ def build_dependencies(
             in cargo_internal_crates
         ):
             return
-        pkg = canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
+        pkg = (
+            raw_pkg.strip().lower()
+            if ecosystem == "nuget"
+            else canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
+        )
         if not pkg or pkg in internal:
             return
         sites = grouped.setdefault((ecosystem, pkg), {})
@@ -384,6 +422,8 @@ def build_dependencies(
                     if ext == ".go"
                     else "cargo"
                     if ext == ".rs"
+                    else "nuget"
+                    if ext == ".cs"
                     else "unknown"
                 )
             )

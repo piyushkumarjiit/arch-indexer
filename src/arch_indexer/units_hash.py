@@ -151,6 +151,28 @@ def _collect_manifest_files(language: str, unit: IndexUnit) -> list[Path]:
                 candidate = directory / name
                 if candidate.is_file():
                     found.add(candidate.resolve())
+    elif language == "csharp":
+        for meta_key in ("csproj", "sln"):
+            rel = unit.metadata.get(meta_key)
+            if rel:
+                manifest_path = (root / rel).resolve()
+                if manifest_path.is_file():
+                    found.add(manifest_path)
+        for directory in dirs:
+            try:
+                entries = list(directory.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                if entry.name in (
+                    "Directory.Packages.props",
+                    "Directory.Build.props",
+                    "packages.config",
+                    "global.json",
+                ) or entry.suffix.lower() in (".csproj", ".sln"):
+                    found.add(entry.resolve())
 
     return sorted(found, key=lambda p: _relative_posix(p, root))
 

@@ -67,6 +67,7 @@ from arch_indexer.plugins.base import (
     tier2_worker_count,
     truncate_fallback_message,
 )
+from arch_indexer.plugins.csharp_plugin import CSharpPlugin
 from arch_indexer.plugins.go_plugin import GoPlugin
 from arch_indexer.plugins.infra_scanner import InfraScanner
 from arch_indexer.plugins.java_plugin import JavaPlugin
@@ -1026,6 +1027,7 @@ def run_index(
         JavaPlugin(),
         GoPlugin(),
         RustPlugin(),
+        CSharpPlugin(),
         InfraScanner(),
     ]
 

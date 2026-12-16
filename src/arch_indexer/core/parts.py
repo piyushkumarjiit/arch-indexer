@@ -265,7 +265,7 @@ def _scan_repo_manifests(repo: Path) -> dict[str, dict[str, Any]]:
                     txt = fpath.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     txt = ""
-                if "<OutputType>Exe</OutputType>" in txt:
+                if "<OutputType>Exe</OutputType>" in txt or "Microsoft.NET.Sdk.Web" in txt:
                     info["is_boot"] = True
 
     return manifests

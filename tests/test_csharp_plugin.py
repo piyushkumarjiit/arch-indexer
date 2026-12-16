@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import tree_sitter_c_sharp as tscsharp
+from tree_sitter import Language, Parser
+
+from arch_indexer.core.toolchain import detect_languages
+from arch_indexer.indexer import run_index
+from arch_indexer.plugins.csharp_plugin import CSharpPlugin
+
+
+def test_csharp_abi14_parser_smoke() -> None:
+    lang = Language(tscsharp.language())
+    assert lang.version == 14
+    parser = Parser(lang)
+    tree = parser.parse(b"namespace Demo; public record Item(int Id);")
+    assert not tree.root_node.has_error
+    assert [c.type for c in tree.root_node.named_children] == [
+        "file_scoped_namespace_declaration",
+        "record_declaration",
+    ]
+
+
+def test_csharp_multi_csproj_indexing(tmp_path: Path) -> None:
+    (tmp_path / "App.sln").write_text(
+        "Microsoft Visual Studio Solution File, Format Version 12.00\n"
+        'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = '
+        '"Domain", "src\\Domain\\Domain.csproj", "{11111111-1111-1111-1111-111111111111}"\n'
+        "EndProject\n"
+        'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = '
+        '"Api", "src\\Api\\Api.csproj", "{22222222-2222-2222-2222-222222222222}"\n'
+        "EndProject\n",
+        encoding="utf-8",
+    )
+
+    domain_dir = tmp_path / "src" / "Domain"
+    domain_dir.mkdir(parents=True)
+    (domain_dir / "Domain.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        '    <PackageReference Include="Dapper" Version="2.1.35" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (domain_dir / "Models.cs").write_text(
+        "using System;\n\n"
+        "namespace Domain.Models\n"
+        "{\n"
+        "    public record User(int Id, string Name);\n\n"
+        "    public interface IUserRepository\n"
+        "    {\n"
+        "        User FindById(int id);\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    api_dir = tmp_path / "src" / "Api"
+    api_dir.mkdir(parents=True)
+    (api_dir / "Api.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Web">\n'
+        "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        '    <ProjectReference Include="..\\Domain\\Domain.csproj" />\n'
+        '    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.0" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (api_dir / "UserService.cs").write_text(
+        "using System;\n"
+        "using Domain.Models;\n\n"
+        "namespace Api.Services;\n\n"
+        "public class UserService : IUserRepository\n"
+        "{\n"
+        "    public UserService() {}\n"
+        '    public User FindById(int id) => new User(id, "a");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert "csharp" in detect_languages(tmp_path)
+
+    plugin = CSharpPlugin()
+    units = plugin.detect(tmp_path)
+    assert [u.unit_id for u in units] == ["csharp:src/Api", "csharp:src/Domain"]
+    assert units[0].metadata["package_references"] == ["Microsoft.EntityFrameworkCore"]
+    assert units[1].metadata["package_references"] == ["Dapper"]
+
+    rc = run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache")
+    assert rc in (0, 2)
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    mod_names = {m["name"] for m in graph["modules"]}
+    assert {"Api", "Domain"}.issubset(mod_names)
+
+    deps = json.loads(
+        (tmp_path / "docs" / "arch" / "dependencies.json").read_text(encoding="utf-8")
+    )
+    nuget_pkgs = {p["package"] for p in deps["packages"] if p["ecosystem"] == "nuget"}
+    assert {"dapper", "microsoft.entityframeworkcore"}.issubset(nuget_pkgs)
+
+    import sqlite3
+
+    conn = sqlite3.connect(next((tmp_path / ".cache").rglob("index.db")))
+    try:
+        rels = {
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                "SELECT source_fqname, target_fqname, kind FROM symbol_relations"
+            ).fetchall()
+        }
+        syms = {(r[0], r[1]) for r in conn.execute("SELECT fqname, kind FROM symbols").fetchall()}
+    finally:
+        conn.close()
+
+    assert ("Domain.Models.User", "record") in syms
+    assert ("Domain.Models.IUserRepository", "interface") in syms
+    assert ("Api.Services.UserService", "class") in syms
+    assert ("Api.Services.UserService.FindById", "method") in syms
+    assert (
+        "Api.Services.UserService",
+        "Domain.Models.IUserRepository",
+        "implements",
+    ) in rels
