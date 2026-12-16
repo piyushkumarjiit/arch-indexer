@@ -542,3 +542,106 @@ def test_pom_xml_entities_are_never_expanded_or_resolved(tmp_path: Path) -> None
     assert time.monotonic() - start < 1.0
     assert [(h.framework, h.line) for h in hits] == [("quarkus", 18)]
     assert [d["artifactId"] for d in _pom_dependencies(pom)] == ["&ext;", "&lol9;", "quarkus-rest"]
+
+
+def test_multi_manifest_unit_does_not_shadow_shorter_sibling_dirs(tmp_path: Path) -> None:
+    (tmp_path / "services" / "api").mkdir(parents=True)
+    (tmp_path / "services" / "api" / "pyproject.toml").write_text(
+        '[project]\nname = "api"\ndependencies = ["falcon>=3.1"]\n', encoding="utf-8"
+    )
+    (tmp_path / "services" / "api" / "routes.py").write_text("pass\n", encoding="utf-8")
+
+    (tmp_path / "services" / "worker-service").mkdir(parents=True)
+    (tmp_path / "services" / "worker-service" / "pyproject.toml").write_text(
+        '[project]\nname = "worker"\ndependencies = ["celery"]\n', encoding="utf-8"
+    )
+    (tmp_path / "services" / "worker-service" / "tasks.py").write_text("pass\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "services/api/routes.py",
+                "language": "python",
+                "unit_id": "python:services",
+                "ecosystem": "pypi",
+            },
+            {
+                "path": "services/worker-service/tasks.py",
+                "language": "python",
+                "unit_id": "python:services",
+                "ecosystem": "pypi",
+            },
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    diags = graph["coverage_diagnostics"]
+    assert len(diags) == 1
+    assert diags[0]["unit_id"] == "python:services"
+    assert diags[0]["framework"] == "falcon"
+    assert diags[0]["manifest_evidence"] == {"file": "services/api/pyproject.toml", "line": 3}
+
+
+def test_gradle_dependency_with_trailing_quoted_exclusion_or_comment(tmp_path: Path) -> None:
+    (tmp_path / "build.gradle.kts").write_text(
+        'dependencies {\n'
+        '    implementation("org.springframework.boot:spring-boot-starter-web") { exclude(module = "spring-boot-starter-tomcat") }\n'
+        '    api("io.javalin:javalin:5.6.0") // "other-lib"\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "main" / "kotlin").mkdir(parents=True)
+    (tmp_path / "src" / "main" / "kotlin" / "App.kt").write_text("fun main() {}\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "src/main/kotlin/App.kt",
+                "language": "kotlin",
+                "unit_id": "kotlin:root",
+                "ecosystem": "maven",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    frameworks = {d["framework"]: d for d in graph["coverage_diagnostics"]}
+    assert set(frameworks) == {"spring-web", "javalin"}
+    assert frameworks["spring-web"]["manifest_evidence"] == {"file": "build.gradle.kts", "line": 2}
+    assert frameworks["javalin"]["manifest_evidence"] == {"file": "build.gradle.kts", "line": 3}
+
+
+def test_pyproject_non_dict_tables_do_not_crash_build_graph(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        'project = "not-a-table"\ntool = ["also-not-a-table"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "pyproject.toml").write_text(
+        '[tool]\npoetry = "not-a-table"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "sub" / "mod.py").write_text("pass\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {"path": "app.py", "language": "python", "unit_id": "python:root", "ecosystem": "pypi"},
+            {"path": "sub/mod.py", "language": "python", "unit_id": "python:sub", "ecosystem": "pypi"},
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []

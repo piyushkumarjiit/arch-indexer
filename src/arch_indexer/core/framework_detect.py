@@ -143,7 +143,7 @@ _PEP503_RE = re.compile(r"[-_.]+")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _REQ_DEV_RE = re.compile(r"(?:^|[-_])(dev|test|lint|docs?)(?:[-_.]|$)", re.IGNORECASE)
 _GRADLE_DEP_RE = re.compile(
-    r"""^\s*(?:implementation|api|compileOnly|runtimeOnly)\b[^#\n]*["']([^"']+)["']"""
+    r"""^\s*(?:implementation|api|compileOnly|runtimeOnly)\b[^#\n]*?["']([^"']+)["']"""
 )
 
 
@@ -195,14 +195,17 @@ def _parse_pyproject(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]
     hits: list[_ManifestHit] = []
     deps: list[tuple[str, int]] = []
 
-    project_deps = (data.get("project") or {}).get("dependencies")
+    project = data.get("project")
+    project_deps = project.get("dependencies") if isinstance(project, dict) else None
     if isinstance(project_deps, list):
         start = next((i for i, ln in enumerate(lines) if "dependencies" in ln), 0)
         for item in project_deps:
             if isinstance(item, str) and (m := _PEP508_NAME_RE.match(item)):
                 deps.append((m.group(1), start))
 
-    poetry_deps = ((data.get("tool") or {}).get("poetry") or {}).get("dependencies")
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    poetry_deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
     if isinstance(poetry_deps, dict):
         start = next((i for i, ln in enumerate(lines) if "tool.poetry.dependencies" in ln), 0)
         for pkg in poetry_deps:
@@ -512,21 +515,25 @@ def detect_framework_coverage(
     manifest_files_with_routes: set[str] = set()
     for uid in sorted(unit_files):
         eco = unit_ecosystem.get(uid, "")
-        files = unit_files[uid]
-        enclosing_dirs = [
-            d
-            for d in manifest_dirs.get(eco, ())
-            if not d or any(p.startswith(d + "/") for p in files)
-        ]
-        if not enclosing_dirs:
+        eco_dirs = manifest_dirs.get(eco, ())
+        if not eco_dirs:
             continue
-        max_depth = max(len(d) for d in enclosing_dirs)
+        files = unit_files[uid]
+        active_dirs: set[str] = set()
+        for p in files:
+            best = max(
+                (d for d in eco_dirs if not d or p.startswith(d + "/")),
+                key=len,
+                default=None,
+            )
+            if best is not None:
+                active_dirs.add(best)
+        if not active_dirs:
+            continue
         closest = [
             h
             for h in manifest_hits
-            if h.ecosystem == eco
-            and len(h.dir_prefix) == max_depth
-            and (not h.dir_prefix or any(p.startswith(h.dir_prefix + "/") for p in files))
+            if h.ecosystem == eco and h.dir_prefix in active_dirs
         ]
         if closest:
             unit_closest_hits[uid] = closest
