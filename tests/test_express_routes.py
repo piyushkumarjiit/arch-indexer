@@ -347,3 +347,29 @@ def test_express_partial_reindex_widens_only_express_files(tmp_path: Path) -> No
     plugin = TypeScriptPlugin()
     assert plugin.partial_reindex_paths(path_by_rel, ["a.tsx"]) == ["a.tsx"]
     assert plugin.partial_reindex_paths(path_by_rel, ["users.js"]) == ["app.js", "users.js"]
+
+
+def test_express_wrapper_calls_stay_unbound_except_bind_and_inline(tmp_path: Path) -> None:
+    (tmp_path / "ctrl.js").write_text(
+        "const express = require('express');\n"
+        "const asyncHandler = require('express-async-handler');\n"
+        "const router = express.Router();\n"
+        "class CreateUserDto {}\n"
+        "function create(req, res) { res.end(); }\n"
+        "const userService = {};\n"
+        "const userController = { getAll(req, res) { res.json([]); } };\n"
+        "router.post('/new', withBody(CreateUserDto, create));\n"
+        "router.get('/users', makeListUsers(userService));\n"
+        "router.get('/all', userController.getAll.bind(userController));\n"
+        "router.get('/x', asyncHandler(async (req, res) => {\n"
+        "  res.json({});\n"
+        "}));\n"
+    )
+    routes = {r["route_or_trigger"]: r for r in _index_ts(tmp_path)}
+    assert set(routes) == {"/new", "/users", "/all", "/x"}
+    assert routes["/new"]["symbol_fqname"] is None
+    assert routes["/users"]["symbol_fqname"] is None
+    assert routes["/all"]["symbol_fqname"] == "ctrl.userController.getAll"
+    assert routes["/all"]["name"] == "getAll"
+    assert routes["/x"]["symbol_fqname"] == "ctrl.<module>#L11"
+    assert routes["/x"]["block_end_line"] == 13

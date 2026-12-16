@@ -2668,13 +2668,12 @@ def _resolve_express_handler_ref(
     line: int,
     file_imports: dict[str, str],
     singleton_classes: dict[str, str] | None,
-    known_fqnames: set[str],
     source_bytes: bytes,
 ) -> tuple[str, str | None, int | None]:
     """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``.
 
-    A call-wrapped handler binds only to an argument (or the callee before
-    ``.bind``/``.call``/``.apply``) that resolves to a known symbol.
+    Other than inline callbacks and ``.bind``/``.call``/``.apply`` on a member,
+    call-wrapped handlers stay unbound.
     """
     target = _unwrap_ts_value(handler_node)
     ref = _express_handler_ref(
@@ -2696,20 +2695,13 @@ def _resolve_express_handler_ref(
             and prop is not None
             and _get_node_text(prop, source_bytes) in ("bind", "call", "apply")
         ):
-            candidates = [fn.child_by_field_name("object")]
-        else:
-            candidates = _arg_nodes(target.child_by_field_name("arguments"))
-        for cand in candidates:
-            ref = _express_handler_ref(
-                _unwrap_ts_value(cand),
-                call_node,
-                module_name,
-                file_imports,
-                singleton_classes,
-                source_bytes,
-            )
-            if ref is not None and ref[1] in known_fqnames:
-                return ref[0], ref[1], None
+            bound = _unwrap_ts_value(fn.child_by_field_name("object"))
+            if bound is not None and bound.type == "member_expression":
+                ref = _express_handler_ref(
+                    bound, call_node, module_name, file_imports, singleton_classes, source_bytes
+                )
+                if ref is not None:
+                    return ref[0], ref[1], None
     return "", None, None
 
 
@@ -4359,7 +4351,6 @@ class TypeScriptPlugin(LanguagePlugin):
                                     line,
                                     file_imports,
                                     singleton_classes,
-                                    known_fqnames,
                                     source_bytes,
                                 )
                             )
