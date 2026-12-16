@@ -382,6 +382,77 @@ paths:
     assert counted["confidence"] == "heuristic"
 
 
+def test_two_controller_classes_with_same_operation_keep_spec_linked(tmp_path: Path) -> None:
+    """oapi-codegen strict mode generates a ``strictHandler`` implementing ``ServerInterface``
+    next to the user's server implementing ``StrictServerInterface``; both define every
+    operation. Both are server handlers, so the spec must stay active and link the operation
+    rather than being skipped as client-only."""
+    repo = tmp_path / "strict-server"
+    _write(
+        repo / "api/openapi.yaml",
+        """openapi: 3.0.3
+info:
+  title: Pets
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      operationId: findPets
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetsServerInterface.java",
+        """package com.example;
+public interface PetsServerInterface {
+    String findPets();
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetsStrictServerInterface.java",
+        """package com.example;
+public interface PetsStrictServerInterface {
+    String findPets();
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/StrictHandler.java",
+        """package com.example;
+public class StrictHandler implements PetsServerInterface {
+    private final PetsStrictServerInterface ssi;
+    public StrictHandler(PetsStrictServerInterface ssi) {
+        this.ssi = ssi;
+    }
+    public String findPets() {
+        return ssi.findPets();
+    }
+}
+""",
+    )
+    _write(
+        repo / "src/main/java/com/example/PetServer.java",
+        """package com.example;
+public class PetServer implements PetsStrictServerInterface {
+    public String findPets() {
+        return "pets";
+    }
+}
+""",
+    )
+
+    _, eps = _index_and_read(repo, tmp_path / "cache")
+    routes = [ep for ep in eps if ep.get("rule_id") == "route_source:openapi"]
+    assert len(routes) == 1
+    assert routes[0]["method"] == "GET"
+    assert routes[0]["route_or_trigger"] == "/pets"
+    assert routes[0]["symbol_fqname"] in {
+        "com.example.StrictHandler.findPets",
+        "com.example.PetServer.findPets",
+    }
+    assert routes[0]["confidence"] == "exact"
+
+
 # ---------------------------------------------------------------------------
 # Req Test (3): Client-only SDK with axios + bare-name wrapper -> 0 routes + log
 # ---------------------------------------------------------------------------

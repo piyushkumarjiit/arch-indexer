@@ -348,8 +348,8 @@ def _link_operation(
         hits = _scope(
             hidx["ctrl"].get(op_id, []), lambda x: x[0]["unit_id"], spec_units, allow_cross
         )
-        if hit := _sole(hits, lambda x: x[0]["fqname"]):
-            return str(hit[0]["fqname"]), True, hit[1]
+        if hits:
+            return str(hits[0][0]["fqname"]), True, hits[0][1]
 
     ext = next(
         (
