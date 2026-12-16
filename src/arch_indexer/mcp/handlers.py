@@ -291,9 +291,9 @@ class ReadOnlyMcpHandlers:
 
     def _handle_def(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         symbol = _req_str(arguments, "symbol")
-        store, _ = self.open_store()
+        store, resolved_root = self.open_store()
         try:
-            defs = query_def(store.conn, symbol)
+            defs = query_def(store.conn, symbol, repo_root=resolved_root)
         except SymbolNotFoundError as exc:
             return {
                 "symbol": symbol,
@@ -323,7 +323,7 @@ class ReadOnlyMcpHandlers:
         via_dispatch = _opt_bool(arguments, "via_dispatch", True)
         limit = _opt_int(arguments, "limit", 50, 1, 500)
 
-        store, _ = self.open_store()
+        store, resolved_root = self.open_store()
         store_key = self._store_key
 
         def _get_leaf_map() -> dict[str, tuple[str, ...]]:
@@ -340,6 +340,7 @@ class ReadOnlyMcpHandlers:
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
                 ref_fqnames_by_leaf=_get_leaf_map,
+                repo_root=resolved_root,
             )
             refs, total = detail["references"], detail["total"]
         except SymbolNotFoundError as exc:
@@ -359,6 +360,7 @@ class ReadOnlyMcpHandlers:
                 kind=eff_kind,
                 via_dispatch=via_dispatch,
                 ref_fqnames_by_leaf=_get_leaf_map,
+                repo_root=resolved_root,
             )
             refs, total = detail["references"], detail["total"]
 
@@ -451,8 +453,8 @@ class ReadOnlyMcpHandlers:
         include_tests = _opt_bool(arguments, "include_tests", False)
         limit = _opt_int(arguments, "limit", 100, 1, 1000)
 
-        store, _ = self.open_store()
-        res = resolve_symbol(store.conn, target)
+        store, resolved_root = self.open_store()
+        res = resolve_symbol(store.conn, target, repo_root=resolved_root)
         if not res.fqnames:
             return {
                 "target": target,
@@ -500,7 +502,7 @@ class ReadOnlyMcpHandlers:
         max_depth = _opt_int(arguments, "max_depth", 4, 0, 12)
         include_tests = _opt_bool(arguments, "include_tests", False)
 
-        store, _ = self.open_store()
+        store, resolved_root = self.open_store()
         return compute_single_target_blast_radius(
             store.conn,
             self.load_graph(),
@@ -508,4 +510,5 @@ class ReadOnlyMcpHandlers:
             max_depth=max_depth,
             include_tests=include_tests,
             graph_index=self.get_graph_index(),
+            repo_root=resolved_root,
         )

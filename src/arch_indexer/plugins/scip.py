@@ -1273,13 +1273,14 @@ def _module_for_file(
     rel_path: str,
     content_bytes: bytes | None,
     module_by_path: dict[str, str] | None,
+    module_cache: dict[tuple[str, ...], Any] | None = None,
 ) -> str:
     if module_by_path is not None and rel_path in module_by_path:
         return module_by_path[rel_path]
     if unit.language == "python":
         from arch_indexer.plugins.python_plugin import _module_info
 
-        return _module_info(unit.root_dir, rel_path)[0]
+        return _module_info(unit.root_dir, rel_path, module_cache)[0]
     if unit.language == "typescript":
         from arch_indexer.plugins.typescript_plugin import _module_name
 
@@ -1395,6 +1396,7 @@ def _parse_scip_payload(
     defined_by_doc.clear()
 
     module_by_path = {f["path"]: f["module"] for f in tier2_result.files} if tier2_result else None
+    module_cache: dict[tuple[str, ...], Any] = {}
     tier2_symbols = tier2_result.symbols if tier2_result else []
     tier2_refs: dict[tuple[str, int, int], list[tuple[str, str]]] = {}
     annotation_spans = tier2_result.annotation_spans if tier2_result else {}
@@ -1453,7 +1455,7 @@ def _parse_scip_payload(
             file_sha256 = ""
             line_count = 0
 
-        module = _module_for_file(unit, rel_path, content_bytes, module_by_path)
+        module = _module_for_file(unit, rel_path, content_bytes, module_by_path, module_cache)
         doc_prefix = _doc_module_prefix(doc) or _scip_module_prefix(unit.language, rel_path)
         if doc_prefix and module and doc_prefix != module:
             renames[doc_prefix] = module

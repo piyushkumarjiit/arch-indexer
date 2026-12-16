@@ -3052,3 +3052,164 @@ if __name__ == "__main__":
     code, out, err = _query(capsys, str(repo), "reach", "leaf", "--json", "--cache-dir", str(cache))
     assert code == EXIT_OK
     assert "warnings" not in _json(out)
+
+
+def _seed_go_index(repo: Path, cache: Path, units: list[str], symbols: list[tuple[str, str]]):
+    with IndexStore.from_repo(repo, cache_dir_override=cache) as store:
+        for unit_id in units:
+            store.insert_unit_record(
+                unit_id=unit_id, language="go", tier="tree-sitter", files_count=1
+            )
+        store.insert_files(
+            [
+                {
+                    "path": path,
+                    "language": "go",
+                    "sha256": "a" * 64,
+                    "line_count": 20,
+                    "module": fqname.rsplit(".", 2)[0],
+                    "tier": "tree-sitter",
+                }
+                for fqname, path in symbols
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": fqname,
+                    "name": fqname.rsplit(".", 1)[1],
+                    "kind": "method",
+                    "file_path": path,
+                    "start_line": 10,
+                    "end_line": 18,
+                    "body_sha256": fqname,
+                }
+                for fqname, path in symbols
+            ]
+        )
+
+
+def test_go_mod_module_path_stripping_in_resolve_symbol(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: a go.mod-prefixed Go query resolves against an index in the default cache layout.
+
+    Oracle: Go import paths are ``<go.mod module>/<dir relative to go.mod>`` (Go module spec),
+    and the Go plugin stores fqnames by repo-relative directory, so the root-module query
+    ``github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo`` names
+    ``server.router.api.v1.APIV1Service.CreateMemo``.
+    """
+    repo = tmp_path / "memos"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module github.com/usememos/memos\n\ngo 1.23\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:root"],
+        [
+            (
+                "server.router.api.v1.APIV1Service.CreateMemo",
+                "server/router/api/v1/memo_service.go",
+            )
+        ],
+    )
+
+    for spelling in (
+        "github.com/usememos/memos/server/router/api/v1.APIV1Service.CreateMemo",
+        "github.com/usememos/memos/server/router/api/v1.(*APIV1Service).CreateMemo",
+    ):
+        code, out, _ = _query(
+            capsys, str(repo), "def", spelling, "--json", "--cache-dir", str(cache)
+        )
+        assert code == EXIT_OK, spelling
+        assert [d["fqname"] for d in _json(out)["definitions"]] == [
+            "server.router.api.v1.APIV1Service.CreateMemo"
+        ]
+
+
+def test_go_nested_module_prefix_maps_to_module_directory(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: a nested go.mod module path maps to its directory, not to the repo root.
+
+    Oracle: per the Go module spec, ``example.com/svc/internal/x`` inside a module rooted at
+    ``backend/`` is directory ``backend/internal/x``, stored as ``backend.internal.x``. A
+    same-named ``internal.x.Svc.Foo`` at the repo root must not be returned.
+    """
+    repo = tmp_path / "mono"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "go.mod").write_text("module example.com/svc\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:backend", "go:root"],
+        [
+            ("backend.internal.x.Svc.Foo", "backend/internal/x/y.go"),
+            ("internal.x.Svc.Foo", "internal/x/y.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys,
+        str(repo),
+        "def",
+        "example.com/svc/internal/x.Svc.Foo",
+        "--json",
+        "--cache-dir",
+        str(cache),
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.internal.x.Svc.Foo"]
+
+
+def test_go_module_root_package_symbol_maps_to_module_directory(tmp_path: Path, capsys) -> None:
+    """PR-W2-5: ``<module>.Symbol`` names the package in the go.mod directory itself.
+
+    Oracle: per the Go module spec the package at a module's root directory has import path
+    equal to the module path, so ``example.com/svc.Svc.Bar`` with ``backend/go.mod`` is the
+    symbol defined in ``backend/`` (stored ``backend.Svc.Bar``), not ``other.Svc.Bar``.
+    """
+    repo = tmp_path / "mono"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "go.mod").write_text("module example.com/svc\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:backend", "go:root"],
+        [
+            ("backend.Svc.Bar", "backend/svc.go"),
+            ("other.Svc.Bar", "other/svc.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys, str(repo), "def", "example.com/svc.Svc.Bar", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["backend.Svc.Bar"]
+
+
+def test_bare_identifier_go_module_does_not_rewrite_python_names(tmp_path: Path, capsys) -> None:
+    """A local ``module api`` go.mod must not hijack a non-Go dotted name ``api.routes.handler``.
+
+    Oracle: Go import paths with module prefixes are slash-separated (Go module spec), so a
+    dotted Python fqname is never a Go import path and must resolve exactly as stored.
+    """
+    repo = tmp_path / "poly"
+    (repo / "services" / "api").mkdir(parents=True)
+    (repo / "services" / "api" / "go.mod").write_text("module api\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    _seed_go_index(
+        repo,
+        cache,
+        ["go:services/api"],
+        [
+            ("api.routes.handler", "api/routes.py"),
+            ("services.api.routes.handler", "services/api/routes.go"),
+        ],
+    )
+
+    code, out, _ = _query(
+        capsys, str(repo), "def", "api.routes.handler", "--json", "--cache-dir", str(cache)
+    )
+    assert code == EXIT_OK
+    assert [d["fqname"] for d in _json(out)["definitions"]] == ["api.routes.handler"]

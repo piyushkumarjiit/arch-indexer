@@ -587,3 +587,45 @@ def test_directory_index_elision_matches_and_preserves_guards() -> None:
         ],
     )
     assert (r["tp"], r["fp"], r["fn"]) == (2, 0, 0)
+
+
+def test_score_repo_excludes_api_call_from_inbound_entrypoints(tmp_path: Path) -> None:
+    """PR-W2-5: outbound api_call rows must not be scored as inbound entrypoint FPs."""
+    db_path = tmp_path / "index.db"
+    _build_synthetic_db(db_path)
+    with IndexStore(db_path) as store:
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "api_call",
+                    "name": "axios",
+                    "method": "GET",
+                    "route_or_trigger": "/api/status",
+                    "file_path": "src/client.js",
+                    "line": 10,
+                    "symbol_fqname": None,
+                },
+                {
+                    "kind": "api_call",
+                    "name": "fetch",
+                    "method": "POST",
+                    "route_or_trigger": "https://api.example.com/webhook",
+                    "file_path": "server/notify.js",
+                    "line": 22,
+                    "symbol_fqname": None,
+                },
+            ]
+        )
+
+    res = score_repo(
+        {"entrypoints": [{"kind": "cli", "symbol": "app.api.cli_main"}]},
+        graph={"data_stores": [], "external_sinks": []},
+        db_path=db_path,
+    )
+    assert res["scores"]["entrypoints"] == {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "recall": 1.0,
+        "precision": 1.0,
+    }

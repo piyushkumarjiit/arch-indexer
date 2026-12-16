@@ -323,8 +323,40 @@ def _strip_trailing_params(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+_GO_MOD_MODULE_RE = re.compile(r"^\s*module\s+(\S+)", re.MULTILINE)
+_GO_PTR_RECV_RE = re.compile(r"\(\*([^)]+)\)")
+
+
+def _go_mod_prefixes(
+    conn: sqlite3.Connection, repo_root: Path | None
+) -> tuple[tuple[str, str], ...]:
+    """Return ``(module_path, dotted_module_dir)`` pairs for the repo's indexed ``go.mod`` files."""
+    if repo_root is None or not repo_root.is_dir():
+        return ()
+    try:
+        unit_rows = conn.execute("SELECT unit_id FROM units WHERE unit_id LIKE 'go:%'").fetchall()
+    except sqlite3.Error:
+        unit_rows = []
+    unit_dirs = {"" if key == "root" else key for key in (str(r[0])[3:] for r in unit_rows)}
+    unit_dirs.add("")
+    prefixes: dict[str, str] = {}
+    for rel_dir in sorted(unit_dirs):
+        gm = (repo_root / rel_dir if rel_dir else repo_root) / "go.mod"
+        if not gm.is_file():
+            continue
+        try:
+            m = _GO_MOD_MODULE_RE.search(gm.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if m:
+            mod_path = m.group(1).strip("\"'")
+            if mod_path and mod_path not in prefixes:
+                prefixes[mod_path] = rel_dir.strip("/").replace("/", ".")
+    return tuple(sorted(prefixes.items(), key=lambda item: len(item[0]), reverse=True))
+
+
 def _normalise_symbol_input(
-    conn: sqlite3.Connection, text: str
+    conn: sqlite3.Connection, text: str, repo_root: Path | None = None
 ) -> tuple[str, str | None, tuple[str, int] | None]:
     """Normalise a symbol input to canonical dotted form or ``(file_path, line)``."""
     stripped = text.strip()
@@ -345,6 +377,22 @@ def _normalise_symbol_input(
         if is_indexed_file:
             return f"{candidate_path}:{line_no}", None, (candidate_path, line_no)
     base, signature_hint = _strip_trailing_params(stripped)
+    for mod_path, mod_dir in _go_mod_prefixes(conn, repo_root):
+        if "/" in mod_path and base == mod_path:
+            base = mod_dir
+            break
+        if base.startswith(f"{mod_path}/"):
+            rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :]).replace("/", ".")
+            base = f"{mod_dir}.{rest}" if mod_dir else rest
+            break
+        if (
+            "/" in mod_path
+            and base.startswith(f"{mod_path}.")
+            and "/" not in base[len(mod_path) + 1 :]
+        ):
+            rest = _GO_PTR_RECV_RE.sub(r"\1", base[len(mod_path) + 1 :])
+            base = f"{mod_dir}.{rest}" if mod_dir else rest
+            break
     normalised = base.replace("::", ".").replace("#", ".")
     return normalised, signature_hint, None
 
@@ -500,9 +548,11 @@ def _resolve_reexport(
     return None
 
 
-def resolve_symbol(conn: sqlite3.Connection, text: str) -> Resolution:
+def resolve_symbol(
+    conn: sqlite3.Connection, text: str, *, repo_root: Path | None = None
+) -> Resolution:
     """Resolve a symbol spelling (fqname, name, suffix, ``#``/``::``, ``(args)``, ``file:line``)."""
-    normalised, signature_hint, file_line = _normalise_symbol_input(conn, text)
+    normalised, signature_hint, file_line = _normalise_symbol_input(conn, text, repo_root)
     if file_line is not None:
         rel_path, line_no = file_line
         row = conn.execute(
@@ -780,8 +830,10 @@ def _receiver_reference_fqnames(
     return sorted(fallback)
 
 
-def query_def(conn: sqlite3.Connection, symbol: str) -> list[dict[str, Any]]:
-    resolution = resolve_symbol(conn, symbol)
+def query_def(
+    conn: sqlite3.Connection, symbol: str, *, repo_root: Path | None = None
+) -> list[dict[str, Any]]:
+    resolution = resolve_symbol(conn, symbol, repo_root=repo_root)
     if not resolution.definitions:
         raise SymbolNotFoundError(
             symbol, resolution.normalised, _suggest_symbols(conn, resolution.normalised)
@@ -854,10 +906,11 @@ def _query_refs_detail(
     ref_fqnames_by_leaf: (
         Mapping[str, Sequence[str]] | Callable[[], Mapping[str, Sequence[str]]] | None
     ) = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Resolve ``symbol`` and return references plus caller, member, via and ambiguity metadata."""
     kinds, is_all_kinds = _parse_ref_kinds(kind)
-    resolution = resolve_symbol(conn, symbol)
+    resolution = resolve_symbol(conn, symbol, repo_root=repo_root)
     if not resolution.fqnames:
         raise SymbolNotFoundError(
             symbol, resolution.normalised, _suggest_symbols(conn, resolution.normalised)
@@ -1040,6 +1093,7 @@ def query_refs(
     kind: str | Sequence[str] | None = None,
     include_members: bool = True,
     via_dispatch: bool = False,
+    repo_root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Return in-scope references to a symbol, capped at ``limit``, plus the total.
 
@@ -1055,6 +1109,7 @@ def query_refs(
         kind=kind,
         include_members=include_members,
         via_dispatch=via_dispatch,
+        repo_root=repo_root,
     )
     return detail["references"], detail["total"]
 
@@ -1673,7 +1728,7 @@ def run_query(
     try:
         if action == "def":
             try:
-                definitions = query_def(conn, symbol or "")
+                definitions = query_def(conn, symbol or "", repo_root=resolved_root)
             except SymbolNotFoundError as exc:
                 if as_json:
                     _print_json(
@@ -1705,6 +1760,7 @@ def run_query(
                     kind=kind,
                     include_members=include_members,
                     via_dispatch=via_dispatch,
+                    repo_root=resolved_root,
                 )
             except SymbolNotFoundError as exc:
                 if as_json:

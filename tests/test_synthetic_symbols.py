@@ -176,7 +176,39 @@ def test_same_module_name_in_two_units_stays_attributed_to_its_file(tmp_path: Pa
         return {n["file"] for n in graph["nodes"] if n["id"] in sources}
 
     assert call_sources("sym:main.root_work") == {"main.py"}
-    assert call_sources("sym:main.src_work") == {"src/main.py"}
+    assert call_sources("sym:src.main.src_work") == {"src/main.py"}
+
+
+def test_colliding_module_files_keep_synthetic_callers_attributed_to_own_file(
+    tmp_path: Path,
+) -> None:
+    # pkg.py and pkg/__init__.py both store as module ``pkg``; their synthetic
+    # callers must be path-qualified and their call edges must stay per file.
+    repo = tmp_path / "colliding_entries"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg.py").write_text(
+        'def file_work():\n    return "file"\n\n\nfile_work()\n\n'
+        'if __name__ == "__main__":\n    file_work()\n'
+    )
+    (repo / "pkg" / "__init__.py").write_text(
+        'def init_work():\n    return "init"\n\n\ninit_work()\n\n'
+        'if __name__ == "__main__":\n    init_work()\n'
+    )
+    cache = tmp_path / "cache"
+    graph = _index(repo, cache)
+
+    rows = set(_synthetic_rows(cache))
+    assert ("pkg.<module>@pkg.py", "module", "pkg.py") in rows
+    assert ("pkg.<module>@pkg/__init__.py", "module", "pkg/__init__.py") in rows
+    assert ("pkg.__main__@pkg.py", "block", "pkg.py") in rows
+    assert ("pkg.__main__@pkg/__init__.py", "block", "pkg/__init__.py") in rows
+
+    def call_sources(target: str) -> set[str]:
+        sources = {e["source"] for e in graph["edges"] if e["target"] == target}
+        return {n["file"] for n in graph["nodes"] if n["id"] in sources}
+
+    assert call_sources("sym:pkg.file_work") == {"pkg.py"}
+    assert call_sources("sym:pkg.init_work") == {"pkg/__init__.py"}
 
 
 def test_build_synthetic_symbols_shapes() -> None:
