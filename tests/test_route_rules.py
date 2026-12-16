@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for declarative RouteSource engine, Litestar pack, and coverage matrix."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.route_rules import (
+    evaluate_route_example,
+    generate_coverage_matrix,
+    load_builtin_route_packs,
+    render_coverage_matrix_markdown,
+)
+from arch_indexer.core.store import IndexStore
+from arch_indexer.indexer import run_index
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _index_entrypoints(
+    repo: Path, cache_dir: Path, *, force_full: bool = True
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    run_index(repo, offline=True, force_full=force_full, cache_dir=cache_dir)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    graph = json.loads((repo / "docs" / "graph.json").read_text(encoding="utf-8"))
+    store = IndexStore(paths.index_db)
+    try:
+        return graph, store.get_entrypoint_records()
+    finally:
+        store.close()
+
+
+def _normalize_graph(graph: dict[str, Any]) -> dict[str, Any]:
+    out = dict(graph)
+    out.pop("generated_at", None)
+    out.pop("timings", None)
+    if isinstance(out.get("metadata"), dict):
+        meta = dict(out["metadata"])
+        meta.pop("generated_at", None)
+        meta.pop("phase_timings", None)
+        out["metadata"] = meta
+    return out
+
+
+def test_builtin_route_packs_and_inline_examples() -> None:
+    packs = load_builtin_route_packs()
+    assert len(packs) >= 1
+    seen_ids: set[str] = set()
+    checked = 0
+
+    for pack in packs:
+        assert pack.id.startswith("builtin:routes.")
+        assert pack.id not in seen_ids
+        seen_ids.add(pack.id)
+
+        for pos in pack.examples.get("positive", ()):
+            checked += 1
+            actual, expected = evaluate_route_example(pos, packs)
+            assert expected, f"Positive example {pos!r} must expect at least one route"
+            assert actual == expected, f"Pack {pack.id} failed positive example {pos!r}: {actual}"
+
+        for neg in pack.examples.get("negative", ()):
+            checked += 1
+            actual, expected = evaluate_route_example(neg, packs)
+            assert expected == []
+            assert actual == [], f"Pack {pack.id} matched negative example {neg!r}: {actual}"
+
+    assert checked >= 7
+
+
+def test_coverage_matrix_deterministic() -> None:
+    matrix_a = generate_coverage_matrix()
+    matrix_b = generate_coverage_matrix()
+    assert matrix_a == matrix_b
+    serialized = json.dumps(matrix_a, sort_keys=True)
+    assert "builtin:routes.litestar" in serialized
+
+    litestar = next(row for row in matrix_a if row["id"] == "builtin:routes.litestar")
+    assert litestar["language"] == "python"
+    assert litestar["framework"] == "litestar"
+    assert litestar["primitive"] == "controller_decorator"
+    assert litestar["supports_controller_inheritance"] is True
+    assert litestar["supports_standalone_functions"] is True
+    assert {"GET", "POST", "PUT", "PATCH", "DELETE"}.issubset(set(litestar["methods"]))
+    assert litestar["positive_examples"] >= 4
+    assert litestar["negative_examples"] >= 3
+
+    md = render_coverage_matrix_markdown()
+    assert "| Pack ID | Language | Framework |" in md
+    assert "`builtin:routes.litestar`" in md
+
+
+def test_litestar_controller_subclass_inheritance_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["litestar>=2.0"]\n',
+    )
+    _write(repo / "app" / "__init__.py", "")
+    _write(
+        repo / "app" / "base.py",
+        (
+            "from litestar import Controller\n\n"
+            "class SecureController(Controller):\n"
+            "    pass\n\n"
+            "class DomainBaseController(SecureController):\n"
+            "    pass\n"
+        ),
+    )
+    _write(
+        repo / "app" / "controllers.py",
+        (
+            "from litestar import get, post, route\n"
+            "from app.base import DomainBaseController\n\n"
+            "class ItemController(DomainBaseController):\n"
+            '    path = "/api/items"\n\n'
+            '    @get(operation_id="ListItems")\n'
+            "    async def list_items(self) -> list[str]:\n"
+            "        return []\n\n"
+            '    @post("/{item_id:int}/publish")\n'
+            "    async def publish_item(self, item_id: int) -> dict:\n"
+            '        return {"id": item_id}\n\n'
+            '    @route("/bulk", http_method=["PUT", "PATCH"])\n'
+            "    async def bulk_update(self) -> None:\n"
+            "        return None\n\n"
+            "    async def _helper(self) -> None:\n"
+            "        return None\n"
+        ),
+    )
+    _write(
+        repo / "app" / "standalone.py",
+        (
+            "from litestar import get\n\n"
+            '@get("/health")\n'
+            "async def health() -> dict:\n"
+            '    return {"ok": True}\n'
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]) for ep in eps}
+    assert ("GET", "/api/items", "app.controllers.ItemController.list_items") in got
+    assert (
+        "POST",
+        "/api/items/{item_id:int}/publish",
+        "app.controllers.ItemController.publish_item",
+    ) in got
+    assert ("PUT", "/api/items/bulk", "app.controllers.ItemController.bulk_update") in got
+    assert ("PATCH", "/api/items/bulk", "app.controllers.ItemController.bulk_update") in got
+    assert ("GET", "/health", "app.standalone.health") in got
+    assert all(ep["symbol_fqname"] != "app.controllers.ItemController._helper" for ep in eps)
+    assert all(ep["rule_id"] == "builtin:routes.litestar" for ep in eps)
+
+
+def test_litestar_negative_no_false_positives(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "mixed"\ndependencies = ["litestar>=2.0"]\n',
+    )
+    _write(repo / "app" / "__init__.py", "")
+    _write(
+        repo / "app" / "non_controller.py",
+        (
+            "from litestar import get\n\n"
+            "class PlainHelper:\n"
+            '    @get("/nope")\n'
+            "    def not_a_controller(self) -> None:\n"
+            "        pass\n"
+        ),
+    )
+    _write(
+        repo / "app" / "other_decorator.py",
+        (
+            "def get(path: str):\n"
+            "    return lambda fn: fn\n\n"
+            '@get("/custom-non-litestar")\n'
+            "def custom_fn() -> None:\n"
+            "    pass\n"
+        ),
+    )
+    _write(
+        repo / "tests" / "test_routes.py",
+        (
+            "from litestar import get\n\n"
+            '@get("/test-only")\n'
+            "def test_endpoint() -> None:\n"
+            "    pass\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    http_eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    assert http_eps == []
+
+
+def test_litestar_incremental_edit_equivalence(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache_inc = tmp_path / "cache-inc"
+    cache_full = tmp_path / "cache-full"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["litestar>=2.0"]\n',
+    )
+    _write(repo / "app" / "__init__.py", "")
+    _write(
+        repo / "app" / "ctrl.py",
+        (
+            "from litestar import Controller, get\n\n"
+            "class UsersController(Controller):\n"
+            '    path = "/users"\n\n'
+            '    @get("/")\n'
+            "    async def list_users(self) -> list[str]:\n"
+            "        return []\n"
+        ),
+    )
+    _index_entrypoints(repo, cache_inc, force_full=True)
+
+    _write(
+        repo / "app" / "ctrl.py",
+        (
+            "from litestar import Controller, get, post\n\n"
+            "class UsersController(Controller):\n"
+            '    path = "/v2/users"\n\n'
+            '    @get("/")\n'
+            "    async def list_users(self) -> list[str]:\n"
+            "        return []\n\n"
+            '    @post("/")\n'
+            "    async def create_user(self) -> dict:\n"
+            "        return {}\n"
+        ),
+    )
+    inc_graph, inc_eps = _index_entrypoints(repo, cache_inc, force_full=False)
+    full_graph, full_eps = _index_entrypoints(repo, cache_full, force_full=True)
+
+    assert _normalize_graph(inc_graph) == _normalize_graph(full_graph)
+    assert {(e["method"], e["route_or_trigger"], e["symbol_fqname"]) for e in inc_eps} == {
+        (e["method"], e["route_or_trigger"], e["symbol_fqname"]) for e in full_eps
+    }

@@ -30,6 +30,7 @@ from arch_indexer.config import (
 )
 from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
 from arch_indexer.core.entrypoints import list_entrypoint_files
+from arch_indexer.core.route_rules import DeclarativeRouteSource
 from arch_indexer.core.source_scope import (
     is_minified_or_bundled_js,
     is_test_path,
@@ -780,7 +781,11 @@ def _execute_tier2_plans(
     return {idx: res for (idx, _plan, _target_unit), res in zip(jobs, ordered_results, strict=True)}
 
 
-DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (OpenAPIRouteSource(), ProtoRouteSource())
+DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (
+    OpenAPIRouteSource(),
+    ProtoRouteSource(),
+    DeclarativeRouteSource(),
+)
 
 
 def _run_route_sources(

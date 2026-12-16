@@ -1,0 +1,1 @@
+Added declarative route-pack engine (`core/route_rules.py`), `rules/routes.toml` with the `controller_decorator` primitive and Litestar pack, deterministic coverage matrix generator, and `DeclarativeRouteSource` registration in `DEFAULT_ROUTE_SOURCES`.
