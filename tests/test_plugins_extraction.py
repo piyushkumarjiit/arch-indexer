@@ -778,7 +778,7 @@ axios.request({ url: '/api/request', method: 'post' });
         http_eps = {
             (e["method"], e["route_or_trigger"]) for e in res.entrypoints if e["kind"] == "http"
         }
-        assert http_eps == {("ALL", "/static"), ("GET", "/health")}
+        assert http_eps == {("GET", "/health")}
         api_calls = {
             e["route_or_trigger"]: e["method"] for e in res.entrypoints if e["kind"] == "api_call"
         }
@@ -1445,7 +1445,7 @@ cache.get('/key', fallback);
 """,
     )
     http = {(e["method"], e["route_or_trigger"]) for e in res.entrypoints if e["kind"] == "http"}
-    assert http == {("GET", "/users"), ("POST", "/items"), ("ALL", "/static")}
+    assert http == {("GET", "/users"), ("POST", "/items")}
 
 
 def test_typescript_route_handler_is_last_argument_and_import_resolved(tmp_path: Path):
@@ -1471,8 +1471,8 @@ def test_typescript_route_handler_is_last_argument_and_import_resolved(tmp_path:
     http = {e["route_or_trigger"]: (e["name"], e["symbol_fqname"]) for e in res.entrypoints}
     assert http == {
         "/users": ("listUsers", "handlers.listUsers"),
-        "/inline": ("/inline", None),
-        "/items": ("/items", None),
+        "/inline": ("/inline", "server.<module>#L7"),
+        "/items": ("create", "server.handlers.create"),
     }
 
 
