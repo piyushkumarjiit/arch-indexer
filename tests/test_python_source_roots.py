@@ -375,3 +375,24 @@ def test_namespace_mirror_subpackage_keeps_consistent_package_hierarchy(tmp_path
 
     targets = _call_targets(repo)
     assert ("src/pkg/x.py", "src.pkg.helper") in targets
+
+
+def test_non_python_directory_does_not_count_as_top_level_collision(tmp_path: Path) -> None:
+    """Directories named like a ``src`` package but holding no Python must not rename it.
+
+    A top-level ``app/`` with only frontend/data files and a ``tests/app/`` with only
+    fixtures are not importable modules, so ``src/app`` keeps the bare ``app`` fqnames.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "src/app/__init__.py", "def helper():\n    pass\n")
+    _write(repo / "src/app/main.py", "from app import helper\n\ndef run():\n    helper()\n")
+    _write(repo / "app/page.tsx", "export default function Page() {}\n")
+    _write(repo / "tests/app/fixtures/data.json", "{}\n")
+
+    cache: dict = {}
+    assert _module_info(repo, "src/app/__init__.py", cache)[:2] == ("app", "app")
+    assert _module_info(repo, "src/app/main.py", cache)[:2] == ("app.main", "app.main")
+
+    targets = _call_targets(repo)
+    assert ("src/app/main.py", "app.helper") in targets
