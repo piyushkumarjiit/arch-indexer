@@ -195,6 +195,34 @@ class FakeOrder(OrderServiceServicer):
     assert http_eps == []
 
 
+def test_unwired_proto_with_unrelated_bare_name_callable_emits_zero_routes(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proto-unrelated-callable"
+    _write(
+        repo / "proto/status/v1/status.proto",
+        """syntax = "proto3";
+package status.v1;
+
+service StatusService {
+  rpc Health(HealthRequest) returns (HealthResponse) {
+    option (google.api.http) = { get: "/api/v1/health" };
+  }
+}
+""",
+    )
+    _write(
+        repo / "src/db.py",
+        """class DB:
+    def Health(self):
+        return True
+""",
+    )
+    _, eps = _index_and_read(repo, tmp_path / "cache", force_full=True)
+    http_eps = [e for e in eps if e.get("kind") == "http"]
+    assert http_eps == []
+
+
 def test_proto_google_api_http_dedupes_against_openapi_and_excludes_generated(
     tmp_path: Path,
 ) -> None:

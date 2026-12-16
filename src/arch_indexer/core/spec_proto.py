@@ -487,28 +487,36 @@ class ProtoRouteSource:
             allow_cross = (not proto_units) or is_root
 
             for svc in pf.services:
-                svc_routes: list[dict[str, Any]] = []
-                corroborated = svc.name in wired_svcs
-
+                bindings = [
+                    (rpc, b, normalize_aip_path(b.path))
+                    for rpc in svc.rpcs
+                    for b in rpc.http_bindings
+                ]
+                if not bindings:
+                    continue
+                corroborated = svc.name in wired_svcs or any(
+                    (u, b.method, canonical_route_path(norm_path)) in existing_routes
+                    for _, b, norm_path in bindings
+                    for u in proto_units
+                )
+                if not corroborated:
+                    logger.info(
+                        "spec_proto: skipped %s service %s (no_verified_server_wiring)",
+                        rel_path,
+                        svc.name,
+                    )
+                    continue
                 for rpc in svc.rpcs:
                     if not rpc.http_bindings:
                         continue
                     sym_fq = _link_rpc_handler(rpc.name, by_name, proto_units, allow_cross)
-                    if sym_fq is not None:
-                        corroborated = True
                     for b in rpc.http_bindings:
-                        norm_path = normalize_aip_path(b.path)
-                        if any(
-                            (u, b.method, canonical_route_path(norm_path)) in existing_routes
-                            for u in proto_units
-                        ):
-                            corroborated = True
-                        svc_routes.append(
+                        results.append(
                             {
                                 "kind": "http",
                                 "name": f"{svc.name}.{rpc.name}",
                                 "method": b.method,
-                                "route_or_trigger": norm_path,
+                                "route_or_trigger": normalize_aip_path(b.path),
                                 "file_path": rel_path,
                                 "line": b.line,
                                 "col": 0,
@@ -519,13 +527,4 @@ class ProtoRouteSource:
                                 "rule_id": "route_source:proto",
                             }
                         )
-
-                if not corroborated:
-                    logger.info(
-                        "spec_proto: skipped %s service %s (no_verified_server_wiring)",
-                        rel_path,
-                        svc.name,
-                    )
-                    continue
-                results.extend(svc_routes)
         return results
