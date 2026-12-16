@@ -173,6 +173,102 @@ def _parse_json_value(raw: Any) -> Any:
         return None
 
 
+def _read_quoted_literal(s: str, start: int) -> tuple[str, int]:
+    """Read a quoted JS/TS string literal at ``start``; return ``(value, next_index)``."""
+    quote = s[start]
+    i = start + 1
+    n = len(s)
+    buf: list[str] = []
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            if i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+                continue
+            i += 1
+            break
+        if ch == quote:
+            return "".join(buf), i + 1
+        buf.append(ch)
+        i += 1
+    return "".join(buf), n
+
+
+def _extract_object_literal_kwargs(text: str, kwarg_names: set[str]) -> list[str]:
+    """Extract top-level string-literal property values from a JS/TS object-literal argument."""
+    s = text.lstrip()
+    if not s.startswith("{"):
+        return []
+    results: list[str] = []
+    n = len(s)
+    i = 1
+    depth = 1
+    expect_key = True
+    while i < n and depth > 0:
+        ch = s[i]
+        if ch in (" ", "\t", "\r", "\n"):
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "/":
+                nl = s.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = s.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+        if depth == 1 and expect_key:
+            expect_key = False
+            key: str | None = None
+            if ch in ("'", '"'):
+                key, i = _read_quoted_literal(s, i)
+            elif ch.isalpha() or ch in ("_", "$"):
+                j = i + 1
+                while j < n and (s[j].isalnum() or s[j] in ("_", "$")):
+                    j += 1
+                key = s[i:j]
+                i = j
+            if key is not None:
+                while i < n and s[i] in (" ", "\t", "\r", "\n"):
+                    i += 1
+                if i < n and s[i] == ":":
+                    i += 1
+                    while i < n and s[i] in (" ", "\t", "\r", "\n"):
+                        i += 1
+                    if i < n and s[i] in ("'", '"'):
+                        val, i = _read_quoted_literal(s, i)
+                        val_s = val.strip()
+                        if key in kwarg_names and val_s:
+                            results.append(val_s)
+                continue
+        if ch in ("'", '"', "`"):
+            _, i = _read_quoted_literal(s, i)
+            continue
+        if ch in ("{", "[", "("):
+            depth += 1
+        elif ch in ("}", "]", ")"):
+            depth -= 1
+        elif ch == "," and depth == 1:
+            expect_key = True
+        i += 1
+    return results
+
+
+def _resolve_arg_value(
+    item: dict[str, Any], file_path: str, literal_consts: dict[tuple[str, str], str]
+) -> str | None:
+    arg_kind = item.get("kind")
+    arg_text = str(item.get("text") or "")
+    if arg_kind == "literal":
+        return _unwrap_arg_literal(arg_text)
+    if arg_kind == "ref":
+        return literal_consts.get((file_path, arg_text.strip()))
+    return None
+
+
 def collect_call_arg_site_overrides(
     fact_rows: list[dict[str, Any]],
     *,
@@ -208,45 +304,45 @@ def collect_call_arg_site_overrides(
         args = _parse_json_value(fact.get("args_json"))
         if not isinstance(args, list) or not args:
             continue
-        target_arg: dict[str, Any] | None = None
+        file_path = str(fact["file_path"])
+        candidates: list[str] = []
         for item in args:
             if not isinstance(item, dict):
                 continue
             name = item.get("name")
             if isinstance(name, str) and name in kwarg_names:
-                target_arg = item
-                break
-        if target_arg is None:
-            for item in args:
-                if isinstance(item, dict) and item.get("pos") == 0 and not item.get("name"):
-                    target_arg = item
-                    break
-        if target_arg is None:
-            continue
-
-        file_path = str(fact["file_path"])
-        arg_kind = target_arg.get("kind")
-        arg_text = str(target_arg.get("text") or "")
-        if arg_kind == "literal":
-            resolved_arg = _unwrap_arg_literal(arg_text)
-        elif arg_kind == "ref":
-            resolved_arg = literal_consts.get((file_path, arg_text.strip()))
-        else:
-            resolved_arg = None
-        if not resolved_arg:
+                val = _resolve_arg_value(item, file_path, literal_consts)
+                if val:
+                    candidates.append(val)
+        for item in args:
+            if isinstance(item, dict) and item.get("kind") == "other":
+                candidates.extend(
+                    _extract_object_literal_kwargs(str(item.get("text") or ""), kwarg_names)
+                )
+        for item in args:
+            if isinstance(item, dict) and item.get("pos") == 0 and not item.get("name"):
+                val = _resolve_arg_value(item, file_path, literal_consts)
+                if val:
+                    candidates.append(val)
+        if not candidates:
             continue
 
         line = int(fact["line"])
         eco = ecos.get(file_path)
-        for callee in (fact.get("name_fqname"), fact.get("name_text")):
-            callee_s = str(callee or "").strip()
-            if not callee_s:
-                continue
-            classified = active_classifier.classify_call_arg_rule(
-                callee_s, resolved_arg, ecosystem=eco
-            )
-            if classified is not None:
-                overrides[(file_path, line)] = (classified, callee_s)
+        matched = False
+        for candidate in candidates:
+            for callee in (fact.get("name_fqname"), fact.get("name_text")):
+                callee_s = str(callee or "").strip()
+                if not callee_s:
+                    continue
+                classified = active_classifier.classify_call_arg_rule(
+                    callee_s, candidate, ecosystem=eco
+                )
+                if classified is not None:
+                    overrides[(file_path, line)] = (classified, callee_s)
+                    matched = True
+                    break
+            if matched:
                 break
     return overrides
 
@@ -300,11 +396,11 @@ def _collect_boundaries(
         classify_as: str | None = None,
     ) -> None:
         override = site_overrides.get((file_path, int(line)))
-        if override is not None and (
+        is_override = override is not None and (
             token == override[1] or token.startswith((f"{override[1]}.", f"{override[1]}("))
-        ):
+        )
+        if is_override:
             classified = override[0]
-            seen_call_arg_sites.add((file_path, int(line)))
         else:
             classified = classify(classify_as or token, ecos.get(file_path))
         if classified is None:
@@ -318,7 +414,12 @@ def _collect_boundaries(
         if not allow_edge:
             return
         if ref_role is not None and ref_role != RefRole.UNKNOWN:
-            if ref_role != RefRole.METHOD_CALL:
+            allowed_roles = (
+                (RefRole.METHOD_CALL, RefRole.CONSTRUCTOR_CALL)
+                if is_override
+                else (RefRole.METHOD_CALL,)
+            )
+            if ref_role not in allowed_roles:
                 return
         else:
             if ref_kind in ("type", "import"):
@@ -331,6 +432,8 @@ def _collect_boundaries(
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
+        if is_override:
+            seen_call_arg_sites.add((file_path, int(line)))
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
