@@ -439,11 +439,9 @@ def _source_root_parts(
     return []
 
 
-def _has_module_file(base: Path, parts: list[str]) -> bool:
-    module_dir = base.joinpath(*parts)
-    return (module_dir / "__init__.py").is_file() or module_dir.with_name(
-        f"{parts[-1]}.py"
-    ).is_file()
+def _has_top_level_module(base: Path, top: str) -> bool:
+    """Return True if ``base`` has a ``top`` directory (package or namespace) or ``top.py``."""
+    return (base / top).is_dir() or (base / f"{top}.py").is_file()
 
 
 def _module_info(
@@ -476,8 +474,7 @@ def _module_info(
         parts = parts[len(matched_sr) :]
         project_dir = repo_root.joinpath(*root_parts)
         if not any(
-            _has_module_file(project_dir.joinpath(*sr), parts[:1])
-            or _has_module_file(project_dir.joinpath(*sr), parts)
+            _has_top_level_module(project_dir.joinpath(*sr), parts[0])
             for sr in ((), *src_roots)
             if sr != matched_sr
         ):

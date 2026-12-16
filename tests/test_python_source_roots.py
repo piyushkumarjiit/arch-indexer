@@ -323,3 +323,55 @@ def test_top_level_script_imports_top_level_module_over_src_module(tmp_path: Pat
     targets = _call_targets(repo)
     assert ("app2.py", "utils.u") in targets
     assert ("src/app.py", "src.utils.u") in targets
+
+
+def test_namespace_mirror_module_keeps_consistent_package_hierarchy(tmp_path: Path) -> None:
+    """A namespace mirror ``tests/pkg/a.py`` must keep ``src/pkg`` under one prefix.
+
+    Without ``tests/pkg/__init__.py``, ``src/pkg/__init__.py`` must still be stored as
+    ``src.pkg`` alongside ``src.pkg.a`` and ``src.pkg.x`` so ``from pkg import helper``
+    in ``src/pkg/x.py`` resolves to ``src.pkg.helper`` rather than splitting ``pkg``.
+    """
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "src/pkg/__init__.py", "def helper():\n    pass\n")
+    _write(repo / "src/pkg/a.py", "def a_fn():\n    pass\n")
+    _write(
+        repo / "src/pkg/x.py",
+        "from pkg import helper\n\ndef run():\n    helper()\n",
+    )
+    _write(repo / "tests/pkg/a.py", "def test_a():\n    pass\n")
+
+    cache: dict = {}
+    assert _module_info(repo, "src/pkg/__init__.py", cache)[:2] == ("src.pkg", "pkg")
+    assert _module_info(repo, "src/pkg/a.py", cache)[:2] == ("src.pkg.a", "pkg.a")
+    assert _module_info(repo, "src/pkg/x.py", cache)[:2] == ("src.pkg.x", "pkg.x")
+    assert _module_info(repo, "tests/pkg/a.py", cache)[:2] == ("tests.pkg.a", "pkg.a")
+
+    targets = _call_targets(repo)
+    assert ("src/pkg/x.py", "src.pkg.helper") in targets
+
+
+def test_namespace_mirror_subpackage_keeps_consistent_package_hierarchy(tmp_path: Path) -> None:
+    """A namespace mirror ``tests/pkg/sub/__init__.py`` must keep ``src/pkg`` under one prefix."""
+    repo = tmp_path / "proj"
+    _write(repo / "pyproject.toml", '[tool.ruff]\nsrc = ["src", "tests"]\n')
+    _write(repo / "src/pkg/__init__.py", "def helper():\n    pass\n")
+    _write(repo / "src/pkg/sub/__init__.py", "def sub_fn():\n    pass\n")
+    _write(
+        repo / "src/pkg/x.py",
+        "from pkg import helper\n\ndef run():\n    helper()\n",
+    )
+    _write(repo / "tests/pkg/sub/__init__.py", "def test_sub():\n    pass\n")
+
+    cache: dict = {}
+    assert _module_info(repo, "src/pkg/__init__.py", cache)[:2] == ("src.pkg", "pkg")
+    assert _module_info(repo, "src/pkg/sub/__init__.py", cache)[:2] == ("src.pkg.sub", "pkg.sub")
+    assert _module_info(repo, "src/pkg/x.py", cache)[:2] == ("src.pkg.x", "pkg.x")
+    assert _module_info(repo, "tests/pkg/sub/__init__.py", cache)[:2] == (
+        "tests.pkg.sub",
+        "pkg.sub",
+    )
+
+    targets = _call_targets(repo)
+    assert ("src/pkg/x.py", "src.pkg.helper") in targets
