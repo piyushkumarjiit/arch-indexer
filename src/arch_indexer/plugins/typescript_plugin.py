@@ -60,6 +60,18 @@ TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 # Only the global fetch callees are HTTP calls; other ``*.fetch`` methods are unrelated.
 GLOBAL_FETCH_CALLEES = ("fetch", "window.fetch", "globalThis.fetch", "self.fetch")
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
+_HTTP_CLIENT_CALL_RE = re.compile(
+    r"(?:[\w$.]+\.)?(axios|got|ky)(?:\.(get|post|put|delete|patch|head|request))?"
+)
+_ABS_HTTP_HOST_RE = re.compile(r"^https?://([A-Za-z0-9][A-Za-z0-9._-]*)(?::\d{1,5})?(?:[/?#{}]|$)")
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+
+
+def _is_non_local_http_url(value: str) -> bool:
+    """Return True when ``value`` is an absolute ``http(s)://`` URL with a non-local host."""
+    m = _ABS_HTTP_HOST_RE.match(value.strip())
+    return bool(m) and m.group(1).lower() not in _LOCAL_HTTP_HOSTS
+
 
 # Calls that build an Express app/router; their bound names register routes.
 EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
@@ -4434,19 +4446,17 @@ class TypeScriptPlugin(LanguagePlugin):
                                 if route_url:
                                     api_call = (f"{recv_name}.open", verb.upper(), route_url)
                     if api_call is None:
-                        axios_match = re.fullmatch(
-                            r"(?:[\w$.]+\.)?axios(?:\.(get|post|put|delete|patch|request))?",
-                            fn_text,
-                        )
-                        if axios_match:
-                            axios_method = (axios_match.group(1) or "").upper()
-                            if axios_method in ("", "REQUEST"):
-                                # axios(url[, config]) / axios(config) / axios.request(config)
-                                url_value = _string_value(first, source_bytes)
+                        client_match = _HTTP_CLIENT_CALL_RE.fullmatch(fn_text)
+                        if client_match:
+                            client_method = (client_match.group(2) or "").upper()
+                            if client_method in ("", "REQUEST"):
+                                # client(url[, config]) / client(config) / axios.request(config)
+                                url_value = _extract_http_route_url(first, source_bytes)
                                 config = second if url_value is not None else first
                                 if url_value is None:
-                                    url_value = _string_value(
-                                        _object_property(config, "url", source_bytes), source_bytes
+                                    url_value = _extract_http_route_url(
+                                        _object_property(config, "url", source_bytes),
+                                        source_bytes,
                                     )
                                 method = (
                                     _string_value(
@@ -4456,11 +4466,16 @@ class TypeScriptPlugin(LanguagePlugin):
                                     or "GET"
                                 )
                             else:
-                                url_value = _string_value(first, source_bytes)
-                                method = axios_method
-                            api_call = (fn_text, method.upper(), url_value or "axios")
+                                url_value = _extract_http_route_url(first, source_bytes)
+                                method = client_method
+                            if url_value:
+                                api_call = (fn_text, method.upper(), url_value)
 
-                    if api_call is not None and not is_legacy_test_only:
+                    if (
+                        api_call is not None
+                        and not is_legacy_test_only
+                        and not _is_non_local_http_url(api_call[2])
+                    ):
                         entrypoints.append(
                             {
                                 "kind": "api_call",

@@ -829,7 +829,7 @@ def test_flow_trace_errors_for_module_level_typescript_api_call(tmp_path: Path, 
         """\
 const payload = {};
 
-fetch("https://api.example.test/data", payload);
+fetch("/api/data", payload);
 
 export function unrelated(): number {
   return 1;

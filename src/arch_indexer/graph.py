@@ -34,6 +34,7 @@ from arch_indexer.core.http_wrappers import (  # noqa: F401
     _http_wrappers,
     _unquote_arg,
 )
+from arch_indexer.core.parts import _UI_DEPS
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.rule_engine import ScopeOptions
 from arch_indexer.core.symbol_roles import (
@@ -154,6 +155,130 @@ def _is_absolute_http_url(value: str) -> bool:
     if not m:
         return False
     return bool(urlparse(m.group(0)).hostname)
+
+
+def _is_non_local_http_url(value: str) -> bool:
+    """Return True when ``value`` is an absolute ``http(s)://`` URL with a non-local host."""
+    m = _URL_LITERAL_RE.match(value.strip())
+    if not m:
+        return False
+    host = m.group(1).split(":", 1)[0].lower()
+    return bool(host) and host not in _LOCAL_HOSTS
+
+
+_FRONTEND_EXTS = (".tsx", ".jsx", ".vue", ".svelte")
+_FRONTEND_DIR_SEGS = frozenset({"frontend", "web", "client", "ui", "components", "pages"})
+_BACKEND_DIR_SEGS = frozenset(
+    {
+        "server",
+        "backend",
+        "worker",
+        "workers",
+        "jobs",
+        "cron",
+        "lambda",
+        "functions",
+        "notification-providers",
+    }
+)
+_FRONTEND_IMPORT_ROOTS = frozenset(
+    {"react", "vue", "svelte", "next", "nuxt", "astro", "solid-js", "preact", "@angular"}
+)
+_BACKEND_IMPORT_ROOTS = frozenset(
+    {
+        "express",
+        "fastify",
+        "koa",
+        "hono",
+        "@nestjs",
+        "http",
+        "https",
+        "node:http",
+        "node:https",
+        "nodemailer",
+    }
+)
+
+
+def _non_frontend_files(
+    file_rows: list[dict[str, Any]],
+    entrypoint_rows: list[dict[str, Any]],
+    fact_rows: list[dict[str, Any]],
+    repo: Path,
+) -> set[str]:
+    """Return relative file paths that belong to non-frontend (server/backend) units."""
+    http_ep_files = {
+        str(ep["file_path"])
+        for ep in entrypoint_rows
+        if ep.get("kind") == "http" and ep.get("file_path")
+    }
+    fe_import_files: set[str] = set()
+    be_import_files: set[str] = set()
+    for fact in fact_rows:
+        if fact.get("kind") != "import":
+            continue
+        fp = str(fact.get("file_path") or "")
+        name = str(fact.get("name_text") or "").strip().lower()
+        head = name.split("/", 1)[0]
+        if head in _FRONTEND_IMPORT_ROOTS or name in _FRONTEND_IMPORT_ROOTS:
+            fe_import_files.add(fp)
+        elif head in _BACKEND_IMPORT_ROOTS or name in _BACKEND_IMPORT_ROOTS:
+            be_import_files.add(fp)
+
+    pkg_cache: dict[Path, bool] = {}
+
+    def _pkg_is_backend_only(rel: str) -> bool:
+        cur = (repo / rel).parent
+        while True:
+            if cur in pkg_cache:
+                return pkg_cache[cur]
+            pkg_file = cur / "package.json"
+            if pkg_file.is_file():
+                try:
+                    pkg = json.loads(pkg_file.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    pkg = {}
+                deps: set[str] = set()
+                if isinstance(pkg, dict):
+                    for sec in ("dependencies", "devDependencies", "peerDependencies"):
+                        if isinstance(pkg.get(sec), dict):
+                            deps.update(str(k).lower() for k in pkg[sec])
+                be_fw = {"express", "fastify", "koa", "hono", "@nestjs/core"}
+                is_be = bool(deps & be_fw) and not bool(deps & _UI_DEPS)
+                pkg_cache[cur] = is_be
+                return is_be
+            if cur == repo or cur.parent == cur:
+                pkg_cache[cur] = False
+                return False
+            cur = cur.parent
+
+    result: set[str] = set()
+    for row in file_rows:
+        fp = str(row.get("path") or "")
+        if not fp:
+            continue
+        lower = fp.lower()
+        if lower.endswith(_FRONTEND_EXTS) or fp in fe_import_files:
+            continue
+        segs = set(lower.split("/")[:-1])
+        has_fe_dir = bool(segs & _FRONTEND_DIR_SEGS)
+        has_be_dir = bool(segs & _BACKEND_DIR_SEGS)
+        if has_fe_dir and not has_be_dir:
+            continue
+        if fp in http_ep_files or fp in be_import_files or has_be_dir or _pkg_is_backend_only(fp):
+            result.add(fp)
+    return result
+
+
+def _is_frontend_api_call(
+    ep: dict[str, Any], non_frontend_files: set[str] | frozenset[str]
+) -> bool:
+    """Return True when an ``api_call`` entrypoint represents a frontend relative-URL call."""
+    if ep.get("kind") != "api_call":
+        return False
+    if str(ep.get("file_path") or "") in non_frontend_files:
+        return False
+    return not _is_non_local_http_url(str(ep.get("route_or_trigger") or ""))
 
 
 def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
@@ -1222,11 +1347,19 @@ def _collect_infra_boundaries(
                         continue
                     parsed = urlparse(um.group(0))
                     if parsed.hostname:
+                        host_l = parsed.hostname.lower()
                         enc = _enclosing_symbol(symbols_by_file, rel, idx)
-                        if enc:
+                        if enc and enc.get("kind") != "class":
                             symbol_host_bindings.setdefault(enc["fqname"], []).append(
-                                (parsed.hostname.lower(), {"path": rel, "line": idx})
+                                (host_l, {"path": rel, "line": idx})
                             )
+                        else:
+                            file_host_bindings.setdefault(rel, []).append(
+                                (host_l, um.group(0), idx, rel)
+                            )
+                            ident = _extract_env_lhs_ident(line, um.start(), rel)
+                            if ident:
+                                file_host_idents.setdefault((rel, idx, host_l), set()).add(ident)
 
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
@@ -1291,10 +1424,21 @@ def _collect_infra_boundaries(
             )
         return single_client_cache[fp]
 
+    def _binding_matches_text(
+        fp: str, hit: tuple[str, str, int, str], text: str, tokens: set[str]
+    ) -> bool:
+        host, key_or_lit, line_no, _ = hit
+        if ("://" in key_or_lit or "." in key_or_lit) and key_or_lit in text:
+            return True
+        idents = set(file_host_idents.get((fp, line_no, host), ()))
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_or_lit):
+            idents.add(key_or_lit)
+        return bool(idents & tokens)
+
     def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
         if _is_single_client_file(fp):
             return True
-        host, key_or_lit, line_no, _ = hit
+        _host, _key_or_lit, line_no, _ = hit
         sym = symbols_by_fqname.get(source_fq)
         s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)
         if s_start and s_end and s_start <= line_no <= s_end:
@@ -1313,33 +1457,46 @@ def _collect_infra_boundaries(
             )
             body_cache[source_fq] = (body, set(re.findall(r"\w+", body)))
         body, tokens = body_cache[source_fq]
-        if ("://" in key_or_lit or "." in key_or_lit) and key_or_lit in body:
-            return True
-        idents = set(file_host_idents.get((fp, line_no, host), ()))
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_or_lit):
-            idents.add(key_or_lit)
-        return bool(idents & tokens)
+        return _binding_matches_text(fp, hit, body, tokens)
 
-    def best_host_for(source_fq: str, file_path: str) -> tuple[str, dict[str, Any]] | None:
+    def best_host_for(
+        source_fq: str, file_path: str, line: int | None = None
+    ) -> tuple[str, dict[str, Any]] | None:
         sym_hits = symbol_host_bindings.get(source_fq)
+        if sym_hits and line is not None:
+            for host, ev in sym_hits:
+                if ev.get("path") == file_path and ev.get("line") == line:
+                    return host, ev
+        f_hits = file_host_bindings.get(file_path)
+        eligible = [h for h in f_hits if _hit_eligible(source_fq, file_path, h)] if f_hits else []
+        if eligible and line is not None:
+            for host, _k, line_no, ev_path in eligible:
+                if line_no == line and host not in _LOCAL_HOSTS:
+                    return host, {"path": ev_path, "line": line_no}
+            lines = file_lines_by_path.get(file_path, ())
+            if 1 <= line <= len(lines):
+                call_line = lines[line - 1]
+                call_tokens = set(re.findall(r"\w+", call_line))
+                for h in eligible:
+                    if h[0] not in _LOCAL_HOSTS and _binding_matches_text(
+                        file_path, h, call_line, call_tokens
+                    ):
+                        return h[0], {"path": h[3], "line": h[2]}
         if sym_hits:
             return sym_hits[0]
-        f_hits = file_host_bindings.get(file_path)
-        if f_hits:
-            eligible = [h for h in f_hits if _hit_eligible(source_fq, file_path, h)]
-            for host, _k, line_no, ev_path in eligible:
-                if host in sidecars_by_host:
-                    return host, {"path": ev_path, "line": line_no}
-            for host, _k, line_no, ev_path in eligible:
-                if host not in _LOCAL_HOSTS:
-                    return host, {"path": ev_path, "line": line_no}
+        for host, _k, line_no, ev_path in eligible:
+            if host in sidecars_by_host:
+                return host, {"path": ev_path, "line": line_no}
+        for host, _k, line_no, ev_path in eligible:
+            if host not in _LOCAL_HOSTS:
+                return host, {"path": ev_path, "line": line_no}
         return None
 
     for cand in boundary_candidates:
         if cand["target"] != "ext:http":
             remaining_candidates.append(cand)
             continue
-        hit = best_host_for(cand["source_fqname"], cand["file"])
+        hit = best_host_for(cand["source_fqname"], cand["file"], cand.get("line"))
         if hit is None:
             remaining_candidates.append(cand)
             continue
@@ -1945,6 +2102,12 @@ def build_graph(
         _bound_entry(row, callers_by_file, module_fq_by_file, block_fq_by_file_line)
         for row in entrypoint_rows
     ]
+    non_frontend_files = _non_frontend_files(all_file_rows, entrypoint_rows, all_fact_rows, repo)
+    entrypoint_rows = [
+        ep
+        for ep in entrypoint_rows
+        if ep.get("kind") != "api_call" or _is_frontend_api_call(ep, non_frontend_files)
+    ]
     entrypoint_nodes, handler_to_nodes = _entrypoint_nodes(
         entrypoint_rows, module_by_file, tier_by_file
     )
@@ -1997,11 +2160,15 @@ def build_graph(
         include_tests=include_tests,
         repo=repo,
     )
-    wrapper_internal_sites = wrapper_analysis["wrapper_internal_sites"]
+    wrapper_internal_sites = {
+        site
+        for site in wrapper_analysis["wrapper_internal_sites"]
+        if site[0] not in non_frontend_files
+    }
     suppressed_http_sites = {
         (ep["file_path"], int(ep["line"]))
         for ep in entrypoint_rows
-        if ep.get("kind") == "api_call"
+        if _is_frontend_api_call(ep, non_frontend_files)
         and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
     } | wrapper_internal_sites
     call_arg_overrides = collect_call_arg_site_overrides(
@@ -2261,7 +2428,11 @@ def build_graph(
         repo=repo,
         analysis=wrapper_analysis,
     )
+    kept_wrapper_ids: set[str] = set()
     for wc in wrapper_calls:
+        if wc["file"] in non_frontend_files or _is_non_local_http_url(str(wc.get("path") or "")):
+            continue
+        kept_wrapper_ids.add(wc["id"])
         entrypoint_nodes.append(
             {
                 "id": wc["id"],
@@ -2280,6 +2451,9 @@ def build_graph(
                 },
             }
         )
+    wrapper_caller_edges = [
+        edge for edge in wrapper_caller_edges if edge["fe_id"] in kept_wrapper_ids
+    ]
 
     plugin_api_calls = [
         {

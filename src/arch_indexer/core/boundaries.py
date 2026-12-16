@@ -16,7 +16,16 @@ from arch_indexer.core.rule_engine import BoundaryRule, is_request_call
 from arch_indexer.enclosing import resolve_enclosing_symbol
 
 _REVERSE_DOMAIN_TLDS = REVERSE_DOMAIN_TLDS
+_GLOBAL_HTTP_CALLEES = frozenset({"fetch", "window.fetch", "globalThis.fetch", "self.fetch"})
+_JS_TS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 _enclosing_symbol = resolve_enclosing_symbol
+
+
+def _is_js_ts_file(file_path: str, ecos: dict[str, str]) -> bool:
+    eco = ecos.get(file_path)
+    if eco is not None:
+        return eco == "npm"
+    return file_path.endswith(_JS_TS_SUFFIXES)
 
 
 def _graph_token_classifier(
@@ -402,7 +411,12 @@ def _collect_boundaries(
         if is_override:
             classified = override[0]
         else:
-            classified = classify(classify_as or token, ecos.get(file_path))
+            effective_token = classify_as or (
+                "fetch"
+                if token in _GLOBAL_HTTP_CALLEES and _is_js_ts_file(file_path, ecos)
+                else token
+            )
+            classified = classify(effective_token, ecos.get(file_path))
         if classified is None:
             return
         boundary, kind, canonical, _label, rule_id = classified
@@ -446,7 +460,11 @@ def _collect_boundaries(
         fqname = row["symbol_fqname"]
         if fqname in symbols_by_fqname:
             continue
-        if _external_root(fqname) in external_roots:
+        if _external_root(fqname) in external_roots or (
+            row.get("ref_kind") == "call"
+            and fqname in _GLOBAL_HTTP_CALLEES
+            and _is_js_ts_file(row["file_path"], ecos)
+        ):
             consider(
                 fqname,
                 row["file_path"],
