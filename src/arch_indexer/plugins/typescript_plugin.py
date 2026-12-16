@@ -2669,11 +2669,14 @@ def _resolve_express_handler_ref(
     file_imports: dict[str, str],
     singleton_classes: dict[str, str] | None,
     source_bytes: bytes,
+    callable_fqnames: set[str],
 ) -> tuple[str, str | None, int | None]:
     """Resolve Express handler to ``(name, symbol_fqname, block_end_line)``.
 
-    Other than inline callbacks and ``.bind`` on a member,
-    call-wrapped handlers stay unbound.
+    A call-wrapped handler binds to the member before ``.bind``, or to the
+    wrapper's first argument only when that resolves to a known function or
+    method (``asyncHandler(getUser)``); classes, services, and other
+    arguments leave the route unbound.
     """
     target = _unwrap_ts_value(handler_node)
     ref = _express_handler_ref(
@@ -2702,6 +2705,22 @@ def _resolve_express_handler_ref(
                 )
                 if ref is not None:
                     return ref[0], ref[1], None
+        else:
+            args = _arg_nodes(target.child_by_field_name("arguments"))
+            ref = (
+                _express_handler_ref(
+                    _unwrap_ts_value(args[0]),
+                    call_node,
+                    module_name,
+                    file_imports,
+                    singleton_classes,
+                    source_bytes,
+                )
+                if args
+                else None
+            )
+            if ref is not None and ref[1] in callable_fqnames:
+                return ref[0], ref[1], None
     return "", None, None
 
 
@@ -3533,6 +3552,9 @@ class TypeScriptPlugin(LanguagePlugin):
         parsed_files: list[tuple[str, str, bytes, Any]] = []
         singleton_classes: dict[str, str] = {}
         class_bases: dict[str, list[str]] = {}
+        callable_fqnames = {
+            s["fqname"] for s in symbol_records if s.get("kind") in ("function", "method")
+        }
         scanned_singletons: set[str] = set()
         imported_targets: set[str] = set()
         reexport_cache: dict[str, _BarrelReexports] = {}
@@ -3713,6 +3735,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 ts_resolver=ts_resolver,
                 cjs_defaults=cjs_defaults,
                 express_mounts=express_mounts,
+                callable_fqnames=callable_fqnames,
             )
 
         _apply_express_mount_prefixes(entrypoints, express_mounts)
@@ -3767,6 +3790,7 @@ class TypeScriptPlugin(LanguagePlugin):
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
+        callable_fqnames: set[str] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -4352,6 +4376,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     file_imports,
                                     singleton_classes,
                                     source_bytes,
+                                    callable_fqnames or set(),
                                 )
                             )
                             ep_dict: dict[str, Any] = {
