@@ -189,3 +189,103 @@ def test_parse_csproj_ignores_entities(tmp_path: Path) -> None:
     assert result["name"] == "&lol9;"
     assert result["root_namespace"] == "&xxe;"
     assert result["package_references"] == ["&xxe;"]
+
+
+def test_parse_nuget_xml_extracts_packages_and_ignores_entities(tmp_path: Path) -> None:
+    from arch_indexer.dependencies import _parse_nuget_xml
+
+    props = tmp_path / "Directory.Packages.props"
+    props.write_text(
+        "<Project>\n"
+        "  <!-- <PackageVersion Include=\"Ignored\" /> -->\n"
+        "  <ItemGroup>\n"
+        '    <PackageVersion Include="Serilog" Version="3.1.1" />\n'
+        '    <PackageReference Update="Dapper" Version="2.1.35" />\n'
+        '    <PackageReference Include="$(DynamicPkg)" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    assert _parse_nuget_xml(props, "Directory.Packages.props") == [
+        ("nuget", "Serilog", 4),
+        ("nuget", "Dapper", 5),
+    ]
+
+    pkg_cfg = tmp_path / "packages.config"
+    pkg_cfg.write_text(
+        "<packages>\n"
+        '  <package id="Newtonsoft.Json" version="13.0.3" targetFramework="net48" />\n'
+        "</packages>\n",
+        encoding="utf-8",
+    )
+    assert _parse_nuget_xml(pkg_cfg, "packages.config") == [("nuget", "Newtonsoft.Json", 2)]
+
+    bomb = tmp_path / "Bomb.csproj"
+    bomb.write_text(
+        '<?xml version="1.0"?>\n'
+        '<!DOCTYPE Project [<!ENTITY xxe "TOP-SECRET">]>\n'
+        '<Project><ItemGroup><PackageReference Include="&xxe;" /></ItemGroup></Project>\n',
+        encoding="utf-8",
+    )
+    rows = _parse_nuget_xml(bomb, "Bomb.csproj")
+    assert rows == [("nuget", "&xxe;", 3)]
+
+
+def test_csharp_positional_record_namespace_using_and_type_resolution(tmp_path: Path) -> None:
+    (tmp_path / "App.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\" />\n", encoding="utf-8")
+    (tmp_path / "Base.cs").write_text(
+        "namespace Domain.Models;\n\n"
+        "public record User(int Id);\n\n"
+        "public class BaseService\n"
+        "{\n"
+        "    public BaseService() {}\n"
+        "    public void ExternalMethod() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "PartA.cs").write_text(
+        "namespace Api.Services\n"
+        "{\n"
+        "    using Domain.Models;\n\n"
+        "    public partial class PartialWorker : BaseService\n"
+        "    {\n"
+        "        public PartialWorker() {}\n"
+        "    }\n\n"
+        "    public record Admin(int Id) : User(Id);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "PartB.cs").write_text(
+        "namespace Api.Services\n"
+        "{\n"
+        "    public partial class PartialWorker : PartialBase {}\n"
+        "    public class PartialBase\n"
+        "    {\n"
+        "        public PartialBase() {}\n"
+        "    }\n"
+        "    public class MethodNamedBase : ExternalMethod {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    plugin = CSharpPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    unit = units[0]
+    defs = plugin.extract_definitions(unit)
+    all_fqs = {s["fqname"] for s in defs[1]} | {"Other.Unit.CrossType", "Other.Unit.CrossType.Ctor"}
+    res = plugin.index_unit_tier2(
+        unit,
+        symbol_context={"fqnames": {"csharp": all_fqs}},
+        definitions=defs,
+    )
+
+    rels = {(r["source_fqname"], r["target_fqname"], r["kind"]) for r in res.symbol_relations}
+    assert ("Api.Services.Admin", "Domain.Models.User", "extends") in rels
+    assert ("Api.Services.PartialWorker", "Domain.Models.BaseService", "extends") in rels
+    assert ("Api.Services.PartialWorker", "Api.Services.PartialBase", "extends") in rels
+    assert ("Api.Services.MethodNamedBase", "ExternalMethod", "extends") in rels
+    assert ("Api.Services.MethodNamedBase", "Domain.Models.BaseService.ExternalMethod", "extends") not in rels
+
+    import_refs = {(r["file_path"], r["symbol_fqname"]) for r in res.references if r["ref_kind"] == "import"}
+    assert ("PartA.cs", "Domain.Models") in import_refs

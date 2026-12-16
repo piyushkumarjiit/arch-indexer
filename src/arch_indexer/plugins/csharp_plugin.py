@@ -142,6 +142,12 @@ def _strip_generics(name: str) -> str:
 
 
 def _base_type_name(node: Node, src: bytes) -> str:
+    if node.type == "argument_list":
+        return ""
+    if node.type == "primary_constructor_base_type":
+        type_node = node.child_by_field_name("type")
+        if type_node is not None:
+            return _base_type_name(type_node, src)
     if node.type == "generic_name":
         for child in node.children:
             if child.type in ("identifier", "qualified_name"):
@@ -162,6 +168,16 @@ def _primary_namespace(root: Node, src: bytes, fallback: str) -> str:
             if name:
                 return name
     return fallback
+
+
+def _iter_using_directives(container: Node) -> Iterator[Node]:
+    for child in container.children:
+        if child.type == "using_directive":
+            yield child
+        elif child.type == "namespace_declaration":
+            body = child.child_by_field_name("body")
+            if body is not None:
+                yield from _iter_using_directives(body)
 
 
 def _walk_types(
@@ -368,7 +384,7 @@ class CSharpPlugin(LanguagePlugin):
         imported_ns: list[str] = []
         aliases: dict[str, str] = {}
         _kinds = ("identifier", "qualified_name", "generic_name")
-        for child in root.children:
+        for child in _iter_using_directives(root):
             if child.type != "using_directive":
                 continue
             alias_node = child.child_by_field_name("name")
@@ -421,7 +437,8 @@ class CSharpPlugin(LanguagePlugin):
             definitions if definitions is not None else self.extract_definitions(unit)
         )
         type_kinds: dict[str, str] = {}
-        type_by_name: dict[str, list[str]] = {}
+        local_non_types: set[str] = set()
+        type_by_name_sets: dict[str, set[str]] = {}
         known_ns: set[str] = {f["module"] for f in file_records if f.get("module")}
         ctx_fqs = symbol_context.get("fqnames", {}).get("csharp", ()) if symbol_context else ()
         known_fqs: set[str] = set(ctx_fqs)
@@ -429,9 +446,16 @@ class CSharpPlugin(LanguagePlugin):
             if sym["kind"] in ("class", "interface", "struct", "record", "enum"):
                 type_kinds[sym["fqname"]] = sym["kind"]
                 known_fqs.add(sym["fqname"])
-                type_by_name.setdefault(sym["name"], []).append(sym["fqname"])
-        for fq in known_fqs - type_kinds.keys():
-            type_by_name.setdefault(fq.rsplit(".", 1)[-1], []).append(fq)
+                type_by_name_sets.setdefault(sym["name"], set()).add(sym["fqname"])
+            else:
+                local_non_types.add(sym["fqname"])
+        for fq in known_fqs - type_kinds.keys() - local_non_types:
+            if "." in fq and fq.rsplit(".", 1)[0] in known_fqs:
+                continue
+            type_by_name_sets.setdefault(fq.rsplit(".", 1)[-1], set()).add(fq)
+        type_by_name: dict[str, list[str]] = {
+            name: sorted(fqs) for name, fqs in type_by_name_sets.items()
+        }
         known_ns.update(build_fqname_prefixes(known_fqs))
 
         references: list[dict[str, Any]] = []

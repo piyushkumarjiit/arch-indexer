@@ -262,29 +262,52 @@ def _cargo_package_names(manifests: list[tuple[str, Path]]) -> frozenset[str]:
     return frozenset(names)
 
 
+_NUGET_XML_MAX_BYTES = 1 << 20
+_NUGET_SKIP_RE = re.compile(
+    r"<!--.*?-->|<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>", re.DOTALL | re.IGNORECASE
+)
+_NUGET_PKG_RE = re.compile(
+    r"<(?:[\w.-]+:)?(PackageReference|PackageVersion|package)(\s[^<>]*)?/?>"
+)
+_NUGET_ATTR_RE = re.compile(
+    r"""(?<![\w.:-])(Include|Update|id)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
+_NUGET_XML_ESCAPES = (
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", '"'),
+    ("&apos;", "'"),
+    ("&amp;", "&"),
+)
+
+
 def _parse_nuget_xml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
     """Extract NuGet PackageReference / PackageVersion / package ids from MSBuild XML."""
+    del rel_path
     out: list[tuple[str, str, int]] = []
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as fh:
+            raw = fh.read(_NUGET_XML_MAX_BYTES)
     except OSError:
         return out
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
-        return out
-    lines = raw.splitlines()
-    for elem in root.iter():
-        tag = elem.tag.rsplit("}", 1)[-1]
+    text = _NUGET_SKIP_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n"), raw.decode("utf-8", errors="replace")
+    )
+    for match in _NUGET_PKG_RE.finditer(text):
+        attrs: dict[str, str] = {}
+        for attr in _NUGET_ATTR_RE.finditer(match.group(2) or ""):
+            val = attr.group(2) if attr.group(2) is not None else attr.group(3)
+            for esc, ch in _NUGET_XML_ESCAPES:
+                val = val.replace(esc, ch)
+            attrs[attr.group(1)] = val.strip()
+        tag = match.group(1)
         if tag in ("PackageReference", "PackageVersion"):
-            pkg = (elem.attrib.get("Include") or elem.attrib.get("Update") or "").strip()
-        elif tag == "package":
-            pkg = (elem.attrib.get("id") or "").strip()
+            pkg = attrs.get("Include") or attrs.get("Update") or ""
         else:
-            continue
+            pkg = attrs.get("id") or ""
         if not pkg or pkg.startswith("$("):
             continue
-        line_no = next((i for i, ln in enumerate(lines, start=1) if pkg in ln), 1)
+        line_no = text[: match.start()].count("\n") + 1
         out.append(("nuget", pkg, line_no))
     return out
 
