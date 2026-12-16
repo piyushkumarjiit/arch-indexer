@@ -310,3 +310,65 @@ def test_call_arg_override_does_not_relabel_same_line_boundaries(tmp_path: Path)
     assert "ds:s3" in targets
     assert any(t.startswith("ext:") for t in targets), targets
     assert "ds:aws" not in targets
+
+
+def test_pr_w2_3_npm_pypi_and_sql_dialect_rules(tmp_path: Path) -> None:
+    """PR-W2-3: missing npm/PyPI rules and JS/TS SQL dialect call_arg rules."""
+    # 1. Token classification for all new npm and PyPI packages (positive + negative)
+    npm_cases = [
+        ("mariadb.createConnection", "mariadb"),
+        ("pg.Pool", "postgres"),
+        ("mssql.connect", "sqlserver"),
+        ("oracledb.getConnection", "oracle"),
+        ("tedious.Connection", "sqlserver"),
+        ("redbean-node.R", "redbean"),
+        ("ioredis.Redis", "redis"),
+        ("mqtt.connect", "mqtt"),
+        ("web-push.sendNotification", "webpush"),
+    ]
+    for token, expected_canon in npm_cases:
+        hit = classify_token_rule(token, ecosystem="npm")
+        assert hit is not None and hit[2] == expected_canon, f"{token} -> {hit}"
+
+    pypi_cases = [
+        ("obstore.put", "s3"),
+        ("advanced_alchemy.extensions.litestar.SQLAlchemyPlugin", "sqlalchemy"),
+        ("litestar_email.EmailMessage", "smtp"),
+        ("aiosmtplib.send", "smtp"),
+    ]
+    for token, expected_canon in pypi_cases:
+        hit = classify_token_rule(token, ecosystem="pypi")
+        assert hit is not None and hit[2] == expected_canon, f"{token} -> {hit}"
+
+    # 2. End-to-end JS/TS SQL dialect call_arg dispatch
+    graph = _index(
+        tmp_path,
+        {
+            "db.js": (
+                "const knex = require('knex');\n"
+                "const { Sequelize } = require('sequelize');\n"
+                "const { DataSource } = require('typeorm');\n"
+                "\n"
+                "function initSqlite() {\n"
+                "  return knex({ client: 'sqlite3', connection: { filename: './db.sqlite' } });\n"
+                "}\n"
+                "function initPg() {\n"
+                "  return knex({ client: 'pg', connection: process.env.DATABASE_URL });\n"
+                "}\n"
+                "function initSequelize() {\n"
+                "  return new Sequelize('app', 'u', 'p', { dialect: 'mariadb' });\n"
+                "}\n"
+                "function initTypeorm() {\n"
+                "  return new DataSource({ type: 'mssql' });\n"
+                "}\n"
+                "function initDynamic(cfg) {\n"
+                "  return knex({ client: cfg.client });\n"
+                "}\n"
+            )
+        },
+        name="sql-dialects",
+    )
+    edges = _boundary_edges(graph)
+    targets = {t for _, t, _ in edges}
+    assert {"ds:sqlite", "ds:postgres", "ds:mariadb", "ds:sqlserver"} <= targets, edges
+    assert not any("initDynamic" in s and t == "ds:sqlite" for s, t, _ in edges)

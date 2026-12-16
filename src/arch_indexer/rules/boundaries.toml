@@ -2250,3 +2250,280 @@ ecosystems = ["pypi"]
 match = { package = "literalai", anchor = "root" }
 confidence = "exact"
 examples = { positive = ["literalai.AsyncLiteralClient"], negative = ["acme.literalai_mock.call"] }
+
+# --- PR-W2-3: missing npm, PyPI, and SQL dialect call_arg rules ---
+
+[[rule]]
+id = "builtin:npm.mariadb"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mariadb"
+label = "MariaDB"
+ecosystems = ["npm"]
+match = { package = "mariadb", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["mariadb.createConnection"], negative = ["acme.mariadb_helper.run"] }
+
+[[rule]]
+id = "builtin:npm.pg"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+ecosystems = ["npm"]
+match = { package = "pg", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["pg.Pool"], negative = ["acme.pg_helper.query"] }
+
+[[rule]]
+id = "builtin:npm.mssql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server"
+ecosystems = ["npm"]
+match = { package = "mssql", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["mssql.connect"], negative = ["acme.mssql_helper.exec"] }
+
+[[rule]]
+id = "builtin:npm.oracledb"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "oracle"
+label = "Oracle"
+ecosystems = ["npm"]
+match = { package = "oracledb", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["oracledb.getConnection"], negative = ["acme.oracledb_helper.run"] }
+
+[[rule]]
+id = "builtin:npm.tedious"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server (tedious)"
+ecosystems = ["npm"]
+match = { package = "tedious", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["tedious.Connection"], negative = ["acme.tedious_helper.connect"] }
+
+[[rule]]
+id = "builtin:npm.redbean_node"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "redbean"
+label = "RedBean ORM"
+ecosystems = ["npm"]
+match = { package = "redbean-node", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["redbean-node.R"], negative = ["acme.redbean_helper.store"] }
+
+[[rule]]
+id = "builtin:npm.ioredis"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "redis"
+label = "Redis (ioredis)"
+ecosystems = ["npm"]
+match = { package = "ioredis", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["ioredis.Redis"], negative = ["acme.ioredis_helper.get"] }
+
+[[rule]]
+id = "builtin:npm.mqtt"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "mqtt"
+label = "MQTT"
+ecosystems = ["npm"]
+match = { package = "mqtt", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["mqtt.connect"], negative = ["acme.mqtt_helper.publish"] }
+
+[[rule]]
+id = "builtin:npm.web_push"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "webpush"
+label = "Web Push"
+ecosystems = ["npm"]
+match = { package = "web-push", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["web-push.sendNotification"], negative = ["acme.web_push_helper.notify"] }
+
+[[rule]]
+id = "builtin:pypi.obstore"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "s3"
+label = "Object Store (obstore)"
+ecosystems = ["pypi"]
+match = { package = "obstore", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["obstore.put"], negative = ["acme.obstore_helper.put"] }
+
+[[rule]]
+id = "builtin:pypi.advanced_alchemy"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlalchemy"
+label = "SQL database (Advanced Alchemy)"
+ecosystems = ["pypi"]
+match = { package = "advanced_alchemy", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["advanced_alchemy.extensions.litestar.SQLAlchemyPlugin"], negative = ["acme.advanced_alchemy_helper.init"] }
+
+[[rule]]
+id = "builtin:pypi.litestar_email"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (litestar-email)"
+ecosystems = ["pypi"]
+match = { package = "litestar_email", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["litestar_email.EmailMessage"], negative = ["acme.litestar_email_helper.send"] }
+
+[[rule]]
+id = "builtin:pypi.aiosmtplib"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (aiosmtplib)"
+ecosystems = ["pypi"]
+match = { package = "aiosmtplib", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["aiosmtplib.send"], negative = ["acme.aiosmtplib_helper.send"] }
+
+[[rule]]
+id = "builtin:sql_dialect.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "sqlite", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["Sequelize(sqlite)"], negative = ["Sequelize(postgres)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.sqlite3"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "sqlite3", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(sqlite3)"], negative = ["knex(pg)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.better_sqlite3"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "better-sqlite3", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(better-sqlite3)"], negative = ["knex(pg)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.pg"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "pg", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(pg)"], negative = ["knex(sqlite3)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.postgres"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "postgres", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["DataSource(postgres)"], negative = ["DataSource(mysql)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.postgresql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "postgresql", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(postgresql)"], negative = ["knex(mysql)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.mysql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "mysql", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["Sequelize(mysql)"], negative = ["Sequelize(postgres)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.mysql2"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "mysql2", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(mysql2)"], negative = ["knex(pg)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.mariadb"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mariadb"
+label = "MariaDB"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "mariadb", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["Sequelize(mariadb)"], negative = ["Sequelize(mysql)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.mssql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "mssql", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["DataSource(mssql)"], negative = ["DataSource(postgres)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.oracledb"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "oracle"
+label = "Oracle"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "oracledb", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["knex(oracledb)"], negative = ["knex(pg)"] }
+
+[[rule]]
+id = "builtin:sql_dialect.oracle"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "oracle"
+label = "Oracle"
+ecosystems = ["npm"]
+match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "oracle", kwarg = ["client", "dialect", "type"] } }
+confidence = "exact"
+examples = { positive = ["DataSource(oracle)"], negative = ["DataSource(pg)"] }

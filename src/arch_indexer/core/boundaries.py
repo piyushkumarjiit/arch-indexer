@@ -173,6 +173,21 @@ def _parse_json_value(raw: Any) -> Any:
         return None
 
 
+def _extract_object_literal_kwarg(text: str, kwarg_names: set[str]) -> str | None:
+    """Extract a string-literal property value from a JS/TS object-literal argument."""
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return None
+    for kw in sorted(kwarg_names):
+        m = re.search(
+            rf'(?:^|[,{{\s])(?:["\'])?{re.escape(kw)}(?:["\'])?\s*:\s*(["\'])([^"\']+)\1',
+            stripped,
+        )
+        if m:
+            return m.group(2).strip() or None
+    return None
+
+
 def collect_call_arg_site_overrides(
     fact_rows: list[dict[str, Any]],
     *,
@@ -216,23 +231,33 @@ def collect_call_arg_site_overrides(
             if isinstance(name, str) and name in kwarg_names:
                 target_arg = item
                 break
+        file_path = str(fact["file_path"])
+        resolved_arg: str | None = None
         if target_arg is None:
+            for item in args:
+                if isinstance(item, dict) and item.get("kind") == "other":
+                    resolved_arg = _extract_object_literal_kwarg(
+                        str(item.get("text") or ""), kwarg_names
+                    )
+                    if resolved_arg:
+                        break
+        if target_arg is None and not resolved_arg:
             for item in args:
                 if isinstance(item, dict) and item.get("pos") == 0 and not item.get("name"):
                     target_arg = item
                     break
-        if target_arg is None:
+        if target_arg is None and not resolved_arg:
             continue
 
-        file_path = str(fact["file_path"])
-        arg_kind = target_arg.get("kind")
-        arg_text = str(target_arg.get("text") or "")
-        if arg_kind == "literal":
-            resolved_arg = _unwrap_arg_literal(arg_text)
-        elif arg_kind == "ref":
-            resolved_arg = literal_consts.get((file_path, arg_text.strip()))
-        else:
-            resolved_arg = None
+        if not resolved_arg and target_arg is not None:
+            arg_kind = target_arg.get("kind")
+            arg_text = str(target_arg.get("text") or "")
+            if arg_kind == "literal":
+                resolved_arg = _unwrap_arg_literal(arg_text)
+            elif arg_kind == "ref":
+                resolved_arg = literal_consts.get((file_path, arg_text.strip()))
+            else:
+                resolved_arg = None
         if not resolved_arg:
             continue
 
@@ -300,11 +325,11 @@ def _collect_boundaries(
         classify_as: str | None = None,
     ) -> None:
         override = site_overrides.get((file_path, int(line)))
-        if override is not None and (
+        is_override = override is not None and (
             token == override[1] or token.startswith((f"{override[1]}.", f"{override[1]}("))
-        ):
+        )
+        if is_override:
             classified = override[0]
-            seen_call_arg_sites.add((file_path, int(line)))
         else:
             classified = classify(classify_as or token, ecos.get(file_path))
         if classified is None:
@@ -318,7 +343,12 @@ def _collect_boundaries(
         if not allow_edge:
             return
         if ref_role is not None and ref_role != RefRole.UNKNOWN:
-            if ref_role != RefRole.METHOD_CALL:
+            allowed_roles = (
+                (RefRole.METHOD_CALL, RefRole.CONSTRUCTOR_CALL)
+                if is_override
+                else (RefRole.METHOD_CALL,)
+            )
+            if ref_role not in allowed_roles:
                 return
         else:
             if ref_kind in ("type", "import"):
@@ -331,6 +361,8 @@ def _collect_boundaries(
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
+        if is_override:
+            seen_call_arg_sites.add((file_path, int(line)))
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
