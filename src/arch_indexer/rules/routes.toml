@@ -302,7 +302,7 @@ kind = "http"
 manifest_packages = ["poem"]
 import_prefixes = ["poem"]
 builder_constructors = ["Route::new", "Route::default"]
-mount_methods = ["nest", "nest_no_strip"]
+mount_methods = ["nest"]
 
 [pack.route_methods]
 at = "SPEC_ARG"

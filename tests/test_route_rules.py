@@ -947,10 +947,12 @@ def test_poem_fluent_builder_routes_and_negative_controls(tmp_path: Path) -> Non
             '#[handler]\nfn ping() -> &\'static str { "pong" }\n\n'
             "fn main() {\n"
             '    let api = Route::new().at("/ping", get(ping));\n'
+            '    let v2 = Route::new().at("/v2/status", get(ping));\n'
             "    let _app = Route::new()\n"
             '        .at("/hello/:name", poem::get(hello))\n'
             '        .at("/items", get(list_items).post(create_item))\n'
-            '        .nest("/api", api);\n'
+            '        .nest("/api", api)\n'
+            '        .nest_no_strip("/v2", v2);\n'
             "    let helper = FakeRoute::new();\n"
             '    helper.at("/not-poem", get(hello));\n'
             "}\n"
@@ -965,6 +967,7 @@ def test_poem_fluent_builder_routes_and_negative_controls(tmp_path: Path) -> Non
         ("GET", "/items", "builtin:routes.poem"),
         ("POST", "/items", "builtin:routes.poem"),
         ("GET", "/api/ping", "builtin:routes.poem"),
+        ("GET", "/v2/status", "builtin:routes.poem"),
     }
     hello_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/hello/:name")
     assert hello_ep["symbol_fqname"] is not None
