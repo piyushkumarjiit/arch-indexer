@@ -1102,6 +1102,16 @@ def _is_controller_class(
     return tname.endswith("Controller") and has_http_action
 
 
+def _is_verbless_action(member: Node, src: bytes) -> bool:
+    """Whether a method with no route attribute is still an action of a class-routed controller."""
+    mods = {_text(c, src).strip() for c in member.children if c.type == "modifier"}
+    if "public" not in mods or mods & {"static", "abstract"}:
+        return False
+    return member.child_by_field_name("type_parameters") is None and not any(
+        c.type == "type_parameter_list" for c in member.children
+    )
+
+
 def _substitute_route_tokens(template: str, controller: str, action: str, area: str) -> str:
     def _repl(match: re.Match[str]) -> str:
         tok = match.group(1).lower()
@@ -1167,6 +1177,7 @@ def _extract_controller_entrypoints(
             class_routes = list(meta["routes"])
         if not area and meta.get("area"):
             area = str(meta["area"])
+    has_class_route = bool(class_routes)
     if not class_routes:
         class_routes = [""]
 
@@ -1214,6 +1225,8 @@ def _extract_controller_entrypoints(
                 route_templates.append(_attr_arg(a, "template"))
         if not verbs_and_templates:
             verbs_and_templates = [("ANY", tmpl) for tmpl in route_templates]
+        if not verbs_and_templates and has_class_route and _is_verbless_action(member, src):
+            verbs_and_templates = [("ANY", "")]
         elif route_templates:
             distinct_verbs = list(dict.fromkeys(verb for verb, _ in verbs_and_templates))
             combined: list[tuple[str, str]] = [

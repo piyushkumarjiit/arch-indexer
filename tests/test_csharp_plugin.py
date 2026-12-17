@@ -1113,3 +1113,56 @@ def test_aspnet_core_controller_include_tests_flag(tmp_path: Path) -> None:
         for ep in res.entrypoints
         if ep["kind"] == "http"
     ] == [("GET", "/api/FakeOrders", "App.Tests.FakeOrdersController.List")]
+
+
+def test_aspnet_core_verbless_action_under_class_route(tmp_path: Path) -> None:
+    # ASP.NET Core docs ("Attribute routing for REST APIs"): when a controller has a
+    # class-level [Route], every action is attribute-routed and an action without an
+    # HTTP verb attribute matches any verb on the controller template.
+    from arch_indexer.plugins.base import IndexUnit
+
+    users = tmp_path / "UsersController.cs"
+    users.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Area("Admin")]\n'
+        '[Route("[area]/[controller]/[action]")]\n'
+        "public class UsersController : Controller\n"
+        "{\n"
+        "    public IActionResult Index() => View();\n"
+        "    [HttpGet]\n"
+        "    public IActionResult Details() => View();\n"
+        "    [NonAction]\n"
+        "    public void Hidden() {}\n"
+        "    public static void Helper() {}\n"
+        "    private void Internal() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "HomeController.cs"
+    home.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "public class HomeController : Controller\n"
+        "{\n"
+        "    public IActionResult Index() => View();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[users, home],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"])
+        for ep in res.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert eps == {
+        ("ANY", "/Admin/Users/Index", "App.Controllers.UsersController.Index"),
+        ("GET", "/Admin/Users/Details", "App.Controllers.UsersController.Details"),
+    }
