@@ -1539,9 +1539,7 @@ def _extract_minimal_api_entrypoints(
             groups[_text(base_recv, src).strip()] = (prefix, final_auth, allow_anon)
         return (prefix, final_auth, allow_anon), pending_routes, base_recv, chain
 
-    def _visit_non_chain(
-        base_recv: Node | None, chain: list[tuple[Node, str, list[Node]]]
-    ) -> None:
+    def _visit_non_chain(base_recv: Node | None, chain: list[tuple[Node, str, list[Node]]]) -> None:
         if base_recv is not None:
             if base_recv.type == "invocation_expression":
                 for ch in base_recv.named_children:
@@ -1564,9 +1562,7 @@ def _extract_minimal_api_entrypoints(
                     )
             if vname and init is not None:
                 group_state, routes, base_recv, chain = _eval_chain(init)
-                if group_state is not None and (
-                    group_state[0] or group_state[1] or group_state[2]
-                ):
+                if group_state is not None and (group_state[0] or group_state[1] or group_state[2]):
                     groups[vname] = group_state
                 entrypoints.extend(routes)
                 if chain:
