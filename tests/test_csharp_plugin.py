@@ -553,3 +553,141 @@ def test_csharp_ast_roles_and_facts(tmp_path: Path) -> None:
     assert ("call", "_svc.Run") in kinds
     svc_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "_svc.Run")
     assert svc_call["name_fqname"] == "Api.Core.IService.Run"
+
+
+def test_csharp_tier2_inheritance_base_and_generics(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    a_ctrl = tmp_path / "AController.cs"
+    a_ctrl.write_text(
+        "namespace App;\n"
+        "public class AController(ChildService svc)\n"
+        "{\n"
+        "    public void Handle(ChildService? opt)\n"
+        "    {\n"
+        "        svc.BaseMethod();\n"
+        "        svc.Get<int>();\n"
+        "        opt?.Get<int>();\n"
+        "        Local<int>();\n"
+        "    }\n"
+        "    private void Local<T>() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    base_svc = tmp_path / "BaseService.cs"
+    base_svc.write_text(
+        "namespace App;\n"
+        "public class BaseService\n"
+        "{\n"
+        "    public void BaseMethod() {}\n"
+        "    public virtual void Save() {}\n"
+        "    public void Get<T>() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    child_svc = tmp_path / "ChildService.cs"
+    child_svc.write_text(
+        "namespace App;\n"
+        "public class ChildService : BaseService\n"
+        "{\n"
+        "    public override void Save()\n"
+        "    {\n"
+        "        base.Save();\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[a_ctrl, base_svc, child_svc],
+    )
+    result = CSharpPlugin().index_unit_tier2(unit)
+    calls = {(r["enclosing_fqname"], r["symbol_fqname"]) for r in result.references if r["ref_kind"] == "call"}
+
+    assert ("App.AController.Handle", "App.BaseService.BaseMethod") in calls
+    assert ("App.AController.Handle", "App.BaseService.Get") in calls
+    assert ("App.AController.Handle", "App.AController.Local") in calls
+    assert ("App.ChildService.Save", "App.BaseService.Save") in calls
+    assert ("App.ChildService.Save", "App.ChildService.Save") not in calls
+
+
+def test_csharp_facts_edge_cases() -> None:
+    from arch_indexer.facts import extract_facts
+
+    src = (
+        "namespace Api\n"
+        "{\n"
+        "    using CoreAlias = Api.Core;\n"
+        "    public class Demo(IService? psvc)\n"
+        "    {\n"
+        "        private readonly IService? _svc;\n"
+        "        public IService? PropSvc { get; }\n"
+        "        public void Handle(IService? paramSvc, OrderHandler handler, string path, WebApp app)\n"
+        "        {\n"
+        "            IService? localSvc = null;\n"
+        "            _svc.Run();\n"
+        "            PropSvc.Run();\n"
+        "            psvc.Run();\n"
+        "            paramSvc.Run();\n"
+        "            localSvc.Run();\n"
+        "            _svc.Get<Order>();\n"
+        "            _svc?.Get<Order>();\n"
+        "            Helper<Order>();\n"
+        '            app.MapGet("/orders", handler.GetOrders);\n'
+        '            if (path.StartsWith("/api") || path.Equals("/health")) {}\n'
+        "        }\n"
+        "        private void Helper<T>() {}\n"
+        "    }\n"
+        "}\n"
+    )
+    tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
+    facts = extract_facts(
+        "csharp",
+        "Demo.cs",
+        src.encode("utf-8"),
+        tree.root_node,
+        "Api",
+        known_fqnames={
+            "Api.Core.IService",
+            "Api.Core.IService.Run",
+            "Api.Core.IService.Get",
+            "Api.OrderHandler",
+            "Api.OrderHandler.GetOrders",
+            "Api.Demo.Helper",
+        },
+        known_names={
+            "IService": "Api.Core.IService",
+            "OrderHandler": "Api.OrderHandler",
+        },
+    )
+
+    imports = [f for f in facts if f["kind"] == "import"]
+    assert any(
+        f["name_text"] == "Api.Core" and json.loads(f["args_json"] or "{}").get("alias") == "CoreAlias"
+        for f in imports
+    )
+
+    calls = [(f["name_text"], f["name_fqname"]) for f in facts if f["kind"] == "call"]
+    for target in ("_svc.Run", "PropSvc.Run", "psvc.Run", "paramSvc.Run", "localSvc.Run"):
+        assert (target, "Api.Core.IService.Run") in calls
+    assert ("_svc.Get", "Api.Core.IService.Get") in calls
+    assert ("_svc.Get", "Api.Core.IService.Get") in calls
+    assert ("Helper", "Api.Demo.Helper") in calls
+
+    registers = [f for f in facts if f["kind"] == "register"]
+    assert any(
+        f["name_text"] == "app.MapGet"
+        and any(
+            a.get("kind") == "ref" and a.get("ref_fqname") == "Api.OrderHandler.GetOrders"
+            for a in json.loads(f["args_json"] or "[]")
+        )
+        for f in registers
+    )
+
+    compares = {(f["name_text"], f["receiver_text"]) for f in facts if f["kind"] == "compare"}
+    assert ("path", "prefix") in compares
+    assert ("path", "eq") in compares

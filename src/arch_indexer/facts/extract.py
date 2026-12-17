@@ -110,12 +110,16 @@ _FUNCTION_NODES = {
 _COMPARE_METHOD_OPS = {
     "startswith": "prefix",
     "startsWith": "prefix",
+    "StartsWith": "prefix",
     "equals": "eq",
+    "Equals": "eq",
     "equalsIgnoreCase": "eq",
     "contentEquals": "eq",
     "exec": "regex",
     "test": "regex",
     "match": "regex",
+    "Match": "regex",
+    "IsMatch": "regex",
     "matches": "regex",
     "search": "regex",
 }
@@ -371,20 +375,27 @@ class _Extractor:
         self._internal_specifiers = internal_specifiers
 
     # ----------------------------------------------------------------- imports
-    def _rust_import_nodes(self, container: Node) -> list[Node]:
+    def _nested_import_nodes(
+        self, container: Node, import_type: str, wrapper_type: str
+    ) -> list[Node]:
         out: list[Node] = []
         for child in container.children:
-            if child.type == "use_declaration":
+            if child.type == import_type:
                 out.append(child)
-            elif child.type == "mod_item" and (body := child.child_by_field_name("body")):
-                out.extend(self._rust_import_nodes(body))
+            elif child.type == wrapper_type and (body := child.child_by_field_name("body")):
+                out.extend(self._nested_import_nodes(body, import_type, wrapper_type))
         return out
 
     def collect_imports(self, root: Node) -> None:
         """Every absolute import binding (external ones included) of the file."""
         imports: dict[str, str] = {}
         specs: list[tuple[Node, str, str | None]] = []
-        nodes = self._rust_import_nodes(root) if self.language == "rust" else root.children
+        if self.language == "rust":
+            nodes = self._nested_import_nodes(root, "use_declaration", "mod_item")
+        elif self.language == "csharp":
+            nodes = self._nested_import_nodes(root, "using_directive", "namespace_declaration")
+        else:
+            nodes = root.children
         for node in nodes:
             if self.language == "python":
                 self._python_import(node, imports, specs)
@@ -415,14 +426,11 @@ class _Extractor:
                 )
                 raw = _text(tnode, self.source).strip()
                 if raw:
-                    key = (
-                        _text(alias_node, self.source).strip()
-                        if alias_node
-                        else raw.rsplit(".", 1)[-1]
-                    )
+                    alias = _text(alias_node, self.source).strip() if alias_node else None
+                    key = alias or raw.rsplit(".", 1)[-1]
                     if key:
                         imports[key] = raw
-                    specs.append((node, raw, None))
+                    specs.append((node, raw, alias or None))
         imports.update(self._explicit_imports)
         self.imports = imports
         self.import_specs = specs
@@ -773,7 +781,7 @@ class _Extractor:
                                         pname = _text(p.child_by_field_name("name"), self.source)
                                         ptype = _strip_generics(
                                             _text(p.child_by_field_name("type"), self.source)
-                                        )
+                                        ).rstrip("?")
                                         if pname and ptype:
                                             found.append((pname, p.start_point[0], ptype))
                     body = cur.child_by_field_name("body")
@@ -787,7 +795,7 @@ class _Extractor:
                                 pname = _text(member.child_by_field_name("name"), self.source)
                                 ptype = _strip_generics(
                                     _text(member.child_by_field_name("type"), self.source)
-                                )
+                                ).rstrip("?")
                                 if pname and ptype:
                                     found.append((pname, member.start_point[0], ptype))
                     break
@@ -811,7 +819,9 @@ class _Extractor:
             (c for c in node.named_children if c.type == "variable_declaration"),
             node,
         )
-        declared = _strip_generics(_text(vdecl.child_by_field_name("type"), self.source))
+        declared = _strip_generics(_text(vdecl.child_by_field_name("type"), self.source)).rstrip(
+            "?"
+        )
         if not declared or declared == "var":
             return
         row = node.start_point[0]
@@ -855,7 +865,9 @@ class _Extractor:
                     found.append((_text(name, self.source), row, callee))
         elif self.language in ("java", "csharp"):
             if node.type in ("local_variable_declaration", "variable_declaration"):
-                declared = _strip_generics(_text(node.child_by_field_name("type"), self.source))
+                declared = _strip_generics(
+                    _text(node.child_by_field_name("type"), self.source)
+                ).rstrip("?")
                 for declarator in node.named_children:
                     if declarator.type != "variable_declarator":
                         continue
@@ -877,7 +889,9 @@ class _Extractor:
                         found.append((name, row, type_text))
             elif node.type in ("formal_parameter", "parameter"):
                 name = _text(node.child_by_field_name("name"), self.source)
-                type_text = _strip_generics(_text(node.child_by_field_name("type"), self.source))
+                type_text = _strip_generics(
+                    _text(node.child_by_field_name("type"), self.source)
+                ).rstrip("?")
                 if name and type_text:
                     found.append((name, row, type_text))
         elif self.language == "go":
@@ -1134,7 +1148,11 @@ class _Extractor:
             return "literal"
         if node_type in ("true", "false"):
             return "literal"
-        if node_type == "identifier" or (node_type == "field_access" and "(" not in text):
+        if node_type == "identifier" or (
+            node_type in ("field_access", "member_access_expression")
+            and "(" not in text
+            and "[" not in text
+        ):
             return "ref"
         return "other"
 
@@ -1721,9 +1739,11 @@ class _Extractor:
         if self.language == "csharp":
             if call.type == "object_creation_expression":
                 return _strip_generics(_compact(_text(callee, self.source))), None, True
+            if callee.type == "generic_name":
+                return _strip_generics(_compact(_text(callee, self.source))), None, False
             if callee.type == "member_access_expression":
                 receiver_node = callee.child_by_field_name("expression")
-                name = _text(callee.child_by_field_name("name"), self.source)
+                name = _strip_generics(_text(callee.child_by_field_name("name"), self.source))
                 if receiver_node is None:
                     return name, None, False
                 receiver = _compact(_text(receiver_node, self.source))
@@ -1734,7 +1754,11 @@ class _Extractor:
                     (c for c in callee.named_children if c.type == "member_binding_expression"),
                     None,
                 )
-                name = _text(binding.child_by_field_name("name"), self.source) if binding else ""
+                name = (
+                    _strip_generics(_text(binding.child_by_field_name("name"), self.source))
+                    if binding
+                    else ""
+                )
                 if receiver_node is None:
                     return name, None, False
                 receiver = _compact(_text(receiver_node, self.source))

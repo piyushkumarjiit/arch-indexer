@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -491,6 +491,7 @@ class CSharpPlugin(LanguagePlugin):
                 type_by_name_sets.setdefault(sym["name"], set()).add(sym["fqname"])
             else:
                 local_non_types.add(sym["fqname"])
+                known_fqs.add(sym["fqname"])
         for fq in known_fqs - type_kinds.keys() - local_non_types:
             if "." in fq and fq.rsplit(".", 1)[0] in known_fqs:
                 continue
@@ -556,6 +557,7 @@ class CSharpPlugin(LanguagePlugin):
                         )
                         base_map.setdefault(child_fq, []).append(target_fq)
 
+        parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
             try:
@@ -566,6 +568,7 @@ class CSharpPlugin(LanguagePlugin):
             imported_ns, aliases = self._extract_file_usings(
                 tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
             )
+            parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
             for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
@@ -603,6 +606,8 @@ class CSharpPlugin(LanguagePlugin):
                             }
                         )
 
+        for rel_path, src, root_node, imported_ns, aliases in parsed_files:
+            for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
                 self._extract_type_calls(
                     tnode,
                     src,
@@ -619,7 +624,7 @@ class CSharpPlugin(LanguagePlugin):
                 )
 
             primary_ns = _primary_namespace(
-                tree.root_node, src, str(unit.metadata.get("root_namespace") or "")
+                root_node, src, str(unit.metadata.get("root_namespace") or "")
             )
             file_imports = dict(aliases)
             for ns in imported_ns:
@@ -629,7 +634,7 @@ class CSharpPlugin(LanguagePlugin):
                     "csharp",
                     rel_path,
                     src,
-                    tree.root_node,
+                    root_node,
                     primary_ns,
                     imports=file_imports,
                     known_fqnames=known_fqs,
@@ -697,12 +702,12 @@ class CSharpPlugin(LanguagePlugin):
 
     @staticmethod
     def _resolve_method_on_type(
-        type_fq: str,
+        start: str | Iterable[str],
         method_name: str,
         methods_by_type: dict[str, dict[str, str]],
         base_map: dict[str, list[str]],
     ) -> str | None:
-        queue = [type_fq]
+        queue = [start] if isinstance(start, str) else list(start)
         seen: set[str] = set()
         while queue:
             cur = queue.pop(0)
@@ -875,9 +880,9 @@ class CSharpPlugin(LanguagePlugin):
             elif cur.type == "invocation_expression":
                 fn = cur.child_by_field_name("function")
                 target_fq: str | None = None
-                if fn is not None and fn.type == "identifier":
+                if fn is not None and fn.type in ("identifier", "generic_name"):
                     target_fq = self._resolve_method_on_type(
-                        type_fq, _text(fn, src).strip(), methods_by_type, base_map
+                        type_fq, _strip_generics(_text(fn, src)), methods_by_type, base_map
                     )
                 elif fn is not None and fn.type in (
                     "member_access_expression",
@@ -885,7 +890,7 @@ class CSharpPlugin(LanguagePlugin):
                 ):
                     if fn.type == "member_access_expression":
                         recv_txt = _text(fn.child_by_field_name("expression"), src).strip()
-                        m_name = _text(fn.child_by_field_name("name"), src).strip()
+                        m_name = _strip_generics(_text(fn.child_by_field_name("name"), src))
                     else:
                         recv_txt = _text(fn.child_by_field_name("condition"), src).strip()
                         bind = next(
@@ -893,17 +898,20 @@ class CSharpPlugin(LanguagePlugin):
                             None,
                         )
                         m_name = (
-                            _text(bind.child_by_field_name("name"), src).strip() if bind else ""
+                            _strip_generics(_text(bind.child_by_field_name("name"), src))
+                            if bind
+                            else ""
                         )
                     recv_clean = recv_txt.removeprefix("this.").strip()
-                    recv_type = (
-                        type_fq
-                        if recv_txt in ("this", "base")
-                        else env.get(recv_clean) or res_type(recv_clean)
-                    )
-                    if recv_type and m_name:
+                    if recv_txt == "base":
+                        start_types: str | list[str] = base_map.get(type_fq, [])
+                    elif recv_txt == "this":
+                        start_types = type_fq
+                    else:
+                        start_types = env.get(recv_clean) or res_type(recv_clean)
+                    if start_types and m_name:
                         target_fq = self._resolve_method_on_type(
-                            recv_type, m_name, methods_by_type, base_map
+                            start_types, m_name, methods_by_type, base_map
                         )
                 if target_fq and target_fq in known_fqs:
                     references.append(
