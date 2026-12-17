@@ -766,9 +766,7 @@ def _extract_fluent_routes_from_bytes(
                     elif args[1].type in ("new_expression", "call_expression"):
                         _eval_expr(args[1], out_dest=sub_routes)
                     for r in sub_routes:
-                        r["route_or_trigger"] = _join_route_path(
-                            mount_base, r["route_or_trigger"]
-                        )
+                        r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
                         dest.append(r)
             elif mname.lower() in pack.route_methods:
                 spec = pack.route_methods[mname.lower()]
