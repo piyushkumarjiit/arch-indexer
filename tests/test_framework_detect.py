@@ -841,3 +841,37 @@ def test_aspnet_core_csproj_framework_detection(tmp_path: Path) -> None:
             "candidate_route_files": ["Unsupported/Endpoints.cs"],
         }
     ]
+
+
+def test_aspnet_core_class_library_auxiliary_package_not_flagged(tmp_path: Path) -> None:
+    (tmp_path / "Data").mkdir()
+    (tmp_path / "Data" / "Data.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <ItemGroup>\n"
+        '    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8.0.0" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Data" / "AppDbContext.cs").write_text(
+        "namespace Data;\npublic class AppDbContext {}\n",
+        encoding="utf-8",
+    )
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "Data/AppDbContext.cs",
+                "language": "csharp",
+                "unit_id": "csharp:Data",
+                "ecosystem": "nuget",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []

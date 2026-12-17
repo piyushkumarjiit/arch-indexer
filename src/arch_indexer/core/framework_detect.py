@@ -430,12 +430,9 @@ def _parse_csproj(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
     for m in _CSPROJ_PKG_RE.finditer(cleaned):
         pkg = m.group(1).strip()
         low = pkg.lower()
-        if low in catalog:
-            fw, supported = catalog[low]
-        elif low.startswith("microsoft.aspnetcore."):
-            fw, supported = "aspnet-core", True
-        else:
+        if low not in catalog:
             continue
+        fw, supported = catalog[low]
         hits.append(_ManifestHit("nuget", dir_prefix, fw, supported, rel, _find_line(lines, pkg)))
     return hits
 
