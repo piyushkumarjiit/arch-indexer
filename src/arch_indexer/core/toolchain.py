@@ -301,6 +301,7 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         "java": [],
         "go": [],
         "rust": [],
+        "csharp": [],
         "infra": [],
     }
 
@@ -340,6 +341,13 @@ def detect_repo_files(repo_path: Path | str) -> dict[str, list[str]]:
         ):
             matched["rust"].append(rel)
 
+        # C#: *.cs, *.csproj, *.sln, packages.config, Directory.Packages.props
+        if (
+            rel.endswith((".cs", ".csproj", ".sln"))
+            or basename in ("packages.config", "Directory.Packages.props")
+        ) and not any(p in ("bin", "obj") for p in Path(rel).parts[:-1]):
+            matched["csharp"].append(rel)
+
         # Infra: unified via is_infra_file so scanner and repo detection stay in sync.
         if is_infra_file(rel, full_path=repo / rel):
             matched["infra"].append(rel)
@@ -361,7 +369,7 @@ def _has_typescript_project_file(paths: list[str]) -> bool:
 
 def _languages_from_files(matched: dict[str, list[str]]) -> list[str]:
     active: list[str] = []
-    for lang in ("python", "typescript", "java", "go", "rust"):
+    for lang in ("python", "typescript", "java", "go", "rust", "csharp"):
         files = matched.get(lang)
         if not files:
             continue
@@ -1934,6 +1942,7 @@ def ensure_toolchain(
             "java": [],
             "go": [],
             "rust": [],
+            "csharp": [],
             "infra": [],
         }
         active_langs = []

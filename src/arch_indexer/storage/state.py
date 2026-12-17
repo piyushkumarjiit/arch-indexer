@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import tree_sitter_c_sharp as tscsharp
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
@@ -116,6 +117,8 @@ def _parser_for_suffix(suffix: str) -> Parser | None:
         return Parser(Language(tsgo.language()))
     if suffix == ".rs":
         return Parser(Language(tsrust.language()))
+    if suffix == ".cs":
+        return Parser(Language(tscsharp.language()))
     return None
 
 

@@ -357,7 +357,11 @@ def _file_belongs_to_module(
         else (
             "go"
             if file_path.endswith(".go")
-            else ("rust" if file_path.endswith(".rs") else "python")
+            else (
+                "rust"
+                if file_path.endswith(".rs")
+                else ("csharp" if file_path.endswith(".cs") else "python")
+            )
         )
     )
     return _path_module_key(file_path, lang) == mod
@@ -432,6 +436,7 @@ def _resolve_raw_module(
         "java",
         "go",
         "rust",
+        "csharp",
     ]
     key_matches: set[str] = set()
     for lang in languages:

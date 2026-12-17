@@ -23,6 +23,7 @@ _LANGUAGE_ECOSYSTEM = {
     "java": "maven",
     "go": "go",
     "rust": "cargo",
+    "csharp": "nuget",
 }
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -261,6 +262,52 @@ def _cargo_package_names(manifests: list[tuple[str, Path]]) -> frozenset[str]:
     return frozenset(names)
 
 
+_NUGET_XML_MAX_BYTES = 1 << 20
+_NUGET_SKIP_RE = re.compile(
+    r"<!--.*?-->|<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>", re.DOTALL | re.IGNORECASE
+)
+_NUGET_PKG_RE = re.compile(r"<(?:[\w.-]+:)?(PackageReference|PackageVersion|package)(\s[^<>]*)?/?>")
+_NUGET_ATTR_RE = re.compile(r"""(?<![\w.:-])(Include|Update|id)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_NUGET_XML_ESCAPES = (
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", '"'),
+    ("&apos;", "'"),
+    ("&amp;", "&"),
+)
+
+
+def _parse_nuget_xml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+    """Extract NuGet PackageReference / PackageVersion / package ids from MSBuild XML."""
+    del rel_path
+    out: list[tuple[str, str, int]] = []
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(_NUGET_XML_MAX_BYTES)
+    except OSError:
+        return out
+    text = _NUGET_SKIP_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n"), raw.decode("utf-8", errors="replace")
+    )
+    for match in _NUGET_PKG_RE.finditer(text):
+        attrs: dict[str, str] = {}
+        for attr in _NUGET_ATTR_RE.finditer(match.group(2) or ""):
+            val = attr.group(2) if attr.group(2) is not None else attr.group(3)
+            for esc, ch in _NUGET_XML_ESCAPES:
+                val = val.replace(esc, ch)
+            attrs[attr.group(1)] = val.strip()
+        tag = match.group(1)
+        if tag in ("PackageReference", "PackageVersion"):
+            pkg = attrs.get("Include") or attrs.get("Update") or ""
+        else:
+            pkg = attrs.get("id") or ""
+        if not pkg or pkg.startswith("$("):
+            continue
+        line_no = text[: match.start()].count("\n") + 1
+        out.append(("nuget", pkg, line_no))
+    return out
+
+
 def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str, Path]]:
     """Return ``(rel_path, full_path)`` for supported package manifest files in ``rel_paths``."""
     out: list[tuple[str, Path]] = []
@@ -272,7 +319,8 @@ def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str,
             in ("package.json", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts")
             or norm_rel == "gradle/libs.versions.toml"
             or norm_rel.endswith("/gradle/libs.versions.toml")
-            or name in ("go.mod", "Cargo.toml")
+            or name in ("go.mod", "Cargo.toml", "Directory.Packages.props", "packages.config")
+            or name.lower().endswith(".csproj")
             or (name.startswith("requirements") and name.endswith(".txt"))
         ):
             full = repo_path / rel
@@ -302,6 +350,11 @@ def _manifest_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str,
             rows = _parse_gradle_catalog(full, rel)
         elif name.startswith("requirements") and name.endswith(".txt"):
             rows = _parse_requirements_txt(full, rel)
+        elif name.lower().endswith(".csproj") or name in (
+            "Directory.Packages.props",
+            "packages.config",
+        ):
+            rows = _parse_nuget_xml(full, rel)
         else:
             rows = []
         for eco, pkg, line in rows:
@@ -359,7 +412,11 @@ def build_dependencies(
             in cargo_internal_crates
         ):
             return
-        pkg = canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
+        pkg = (
+            raw_pkg.strip().lower()
+            if ecosystem == "nuget"
+            else canonical_root(raw_pkg, language="go" if ecosystem == "go" else None)
+        )
         if not pkg or pkg in internal:
             return
         sites = grouped.setdefault((ecosystem, pkg), {})
@@ -384,6 +441,8 @@ def build_dependencies(
                     if ext == ".go"
                     else "cargo"
                     if ext == ".rs"
+                    else "nuget"
+                    if ext == ".cs"
                     else "unknown"
                 )
             )

@@ -60,6 +60,7 @@ _LANGUAGE_ECOSYSTEM = {
     "java": "maven",
     "go": "go",
     "rust": "cargo",
+    "csharp": "nuget",
 }
 
 
