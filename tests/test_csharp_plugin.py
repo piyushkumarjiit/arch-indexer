@@ -918,3 +918,106 @@ def test_aspnet_core_controller_partial_tier2_inherits_base_route(tmp_path: Path
     assert ep["route_or_trigger"] == "/api/Items/{id}"
     assert ep["symbol_fqname"] == "App.Controllers.ItemsController.GetItem"
     assert json.loads(ep["auth_symbols_json"]) == ["Authorize"]
+
+
+def test_aspnet_core_controller_edge_cases(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    part1 = tmp_path / "OrdersController.cs"
+    part1.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[ApiController]\n"
+        "[Authorize]\n"
+        '[Area(areaName: "Sales")]\n'
+        '[Route(template: "[area]/[controller]")]\n'
+        "public partial class OrdersController\n"
+        "{\n"
+        "    [HttpGet]\n"
+        '    [Route("{id:int}")]\n'
+        "    public void GetById(int id) {}\n"
+        "\n"
+        '    [AcceptVerbs("GET", "HEAD")]\n'
+        '    [Route("ping")]\n'
+        "    public void Ping() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    part2 = tmp_path / "OrdersController.Admin.cs"
+    part2.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "public partial class OrdersController\n"
+        "{\n"
+        '    [HttpGet(template: "details")]\n'
+        '    [ActionName(name: "Details")]\n'
+        "    public void GetDetails() {}\n"
+        "\n"
+        '    [HttpPost("[action]")]\n'
+        "    [ActionName(nameof(Submit))]\n"
+        "    public void Submit() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    full_unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[part1, part2],
+    )
+    full_res = CSharpPlugin().index_unit_tier2(full_unit)
+    eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]): json.loads(
+            ep["auth_symbols_json"]
+        )
+        for ep in full_res.entrypoints
+        if ep["kind"] == "http"
+    }
+
+    assert eps[("GET", "/Sales/Orders/{id:int}", "App.Controllers.OrdersController.GetById")] == [
+        "Authorize"
+    ]
+    assert eps[("GET", "/Sales/Orders/ping", "App.Controllers.OrdersController.Ping")] == [
+        "Authorize"
+    ]
+    assert eps[("HEAD", "/Sales/Orders/ping", "App.Controllers.OrdersController.Ping")] == [
+        "Authorize"
+    ]
+    assert eps[("GET", "/Sales/Orders/details", "App.Controllers.OrdersController.GetDetails")] == [
+        "Authorize"
+    ]
+    assert eps[("POST", "/Sales/Orders/Submit", "App.Controllers.OrdersController.Submit")] == [
+        "Authorize"
+    ]
+    assert len(eps) == 5
+
+    partial_unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[part2],
+    )
+    partial_res = CSharpPlugin().index_unit_tier2(
+        partial_unit,
+        symbol_context={
+            "fqnames": {"csharp": []},
+            "unit_files": {"csharp:app": [part1, part2]},
+        },
+    )
+    partial_eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]): json.loads(
+            ep["auth_symbols_json"]
+        )
+        for ep in partial_res.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert partial_eps == {
+        ("GET", "/Sales/Orders/details", "App.Controllers.OrdersController.GetDetails"): [
+            "Authorize"
+        ],
+        ("POST", "/Sales/Orders/Submit", "App.Controllers.OrdersController.Submit"): ["Authorize"],
+    }

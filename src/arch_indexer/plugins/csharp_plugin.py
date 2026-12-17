@@ -570,7 +570,7 @@ class CSharpPlugin(LanguagePlugin):
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
-                    class_meta[child_fq] = _collect_class_meta(tnode, sib_src)
+                    _merge_class_meta(class_meta, child_fq, tnode, sib_src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
                     raw_base = _base_type_name(base_node, sib_src)
@@ -594,7 +594,7 @@ class CSharpPlugin(LanguagePlugin):
             parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
             for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
                 if tnode.type == "class_declaration":
-                    class_meta[child_fq] = _collect_class_meta(tnode, src)
+                    _merge_class_meta(class_meta, child_fq, tnode, src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
                     raw_base = _base_type_name(base_node, src)
@@ -1006,11 +1006,23 @@ def _parse_attr_list(node: Node, src: bytes) -> list[dict[str, Any]]:
                     if key:
                         named[key] = val
                     continue
+                name_node = arg.child_by_field_name("name")
+                if name_node is not None:
+                    key = _text(name_node, src).strip().lower()
+                    val_node = next((c for c in arg.named_children if c != name_node), None)
+                    if key:
+                        named[key] = _unquote_cs(_text(val_node, src))
+                    continue
                 colon = next((c for c in arg.named_children if c.type == "name_colon"), None)
                 if colon is not None:
                     key = _text(colon.named_children[0] if colon.named_children else colon, src)
                     val_node = next((c for c in arg.named_children if c != colon), None)
                     named[key.strip().lower()] = _unquote_cs(_text(val_node, src))
+                    continue
+                if len(arg.named_children) == 2 and arg.named_children[0].type == "identifier":
+                    key = _text(arg.named_children[0], src).strip().lower()
+                    if key:
+                        named[key] = _unquote_cs(_text(arg.named_children[1], src))
                     continue
                 pos.append(_unquote_cs(_text(arg, src)))
             attrs.append(
@@ -1024,22 +1036,18 @@ def _parse_attr_list(node: Node, src: bytes) -> list[dict[str, Any]]:
     return attrs
 
 
+def _attr_arg(attr: dict[str, Any], named_key: str, default: str = "") -> str:
+    pos = attr["pos"]
+    if pos and pos[0]:
+        return pos[0]
+    return attr["named"].get(named_key, "") or default
+
+
 def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
     mods = {_text(c, src).strip() for c in tnode.children if c.type == "modifier"}
     attrs = _parse_attr_list(tnode, src)
-    routes = [
-        a["pos"][0] if a["pos"] else a["named"].get("template", "")
-        for a in attrs
-        if a["name"] == "Route"
-    ]
-    area = next(
-        (
-            (a["pos"][0] if a["pos"] else a["named"].get("areaname", ""))
-            for a in attrs
-            if a["name"] == "Area"
-        ),
-        "",
-    )
+    routes = [_attr_arg(a, "template") for a in attrs if a["name"] == "Route"]
+    area = next((_attr_arg(a, "areaname") for a in attrs if a["name"] == "Area"), "")
     return {
         "abstract": "abstract" in mods,
         "routes": [r for r in routes if r is not None],
@@ -1049,6 +1057,23 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
         "is_ctrl_attr": any(a["name"] in ("ApiController", "Controller") for a in attrs),
         "is_non_ctrl": any(a["name"] == "NonController" for a in attrs),
     }
+
+
+def _merge_class_meta(
+    class_meta: dict[str, dict[str, Any]], fq: str, tnode: Node, src: bytes
+) -> None:
+    meta = _collect_class_meta(tnode, src)
+    prev = class_meta.get(fq)
+    if prev is None:
+        class_meta[fq] = meta
+        return
+    prev["abstract"] = prev["abstract"] or meta["abstract"]
+    prev["routes"] = list(dict.fromkeys([*prev["routes"], *meta["routes"]]))
+    prev["area"] = prev["area"] or meta["area"]
+    prev["auth"] = list(dict.fromkeys([*prev["auth"], *meta["auth"]]))
+    prev["allow_anon"] = prev["allow_anon"] or meta["allow_anon"]
+    prev["is_ctrl_attr"] = prev["is_ctrl_attr"] or meta["is_ctrl_attr"]
+    prev["is_non_ctrl"] = prev["is_non_ctrl"] or meta["is_non_ctrl"]
 
 
 def _ancestors_bfs(start: str, base_map: dict[str, list[str]]) -> Iterator[str]:
@@ -1170,11 +1195,7 @@ def _extract_controller_entrypoints(
             continue
         action_attr = next((a for a in m_attrs if a["name"] == "ActionName"), None)
         if action_attr is not None:
-            action_token = (
-                action_attr["pos"][0]
-                if action_attr["pos"]
-                else action_attr["named"].get("name", mname)
-            )
+            action_token = _attr_arg(action_attr, "name", mname)
         elif mname.endswith("Async") and len(mname) > 5:
             action_token = mname[:-5]
         else:
@@ -1190,20 +1211,28 @@ def _extract_controller_entrypoints(
             )
 
         verbs_and_templates: list[tuple[str, str]] = []
+        route_templates: list[str] = []
         for a in m_attrs:
             if a["name"] in _HTTP_ATTR_MAP:
-                tmpl = a["pos"][0] if a["pos"] else a["named"].get("template", "")
-                verbs_and_templates.append((_HTTP_ATTR_MAP[a["name"]], tmpl))
+                verbs_and_templates.append((_HTTP_ATTR_MAP[a["name"]], _attr_arg(a, "template")))
             elif a["name"] == "AcceptVerbs":
                 tmpl = a["named"].get("route", "") or a["named"].get("template", "")
                 for verb in a["pos"]:
                     if verb:
                         verbs_and_templates.append((verb.upper(), tmpl))
+            elif a["name"] == "Route":
+                route_templates.append(_attr_arg(a, "template"))
         if not verbs_and_templates:
-            for a in m_attrs:
-                if a["name"] == "Route":
-                    tmpl = a["pos"][0] if a["pos"] else a["named"].get("template", "")
-                    verbs_and_templates.append(("ANY", tmpl))
+            verbs_and_templates = [("ANY", tmpl) for tmpl in route_templates]
+        elif route_templates:
+            combined: list[tuple[str, str]] = []
+            for verb, tmpl in verbs_and_templates:
+                if tmpl:
+                    combined.append((verb, tmpl))
+                else:
+                    for r_tmpl in route_templates:
+                        combined.append((verb, r_tmpl))
+            verbs_and_templates = combined
 
         if not verbs_and_templates:
             continue
