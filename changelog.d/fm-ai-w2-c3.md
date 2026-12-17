@@ -1,0 +1,3 @@
+Added NuGet boundary rules in `src/arch_indexer/rules/boundaries.toml` (EF Core, Dapper, Npgsql, SqlClient, Sqlite, Pomelo/MySqlConnector, StackExchange.Redis, MongoDB.Driver, MassTransit, RabbitMQ.Client, Azure.Storage.Blobs, AWSSDK.S3, Grpc.Net.Client, HttpClient, SendGrid, MailKit), NuGet generic-suffix handling in `core/graph_rules.py`, and `.cs` call-only + `DbContext` repository store support in `core/boundaries.py`.
+
+Deferred `benchmarks/baselines/csharp.json` and the `.github/workflows/ci.yml` nightly `--track csharp` step to follow-up PRs until the key-only `track="csharp"` corpus/keys PR lands.
