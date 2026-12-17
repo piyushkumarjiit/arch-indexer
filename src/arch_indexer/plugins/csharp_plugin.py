@@ -60,14 +60,6 @@ _HTTP_ATTR_MAP = {
     "HttpHead": "HEAD",
     "HttpOptions": "OPTIONS",
 }
-_CONTROLLER_BASE_NAMES = frozenset(
-    {
-        "ControllerBase",
-        "Controller",
-        "Microsoft.AspNetCore.Mvc.ControllerBase",
-        "Microsoft.AspNetCore.Mvc.Controller",
-    }
-)
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
 
@@ -492,7 +484,6 @@ class CSharpPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
     ) -> IndexResult:
-        del include_tests
         repo_root = unit.root_dir.resolve()
         file_records, symbol_records = (
             definitions if definitions is not None else self.extract_definitions(unit)
@@ -633,7 +624,7 @@ class CSharpPlugin(LanguagePlugin):
 
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
-            is_test = is_test_path(rel_path)
+            is_test = not include_tests and is_test_path(rel_path)
             for tnode, child_fq, tname, current_ns in _walk_types(root_node, src):
                 self._extract_type_calls(
                     tnode,
@@ -1104,8 +1095,6 @@ def _is_controller_class(
         if anc == type_fq:
             continue
         simple = anc.rsplit(".", 1)[-1]
-        if anc in _CONTROLLER_BASE_NAMES or simple in ("ControllerBase", "Controller"):
-            return True
         if class_meta.get(anc, {}).get("is_ctrl_attr"):
             return True
         if simple.endswith(("ControllerBase", "Controller")):

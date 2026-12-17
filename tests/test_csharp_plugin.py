@@ -1076,3 +1076,40 @@ def test_aspnet_core_stacked_route_and_ancestor_allow_anonymous(tmp_path: Path) 
         ("GET", "/items/list", "App.Controllers.ItemsController.List"): [],
         ("GET", "/items/all", "App.Controllers.ItemsController.List"): [],
     }
+
+
+def test_aspnet_core_controller_include_tests_flag(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    test_dir = tmp_path / "tests"
+    test_dir.mkdir()
+    test_ctrl = test_dir / "FakeOrdersController.cs"
+    test_ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Tests;\n"
+        "[ApiController]\n"
+        '[Route("api/[controller]")]\n'
+        "public class FakeOrdersController : ControllerBase\n"
+        "{\n"
+        "    [HttpGet]\n"
+        "    public void List() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:tests",
+        name="tests",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[test_ctrl],
+    )
+    plugin = CSharpPlugin()
+    assert plugin.index_unit_tier2(unit, include_tests=False).entrypoints == []
+
+    res = plugin.index_unit_tier2(unit, include_tests=True)
+    assert [
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"])
+        for ep in res.entrypoints
+        if ep["kind"] == "http"
+    ] == [("GET", "/api/FakeOrders", "App.Tests.FakeOrdersController.List")]
