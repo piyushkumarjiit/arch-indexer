@@ -139,3 +139,119 @@ negative = [
   "express::express().get('/users', handler) -> NONE",
   "koa::helper.get('/not-koa', handler) -> NONE",
 ]
+
+[[pack]]
+id = "builtin:routes.socketio"
+framework = "socketio"
+language = "typescript"
+primitive = "event_listener"
+kind = "event"
+manifest_packages = ["socket.io"]
+import_prefixes = ["socket.io"]
+listener_calls = [{ callees = ["on", "once"], receiver_hints = ["io", "socket", "nsp", "clientSocket"], trigger_arg = 0, handler_arg = 1 }]
+examples = { positive = ["socketio::socket.on('monitor:save', saveMonitor) -> EVENT monitor:save", "socketio::io.on('connection', onConnect) -> EVENT connection"], negative = ["socketio::process.on('SIGINT', shutdown) -> NONE", "socketio::app.get('/health', health) -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.saq"
+framework = "saq"
+language = "python"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["saq", "litestar-saq"]
+import_prefixes = ["saq", "litestar_saq"]
+listener_calls = [{ callees = ["Queue", "QueueConfig", "Worker", "from_url"], trigger_arg = "const:saq", handler_arg = "kw:functions,tasks" }, { callees = ["CronJob"], trigger_arg = "kw:cron|const:cron", handler_arg = "0|kw:function" }]
+examples = { positive = ["saq::Queue.from_url('redis://localhost', functions=[send_digest]) -> JOB saq", "saq::CronJob(cleanup_sessions, cron='0 * * * *') -> JOB 0 * * * *"], negative = ["saq::print('hello') -> NONE"] }
+[[pack]]
+id = "builtin:routes.arq"
+framework = "arq"
+language = "python"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["arq"]
+import_prefixes = ["arq"]
+class_names = ["WorkerSettings"]
+class_attrs = ["functions", "cron_jobs"]
+listener_calls = [{ callees = ["cron"], trigger_arg = "const:cron", handler_arg = "0" }]
+examples = { positive = ["arq::cron(nightly_sync, hour=2) -> JOB cron"], negative = ["arq::helper(nightly_sync) -> NONE"] }
+[[pack]]
+id = "builtin:routes.celery"
+framework = "celery"
+language = "python"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["celery"]
+import_prefixes = ["celery"]
+controller_bases = ["Task"]
+function_decorators = true
+method_decorators = { task = "JOB", shared_task = "JOB" }
+listener_calls = [{ callees = ["register_task"], trigger_arg = "const:celery", handler_arg = "0" }]
+examples = { positive = ["celery::@app.task -> JOB task", "celery::@shared_task(name='reports.daily') -> JOB reports.daily"], negative = ["celery::@router.get('/tasks') -> NONE"] }
+[[pack]]
+id = "builtin:routes.apscheduler"
+framework = "apscheduler"
+language = "python"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["apscheduler"]
+import_prefixes = ["apscheduler"]
+function_decorators = true
+method_decorators = { scheduled_job = "JOB" }
+listener_calls = [{ callees = ["add_job"], trigger_arg = "1|kw:trigger|const:scheduled", handler_arg = "0|kw:func" }]
+examples = { positive = ["apscheduler::@scheduler.scheduled_job('interval', minutes=5) -> JOB interval", "apscheduler::scheduler.add_job(prune_tokens, 'cron', hour=0) -> JOB cron"], negative = ["apscheduler::scheduler.start() -> NONE"] }
+[[pack]]
+id = "builtin:routes.node-cron"
+framework = "node-cron"
+language = "typescript"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["node-cron"]
+import_prefixes = ["node-cron"]
+listener_calls = [{ callees = ["schedule"], receiver_hints = ["cron", "nodeCron"], trigger_arg = 0, handler_arg = 1 }]
+examples = { positive = ["node-cron::cron.schedule('*/5 * * * *', runCleanup) -> JOB */5 * * * *"], negative = ["node-cron::cron.validate('*/5 * * * *') -> NONE"] }
+[[pack]]
+id = "builtin:routes.croner"
+framework = "croner"
+language = "typescript"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["croner"]
+import_prefixes = ["croner"]
+listener_calls = [{ callees = ["Cron"], trigger_arg = 0, handler_arg = "last" }]
+examples = { positive = ["croner::new Cron('0 * * * *', refreshStatus) -> JOB 0 * * * *"], negative = ["croner::new Date() -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.bree"
+framework = "bree"
+language = "typescript"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["bree"]
+import_prefixes = ["bree"]
+listener_calls = [{ callees = ["Bree"], trigger_arg = "const:bree", handler_arg = "jobs_array" }]
+examples = { positive = ["bree::new Bree({ jobs: [{ name: 'billing-sync' }] }) -> JOB billing-sync"], negative = ["bree::new Map() -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.loco-workers"
+framework = "loco-workers"
+language = "rust"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["loco-rs"]
+import_prefixes = ["loco_rs"]
+trait_impls = [{ traits = ["BackgroundWorker", "Worker", "Task"], methods = ["perform", "run"] }]
+examples = { positive = ["loco-workers::impl BackgroundWorker for EmailWorker::perform -> JOB EmailWorker.perform"], negative = ["loco-workers::impl Display for EmailWorker::fmt -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.go-cron"
+framework = "go-cron"
+language = "go"
+primitive = "event_listener"
+kind = "job"
+manifest_packages = ["github.com/robfig/cron", "github.com/go-co-op/gocron"]
+import_prefixes = ["github.com/robfig/cron", "github.com/go-co-op/gocron"]
+listener_calls = [
+  { callees = ["AddFunc", "AddJob"], trigger_arg = 0, handler_arg = 1 },
+  { callees = ["Do"], import_prefixes = ["github.com/go-co-op/gocron"], receiver_chain_hints = ["Every(", "Cron(", "CronWithSeconds("], trigger_arg = "const:gocron", handler_arg = 0 },
+  { callees = ["NewTask"], import_prefixes = ["github.com/go-co-op/gocron"], receiver_hints = ["gocron"], trigger_arg = "const:gocron", handler_arg = 0 },
+]
+examples = { positive = ['go-cron::c.AddFunc("@every 1m", syncInventory) -> JOB @every 1m', "go-cron::s.Every(1).Minute().Do(rotateLogs) -> JOB gocron"], negative = ["go-cron::c.Start() -> NONE", "go-cron::once.Do(initFn) -> NONE", "go-cron::httpClient.Do(req) -> NONE"] }
