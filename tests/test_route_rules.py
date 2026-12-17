@@ -410,3 +410,159 @@ def test_litestar_inherits_path_through_short_base_name(tmp_path: Path) -> None:
         assert got == {("GET", "/api/users", "app.users.UsersController.list_users")}
     finally:
         store.close()
+
+
+def test_loco_fluent_builder_routes_and_excludes_tests_cfg(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        '[package]\nname = "demo-loco"\nversion = "0.1.0"\n\n[dependencies]\nloco-rs = "0.14"\n',
+    )
+    _write(
+        repo / "src" / "lib.rs",
+        "pub mod controllers;\npub mod tests_cfg;\n",
+    )
+    _write(
+        repo / "src" / "controllers" / "mod.rs",
+        "pub mod monitoring;\npub mod notes;\n",
+    )
+    _write(
+        repo / "src" / "controllers" / "monitoring.rs",
+        (
+            "use loco_rs::prelude::*;\n\n"
+            'pub fn ping() -> &\'static str { "pong" }\n'
+            'pub fn health() -> &\'static str { "ok" }\n\n'
+            "pub fn routes() -> Routes {\n"
+            "    Routes::new()\n"
+            '        .add("/_ping", get(ping))\n'
+            '        .add("/_health", get(health))\n'
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "controllers" / "notes.rs",
+        (
+            "use loco_rs::prelude::*;\n\n"
+            "pub fn list() {}\n"
+            "pub fn add() {}\n"
+            "pub fn get_one() {}\n"
+            "pub fn remove() {}\n\n"
+            "pub fn routes() -> Routes {\n"
+            "    Routes::new()\n"
+            '        .prefix("api/notes")\n'
+            '        .add("/", get(list))\n'
+            '        .add("/", post(add))\n'
+            '        .add("/{id}", get(get_one).delete(remove))\n'
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "tests_cfg" / "app.rs",
+        (
+            "use loco_rs::prelude::*;\n\n"
+            "pub fn test_handler() {}\n\n"
+            "pub fn routes() -> Routes {\n"
+            '    Routes::new().add("/test_only", get(test_handler))\n'
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    assert all("tests_cfg" not in ep["file_path"] for ep in eps)
+    got = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/_ping") in got
+    assert ("GET", "/_health") in got
+    assert ("GET", "/api/notes") in got
+    assert ("POST", "/api/notes") in got
+    assert ("GET", "/api/notes/{id}") in got
+    assert ("DELETE", "/api/notes/{id}") in got
+    assert ("GET", "/test_only") not in got
+    loco_eps = [ep for ep in eps if ep.get("rule_id") == "builtin:routes.loco"]
+    assert len(loco_eps) == 6
+    ping_ep = next(ep for ep in loco_eps if ep["route_or_trigger"] == "/_ping")
+    assert ping_ep["symbol_fqname"] is not None
+    assert ping_ep["symbol_fqname"].endswith("ping")
+
+
+def test_hono_fluent_builder_routes_and_mounts(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-hono", "dependencies": {"hono": "^4.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "index.ts",
+        (
+            "import { Hono } from 'hono'\n\n"
+            "function health(c: any) { return c.text('ok') }\n"
+            "function createItem(c: any) { return c.json({}) }\n"
+            "function authMiddleware(c: any, next: any) { return next() }\n\n"
+            "const books = new Hono()\n"
+            "books.get('/', (c) => c.json([]))\n"
+            "books.get('/:id', (c) => c.json({}))\n\n"
+            "const app = new Hono().basePath('/api')\n"
+            "app.get('/health', health)\n"
+            "app.post('/items', authMiddleware, createItem)\n"
+            "app.on(['PUT', 'DELETE'], '/items/:id', (c) => c.text('updated'))\n"
+            "app.route('/books', books)\n"
+            "export default app\n"
+        ),
+    )
+    _write(
+        repo / "src" / "non_hono.ts",
+        (
+            "const helper = { get: (_p: string, _fn: () => void) => {} }\n"
+            "helper.get('/not-a-route', () => {})\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert got == {
+        ("GET", "/api/health"),
+        ("POST", "/api/items"),
+        ("PUT", "/api/items/:id"),
+        ("DELETE", "/api/items/:id"),
+        ("GET", "/api/books"),
+        ("GET", "/api/books/:id"),
+    }
+    assert all(ep.get("rule_id") == "builtin:routes.hono" for ep in eps)
+    health_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/api/health")
+    assert health_ep["symbol_fqname"] is not None
+    assert health_ep["symbol_fqname"].endswith("health")
+
+
+def test_fluent_builder_incremental_edit_equivalence(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-hono-inc", "dependencies": {"hono": "^4.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "app.ts",
+        (
+            "import { Hono } from 'hono'\n"
+            "const app = new Hono()\n"
+            "app.get('/ping', (c) => c.text('pong'))\n"
+            "export default app\n"
+        ),
+    )
+    _index_entrypoints(repo, cache, force_full=True)
+    _write(
+        repo / "src" / "app.ts",
+        (
+            "import { Hono } from 'hono'\n"
+            "const app = new Hono().basePath('/v2')\n"
+            "app.get('/ping', (c) => c.text('pong'))\n"
+            "app.post('/echo', (c) => c.text('echo'))\n"
+            "export default app\n"
+        ),
+    )
+    inc_graph, _ = _index_entrypoints(repo, cache, force_full=False)
+    full_graph, _ = _index_entrypoints(repo, tmp_path / "cache_full", force_full=True)
+    assert _normalize_graph(inc_graph) == _normalize_graph(full_graph)

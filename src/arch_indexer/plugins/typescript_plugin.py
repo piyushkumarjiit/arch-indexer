@@ -3819,6 +3819,7 @@ class TypeScriptPlugin(LanguagePlugin):
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
+        is_hono_only = b"hono" in source_bytes and b"express" not in source_bytes
         scan_fastify = not is_test and b"astify" in source_bytes
         module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
         fastify_prefix = (
@@ -4302,7 +4303,13 @@ class TypeScriptPlugin(LanguagePlugin):
                         and not is_test
                         and express_match
                         and args_node
-                        and _is_express_receiver(express_match.group(1), express_receivers)
+                        and (
+                            express_match.group(1) in express_receivers
+                            or (
+                                not is_hono_only
+                                and _is_express_receiver(express_match.group(1), express_receivers)
+                            )
+                        )
                     ):
                         express_recv = express_match.group(1)
                         http_method = express_match.group(2).upper()
