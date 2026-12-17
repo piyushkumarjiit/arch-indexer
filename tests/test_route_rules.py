@@ -849,9 +849,7 @@ def test_fiber_fluent_routes_groups_and_mount(tmp_path: Path) -> None:
     assert ("DELETE", "/items/:id", "builtin:routes.fiber") in got
     assert ("GET", "/admin/stats", "builtin:routes.fiber") in got
     assert ("GET", "/v2/health", "builtin:routes.fiber") in got
-    assert all(
-        r[1] not in ("/not-a-route", "/not-fiber-cache", "/not-fiber-resty") for r in got
-    )
+    assert all(r[1] not in ("/not-a-route", "/not-fiber-cache", "/not-fiber-resty") for r in got)
     by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
     assert by_route[("POST", "/api/users")]["symbol_fqname"] is not None
     assert by_route[("POST", "/api/users")]["symbol_fqname"].endswith("createUser")
