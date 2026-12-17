@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Built-in declarative framework route packs for arch-indexer (Wave 2 PR-W2-6a+).
+
+[[pack]]
+id = "builtin:routes.litestar"
+framework = "litestar"
+language = "python"
+primitive = "controller_decorator"
+kind = "http"
+manifest_packages = ["litestar", "litestar-security"]
+import_prefixes = ["litestar", "litestar_security"]
+controller_bases = ["Controller", "SecureController", "PublicController"]
+class_path_attr = "path"
+function_decorators = true
+
+[pack.method_decorators]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+route = "ANY"
+
+[pack.examples]
+positive = [
+  "litestar::UserController(SecureController)[path='/api/users']::@get('/{id:uuid}') -> GET /api/users/{id:uuid}",
+  "litestar::SystemController(PublicController)[path='']::@get(path='/health') -> GET /health",
+  "litestar::@get('/ping') -> GET /ping",
+  "litestar::@route('/items', http_method=['GET', 'POST']) -> GET /items, POST /items",
+]
+negative = [
+  "fastapi::@app.get('/items') -> NONE",
+  "litestar::PlainHelper(object)::@get('/nope') -> NONE",
+  "litestar::UserController(SecureController)::helper_method() -> NONE",
+]

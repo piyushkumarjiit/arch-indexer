@@ -1,0 +1,568 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Declarative framework route-pack engine, coverage matrix, and RouteSource."""
+
+from __future__ import annotations
+
+import ast
+import importlib.resources
+import json
+import re
+import sqlite3
+import textwrap
+import tomllib
+from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.core.plugin_types import IndexUnit
+from arch_indexer.core.source_scope import is_test_path, is_vendor_path
+
+_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator"})
+_MANIFEST_NAMES = ("pyproject.toml", "requirements.txt", "requirements-dev.txt")
+_EXAMPLE_RE = re.compile(
+    r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
+    r"\((?P<base>[A-Za-z_][A-Za-z0-9_.]*)\)(?:\[path=(?P<cpath>'[^']*'|\"[^\"]*\")\])?::)?"
+    r"(?P<target>.+?)\s*->\s*(?P<expected>.+)$"
+)
+
+
+@dataclass(frozen=True)
+class RoutePack:
+    """Declarative framework route extraction pack loaded from ``routes.toml``."""
+
+    id: str
+    framework: str
+    language: str
+    primitive: str
+    kind: str
+    manifest_packages: tuple[str, ...]
+    import_prefixes: tuple[str, ...]
+    controller_bases: tuple[str, ...]
+    class_path_attr: str
+    function_decorators: bool
+    method_decorators: Mapping[str, str]
+    examples: Mapping[str, tuple[str, ...]]
+
+
+@lru_cache(maxsize=1)
+def load_builtin_route_packs() -> tuple[RoutePack, ...]:
+    """Load and validate built-in route packs from ``rules/routes.toml``."""
+    raw_text = (
+        importlib.resources.files("arch_indexer.rules")
+        .joinpath("routes.toml")
+        .read_text(encoding="utf-8")
+    )
+    data = tomllib.loads(raw_text)
+    seen_ids: set[str] = set()
+    packs: list[RoutePack] = []
+    for entry in data.get("pack", ()):
+        pack_id = str(entry.get("id") or "").strip()
+        if not pack_id.startswith("builtin:routes.") or pack_id in seen_ids:
+            raise ValueError(f"Invalid or duplicate route pack id: {pack_id!r}")
+        seen_ids.add(pack_id)
+        primitive = str(entry.get("primitive") or "").strip()
+        if primitive not in _SUPPORTED_PRIMITIVES:
+            raise ValueError(f"Unsupported primitive {primitive!r} in pack {pack_id}")
+        method_decs = {
+            str(k).strip().lower(): str(v).strip().upper()
+            for k, v in (entry.get("method_decorators") or {}).items()
+            if str(k).strip()
+        }
+        if not method_decs:
+            raise ValueError(f"Pack {pack_id} has empty method_decorators")
+        ex_raw = entry.get("examples") or {}
+        examples = {
+            "positive": tuple(str(x) for x in ex_raw.get("positive", ())),
+            "negative": tuple(str(x) for x in ex_raw.get("negative", ())),
+        }
+        if not examples["positive"] or not examples["negative"]:
+            raise ValueError(f"Pack {pack_id} must define positive and negative examples")
+        packs.append(
+            RoutePack(
+                id=pack_id,
+                framework=str(entry["framework"]).strip(),
+                language=str(entry["language"]).strip(),
+                primitive=primitive,
+                kind=str(entry.get("kind") or "http").strip(),
+                manifest_packages=tuple(str(p).lower() for p in entry.get("manifest_packages", ())),
+                import_prefixes=tuple(str(p) for p in entry.get("import_prefixes", ())),
+                controller_bases=tuple(str(b) for b in entry.get("controller_bases", ())),
+                class_path_attr=str(entry.get("class_path_attr") or "path").strip(),
+                function_decorators=bool(entry.get("function_decorators", False)),
+                method_decorators=method_decs,
+                examples=examples,
+            )
+        )
+    return tuple(packs)
+
+
+def generate_coverage_matrix(packs: Sequence[RoutePack] | None = None) -> list[dict[str, Any]]:
+    """Generate a deterministic JSON-serializable coverage matrix for all route packs."""
+    resolved = load_builtin_route_packs() if packs is None else packs
+    rows = [
+        {
+            "id": p.id,
+            "framework": p.framework,
+            "language": p.language,
+            "primitive": p.primitive,
+            "kind": p.kind,
+            "manifest_packages": list(p.manifest_packages),
+            "import_prefixes": list(p.import_prefixes),
+            "controller_bases": list(p.controller_bases),
+            "decorators": sorted(p.method_decorators.keys()),
+            "methods": sorted({m for m in p.method_decorators.values() if m != "ANY"}),
+            "supports_controller_inheritance": bool(p.controller_bases),
+            "supports_standalone_functions": p.function_decorators,
+            "positive_examples": len(p.examples.get("positive", ())),
+            "negative_examples": len(p.examples.get("negative", ())),
+        }
+        for p in sorted(resolved, key=lambda x: (x.language, x.framework, x.id))
+    ]
+    return rows
+
+
+def render_coverage_matrix_markdown(packs: Sequence[RoutePack] | None = None) -> str:
+    """Render the deterministic route-pack coverage matrix as a Markdown table."""
+    rows = generate_coverage_matrix(packs)
+    lines = [
+        "| Pack ID | Language | Framework | Primitive | Inheritance | Functions | Decorators |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| `{r['id']}` | {r['language']} | {r['framework']} | `{r['primitive']}` | "
+            f"{'yes' if r['supports_controller_inheritance'] else 'no'} | "
+            f"{'yes' if r['supports_standalone_functions'] else 'no'} | "
+            f"{', '.join(r['decorators'])} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _join_route_path(prefix: str, path: str) -> str:
+    pre = "/" + "/".join(s for s in (prefix or "").strip().split("/") if s)
+    sub = "/" + "/".join(s for s in (path or "").strip().split("/") if s)
+    if pre == "/":
+        return sub
+    if sub == "/":
+        return pre
+    return pre + sub
+
+
+def _extract_str_list(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        out: list[str] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                out.append(elt.value)
+        return out
+    return []
+
+
+def _extract_http_methods(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value.strip().upper()] if node.value.strip() else []
+    if isinstance(node, ast.Attribute):
+        return [node.attr.strip().upper()] if node.attr.strip() else []
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        methods: list[str] = []
+        for elt in node.elts:
+            methods.extend(_extract_http_methods(elt))
+        return methods
+    return []
+
+
+def _root_attr_name(node: ast.AST) -> str | None:
+    cur = node
+    while isinstance(cur, ast.Attribute):
+        cur = cur.value
+    return cur.id if isinstance(cur, ast.Name) else None
+
+
+def _parse_decorator_routes(
+    dec_str: str,
+    method_decorators: Mapping[str, str],
+    import_prefixes: tuple[str, ...],
+    *,
+    allow_bare: bool,
+) -> list[tuple[str, str]]:
+    """Parse a Python decorator string into ``[(HTTP_METHOD, path), ...]``."""
+    expr_src = dec_str.strip().lstrip("@").strip()
+    if not expr_src:
+        return []
+    try:
+        tree = ast.parse(expr_src, mode="eval")
+    except SyntaxError:
+        return []
+    body = tree.body
+    call_node: ast.Call | None = None
+    if isinstance(body, ast.Call):
+        call_node = body
+        func = body.func
+    else:
+        func = body
+
+    if isinstance(func, ast.Name):
+        if not allow_bare:
+            return []
+        dec_name = func.id.lower()
+    elif isinstance(func, ast.Attribute):
+        root = _root_attr_name(func.value)
+        if root not in import_prefixes:
+            return []
+        dec_name = func.attr.lower()
+    else:
+        return []
+
+    mapped = method_decorators.get(dec_name)
+    if not mapped:
+        return []
+
+    paths: list[str] = []
+    methods: list[str] = [mapped]
+    if call_node is not None:
+        for kw in call_node.keywords:
+            if kw.arg == "path":
+                paths = _extract_str_list(kw.value)
+            elif kw.arg == "http_method" and mapped == "ANY":
+                parsed_methods = _extract_http_methods(kw.value)
+                if parsed_methods:
+                    methods = parsed_methods
+        if not paths and call_node.args:
+            paths = _extract_str_list(call_node.args[0])
+        if mapped == "ANY" and methods == ["ANY"] and len(call_node.args) >= 2:
+            parsed_methods = _extract_http_methods(call_node.args[1])
+            if parsed_methods:
+                methods = parsed_methods
+
+    if not paths:
+        paths = [""]
+    return [(m, p) for m in methods for p in paths]
+
+
+def _matches_prefix(token: str, prefixes: tuple[str, ...]) -> bool:
+    return any(token == pre or token.startswith(pre + ".") for pre in prefixes)
+
+
+def _is_pack_active(pack: RoutePack, repo_root: Path, conn: sqlite3.Connection) -> bool:
+    for (raw_sym,) in conn.execute(
+        "SELECT DISTINCT u.raw_symbol FROM unresolved_refs u "
+        "JOIN files f ON f.path = u.file_path "
+        "WHERE u.ref_kind = 'import' AND f.language = ?",
+        (pack.language,),
+    ):
+        if _matches_prefix(str(raw_sym), pack.import_prefixes):
+            return True
+    for (sym_fq,) in conn.execute(
+        'SELECT DISTINCT r.symbol_fqname FROM "references" r '
+        "JOIN files f ON f.path = r.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
+        if _matches_prefix(str(sym_fq), pack.import_prefixes):
+            return True
+    for (tgt,) in conn.execute(
+        "SELECT DISTINCT sr.target_fqname FROM symbol_relations sr "
+        "JOIN files f ON f.path = sr.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
+        t = str(tgt)
+        if _matches_prefix(t, pack.import_prefixes):
+            return True
+    for name in _MANIFEST_NAMES:
+        mpath = repo_root / name
+        if not mpath.is_file():
+            continue
+        try:
+            text = mpath.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            continue
+        if any(pkg in text for pkg in pack.manifest_packages):
+            return True
+    return False
+
+
+def _extract_class_path_from_source(
+    repo_root: Path, file_path: str, start_line: int, end_line: int, attr_name: str
+) -> str | None:
+    fpath = repo_root / file_path
+    if not fpath.is_file():
+        return None
+    try:
+        lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    snippet = textwrap.dedent("\n".join(lines[max(0, start_line - 1) : end_line]))
+    try:
+        mod = ast.parse(snippet)
+    except SyntaxError:
+        return None
+    cls_node = next((n for n in mod.body if isinstance(n, ast.ClassDef)), None)
+    if cls_node is None:
+        return None
+    for stmt in cls_node.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == attr_name for t in stmt.targets)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            return stmt.value.value
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == attr_name
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            return stmt.value.value
+    return None
+
+
+def _resolve_controller_classes(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+) -> dict[str, str]:
+    """Return ``{controller_fqname: base_path}`` via transitive ``symbol_relations``."""
+    bases = set(pack.controller_bases)
+    class_rows = {
+        str(fq): (str(name), str(fp), int(sl), int(el))
+        for fq, name, fp, sl, el in conn.execute(
+            "SELECT s.fqname, s.name, s.file_path, s.start_line, s.end_line "
+            "FROM symbols s JOIN files f ON f.path = s.file_path "
+            "WHERE s.kind = 'class' AND f.language = ?",
+            (pack.language,),
+        )
+        if not is_test_path(str(fp)) and not is_vendor_path(str(fp))
+    }
+    parents_by_child: dict[str, list[str]] = {}
+    children_by_parent: dict[str, list[str]] = {}
+    for src, tgt in conn.execute(
+        "SELECT sr.source_fqname, sr.target_fqname FROM symbol_relations sr "
+        "JOIN files f ON f.path = sr.file_path "
+        "WHERE sr.kind IN ('extends', 'implements') AND f.language = ?",
+        (pack.language,),
+    ):
+        s, t = str(src), str(tgt)
+        parents_by_child.setdefault(s, []).append(t)
+        children_by_parent.setdefault(t, []).append(s)
+
+    controllers: set[str] = set()
+    queue: deque[str] = deque()
+    for child_fq, targets in parents_by_child.items():
+        if child_fq not in class_rows:
+            continue
+        if any(t in bases or t.rsplit(".", 1)[-1] in bases for t in targets):
+            controllers.add(child_fq)
+            queue.append(child_fq)
+
+    short_to_fqs: dict[str, list[str]] = {}
+    for fq, (name, _fp, _sl, _el) in class_rows.items():
+        short_to_fqs.setdefault(name, []).append(fq)
+
+    while queue:
+        cur = queue.popleft()
+        cur_short = cur.rsplit(".", 1)[-1]
+        cand_children = list(children_by_parent.get(cur, ()))
+        if len(short_to_fqs.get(cur_short, ())) == 1:
+            cand_children.extend(children_by_parent.get(cur_short, ()))
+        for nxt in cand_children:
+            if nxt in class_rows and nxt not in controllers:
+                controllers.add(nxt)
+                queue.append(nxt)
+
+    raw_paths: dict[str, str] = {}
+    for enc_fq, args_raw in conn.execute(
+        "SELECT enclosing_fqname, args_json FROM facts "
+        "WHERE kind = 'literal_const' AND name_text = ?",
+        (pack.class_path_attr,),
+    ):
+        if enc_fq not in controllers or not args_raw:
+            continue
+        try:
+            payload = json.loads(args_raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and payload.get("scope") == "class":
+            val = payload.get("value")
+            if isinstance(val, str):
+                raw_paths[str(enc_fq)] = val
+
+    resolved: dict[str, str] = {}
+    for fq in controllers:
+        if fq in raw_paths:
+            resolved[fq] = raw_paths[fq]
+            continue
+        _name, fp, sl, el = class_rows[fq]
+        fallback = _extract_class_path_from_source(repo_root, fp, sl, el, pack.class_path_attr)
+        if fallback is not None:
+            resolved[fq] = fallback
+
+    def _inherited_path(fq: str, seen: set[str]) -> str:
+        if fq in resolved:
+            return resolved[fq]
+        if fq in seen:
+            return ""
+        seen.add(fq)
+        for p in parents_by_child.get(fq, ()):
+            parent_fq = p
+            if parent_fq not in controllers:
+                cands = short_to_fqs.get(p, ())
+                if len(cands) == 1:
+                    parent_fq = cands[0]
+            if parent_fq in controllers:
+                val = _inherited_path(parent_fq, seen)
+                if val:
+                    return val
+        return ""
+
+    return {fq: _inherited_path(fq, set()) for fq in controllers}
+
+
+def _files_importing_pack(pack: RoutePack, conn: sqlite3.Connection) -> set[str]:
+    files: set[str] = set()
+    for fp, raw_sym in conn.execute(
+        "SELECT u.file_path, u.raw_symbol FROM unresolved_refs u "
+        "JOIN files f ON f.path = u.file_path "
+        "WHERE u.ref_kind = 'import' AND f.language = ?",
+        (pack.language,),
+    ):
+        if _matches_prefix(str(raw_sym), pack.import_prefixes):
+            files.add(str(fp))
+    for fp, sym_fq in conn.execute(
+        'SELECT r.file_path, r.symbol_fqname FROM "references" r '
+        "JOIN files f ON f.path = r.file_path "
+        "WHERE f.language = ?",
+        (pack.language,),
+    ):
+        if _matches_prefix(str(sym_fq), pack.import_prefixes):
+            files.add(str(fp))
+    return files
+
+
+def _decode_decorators(raw_json: str | None) -> list[str]:
+    if not raw_json or raw_json == "[]":
+        return []
+    try:
+        decs = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return []
+    return [str(d) for d in decs] if isinstance(decs, list) else []
+
+
+def _extract_controller_decorator_pack(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    controllers = _resolve_controller_classes(pack, repo_root, conn)
+    imported_files = _files_importing_pack(pack, conn) if pack.function_decorators else set()
+    if not controllers and not imported_files:
+        return []
+
+    routes: list[dict[str, Any]] = []
+    for fq, name, kind, fp, sl, el, sc, dec_raw in conn.execute(
+        "SELECT s.fqname, s.name, s.kind, s.file_path, s.start_line, s.end_line, "
+        "s.start_col, s.decorators_json "
+        "FROM symbols s JOIN files f ON f.path = s.file_path "
+        "WHERE s.kind IN ('method', 'function') AND s.decorators_json IS NOT NULL "
+        "AND f.language = ?",
+        (pack.language,),
+    ):
+        fp_s = str(fp)
+        if is_test_path(fp_s) or is_vendor_path(fp_s):
+            continue
+        if kind == "method":
+            owner = str(fq).rsplit(".", 1)[0] if "." in str(fq) else ""
+            if owner not in controllers:
+                continue
+            prefix = controllers[owner]
+        elif fp_s in imported_files:
+            prefix = ""
+        else:
+            continue
+        for dec in _decode_decorators(dec_raw):
+            for method, sub_path in _parse_decorator_routes(
+                dec, pack.method_decorators, pack.import_prefixes, allow_bare=True
+            ):
+                routes.append(
+                    {
+                        "kind": pack.kind,
+                        "name": str(name),
+                        "method": method,
+                        "route_or_trigger": _join_route_path(prefix, sub_path),
+                        "file_path": fp_s,
+                        "line": int(sl),
+                        "col": int(sc or 0),
+                        "block_end_line": int(el),
+                        "symbol_fqname": str(fq),
+                        "auth_symbols_json": "[]",
+                        "confidence": "exact",
+                        "rule_id": pack.id,
+                    }
+                )
+    return routes
+
+
+def evaluate_route_example(
+    example: str, packs: Sequence[RoutePack] | None = None
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Evaluate a ``routes.toml`` inline example against matching packs.
+
+    Returns ``(actual_routes, expected_routes)`` as ``[(METHOD, path), ...]``.
+    """
+    m = _EXAMPLE_RE.match(example.strip())
+    if m is None:
+        raise ValueError(f"Invalid route example syntax: {example!r}")
+    fw = m.group("fw")
+    cls_name = m.group("cls")
+    base_name = m.group("base")
+    cpath = m.group("cpath")[1:-1] if m.group("cpath") else ""
+    target = m.group("target").strip()
+    expected_raw = m.group("expected").strip()
+
+    expected: list[tuple[str, str]] = []
+    if expected_raw != "NONE":
+        for part in expected_raw.split(","):
+            meth, rpath = part.strip().split(" ", 1)
+            expected.append((meth.strip().upper(), rpath.strip()))
+
+    resolved = load_builtin_route_packs() if packs is None else packs
+    actual: list[tuple[str, str]] = []
+    for pack in resolved:
+        if pack.framework != fw:
+            continue
+        if cls_name:
+            if base_name not in pack.controller_bases:
+                continue
+            for method, sub in _parse_decorator_routes(
+                target, pack.method_decorators, pack.import_prefixes, allow_bare=True
+            ):
+                actual.append((method, _join_route_path(cpath, sub)))
+        elif pack.function_decorators:
+            for method, sub in _parse_decorator_routes(
+                target, pack.method_decorators, pack.import_prefixes, allow_bare=True
+            ):
+                actual.append((method, _join_route_path("", sub)))
+    return actual, expected
+
+
+class DeclarativeRouteSource:
+    """Post-merge RouteSource evaluating declarative framework packs from ``routes.toml``."""
+
+    def __init__(self, packs: Sequence[RoutePack] | None = None) -> None:
+        self._packs = tuple(packs) if packs is not None else load_builtin_route_packs()
+
+    def extract_routes(
+        self, repo_root: Path, conn: sqlite3.Connection, units: list[IndexUnit]
+    ) -> list[dict[str, Any]]:
+        del units
+        routes: list[dict[str, Any]] = []
+        for pack in self._packs:
+            if not _is_pack_active(pack, repo_root, conn):
+                continue
+            if pack.primitive == "controller_decorator":
+                routes.extend(_extract_controller_decorator_pack(pack, repo_root, conn))
+        return routes
