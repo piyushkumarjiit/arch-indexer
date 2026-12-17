@@ -113,7 +113,7 @@ Instruct every section worker to follow these rules:
    arch-indexer check-citations <repo> --file docs/.drafts/<packet_id>.md
    arch-indexer check-style <repo> --file docs/.drafts/<packet_id>.md
    ```
-   Fix all citation errors (exit `3`). For style, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-02-outlier`, `FACT-01`) and stop after **one** rewrite pass on percentage rules. Do not complete until citation verification exits `0`.
+   Fix all citation errors (exit `3`). For style, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-15`, `STYLE-16`, `STYLE-02-outlier`, `FACT-01`) and stop after **one** rewrite pass on percentage rules. Do not complete until citation verification exits `0`.
 
 #### 2c. Per-Packet Worker Instruction Template
 Use this template when dispatching each section worker:
@@ -151,7 +151,7 @@ Rules:
 10. Before completing, verify your draft citations and style:
    arch-indexer check-citations <repo> --file docs/.drafts/{{packet_id}}.md
    arch-indexer check-style <repo> --file docs/.drafts/{{packet_id}}.md
-   Resolve all citation errors until check-citations exits 0. For style, fix absolute failures (STYLE-06/11/14, outliers, FACT-01) and stop after one rewrite pass on percentage rules.
+   Resolve all citation errors until check-citations exits 0. For style, fix absolute failures (STYLE-06/11/14/15/16, outliers, FACT-01) and stop after one rewrite pass on percentage rules.
 11. Commit docs/.drafts/{{packet_id}}.md to your branch and report completion.
 ```
 
@@ -208,7 +208,7 @@ The assembly command automatically:
 - If `assemble` exits `3` (`EXIT_VALIDATION_FAILED`):
   1. Inspect error diagnostics from `check-citations`, `check-mermaid`, or `check-style` (when `--style-gate error` or `[style] gate = "error"` is active; the drafts are retained).
   2. Identify specific failing section(s).
-  3. Dispatch a targeted worker only for the failing section(s). For style failures, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-02-outlier`, `FACT-01`), stop after **one** rewrite pass on percentage rules, and keep every `[^n]` footnote attached to its clause.
+  3. Dispatch a targeted worker only for the failing section(s). For style failures, fix absolute failures (`STYLE-06`, `STYLE-11`, `STYLE-14`, `STYLE-15`, `STYLE-16`, `STYLE-02-outlier`, `FACT-01`), stop after **one** rewrite pass on percentage rules, and keep every `[^n]` footnote attached to its clause.
   4. Re-run assembly after fixes.
 - If `assemble` exits `1`: Abort and report error.
 

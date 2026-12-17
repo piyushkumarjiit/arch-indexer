@@ -46,6 +46,8 @@ DEFAULT_STYLE_THRESHOLDS: dict[str, int | float | str] = {
     "STYLE-11": 0,
     "STYLE-12": "report",
     "STYLE-14": 0,
+    "STYLE-15": 0,
+    "STYLE-16": 0,
     "FACT-01": 0,  # fmt: skip
 }
 
@@ -62,6 +64,8 @@ _LEXICAL_SENT_RULES = (
     "STYLE-11",
     "STYLE-12",
     "STYLE-14",
+    "STYLE-15",
+    "STYLE-16",
 )
 _DESC_SENT_RULES = ("STYLE-01", "STYLE-01-outlier", *_LEXICAL_SENT_RULES)
 _PROC_SENT_RULES = ("STYLE-02", "STYLE-02-outlier", *_LEXICAL_SENT_RULES)
@@ -179,15 +183,100 @@ _STATIVE_BY = frozenset(
 _QUOTED_RE = re.compile(r'"[^"]*"|(?<!\w)\'[^\']*\'(?!\w)')
 _FUTURE_RE = re.compile(r"\b(?:will|would)\s+[a-z]+\b", re.IGNORECASE)
 _FILLER_RE = re.compile(
-    r"\betc\.|\b(?:due to the fact that|at this point in time|in order to|and so on|"
-    r"a number of|simply|just|easily|obviously|clearly|basically|actually|various)\b",
+    r"\b(?:e\.g\.|i\.e\.|etc\.)|\b(?:due to the fact that|at this point in time|"
+    r"in order to|and so on|a number of|simply|just|easily|obviously|clearly|"
+    r"basically|actually|various)\b",
     re.IGNORECASE,
 )
 _FILLER_HINTS = {
+    "e.g.": "for example",
+    "i.e.": "that is",
     "in order to": "to",
     "due to the fact that": "because",
     "at this point in time": "now",
 }
+_HTML_ENTITY_RE = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);")
+_CONTRACTION_HINTS: dict[str, str] = {
+    "aren't": "are not",
+    "can't": "cannot",
+    "could've": "could have",
+    "couldn't": "could not",
+    "daren't": "dare not",
+    "didn't": "did not",
+    "doesn't": "does not",
+    "don't": "do not",
+    "hadn't": "had not",
+    "hasn't": "has not",
+    "haven't": "have not",
+    "he'd": "he would / he had",
+    "he'll": "he will",
+    "he's": "he is / he has",
+    "here's": "here is / here has",
+    "how's": "how is / how has",
+    "i'd": "I would / I had",
+    "i'll": "I will",
+    "i'm": "I am",
+    "i've": "I have",
+    "isn't": "is not",
+    "it'd": "it would / it had",
+    "it'll": "it will",
+    "it's": "it is / it has",
+    "let's": "let us",
+    "might've": "might have",
+    "mightn't": "might not",
+    "must've": "must have",
+    "mustn't": "must not",
+    "needn't": "need not",
+    "shan't": "shall not",
+    "she'd": "she would / she had",
+    "she'll": "she will",
+    "she's": "she is / she has",
+    "should've": "should have",
+    "shouldn't": "should not",
+    "that'd": "that would / that had",
+    "that'll": "that will",
+    "that's": "that is / that has",
+    "there's": "there is / there has",
+    "they'd": "they would / they had",
+    "they'll": "they will",
+    "they're": "they are",
+    "they've": "they have",
+    "wasn't": "was not",
+    "we'd": "we would / we had",
+    "we'll": "we will",
+    "we're": "we are",
+    "we've": "we have",
+    "weren't": "were not",
+    "what's": "what is / what has",
+    "when's": "when is / when has",
+    "where's": "where is / where has",
+    "who'd": "who would / who had",
+    "who'll": "who will",
+    "who're": "who are",
+    "who's": "who is / who has",
+    "why's": "why is / why has",
+    "won't": "will not",
+    "would've": "would have",
+    "wouldn't": "would not",
+    "you'd": "you would / you had",
+    "you'll": "you will",
+    "you're": "you are",
+    "you've": "you have",
+}
+_CONTRACTION_RE = re.compile(
+    r"\b(?:"
+    + "|".join(re.escape(k) for k in sorted(_CONTRACTION_HINTS, key=len, reverse=True))
+    + r")\b",
+    re.IGNORECASE,
+)
+_PER_UNIT_RE = re.compile(
+    r"^\s+(?:second|seconds|sec|secs|millisecond|milliseconds|ms|microsecond|microseconds|"
+    r"us|nanosecond|nanoseconds|ns|minute|minutes|min|mins|hour|hours|hr|hrs|"
+    r"day|days|week|weeks|month|months|year|years|byte|bytes|kb|mb|gb|tb|"
+    r"bit|bits|bps|kbps|mbps|gbps|hz|khz|mhz|ghz|cent|cents)\b",
+    re.IGNORECASE,
+)
+_AS_PER_RE = re.compile(r"\bas\s+$", re.IGNORECASE)
 _MODAL_RE = re.compile(
     r"\b(?:as a result of|as well as|since|may|should)\b",
     re.IGNORECASE,
@@ -489,6 +578,15 @@ def _build_vocab_matchers(so: StyleOptions) -> list[tuple[str, str, str, re.Patt
     return matchers
 
 
+def _is_exempt_vocab_match(tok: str, text: str, match: re.Match[str]) -> bool:
+    if tok.lower() != "per":
+        return False
+    after = text[match.end() :]
+    if after.startswith("-") or _PER_UNIT_RE.match(after):
+        return True
+    return bool(_AS_PER_RE.search(text[: match.start()]))
+
+
 def _scope_active(scope: str, mode: str, kind: str) -> bool:
     if scope == "all":
         return True
@@ -674,10 +772,34 @@ def _eval_doc_units(
                 )
 
             for v_rid, v_scope, v_pref, v_pat in vocab_matchers:
-                if _scope_active(v_scope, mode, kind) and (m_voc := v_pat.search(cleaned)):
-                    tok, sug = m_voc.group(0), v_pref or "use plain wording"
+                if not _scope_active(v_scope, mode, kind):
+                    continue
+                for m_voc in v_pat.finditer(cleaned):
+                    tok = m_voc.group(0)
+                    if _is_exempt_vocab_match(tok, cleaned, m_voc):
+                        continue
+                    sug = v_pref or "use plain wording"
                     msg = f"Avoid '{tok}'; use '{sug}'." if v_pref else f"Avoid jargon '{tok}'."
                     _hit(v_rid, msg, tok, sug)
+                    break
+
+            if ";" in _HTML_ENTITY_RE.sub(" ", no_quotes):
+                _hit(
+                    "STYLE-15",
+                    "Avoid semicolons in prose. Split into two sentences.",
+                    ";",
+                    "split into two sentences",
+                )
+
+            if m_con := _CONTRACTION_RE.search(no_quotes.replace("\u2019", "'")):
+                tok = m_con.group(0)
+                exp = _CONTRACTION_HINTS[tok.lower()]
+                _hit(
+                    "STYLE-16",
+                    f"Avoid contraction '{tok}' (use '{exp}').",
+                    tok,
+                    exp,
+                )
 
             for m_acr in _ACRONYM_RE.finditer(cleaned):
                 acr = m_acr.group(1)

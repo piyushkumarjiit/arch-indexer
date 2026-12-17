@@ -194,3 +194,106 @@ def test_style_12_infra_summary_json_and_masked_code_blocks(tmp_path: Path) -> N
         (6, "BAZQUX"),
         (6, "FOOBAR"),
     ]
+
+
+def test_style_15_semicolons_and_exemptions(tmp_path: Path) -> None:
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "The worker reads the queue; the writer updates the index.\n\n"
+        "```python\nx = 1; y = 2\n```\n\n"
+        "Inline `a; b` and [link](https://example.com/?a=1;b=2) are fine.\n\n"
+        "Quoted \"alpha; beta\" and 'gamma; delta' and &amp; are fine.\n\n"
+        "| Col1 | Col2 |\n| --- | --- |\n| a; b | c |\n",
+    )
+    rep = check_style(tmp_path, min_units=1)
+    r15 = [f for f in rep.findings if f.rule_id == "STYLE-15"]
+    assert [(f.line, f.token, f.suggestion) for f in r15] == [
+        (1, ";", "split into two sentences"),
+    ]
+
+
+def test_style_16_contractions_and_possessive_exemptions(tmp_path: Path) -> None:
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "It's clear we don't retry when the server isn't ready.\n\n"
+        "You won't skip this if you can't connect, and they’re waiting.\n\n"
+        "The user's token updates the server's cache.\n\n"
+        "Quoted \"don't\" and inline `isn't` are exempt.\n",
+    )
+    rep = check_style(tmp_path, min_units=1)
+    r16 = [f for f in rep.findings if f.rule_id == "STYLE-16"]
+    assert [(f.line, f.token, f.suggestion) for f in r16] == [
+        (1, "It's", "it is / it has"),
+        (3, "won't", "will not"),
+    ]
+
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "We don't retry.\n\nThe service isn't ready.\n\nUsers can't skip.\n\nThey’re ready.\n",
+    )
+    rep2 = check_style(tmp_path, min_units=1)
+    r16_2 = [f for f in rep2.findings if f.rule_id == "STYLE-16"]
+    assert [(f.line, f.token, f.suggestion) for f in r16_2] == [
+        (1, "don't", "do not"),
+        (3, "isn't", "is not"),
+        (5, "can't", "cannot"),
+        (7, "They're", "they are"),
+    ]
+
+
+def test_style_08_latin_abbreviations(tmp_path: Path) -> None:
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "Use a queue, e.g. Redis, for jobs.\n\n"
+        "The worker is stateless, i.e. it holds no cache.\n\n"
+        "Inline `e.g.` and `i.e.` stay exempt.\n",
+    )
+    rep = check_style(tmp_path, min_units=1)
+    r08 = [f for f in rep.findings if f.rule_id == "STYLE-08"]
+    assert [(f.line, f.token, f.suggestion) for f in r08] == [
+        (1, "e.g.", "for example"),
+        (3, "i.e.", "that is"),
+    ]
+
+
+def test_style_11_authored_plain_swaps_and_per_exemptions(tmp_path: Path) -> None:
+    _write_doc(
+        tmp_path,
+        "DESIGN.md",
+        "Ensure the worker runs.\n\n"
+        "However, the queue stays full.\n\n"
+        "Therefore, the client retries.\n\n"
+        "Obtain a token first.\n\n"
+        "Ascertain the status.\n\n"
+        "Store one key per user.\n\n"
+        "Handle 100 requests per minute and 10 bytes per second.\n\n"
+        "Set per-second limits as per policy, with one token per tenant.\n\n"
+        "The service reads a file, handles a request, emits an event, opens a port, "
+        "saves state, and runs a call.\n",
+    )
+    rep = check_style(tmp_path, min_units=1)
+    r11 = [f for f in rep.findings if f.rule_id == "STYLE-11"]
+    assert [(f.line, f.token.lower(), f.suggestion) for f in r11] == [
+        (1, "ensure", "make sure"),
+        (3, "however", "but"),
+        (5, "therefore", "so"),
+        (7, "obtain", "get"),
+        (9, "ascertain", "check"),
+        (11, "per", "for each"),
+        (15, "per", "for each"),
+    ]
+
+
+def test_style_15_and_16_config_validation(tmp_path: Path) -> None:
+    (tmp_path / ".arch-indexer.toml").write_text(
+        '[style.max_pct]\n"STYLE-15" = 5\n"STYLE-16" = "report"\n',
+        encoding="utf-8",
+    )
+    _write_doc(tmp_path, "DESIGN.md", "The worker runs; the writer stops.\n")
+    rep = check_style(tmp_path, min_units=1)
+    assert next(r for r in rep.rates if r.rule_id == "STYLE-15").max_pct == 5
+    assert next(r for r in rep.rates if r.rule_id == "STYLE-16").max_pct == "report"
