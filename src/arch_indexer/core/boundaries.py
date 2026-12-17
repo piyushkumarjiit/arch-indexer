@@ -664,7 +664,6 @@ _JPA_VECTOR_COL_RE = re.compile(
 )
 _JPA_TABLE_NAME_RE = re.compile(r"""@Table\s*\([^)]*\bname\s*=\s*["']([^"']+)["']""")
 _JPA_SOURCE_SUFFIXES = (".java", ".kt")
-_TYPED_FIELD_SOURCE_SUFFIXES = (".java", ".kt", ".cs")
 _JAVA_SOURCE_SUFFIXES = (".java",)
 # SCIP Java reports a declared type occurrence as a plain read; keep accepting the
 # derived ``type`` kind for producers that do set it.
@@ -1003,7 +1002,7 @@ def _repository_stores(
 
     field_repo_fq: dict[str, str] = {}
     for field_fq, field_sym in field_symbols_by_fqname.items():
-        if not field_sym["file_path"].endswith(_TYPED_FIELD_SOURCE_SUFFIXES):
+        if not field_sym["file_path"].endswith(_JPA_SOURCE_SUFFIXES):
             continue
         start = int(field_sym["start_line"])
         end = int(field_sym.get("end_line") or start)
