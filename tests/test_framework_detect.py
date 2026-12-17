@@ -246,6 +246,35 @@ def test_cli_query_coverage_json(tmp_path: Path, capsys) -> None:
     assert json.loads(captured.out) == diag
 
 
+def test_cli_query_coverage_from_subdirectory_uses_nearest_indexed_ancestor(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    docs_dir = repo / "docs"
+    docs_dir.mkdir(parents=True)
+    sub = repo / "svc" / "app"
+    sub.mkdir(parents=True)
+    diag = [
+        {
+            "unit_id": "python:svc",
+            "reason": "framework_detected_no_routes",
+            "framework": "flask",
+            "manifest_evidence": {"file": "svc/pyproject.toml", "line": 4},
+            "candidate_route_files": [],
+        }
+    ]
+    (docs_dir / "graph.json").write_text(
+        json.dumps({"schema_version": SCHEMA_VERSION, "coverage_diagnostics": diag}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(sub)
+    rc = main(["query", "coverage", "--json"])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    assert json.loads(captured.out) == diag
+    assert f"using index of {repo.resolve()}" in captured.err
+
+
 def test_java_pom_and_requirements_txt_detection(tmp_path: Path) -> None:
     (tmp_path / "pom.xml").write_text(
         "<project>\n  <dependencies>\n"

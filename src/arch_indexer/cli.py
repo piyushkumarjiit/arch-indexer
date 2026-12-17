@@ -1413,7 +1413,17 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
     elif args.command == "query":
         if args.query_action == "coverage":
+            real_target = Path(os.path.realpath(os.path.expanduser(args.repo)))
             graph_path = Path(args.repo) / args.docs_dir / "graph.json"
+            if not graph_path.is_file():
+                for ancestor in real_target.parents:
+                    cand = ancestor / args.docs_dir / "graph.json"
+                    if cand.is_file():
+                        sys.stderr.write(
+                            f"Note: using index of {ancestor} (queried from {real_target})\n"
+                        )
+                        graph_path = cand
+                        break
             if not graph_path.is_file():
                 sys.stderr.write(f"Error: graph.json not found at {graph_path}\n")
                 return EXIT_ERROR
