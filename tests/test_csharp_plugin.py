@@ -1166,3 +1166,297 @@ def test_aspnet_core_verbless_action_under_class_route(tmp_path: Path) -> None:
         ("ANY", "/Admin/Users/Index", "App.Controllers.UsersController.Index"),
         ("GET", "/Admin/Users/Details", "App.Controllers.UsersController.Details"),
     }
+
+
+def test_aspnet_minimal_api_and_mapgroup(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    handlers = tmp_path / "TodoHandlers.cs"
+    handlers.write_text(
+        "namespace App.Api;\n"
+        "public static class TodoHandlers\n"
+        "{\n"
+        '    public static string List() => "ok";\n'
+        '    public static string Create() => "created";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    program = tmp_path / "Program.cs"
+    program.write_text(
+        "using Microsoft.AspNetCore.Builder;\n"
+        "using App.Api;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "var app = builder.Build();\n"
+        'app.MapGet("/health", () => "ok");\n'
+        'app.MapPost("/items", TodoHandlers.Create).RequireAuthorization("Admin");\n'
+        'app.MapPut("/items/{id}", (int id) => id);\n'
+        'app.MapDelete("/items/{id}", (int id) => id);\n'
+        'app.MapPatch("/items/{id}", (int id) => id);\n'
+        'app.MapMethods("/ping", new[] { "GET", "HEAD" }, () => "pong");\n'
+        'var api = app.MapGroup("/api/v1").RequireAuthorization();\n'
+        'api.MapGet("/users", TodoHandlers.List);\n'
+        'api.MapGet("/public", () => "pub").AllowAnonymous();\n'
+        'var v2 = api.MapGroup("/v2");\n'
+        'v2.MapPost("/orders", () => "ord");\n'
+        'app.MapGroup("/admin").MapGet("/stats", () => "stats").RequireAuthorization("Ops");\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[handlers, program],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    http_eps = {
+        (ep["method"], ep["route_or_trigger"]): json.loads(ep["auth_symbols_json"])
+        for ep in res.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert http_eps == {
+        ("GET", "/health"): [],
+        ("POST", "/items"): ['RequireAuthorization("Admin")'],
+        ("PUT", "/items/{id}"): [],
+        ("DELETE", "/items/{id}"): [],
+        ("PATCH", "/items/{id}"): [],
+        ("GET", "/ping"): [],
+        ("HEAD", "/ping"): [],
+        ("GET", "/api/v1/users"): ["RequireAuthorization"],
+        ("GET", "/api/v1/public"): [],
+        ("POST", "/api/v1/v2/orders"): ["RequireAuthorization"],
+        ("GET", "/admin/stats"): ['RequireAuthorization("Ops")'],
+    }
+    by_route = {
+        (ep["method"], ep["route_or_trigger"]): ep for ep in res.entrypoints if ep["kind"] == "http"
+    }
+    assert by_route[("POST", "/items")]["symbol_fqname"] == "App.Api.TodoHandlers.Create"
+    assert by_route[("GET", "/api/v1/users")]["symbol_fqname"] == "App.Api.TodoHandlers.List"
+
+
+def test_aspnet_minimal_api_handler_first_and_group_auth_statement(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    endpoints = tmp_path / "TodoEndpoints.cs"
+    endpoints.write_text(
+        "using Microsoft.AspNetCore.Builder;\n"
+        "using Microsoft.AspNetCore.Routing;\n"
+        "namespace App.Endpoints;\n"
+        "public class TodoEndpoints\n"
+        "{\n"
+        "    public static void Map(RouteGroupBuilder groupBuilder)\n"
+        "    {\n"
+        "        groupBuilder.RequireAuthorization();\n"
+        "        groupBuilder.MapPost(CreateTodo);\n"
+        '        groupBuilder.MapPut(UpdateTodo, "{id}");\n'
+        "    }\n"
+        "    public static void CreateTodo() {}\n"
+        "    public static void UpdateTodo(int id) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[endpoints],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    http_eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]): json.loads(
+            ep["auth_symbols_json"]
+        )
+        for ep in res.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert http_eps == {
+        ("POST", "/", "App.Endpoints.TodoEndpoints.CreateTodo"): ["RequireAuthorization"],
+        ("PUT", "/{id}", "App.Endpoints.TodoEndpoints.UpdateTodo"): ["RequireAuthorization"],
+    }
+
+
+def test_csharp_program_main_and_top_level_statements(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    top_level = tmp_path / "Program.cs"
+    top_level.write_text(
+        'using System;\nConsole.WriteLine("boot");\nConsole.WriteLine("ready-to-serve");\n',
+        encoding="utf-8",
+    )
+    explicit_main_dir = tmp_path / "Explicit"
+    explicit_main_dir.mkdir()
+    explicit_main = explicit_main_dir / "Program.cs"
+    explicit_main.write_text(
+        "namespace ExplicitApp;\n"
+        "public class Program\n"
+        "{\n"
+        "    public static void Main(string[] args)\n"
+        "    {\n"
+        "        System.Console.WriteLine(args.Length);\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[top_level, explicit_main],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    mains = [
+        (ep["file_path"], ep["name"], ep["symbol_fqname"])
+        for ep in res.entrypoints
+        if ep["kind"] == "main"
+    ]
+    assert ("Program.cs", "Program", "Program.<Main>$") in mains
+    assert ("Explicit/Program.cs", "Main", "ExplicitApp.Program.Main") in mains
+    prog_sym = next(s for s in res.symbols if s["fqname"] == "Program.<Main>$")
+    assert prog_sym["start_line"] == 2
+    assert prog_sym["end_line"] == 3
+    assert prog_sym["end_col"] == len('Console.WriteLine("ready-to-serve");')
+
+
+def test_csharp_background_service_and_hosted_service(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    workers = tmp_path / "Workers.cs"
+    workers.write_text(
+        "using System.Threading;\n"
+        "using System.Threading.Tasks;\n"
+        "using Microsoft.Extensions.Hosting;\n"
+        "namespace App.Workers;\n"
+        "public abstract class BaseWorker : BackgroundService\n"
+        "{\n"
+        "}\n"
+        "public class SyncWorker : BaseWorker\n"
+        "{\n"
+        "    protected override Task ExecuteAsync(CancellationToken ct) => Task.CompletedTask;\n"
+        "}\n"
+        "public class PollerHosted : IHostedService\n"
+        "{\n"
+        "    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;\n"
+        "    public Task StopAsync(CancellationToken ct) => Task.CompletedTask;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[workers],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    jobs = {(ep["kind"], ep["name"], ep["symbol_fqname"]) for ep in res.entrypoints}
+    assert ("job", "ExecuteAsync", "App.Workers.SyncWorker.ExecuteAsync") in jobs
+    assert ("job", "StartAsync", "App.Workers.PollerHosted.StartAsync") in jobs
+    assert not any("BaseWorker" in ep["symbol_fqname"] for ep in res.entrypoints)
+
+
+def test_csharp_azure_function_entrypoints(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    funcs = tmp_path / "OrderFunctions.cs"
+    funcs.write_text(
+        "using Microsoft.Azure.Functions.Worker;\n"
+        "namespace App.Functions;\n"
+        "public class OrderFunctions\n"
+        "{\n"
+        '    [Function("ProcessOrder")]\n'
+        '    public void Run([QueueTrigger("orders")] string msg) {}\n'
+        '    [Function("NightlyCleanup")]\n'
+        '    public void Cleanup([TimerTrigger("0 0 * * * *")] object timer) {}\n'
+        '    [FunctionName("LegacyFunc")]\n'
+        "    public void Legacy() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[funcs],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    fn_eps = {
+        (ep["kind"], ep["name"], ep["route_or_trigger"], ep["symbol_fqname"])
+        for ep in res.entrypoints
+    }
+    assert ("queue", "Run", "ProcessOrder", "App.Functions.OrderFunctions.Run") in fn_eps
+    assert (
+        "scheduled",
+        "Cleanup",
+        "NightlyCleanup",
+        "App.Functions.OrderFunctions.Cleanup",
+    ) in fn_eps
+    assert ("job", "Legacy", "LegacyFunc", "App.Functions.OrderFunctions.Legacy") in fn_eps
+
+
+def test_aspnet_minimal_api_callbacks_named_args_prefixless_group_and_multiline_span(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    handlers = tmp_path / "TodoHandlers.cs"
+    handlers.write_text(
+        "namespace App.Api;\n"
+        "public static class TodoHandlers\n"
+        "{\n"
+        '    public static string List() => "ok";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    program = tmp_path / "Program.cs"
+    program.write_text(
+        "using Microsoft.AspNetCore.Builder;\n"
+        "using App.Api;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "var app = builder.Build();\n"
+        "app.UseEndpoints(endpoints => {\n"
+        '    endpoints.MapGet("/health", () => "ok");\n'
+        "});\n"
+        "Configure(b => {\n"
+        '    b.MapPost("/cb", () => "cb");\n'
+        "});\n"
+        'var named = app.MapGroup(prefix: "/api");\n'
+        'named.MapGet(pattern: "/items", handler: TodoHandlers.List)'
+        '.RequireAuthorization(policyNames: "Admin");\n'
+        'var authed = app.RequireAuthorization("Ops");\n'
+        'authed.MapGet("/secret", () => "secret");\n'
+        "app\n"
+        '    .MapGroup("/admin")\n'
+        '    .MapGet("/stats", () => "stats");\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[handlers, program],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    by_route = {
+        (ep["method"], ep["route_or_trigger"]): ep for ep in res.entrypoints if ep["kind"] == "http"
+    }
+    assert ("GET", "/health") in by_route
+    assert ("POST", "/cb") in by_route
+    assert by_route[("GET", "/api/items")]["symbol_fqname"] == "App.Api.TodoHandlers.List"
+    assert json.loads(by_route[("GET", "/api/items")]["auth_symbols_json"]) == [
+        'RequireAuthorization("Admin")'
+    ]
+    assert json.loads(by_route[("GET", "/secret")]["auth_symbols_json"]) == [
+        'RequireAuthorization("Ops")'
+    ]
+    stats_ep = by_route[("GET", "/admin/stats")]
+    assert stats_ep["line"] == 17
+    assert stats_ep["col"] == len("    .")
