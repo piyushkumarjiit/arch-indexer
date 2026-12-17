@@ -606,7 +606,11 @@ def test_csharp_tier2_inheritance_base_and_generics(tmp_path: Path) -> None:
         files=[a_ctrl, base_svc, child_svc],
     )
     result = CSharpPlugin().index_unit_tier2(unit)
-    calls = [(r["enclosing_fqname"], r["symbol_fqname"]) for r in result.references if r["ref_kind"] == "call"]
+    calls = [
+        (r["enclosing_fqname"], r["symbol_fqname"])
+        for r in result.references
+        if r["ref_kind"] == "call"
+    ]
 
     assert ("App.AController.Handle", "App.BaseService.BaseMethod") in calls
     assert calls.count(("App.AController.Handle", "App.BaseService.Get")) == 2
@@ -626,7 +630,8 @@ def test_csharp_facts_edge_cases() -> None:
         "    {\n"
         "        private readonly IService? _svc;\n"
         "        public IService? PropSvc { get; }\n"
-        "        public void Handle(IService? paramSvc, OrderHandler handler, string path, WebApp app)\n"
+        "        public void Handle(IService? paramSvc, OrderHandler handler, "
+        "string path, WebApp app)\n"
         "        {\n"
         "            IService? localSvc = null;\n"
         "            _svc.Run();\n"
@@ -667,7 +672,8 @@ def test_csharp_facts_edge_cases() -> None:
 
     imports = [f for f in facts if f["kind"] == "import"]
     assert any(
-        f["name_text"] == "Api.Core" and json.loads(f["args_json"] or "{}").get("alias") == "CoreAlias"
+        f["name_text"] == "Api.Core"
+        and json.loads(f["args_json"] or "{}").get("alias") == "CoreAlias"
         for f in imports
     )
 
@@ -719,12 +725,12 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
         src,
         "csharp",
         [
-            (6, 12),   # IService in field
-            (7, 11),   # IService in property
-            (8, 11),   # List in method return
-            (8, 16),   # Order in method return type arg
-            (8, 30),   # IService in param
-            (11, 8),   # Local in Local<int>()
+            (6, 12),  # IService in field
+            (7, 11),  # IService in property
+            (8, 11),  # List in method return
+            (8, 16),  # Order in method return type arg
+            (8, 30),  # IService in param
+            (11, 8),  # Local in Local<int>()
             (12, 13),  # Get in _svc.Get<int>()
             (13, 13),  # Get in opt?.Get<int>()
         ],
@@ -740,7 +746,11 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
 
     tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
     facts = extract_facts("csharp", "C.cs", src.encode("utf-8"), tree.root_node, "Api")
-    decs = {f["name_text"]: json.loads(f["args_json"] or "[]") for f in facts if f["kind"] == "decorator"}
+    decs = {
+        f["name_text"]: json.loads(f["args_json"] or "[]")
+        for f in facts
+        if f["kind"] == "decorator"
+    }
     assert decs["Authorize"] == [{"kind": "literal", "name": "Roles", "pos": 0, "text": '"Admin"'}]
     assert decs["HttpGet"] == [{"kind": "literal", "name": "Name", "pos": 0, "text": '"x"'}]
     foo_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Foo")
@@ -748,6 +758,4 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
         {"kind": "literal", "name": "bar", "pos": 0, "text": '"baz"'}
     ]
     bar_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Bar")
-    assert json.loads(bar_call["args_json"] or "[]") == [
-        {"kind": "other", "pos": 0, "text": "x=1"}
-    ]
+    assert json.loads(bar_call["args_json"] or "[]") == [{"kind": "other", "pos": 0, "text": "x=1"}]

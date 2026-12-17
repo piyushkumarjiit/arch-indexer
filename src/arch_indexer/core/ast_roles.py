@@ -466,9 +466,7 @@ _CSHARP_TYPE_ANC = frozenset(
 )
 
 
-_CSHARP_TYPE_WRAPPERS = frozenset(
-    {"generic_name", "nullable_type", "array_type", "qualified_name"}
-)
+_CSHARP_TYPE_WRAPPERS = frozenset({"generic_name", "nullable_type", "array_type", "qualified_name"})
 
 
 def _classify_csharp(node: Node) -> RefRole:
