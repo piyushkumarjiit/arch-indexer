@@ -35,3 +35,74 @@ negative = [
   "litestar::PlainHelper(object)::@get('/nope') -> NONE",
   "litestar::UserController(SecureController)::helper_method() -> NONE",
 ]
+
+[[pack]]
+id = "builtin:routes.loco"
+framework = "loco"
+language = "rust"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["loco-rs", "loco_rs"]
+import_prefixes = ["loco_rs"]
+exclude_dir_segments = ["tests_cfg"]
+builder_constructors = ["Routes::new", "Routes::empty"]
+prefix_methods = ["prefix"]
+mount_methods = ["nest"]
+
+[pack.route_methods]
+add = "SPEC_ARG"
+
+[pack.handler_wrappers]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+any = "ANY"
+
+[pack.examples]
+positive = [
+  'loco::Routes::new().prefix("api/notes").add("/", get(list)) -> GET /api/notes',
+  'loco::Routes::new().add("/_ping", get(ping)).add("/_health", get(health)) -> GET /_ping, GET /_health',
+  'loco::Routes::new().add("/items", get(list).post(create)) -> GET /items, POST /items',
+]
+negative = [
+  'axum::Router::new().route("/items", get(list)) -> NONE',
+  'loco::vec.add("/not-routes", get(x)) -> NONE',
+]
+
+[[pack]]
+id = "builtin:routes.hono"
+framework = "hono"
+language = "typescript"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ['"hono"']
+import_prefixes = ["hono"]
+builder_constructors = ["new Hono", "Hono"]
+prefix_methods = ["basePath"]
+mount_methods = ["route"]
+
+[pack.route_methods]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+all = "ANY"
+on = "METHOD_ARG"
+
+[pack.examples]
+positive = [
+  "hono::new Hono().basePath('/api').get('/users', handler) -> GET /api/users",
+  "hono::new Hono().on(['PUT', 'DELETE'], '/posts/:id', handler) -> PUT /posts/:id, DELETE /posts/:id",
+  "hono::new Hono().post('/items', authMiddleware, createItem) -> POST /items",
+]
+negative = [
+  "express::express().get('/users', handler) -> NONE",
+  "hono::helper.get('/not-hono', handler) -> NONE",
+]

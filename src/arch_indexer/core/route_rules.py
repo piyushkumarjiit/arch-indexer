@@ -12,16 +12,25 @@ import textwrap
 import tomllib
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from tree_sitter import Node, Parser
+
+from arch_indexer.core.ast_roles import _get_language
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 
-_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator"})
-_MANIFEST_NAMES = ("pyproject.toml", "requirements.txt", "requirements-dev.txt")
+_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator", "fluent_builder"})
+_MANIFEST_NAMES = (
+    "pyproject.toml",
+    "requirements.txt",
+    "requirements-dev.txt",
+    "Cargo.toml",
+    "package.json",
+)
 _EXAMPLE_RE = re.compile(
     r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
     r"\((?P<base>[A-Za-z_][A-Za-z0-9_.]*)\)(?:\[path=(?P<cpath>'[^']*'|\"[^\"]*\")\])?::)?"
@@ -45,6 +54,20 @@ class RoutePack:
     function_decorators: bool
     method_decorators: Mapping[str, str]
     examples: Mapping[str, tuple[str, ...]]
+    exclude_dir_segments: tuple[str, ...] = ()
+    builder_constructors: tuple[str, ...] = ()
+    prefix_methods: tuple[str, ...] = ()
+    mount_methods: tuple[str, ...] = ()
+    route_methods: Mapping[str, str] = field(default_factory=dict)
+    handler_wrappers: Mapping[str, str] = field(default_factory=dict)
+
+
+def _norm_method_map(raw: Any) -> dict[str, str]:
+    return {
+        str(k).strip().lower(): str(v).strip().upper()
+        for k, v in (raw or {}).items()
+        if str(k).strip()
+    }
 
 
 @lru_cache(maxsize=1)
@@ -66,13 +89,14 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
         primitive = str(entry.get("primitive") or "").strip()
         if primitive not in _SUPPORTED_PRIMITIVES:
             raise ValueError(f"Unsupported primitive {primitive!r} in pack {pack_id}")
-        method_decs = {
-            str(k).strip().lower(): str(v).strip().upper()
-            for k, v in (entry.get("method_decorators") or {}).items()
-            if str(k).strip()
-        }
-        if not method_decs:
+        method_decs = _norm_method_map(entry.get("method_decorators"))
+        route_methods = _norm_method_map(entry.get("route_methods"))
+        handler_wrappers = _norm_method_map(entry.get("handler_wrappers"))
+        builder_ctors = tuple(str(c).strip() for c in entry.get("builder_constructors", ()))
+        if primitive == "controller_decorator" and not method_decs:
             raise ValueError(f"Pack {pack_id} has empty method_decorators")
+        if primitive == "fluent_builder" and (not route_methods or not builder_ctors):
+            raise ValueError(f"Pack {pack_id} must define route_methods and builder_constructors")
         ex_raw = entry.get("examples") or {}
         examples = {
             "positive": tuple(str(x) for x in ex_raw.get("positive", ())),
@@ -94,6 +118,14 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 function_decorators=bool(entry.get("function_decorators", False)),
                 method_decorators=method_decs,
                 examples=examples,
+                exclude_dir_segments=tuple(
+                    str(s).strip().lower() for s in entry.get("exclude_dir_segments", ())
+                ),
+                builder_constructors=builder_ctors,
+                prefix_methods=tuple(str(m).strip() for m in entry.get("prefix_methods", ())),
+                mount_methods=tuple(str(m).strip() for m in entry.get("mount_methods", ())),
+                route_methods=route_methods,
+                handler_wrappers=handler_wrappers,
             )
         )
     return tuple(packs)
@@ -102,25 +134,31 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
 def generate_coverage_matrix(packs: Sequence[RoutePack] | None = None) -> list[dict[str, Any]]:
     """Generate a deterministic JSON-serializable coverage matrix for all route packs."""
     resolved = load_builtin_route_packs() if packs is None else packs
-    rows = [
-        {
-            "id": p.id,
-            "framework": p.framework,
-            "language": p.language,
-            "primitive": p.primitive,
-            "kind": p.kind,
-            "manifest_packages": list(p.manifest_packages),
-            "import_prefixes": list(p.import_prefixes),
-            "controller_bases": list(p.controller_bases),
-            "decorators": sorted(p.method_decorators.keys()),
-            "methods": sorted({m for m in p.method_decorators.values() if m != "ANY"}),
-            "supports_controller_inheritance": bool(p.controller_bases),
-            "supports_standalone_functions": p.function_decorators,
-            "positive_examples": len(p.examples.get("positive", ())),
-            "negative_examples": len(p.examples.get("negative", ())),
-        }
-        for p in sorted(resolved, key=lambda x: (x.language, x.framework, x.id))
-    ]
+    rows = []
+    for p in sorted(resolved, key=lambda x: (x.language, x.framework, x.id)):
+        decs = sorted(p.method_decorators.keys() or p.route_methods.keys())
+        raw_methods = set(p.method_decorators.values()) | set(p.route_methods.values())
+        if p.handler_wrappers:
+            raw_methods |= set(p.handler_wrappers.values())
+        methods = sorted(m for m in raw_methods if m not in ("ANY", "SPEC_ARG", "METHOD_ARG"))
+        rows.append(
+            {
+                "id": p.id,
+                "framework": p.framework,
+                "language": p.language,
+                "primitive": p.primitive,
+                "kind": p.kind,
+                "manifest_packages": list(p.manifest_packages),
+                "import_prefixes": list(p.import_prefixes),
+                "controller_bases": list(p.controller_bases),
+                "decorators": decs,
+                "methods": methods,
+                "supports_controller_inheritance": bool(p.controller_bases),
+                "supports_standalone_functions": p.function_decorators,
+                "positive_examples": len(p.examples.get("positive", ())),
+                "negative_examples": len(p.examples.get("negative", ())),
+            }
+        )
     return rows
 
 
@@ -245,10 +283,26 @@ def _parse_decorator_routes(
 
 
 def _matches_prefix(token: str, prefixes: tuple[str, ...]) -> bool:
-    return any(token == pre or token.startswith(pre + ".") for pre in prefixes)
+    return any(
+        token == pre or token.startswith((pre + ".", pre + "::", pre + "/")) for pre in prefixes
+    )
 
 
-def _is_pack_active(pack: RoutePack, repo_root: Path, conn: sqlite3.Connection) -> bool:
+def _is_excluded_path(file_path: str, exclude_dir_segments: tuple[str, ...]) -> bool:
+    if is_test_path(file_path) or is_vendor_path(file_path):
+        return True
+    if not exclude_dir_segments:
+        return False
+    parts = {part.lower() for part in PurePosixPath(file_path.replace("\\", "/")).parts[:-1]}
+    return bool(parts & set(exclude_dir_segments))
+
+
+def _is_pack_active(
+    pack: RoutePack,
+    repo_root: Path,
+    conn: sqlite3.Connection,
+    units: Sequence[IndexUnit] = (),
+) -> bool:
     for (raw_sym,) in conn.execute(
         "SELECT DISTINCT u.raw_symbol FROM unresolved_refs u "
         "JOIN files f ON f.path = u.file_path "
@@ -274,16 +328,18 @@ def _is_pack_active(pack: RoutePack, repo_root: Path, conn: sqlite3.Connection) 
         t = str(tgt)
         if _matches_prefix(t, pack.import_prefixes):
             return True
-    for name in _MANIFEST_NAMES:
-        mpath = repo_root / name
-        if not mpath.is_file():
-            continue
-        try:
-            text = mpath.read_text(encoding="utf-8", errors="replace").lower()
-        except OSError:
-            continue
-        if any(pkg in text for pkg in pack.manifest_packages):
-            return True
+    roots = [repo_root] + [u.root_dir for u in units if u.root_dir != repo_root]
+    for root_dir in roots:
+        for name in _MANIFEST_NAMES:
+            mpath = root_dir / name
+            if not mpath.is_file():
+                continue
+            try:
+                text = mpath.read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                continue
+            if any(pkg in text for pkg in pack.manifest_packages):
+                return True
     return False
 
 
@@ -506,6 +562,314 @@ def _extract_controller_decorator_pack(
     return routes
 
 
+def _ts_text(node: Node, src: bytes) -> str:
+    return src[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _ts_args(call_node: Node) -> list[Node]:
+    args_node = call_node.child_by_field_name("arguments")
+    if args_node is None:
+        return []
+    return [c for c in args_node.named_children if c.type != "comment"]
+
+
+def _ts_str(node: Node | None, src: bytes) -> str | None:
+    if node is None:
+        return None
+    if node.type in ("string", "string_literal"):
+        raw = _ts_text(node, src).strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            return raw[1:-1]
+    elif node.type == "template_string":
+        raw = _ts_text(node, src).strip()
+        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`" and "${" not in raw:
+            return raw[1:-1]
+    return None
+
+
+def _ts_str_or_list(node: Node | None, src: bytes) -> list[str]:
+    if node is None:
+        return []
+    single = _ts_str(node, src)
+    if single is not None:
+        return [single]
+    if node.type in ("array", "array_expression"):
+        out: list[str] = []
+        for child in node.named_children:
+            val = _ts_str(child, src)
+            if val is not None:
+                out.append(val)
+        return out
+    return []
+
+
+def _unwrap_fluent_chain(node: Node, src: bytes) -> tuple[Node, list[tuple[Node, str, list[Node]]]]:
+    """Unwrap ``a.b(...).c(...)`` into ``(root_node, [(call, method, args), ...])``."""
+    steps: list[tuple[Node, str, list[Node]]] = []
+    cur = node
+    while cur.type == "call_expression":
+        fn = cur.child_by_field_name("function")
+        if fn is None or fn.type not in ("field_expression", "member_expression"):
+            break
+        recv = fn.child_by_field_name("value") or fn.child_by_field_name("object")
+        prop = fn.child_by_field_name("field") or fn.child_by_field_name("property")
+        if recv is None or prop is None:
+            break
+        steps.append((cur, _ts_text(prop, src), _ts_args(cur)))
+        cur = recv
+    steps.reverse()
+    return cur, steps
+
+
+def _matches_ctor(name: str, constructors: tuple[str, ...]) -> bool:
+    return any(name == c or name.endswith("::" + c) or name.endswith("." + c) for c in constructors)
+
+
+def _builder_root_prefix(
+    root: Node, builder_vars: Mapping[str, str], constructors: tuple[str, ...], src: bytes
+) -> str | None:
+    if root.type == "identifier":
+        return builder_vars.get(_ts_text(root, src))
+    if root.type == "new_expression":
+        ctor = root.child_by_field_name("constructor")
+        if ctor is not None and _matches_ctor("new " + _ts_text(ctor, src), constructors):
+            return ""
+    elif root.type == "call_expression":
+        fn = root.child_by_field_name("function")
+        if fn is not None and _matches_ctor(_ts_text(fn, src), constructors):
+            return ""
+    return None
+
+
+def _resolve_handler_symbol(
+    handler_node: Node | None, file_symbols: Mapping[str, str], src: bytes
+) -> tuple[str | None, str | None]:
+    if handler_node is None:
+        return None, None
+    if handler_node.type in ("identifier", "scoped_identifier", "member_expression"):
+        raw = _ts_text(handler_node, src).strip()
+        short = raw.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        fq = file_symbols.get(short)
+        return short, fq
+    return None, None
+
+
+def _extract_spec_routes(
+    spec_node: Node,
+    handler_wrappers: Mapping[str, str],
+    file_symbols: Mapping[str, str],
+    src: bytes,
+) -> list[tuple[str, str | None, str | None, Node]]:
+    """Extract ``[(METHOD, h_name, h_fq, node)]`` from a chained MethodRouter expression."""
+    root, steps = _unwrap_fluent_chain(spec_node, src)
+    calls: list[tuple[Node, str, list[Node]]] = []
+    if root.type == "call_expression":
+        fn = root.child_by_field_name("function")
+        if fn is not None:
+            calls.append((root, _ts_text(fn, src), _ts_args(root)))
+    calls.extend(steps)
+    out: list[tuple[str, str | None, str | None, Node]] = []
+    for call_node, mname, args in calls:
+        short = mname.rsplit("::", 1)[-1].rsplit(".", 1)[-1].lower()
+        method = handler_wrappers.get(short)
+        if not method:
+            continue
+        h_name, h_fq = _resolve_handler_symbol(args[0] if args else None, file_symbols, src)
+        out.append((method, h_name, h_fq, call_node))
+    return out
+
+
+def _extract_fluent_routes_from_bytes(
+    pack: RoutePack,
+    source_bytes: bytes,
+    file_path: str,
+    file_symbols: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    lang_key = pack.language
+    if lang_key == "typescript" and file_path.lower().endswith((".tsx", ".jsx")):
+        lang_key = "tsx"
+    ts_lang = _get_language(lang_key)
+    if ts_lang is None:
+        return []
+    tree = Parser(ts_lang).parse(source_bytes)
+
+    builder_vars: dict[str, str] = {}
+    var_routes: dict[str, list[dict[str, Any]]] = {}
+    top_routes: list[dict[str, Any]] = []
+    mounted_vars: set[str] = set()
+
+    def _make_route(
+        method: str, full_path: str, h_name: str | None, h_fq: str | None, node: Node
+    ) -> dict[str, Any]:
+        return {
+            "kind": pack.kind,
+            "name": h_name or f"{method} {full_path}",
+            "method": method,
+            "route_or_trigger": full_path,
+            "file_path": file_path,
+            "line": node.start_point[0] + 1,
+            "col": node.start_point[1],
+            "block_end_line": node.end_point[0] + 1,
+            "symbol_fqname": h_fq,
+            "auth_symbols_json": "[]",
+            "confidence": "exact",
+            "rule_id": pack.id,
+        }
+
+    def _eval_expr(
+        expr: Node,
+        target_var: str | None = None,
+        out_dest: list[dict[str, Any]] | None = None,
+    ) -> tuple[bool, str]:
+        if expr.type in ("new_expression", "call_expression"):
+            root, steps = _unwrap_fluent_chain(expr, source_bytes)
+        else:
+            return False, ""
+        base_prefix = _builder_root_prefix(
+            root, builder_vars, pack.builder_constructors, source_bytes
+        )
+        if base_prefix is None:
+            return False, ""
+
+        cur_prefix = base_prefix
+        if out_dest is not None:
+            dest = out_dest
+        elif target_var:
+            if not (root.type == "identifier" and _ts_text(root, source_bytes) == target_var):
+                if target_var in var_routes and target_var not in mounted_vars:
+                    top_routes.extend(var_routes[target_var])
+                var_routes[target_var] = []
+                mounted_vars.discard(target_var)
+            dest = var_routes.setdefault(target_var, [])
+        else:
+            dest = top_routes
+            if root.type == "identifier":
+                rname = _ts_text(root, source_bytes)
+                if rname in builder_vars:
+                    dest = var_routes.setdefault(rname, [])
+
+        for call_node, mname, args in steps:
+            if mname in pack.prefix_methods:
+                p = _ts_str(args[0] if args else None, source_bytes)
+                if p is not None:
+                    cur_prefix = _join_route_path(cur_prefix, p)
+            elif mname in pack.mount_methods and len(args) >= 2:
+                mp = _ts_str(args[0], source_bytes)
+                if mp is not None:
+                    mount_base = _join_route_path(cur_prefix, mp)
+                    sub_routes: list[dict[str, Any]] = []
+                    if args[1].type == "identifier":
+                        sub_var = _ts_text(args[1], source_bytes)
+                        if sub_var in var_routes or sub_var in builder_vars:
+                            mounted_vars.add(sub_var)
+                            sub_routes = [dict(r) for r in var_routes.get(sub_var, ())]
+                    elif args[1].type in ("new_expression", "call_expression"):
+                        _eval_expr(args[1], out_dest=sub_routes)
+                    for r in sub_routes:
+                        r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
+                        dest.append(r)
+            elif mname.lower() in pack.route_methods:
+                spec = pack.route_methods[mname.lower()]
+                if spec == "SPEC_ARG" and len(args) >= 2:
+                    sub_p = _ts_str(args[0], source_bytes)
+                    if sub_p is None:
+                        continue
+                    full_p = _join_route_path(cur_prefix, sub_p)
+                    for meth, hn, hfq, wnode in _extract_spec_routes(
+                        args[1], pack.handler_wrappers, file_symbols, source_bytes
+                    ):
+                        dest.append(_make_route(meth, full_p, hn, hfq, wnode))
+                elif spec == "METHOD_ARG" and len(args) >= 2:
+                    methods = [m.upper() for m in _ts_str_or_list(args[0], source_bytes) if m]
+                    sub_p = _ts_str(args[1], source_bytes)
+                    if sub_p is None or not methods:
+                        continue
+                    full_p = _join_route_path(cur_prefix, sub_p)
+                    hn, hfq = _resolve_handler_symbol(
+                        args[-1] if len(args) >= 3 else None, file_symbols, source_bytes
+                    )
+                    for meth in methods:
+                        dest.append(_make_route(meth, full_p, hn, hfq, call_node))
+                elif args:
+                    sub_p = _ts_str(args[0], source_bytes)
+                    if sub_p is None:
+                        continue
+                    full_p = _join_route_path(cur_prefix, sub_p)
+                    hn, hfq = _resolve_handler_symbol(
+                        args[-1] if len(args) >= 2 else None, file_symbols, source_bytes
+                    )
+                    dest.append(_make_route(spec, full_p, hn, hfq, call_node))
+        return True, cur_prefix
+
+    def _walk(node: Node) -> None:
+        if node.type in ("variable_declarator", "let_declaration"):
+            name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
+            val_n = node.child_by_field_name("value")
+            if name_n is not None and name_n.type == "identifier" and val_n is not None:
+                vname = _ts_text(name_n, source_bytes)
+                matched, pref = _eval_expr(val_n, target_var=vname)
+                if matched:
+                    builder_vars[vname] = pref
+                    return
+        if node.type == "assignment_expression":
+            left_n = node.child_by_field_name("left")
+            right_n = node.child_by_field_name("right")
+            if left_n is not None and left_n.type == "identifier" and right_n is not None:
+                vname = _ts_text(left_n, source_bytes)
+                matched, pref = _eval_expr(right_n, target_var=vname)
+                if matched:
+                    builder_vars[vname] = pref
+                    return
+        if node.type == "call_expression":
+            matched, _ = _eval_expr(node)
+            if matched:
+                return
+        for child in node.named_children:
+            _walk(child)
+
+    _walk(tree.root_node)
+    out = list(top_routes)
+    for vname, rlist in var_routes.items():
+        if vname not in mounted_vars:
+            out.extend(rlist)
+    return out
+
+
+def _extract_fluent_builder_pack(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    file_symbols: dict[str, dict[str, str]] = {}
+    for fq, name, fp in conn.execute(
+        "SELECT s.fqname, s.name, s.file_path FROM symbols s "
+        "JOIN files f ON f.path = s.file_path "
+        "WHERE s.kind IN ('function', 'method') AND f.language = ?",
+        (pack.language,),
+    ):
+        file_symbols.setdefault(str(fp), {})[str(name)] = str(fq)
+
+    routes: list[dict[str, Any]] = []
+    for (fp,) in conn.execute(
+        "SELECT path FROM files WHERE language = ? ORDER BY path",
+        (pack.language,),
+    ):
+        fp_s = str(fp)
+        if _is_excluded_path(fp_s, pack.exclude_dir_segments):
+            continue
+        full_path = repo_root / fp_s
+        if not full_path.is_file():
+            continue
+        try:
+            source_bytes = full_path.read_bytes()
+        except OSError:
+            continue
+        if not any(ctor.encode("utf-8") in source_bytes for ctor in pack.builder_constructors):
+            continue
+        routes.extend(
+            _extract_fluent_routes_from_bytes(pack, source_bytes, fp_s, file_symbols.get(fp_s, {}))
+        )
+    return routes
+
+
 def evaluate_route_example(
     example: str, packs: Sequence[RoutePack] | None = None
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -534,7 +898,12 @@ def evaluate_route_example(
     for pack in resolved:
         if pack.framework != fw:
             continue
-        if cls_name:
+        if pack.primitive == "fluent_builder":
+            for r in _extract_fluent_routes_from_bytes(
+                pack, target.encode("utf-8"), "<example>", {}
+            ):
+                actual.append((r["method"], r["route_or_trigger"]))
+        elif cls_name:
             if base_name not in pack.controller_bases:
                 continue
             for method, sub in _parse_decorator_routes(
@@ -558,11 +927,12 @@ class DeclarativeRouteSource:
     def extract_routes(
         self, repo_root: Path, conn: sqlite3.Connection, units: list[IndexUnit]
     ) -> list[dict[str, Any]]:
-        del units
         routes: list[dict[str, Any]] = []
         for pack in self._packs:
-            if not _is_pack_active(pack, repo_root, conn):
+            if not _is_pack_active(pack, repo_root, conn, units):
                 continue
             if pack.primitive == "controller_decorator":
                 routes.extend(_extract_controller_decorator_pack(pack, repo_root, conn))
+            elif pack.primitive == "fluent_builder":
+                routes.extend(_extract_fluent_builder_pack(pack, repo_root, conn))
         return routes
