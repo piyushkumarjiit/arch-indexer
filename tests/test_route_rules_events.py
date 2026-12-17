@@ -348,3 +348,158 @@ def test_go_cron_job_roots_and_reach(tmp_path: Path) -> None:
     assert any(j.get("symbol_fqname", "").endswith("syncInventory") for j in jobs)
     assert any(j.get("symbol_fqname", "").endswith("rotateLogs") for j in jobs)
     assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])
+
+
+def test_shared_module_inline_callback_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "shared_mod_repo"
+    _write(
+        repo / "package.json",
+        json.dumps({"name": "shared-rt", "dependencies": {"socket.io": "^4.7.0"}}),
+    )
+    _write(
+        repo / "server" / "svc.js",
+        "function handlePing() { return 1; }\nmodule.exports = { handlePing };\n",
+    )
+    _write(
+        repo / "server" / "index.js",
+        (
+            "const { handlePing } = require('./svc');\n"
+            "function attach(io) {\n"
+            "  io.on('ping:save', () => {\n"
+            "    handlePing();\n"
+            "  });\n"
+            "}\n"
+            "module.exports = { attach };\n"
+        ),
+    )
+    _write(
+        repo / "server" / "index.ts",
+        "export function helperInit(): number { return 0; }\n",
+    )
+    eps, reach = _index_and_reach(repo, tmp_path / "shared_cache", "handlePing")
+    events = [e for e in eps if e["kind"] == "event" and e["route_or_trigger"] == "ping:save"]
+    assert len(events) == 1
+    assert (events[0].get("symbol_fqname") or "").endswith("@server/index.js")
+    assert any(
+        c["entrypoint"]["kind"] == "event" and c["entrypoint"]["route_or_trigger"] == "ping:save"
+        for c in reach["chains"]
+    )
+
+
+def test_go_cron_do_and_newtask_reject_unrelated_receivers_and_files(tmp_path: Path) -> None:
+    repo = tmp_path / "go_fp_repo"
+    _write(
+        repo / "go.mod",
+        "module example.com/app\n\ngo 1.22\n\nrequire github.com/go-co-op/gocron v1.37.0\n",
+    )
+    _write(
+        repo / "other.go",
+        (
+            "package main\n\n"
+            'import "net/http"\n\n'
+            "func initFn() {}\n"
+            "func runOther(once interface{ Do(func()) }, "
+            "client *http.Client, req *http.Request) {\n"
+            "\tonce.Do(initFn)\n"
+            "\tclient.Do(req)\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "sched.go",
+        (
+            "package main\n\n"
+            'import "github.com/go-co-op/gocron"\n\n'
+            "func rotateLogs() {}\n"
+            "func runTask() {}\n"
+            "func setupSched(once interface{ Do(func()) }) {\n"
+            "\tonce.Do(rotateLogs)\n"
+            "\ts := gocron.NewScheduler(nil)\n"
+            "\ts.Every(1).Minute().Do(rotateLogs)\n"
+            "\t_ = gocron.NewTask(runTask)\n"
+            "}\n"
+        ),
+    )
+    eps, _ = _index_and_reach(repo, tmp_path / "go_fp_cache", "rotateLogs")
+    jobs = [e for e in eps if e["kind"] == "job"]
+    assert all(j["file_path"] == "sched.go" for j in jobs)
+    names = {j["name"] for j in jobs}
+    assert {"rotateLogs", "runTask"} == names
+
+
+def test_bree_job_links_to_job_file_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "bree_repo"
+    _write(
+        repo / "package.json",
+        json.dumps({"name": "bree-app", "dependencies": {"bree": "^9.0.0"}}),
+    )
+    _write(
+        repo / "jobs" / "billing-sync.js",
+        "function syncBilling() { return true; }\nmodule.exports = syncBilling;\n",
+    )
+    _write(
+        repo / "jobs" / "cleanup.js",
+        "function runJobCleanup() { return true; }\nmodule.exports = runJobCleanup;\n",
+    )
+    _write(
+        repo / "custom" / "runner.js",
+        "function runCustom() { return true; }\nmodule.exports = runCustom;\n",
+    )
+    _write(
+        repo / "server" / "scheduler.js",
+        (
+            "const Bree = require('bree');\n"
+            "function cleanup() { return false; }\n"
+            "const bree = new Bree({\n"
+            "  jobs: [\n"
+            "    { name: 'billing-sync' },\n"
+            "    'cleanup',\n"
+            "    { name: 'custom-job', path: '../custom/runner.js' },\n"
+            "  ],\n"
+            "});\n"
+        ),
+    )
+    eps, reach = _index_and_reach(repo, tmp_path / "bree_cache", "syncBilling")
+    by_trig = {e["route_or_trigger"]: e for e in eps if e["kind"] == "job"}
+    assert (by_trig["billing-sync"].get("symbol_fqname") or "").endswith("syncBilling")
+    assert (by_trig["cleanup"].get("symbol_fqname") or "").endswith("runJobCleanup")
+    assert (by_trig["custom-job"].get("symbol_fqname") or "").endswith("runCustom")
+    assert any(
+        c["entrypoint"]["kind"] == "job" and c["entrypoint"]["route_or_trigger"] == "billing-sync"
+        for c in reach["chains"]
+    )
+
+
+def test_symbol_resolver_deterministic_callable_preference() -> None:
+    import sqlite3
+
+    from arch_indexer.core.route_rules import _SymbolResolver
+
+    def _build(reverse: bool) -> _SymbolResolver:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE files (path TEXT PRIMARY KEY, module TEXT, language TEXT)")
+        conn.execute(
+            "CREATE TABLE symbols (fqname TEXT PRIMARY KEY, name TEXT, kind TEXT, "
+            "file_path TEXT, start_line INTEGER, end_line INTEGER)"
+        )
+        conn.execute('CREATE TABLE "references" (file_path TEXT, symbol_fqname TEXT)')
+        conn.execute("INSERT INTO files VALUES ('a.py', 'a', 'python')")
+        rows = [
+            ("a.dup_var", "dup", "variable", "a.py", 10, 10),
+            ("a.dup_fn", "dup", "function", "a.py", 10, 15),
+        ]
+        if reverse:
+            rows.reverse()
+        conn.executemany("INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?)", rows)
+        refs = [("a.py", "b.z_ref"), ("a.py", "b.a_ref")]
+        if reverse:
+            refs.reverse()
+        conn.executemany('INSERT INTO "references" VALUES (?, ?)', refs)
+        return _SymbolResolver(conn, "python")
+
+    r1, r2 = _build(False), _build(True)
+    assert r1.resolve("dup", "a.py") == "a.dup_fn"
+    assert r2.resolve("dup", "a.py") == "a.dup_fn"
+    assert r1.by_file_line[("a.py", 10)] == "a.dup_fn"
+    assert r2.by_file_line[("a.py", 10)] == "a.dup_fn"
+    assert r1.refs_by_file["a.py"] == r2.refs_by_file["a.py"]

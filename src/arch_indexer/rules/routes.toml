@@ -250,5 +250,9 @@ primitive = "event_listener"
 kind = "job"
 manifest_packages = ["github.com/robfig/cron", "github.com/go-co-op/gocron"]
 import_prefixes = ["github.com/robfig/cron", "github.com/go-co-op/gocron"]
-listener_calls = [{ callees = ["AddFunc", "AddJob"], trigger_arg = 0, handler_arg = 1 }, { callees = ["Do", "NewTask"], trigger_arg = "const:gocron", handler_arg = 0 }]
-examples = { positive = ['go-cron::c.AddFunc("@every 1m", syncInventory) -> JOB @every 1m', "go-cron::s.Every(1).Minute().Do(rotateLogs) -> JOB gocron"], negative = ["go-cron::c.Start() -> NONE"] }
+listener_calls = [
+  { callees = ["AddFunc", "AddJob"], trigger_arg = 0, handler_arg = 1 },
+  { callees = ["Do"], import_prefixes = ["github.com/go-co-op/gocron"], receiver_chain_hints = ["Every(", "Cron(", "CronWithSeconds("], trigger_arg = "const:gocron", handler_arg = 0 },
+  { callees = ["NewTask"], import_prefixes = ["github.com/go-co-op/gocron"], receiver_hints = ["gocron"], trigger_arg = "const:gocron", handler_arg = 0 },
+]
+examples = { positive = ['go-cron::c.AddFunc("@every 1m", syncInventory) -> JOB @every 1m', "go-cron::s.Every(1).Minute().Do(rotateLogs) -> JOB gocron"], negative = ["go-cron::c.Start() -> NONE", "go-cron::once.Do(initFn) -> NONE", "go-cron::httpClient.Do(req) -> NONE"] }

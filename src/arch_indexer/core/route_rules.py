@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import importlib.resources
 import json
+import posixpath
 import re
 import sqlite3
 import textwrap
@@ -25,7 +26,7 @@ from tree_sitter import Language, Node, Parser
 from arch_indexer.core.ast_roles import _get_language
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
-from arch_indexer.synthetic import module_symbol_fqname
+from arch_indexer.synthetic import module_symbol_fqname, shared_module_names
 
 _SUPPORTED_PRIMITIVES = frozenset({"controller_decorator", "fluent_builder", "event_listener"})
 _MANIFEST_NAMES = (
@@ -511,25 +512,31 @@ def _resolve_controller_classes(
     return {fq: _inherited_path(fq, set()) for fq in controllers}
 
 
-def _files_importing_pack(pack: RoutePack, conn: sqlite3.Connection) -> set[str]:
+def _files_importing_prefixes(
+    language: str, prefixes: Sequence[str], conn: sqlite3.Connection
+) -> set[str]:
     files: set[str] = set()
     for fp, raw_sym in conn.execute(
         "SELECT u.file_path, u.raw_symbol FROM unresolved_refs u "
         "JOIN files f ON f.path = u.file_path "
         "WHERE u.ref_kind = 'import' AND f.language = ?",
-        (pack.language,),
+        (language,),
     ):
-        if _matches_prefix(str(raw_sym), pack.import_prefixes):
+        if _matches_prefix(str(raw_sym), tuple(prefixes)):
             files.add(str(fp))
     for fp, sym_fq in conn.execute(
         'SELECT r.file_path, r.symbol_fqname FROM "references" r '
         "JOIN files f ON f.path = r.file_path "
         "WHERE f.language = ?",
-        (pack.language,),
+        (language,),
     ):
-        if _matches_prefix(str(sym_fq), pack.import_prefixes):
+        if _matches_prefix(str(sym_fq), tuple(prefixes)):
             files.add(str(fp))
     return files
+
+
+def _files_importing_pack(pack: RoutePack, conn: sqlite3.Connection) -> set[str]:
+    return _files_importing_prefixes(pack.language, pack.import_prefixes, conn)
 
 
 def _decode_decorators(raw_json: str | None) -> list[str]:
@@ -1033,10 +1040,21 @@ class _SymbolResolver:
         self.by_file_spans: dict[str, list[tuple[int, int, str]]] = {}
         self.unique_by_name: dict[str, str] = {}
         self.refs_by_file: dict[str, dict[str, str]] = {}
+        self.files_by_path: dict[str, str] = {
+            str(fp): str(mod)
+            for fp, mod in conn.execute(
+                "SELECT path, module FROM files WHERE language = ? ORDER BY path",
+                (language,),
+            )
+            if not _is_excluded_source_path(str(fp))
+        }
+        self.first_callable_by_file: dict[str, str] = {}
         counts: dict[str, int] = {}
         q = (
             "SELECT s.fqname, s.name, s.kind, s.file_path, s.start_line, s.end_line "
-            "FROM symbols s JOIN files f ON f.path = s.file_path WHERE f.language = ?"
+            "FROM symbols s JOIN files f ON f.path = s.file_path WHERE f.language = ? "
+            "ORDER BY CASE WHEN s.kind IN ('function', 'method') THEN 0 ELSE 1 END, "
+            "s.file_path, s.start_line, s.fqname"
         )
         for fq, name, kind, fp, sl, el in conn.execute(q, (language,)):
             fp_s, fq_s, nm = str(fp), str(fq), str(name)
@@ -1045,6 +1063,7 @@ class _SymbolResolver:
             self.by_file_name.setdefault((fp_s, nm), fq_s)
             self.by_file_line.setdefault((fp_s, int(sl)), fq_s)
             if kind in ("function", "method"):
+                self.first_callable_by_file.setdefault(fp_s, fq_s)
                 self.by_file_spans.setdefault(fp_s, []).append((int(sl), int(el), fq_s))
             counts[nm] = counts.get(nm, 0) + 1
             self.unique_by_name[nm] = fq_s if counts[nm] == 1 else self.unique_by_name.pop(nm, "")
@@ -1052,7 +1071,8 @@ class _SymbolResolver:
                 self.unique_by_name.pop(nm, None)
         rq = (
             'SELECT r.file_path, r.symbol_fqname FROM "references" r '
-            "JOIN files f ON f.path = r.file_path WHERE f.language = ?"
+            "JOIN files f ON f.path = r.file_path WHERE f.language = ? "
+            "ORDER BY r.file_path, r.symbol_fqname"
         )
         for fp, sym_fq in conn.execute(rq, (language,)):
             self.refs_by_file.setdefault(str(fp), {}).setdefault(
@@ -1074,6 +1094,53 @@ class _SymbolResolver:
             if sl <= line <= el
         ]
         return min(spans)[1] if spans else None
+
+    def resolve_bree_job(
+        self,
+        job_name: str,
+        job_path: str | None,
+        caller_fp: str,
+        shared_modules: frozenset[str],
+    ) -> str | None:
+        exts = (
+            "",
+            ".js",
+            ".ts",
+            ".mjs",
+            ".cjs",
+            "/index.js",
+            "/index.ts",
+            "/index.mjs",
+            "/index.cjs",
+        )
+        bases: list[str] = []
+        if job_path:
+            raw = job_path.strip()
+            caller_dir = posixpath.dirname(caller_fp)
+            if (raw.startswith("./") or raw.startswith("../")) and caller_dir:
+                bases.append(posixpath.normpath(posixpath.join(caller_dir, raw)))
+            bases.append(posixpath.normpath(raw.lstrip("/")))
+        else:
+            caller_dir = posixpath.dirname(caller_fp)
+            if caller_dir:
+                bases.append(f"{caller_dir}/jobs/{job_name}")
+            bases.append(f"jobs/{job_name}")
+        for base in bases:
+            for ext in exts:
+                cand = f"{base}{ext}"
+                if cand in self.files_by_path:
+                    mod = self.files_by_path[cand]
+                    return self.first_callable_by_file.get(cand) or module_symbol_fqname(
+                        mod, cand, shared=(mod in shared_modules)
+                    )
+        if not job_path:
+            suffixes = tuple(f"/jobs/{job_name}{ext}" for ext in exts[1:])
+            for fp, mod in self.files_by_path.items():
+                if fp.endswith(suffixes):
+                    return self.first_callable_by_file.get(fp) or module_symbol_fqname(
+                        mod, fp, shared=(mod in shared_modules)
+                    )
+        return None
 
 
 def _eval_trigger_spec(
@@ -1230,13 +1297,17 @@ def _ts_unquote(text: str) -> str | None:
     )
 
 
-def _ts_call_parts(node: Node, src: bytes) -> tuple[str | None, str | None, list[Node]]:
+def _ts_call_parts(
+    node: Node, src: bytes
+) -> tuple[str | None, str | None, str | None, list[Node]]:
     args_n = node.child_by_field_name("arguments")
     args = [c for c in args_n.named_children if c.type != "comment"] if args_n else []
     if node.type == "new_expression":
         txt = _ts_text(node.child_by_field_name("constructor"), src)
+        recv_full = txt.rsplit(".", 1)[0] if "." in txt else None
         return (
-            (txt.rsplit(".", 1)[0] if "." in txt else None),
+            (recv_full.rsplit(".", 1)[-1] if recv_full else None),
+            recv_full,
             (txt.rsplit(".", 1)[-1] or None),
             args,
         )
@@ -1244,8 +1315,9 @@ def _ts_call_parts(node: Node, src: bytes) -> tuple[str | None, str | None, list
     if fn and fn.type in ("member_expression", "selector_expression"):
         obj = fn.child_by_field_name("object") or fn.child_by_field_name("operand")
         prop = fn.child_by_field_name("property") or fn.child_by_field_name("field")
-        return _ts_text(obj, src).rsplit(".", 1)[-1], _ts_text(prop, src), args
-    return None, (_ts_text(fn, src) if fn else None), args
+        recv_full = _ts_text(obj, src)
+        return recv_full.rsplit(".", 1)[-1], recv_full, _ts_text(prop, src), args
+    return None, None, (_ts_text(fn, src) if fn else None), args
 
 
 def _walk_ts_nodes(root: Node, types: tuple[str, ...]) -> list[Node]:
@@ -1258,33 +1330,48 @@ def _walk_ts_nodes(root: Node, types: tuple[str, ...]) -> list[Node]:
     return out
 
 
-def _ts_bree_jobs(arg: Node, src: bytes) -> list[str]:
-    names: list[str] = []
+def _ts_bree_jobs(arg: Node, src: bytes) -> list[tuple[str, str | None]]:
+    jobs: list[tuple[str, str | None]] = []
     for obj in _walk_ts_nodes(arg, ("pair",)):
         if _ts_text(obj.child_by_field_name("key"), src).strip("'\"") != "jobs":
             continue
         val = obj.child_by_field_name("value")
         for elt in val.named_children if val and val.type == "array" else ():
             if elt.type == "string" and (uq := _ts_unquote(_ts_text(elt, src))):
-                names.append(uq)
+                jobs.append((uq, None))
             elif elt.type == "object":
+                jname: str | None = None
+                jpath: str | None = None
                 for p in elt.named_children:
+                    if p.type != "pair":
+                        continue
                     k = _ts_text(p.child_by_field_name("key"), src).strip("'\"")
-                    if (
-                        p.type == "pair"
-                        and k == "name"
-                        and (uq := _ts_unquote(_ts_text(p.child_by_field_name("value"), src)))
-                    ):
-                        names.append(uq)
-    return names
+                    uq = _ts_unquote(_ts_text(p.child_by_field_name("value"), src))
+                    if k == "name" and uq:
+                        jname = uq
+                    elif k == "path" and uq:
+                        jpath = uq
+                if jname:
+                    jobs.append((jname, jpath))
+                elif jpath:
+                    jobs.append((Path(jpath).stem, jpath))
+    return jobs
 
 
 def _scan_call_source(
-    pack: RoutePack, src: bytes, fp: str, mod_name: str, res: _SymbolResolver | None
+    pack: RoutePack,
+    src: bytes,
+    fp: str,
+    mod_name: str,
+    res: _SymbolResolver | None,
+    *,
+    shared_modules: frozenset[str] = frozenset(),
+    spec_imports: Mapping[tuple[str, ...], set[str]] | None = None,
 ) -> list[dict[str, Any]]:
     is_go = pack.language == "go"
     tree = _ts_parser(pack.language).parse(src)
     base_mod_fq = "" if is_go else module_symbol_fqname(mod_name, fp, shared=False)
+    shared_suffix = f"@{fp}" if (not is_go and mod_name in shared_modules) else ""
     node_types = ("call_expression",) if is_go else ("call_expression", "new_expression")
     routes: list[dict[str, Any]] = []
 
@@ -1292,15 +1379,24 @@ def _scan_call_source(
         routes.append(_ev_row(pack, name, trig, fp, ln, fq, end))
 
     for node in _walk_ts_nodes(tree.root_node, node_types):
-        recv, callee, args = _ts_call_parts(node, src)
+        recv, recv_full, callee, args = _ts_call_parts(node, src)
         if not callee:
             continue
         for spec in pack.listener_calls:
+            req_imports = tuple(spec.get("import_prefixes") or ())
+            if (
+                spec_imports is not None
+                and req_imports
+                and fp not in spec_imports.get(req_imports, ())
+            ):
+                continue
             hints = tuple(spec.get("receiver_hints") or ())
+            chain_hints = tuple(spec.get("receiver_chain_hints") or ())
             if (
                 callee not in spec.get("callees", ())
                 or (recv and recv in (spec.get("exclude_receivers") or ()))
                 or (hints and recv not in hints)
+                or (chain_hints and not any(ch in (recv_full or "") for ch in chain_hints))
             ):
                 continue
             pos = {
@@ -1313,8 +1409,13 @@ def _scan_call_source(
             h_spec = str("" if h_raw is None else h_raw)
             line = node.start_point[0] + 1
             if h_spec == "jobs_array" and args:
-                for jname in _ts_bree_jobs(args[0], src):
-                    emit(jname, jname, line, res.resolve(jname, fp) if res else None)
+                for jname, jpath in _ts_bree_jobs(args[0], src):
+                    fq = (
+                        res.resolve_bree_job(jname, jpath, fp, shared_modules)
+                        if res
+                        else None
+                    )
+                    emit(jname, jname, line, fq)
                 continue
             h_node = (
                 args[int(h_spec)]
@@ -1328,7 +1429,7 @@ def _scan_call_source(
                     f"{pack.kind}:{trig}",
                     trig,
                     line,
-                    f"{base_mod_fq}#L{line}",
+                    f"{base_mod_fq}#L{line}{shared_suffix}",
                     h_node.end_point[0] + 1,
                 )
             elif h_node.type == "func_literal":
@@ -1399,13 +1500,24 @@ def _extract_event_listener_pack(
     rows = [
         (str(fp), str(mod))
         for fp, mod in conn.execute(
-            "SELECT path, module FROM files WHERE language = ?", (pack.language,)
+            "SELECT path, module FROM files WHERE language = ? ORDER BY path",
+            (pack.language,),
         )
         if not _is_excluded_source_path(str(fp))
     ]
     if not rows:
         return []
     res = _SymbolResolver(conn, pack.language)
+    shared_modules = shared_module_names(
+        [
+            {"module": str(m), "language": str(lang)}
+            for m, lang in conn.execute("SELECT module, language FROM files")
+        ]
+    )
+    spec_imports: dict[tuple[str, ...], set[str]] = {}
+    for spec in pack.listener_calls:
+        if (prefixes := tuple(spec.get("import_prefixes") or ())) and prefixes not in spec_imports:
+            spec_imports[prefixes] = _files_importing_prefixes(pack.language, prefixes, conn)
     routes: list[dict[str, Any]] = []
     for fp, mod in rows:
         try:
@@ -1415,7 +1527,17 @@ def _extract_event_listener_pack(
         if pack.language == "python":
             routes.extend(_scan_py_source(pack, raw.decode("utf-8", errors="replace"), fp, res))
         elif pack.language in ("typescript", "go"):
-            routes.extend(_scan_call_source(pack, raw, fp, mod, res))
+            routes.extend(
+                _scan_call_source(
+                    pack,
+                    raw,
+                    fp,
+                    mod,
+                    res,
+                    shared_modules=shared_modules,
+                    spec_imports=spec_imports,
+                )
+            )
         elif pack.language == "rust":
             routes.extend(_scan_rust_source(pack, raw, fp, res))
     return routes
