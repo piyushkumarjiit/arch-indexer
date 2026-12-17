@@ -118,6 +118,7 @@ import_prefixes = ["@koa/router", "koa-router", "koa"]
 require_file_import = true
 builder_constructors = ["new Router", "new KoaRouter", "Router", "KoaRouter"]
 prefix_methods = ["prefix"]
+mutating_prefix = true
 mount_methods = ["use"]
 
 [pack.route_methods]

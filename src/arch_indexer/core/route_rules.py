@@ -64,6 +64,7 @@ class RoutePack:
     require_file_import: bool = False
     builder_constructors: tuple[str, ...] = ()
     prefix_methods: tuple[str, ...] = ()
+    mutating_prefix: bool = False
     mount_methods: tuple[str, ...] = ()
     route_methods: Mapping[str, str] = field(default_factory=dict)
     handler_wrappers: Mapping[str, str] = field(default_factory=dict)
@@ -147,6 +148,7 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 require_file_import=bool(entry.get("require_file_import", False)),
                 builder_constructors=builder_ctors,
                 prefix_methods=tuple(str(m).strip() for m in entry.get("prefix_methods", ())),
+                mutating_prefix=bool(entry.get("mutating_prefix", False)),
                 mount_methods=tuple(str(m).strip() for m in entry.get("mount_methods", ())),
                 route_methods=route_methods,
                 handler_wrappers=handler_wrappers,
@@ -915,8 +917,11 @@ def _extract_fluent_routes_from_bytes(
                     )
                     dest.append(_make_route(spec, full_p, hn, hfq, call_node))
         if (
-            target_var is None
+            pack.mutating_prefix
+            and target_var is None
             and out_dest is None
+            and expr.parent is not None
+            and expr.parent.type == "expression_statement"
             and root.type == "identifier"
             and steps
             and all(mname in pack.prefix_methods for _, mname, _ in steps)

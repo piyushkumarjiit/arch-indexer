@@ -892,3 +892,39 @@ def test_fiber_activates_via_go_mod_without_import_refs(tmp_path: Path) -> None:
         assert got == {("GET", "/ping", "builtin:routes.fiber")}
     finally:
         store.close()
+
+
+def test_fiber_nested_group_call_does_not_mutate_parent_prefix(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "go.mod",
+        "module example.com/fiberdemo\n\ngo 1.22\n\nrequire github.com/gofiber/fiber/v2 v2.52.0\n",
+    )
+    _write(
+        repo / "main.go",
+        (
+            "package main\n\n"
+            "func health(c *fiber.Ctx) error { return nil }\n"
+            "func registerUsers(r fiber.Router) {}\n\n"
+            "func setup() *fiber.App {\n"
+            "\tapp := fiber.New()\n"
+            '\tregisterUsers(app.Group("/users"))\n'
+            '\tapp.Get("/health", health)\n'
+            "\treturn app\n"
+            "}\n"
+        ),
+    )
+    store = IndexStore(":memory:")
+    try:
+        with store.conn:
+            store.conn.execute(
+                "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("main.go", "go", "deadbeef", 12, "main", "tree_sitter"),
+            )
+        routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
+        got = {(r["method"], r["route_or_trigger"], r["rule_id"]) for r in routes}
+        assert ("GET", "/health", "builtin:routes.fiber") in got
+        assert ("GET", "/users/health", "builtin:routes.fiber") not in got
+    finally:
+        store.close()
