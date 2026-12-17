@@ -636,3 +636,49 @@ def test_hono_wrapper_initializers_inline_mounts_and_express_disambiguation(
     assert ("GET", "/cron/jobs", "builtin:routes.hono") in got
     assert ("GET", "/jobs", None) not in got
     assert ("GET", "/honor-roll", None) in got
+
+
+def test_fluent_builder_rebound_var_does_not_leak_state(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-rebound", "dependencies": {"hono": "^4.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "apps.ts",
+        (
+            "import { Hono } from 'hono'\n"
+            "function a(c: any) { return c.text('a') }\n"
+            "function b(c: any) { return c.text('b') }\n"
+            "function d(c: any) { return c.text('d') }\n\n"
+            "export function createPublicApp() {\n"
+            "  const sub = new Hono()\n"
+            "  sub.get('/a', a)\n"
+            "  const app = new Hono()\n"
+            "  app.route('/p', sub)\n"
+            "  return app\n"
+            "}\n\n"
+            "export function createAdminApp() {\n"
+            "  const sub = new Hono()\n"
+            "  sub.get('/b', b)\n"
+            "  const app = new Hono()\n"
+            "  app.route('/q', sub)\n"
+            "  return app\n"
+            "}\n\n"
+            "export function createStandaloneSub() {\n"
+            "  const sub = new Hono()\n"
+            "  sub.get('/d', d)\n"
+            "  return sub\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert ("GET", "/p/a", "builtin:routes.hono") in got
+    assert ("GET", "/q/b", "builtin:routes.hono") in got
+    assert ("GET", "/d", "builtin:routes.hono") in got
+    assert ("GET", "/q/a", "builtin:routes.hono") not in got
+    assert ("GET", "/p/b", "builtin:routes.hono") not in got

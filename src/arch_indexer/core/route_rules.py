@@ -735,6 +735,11 @@ def _extract_fluent_routes_from_bytes(
         if out_dest is not None:
             dest = out_dest
         elif target_var:
+            if not (root.type == "identifier" and _ts_text(root, source_bytes) == target_var):
+                if target_var in var_routes and target_var not in mounted_vars:
+                    top_routes.extend(var_routes[target_var])
+                var_routes[target_var] = []
+                mounted_vars.discard(target_var)
             dest = var_routes.setdefault(target_var, [])
         else:
             dest = top_routes
