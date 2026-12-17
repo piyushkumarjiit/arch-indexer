@@ -159,7 +159,6 @@ primitive = "event_listener"
 kind = "job"
 manifest_packages = ["saq", "litestar-saq"]
 import_prefixes = ["saq", "litestar_saq"]
-method_decorators = { task = "JOB" }
 listener_calls = [{ callees = ["Queue", "QueueConfig", "Worker", "from_url"], trigger_arg = "const:saq", handler_arg = "kw:functions,tasks" }, { callees = ["CronJob"], trigger_arg = "kw:cron|const:cron", handler_arg = "0|kw:function" }]
 examples = { positive = ["saq::Queue.from_url('redis://localhost', functions=[send_digest]) -> JOB saq", "saq::CronJob(cleanup_sessions, cron='0 * * * *') -> JOB 0 * * * *"], negative = ["saq::print('hello') -> NONE"] }
 [[pack]]

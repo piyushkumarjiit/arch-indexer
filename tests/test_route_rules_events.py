@@ -505,3 +505,59 @@ def test_symbol_resolver_deterministic_callable_preference() -> None:
     assert r1.by_file_line[("a.py", 10)] == "a.dup_fn"
     assert r2.by_file_line[("a.py", 10)] == "a.dup_fn"
     assert r1.refs_by_file["a.py"] == r2.refs_by_file["a.py"]
+
+
+
+def _job_rule_pairs(repo: Path, cache_dir: Path) -> list[tuple[str, str]]:
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    store = IndexStore(paths.index_db)
+    try:
+        rows = store.conn.execute(
+            "SELECT symbol_fqname, rule_id FROM entrypoints WHERE kind = 'job'"
+        ).fetchall()
+    finally:
+        store.close()
+    return sorted((r[0], r[1]) for r in rows)
+
+
+_SAQ_WORKER = (
+    "from saq import Queue\n\nasync def real_job(ctx):\n    return 1\n\n"
+    "queue = Queue.from_url('redis://localhost', functions=[real_job])\n"
+)
+
+
+def test_saq_pack_ignores_non_saq_task_decorators(tmp_path: Path) -> None:
+    # SAQ registers jobs via Queue(functions=[...]) / CronJob(...), not a ``task``
+    # decorator (https://saq-py.readthedocs.io), so invoke's ``@task`` must not
+    # become a SAQ root.
+    repo = tmp_path / "saq_invoke"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "si"\ndependencies = ["saq", "invoke"]\n',
+    )
+    _write(repo / "tasks.py", "from invoke import task\n\n@task\ndef build(c):\n    return c\n")
+    _write(repo / "worker.py", _SAQ_WORKER)
+    pairs = _job_rule_pairs(repo, tmp_path / "cache_si")
+    assert ("worker.real_job", "builtin:routes.saq") in pairs
+    assert not any(fq == "tasks.build" for fq, _ in pairs)
+
+
+def test_celery_task_not_duplicated_by_saq_pack(tmp_path: Path) -> None:
+    # In a repo using both saq and celery, ``@app.task`` is a Celery root only.
+    repo = tmp_path / "saq_celery"
+    _write(
+        repo / "pyproject.toml",
+        '[project]\nname = "sc"\ndependencies = ["saq", "celery"]\n',
+    )
+    _write(
+        repo / "celery_jobs.py",
+        "from celery import Celery\n\napp = Celery('x')\n\n"
+        "@app.task\ndef reconcile():\n    return 1\n",
+    )
+    _write(repo / "worker.py", _SAQ_WORKER)
+    pairs = _job_rule_pairs(repo, tmp_path / "cache_sc")
+    assert ("worker.real_job", "builtin:routes.saq") in pairs
+    assert [rid for fq, rid in pairs if fq == "celery_jobs.reconcile"] == [
+        "builtin:routes.celery"
+    ]
