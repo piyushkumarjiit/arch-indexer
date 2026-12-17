@@ -27,10 +27,18 @@ source = "plainlanguage.gov"
 [[terms]]
 preferred = "verify"
 meaning = "Confirm a condition, state, or output."
-banned = ["ascertain", "sanity-check", "sanity check"]
+banned = ["sanity-check", "sanity check"]
 scope = "all"
 category = "vocabulary"
 source = "plainlanguage.gov"
+
+[[terms]]
+preferred = "check"
+meaning = "Find out or confirm a condition, state, or value."
+banned = ["ascertain"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
 
 [[terms]]
 preferred = "enable"
@@ -147,7 +155,7 @@ source = "plainlanguage.gov"
 [[terms]]
 preferred = "many"
 meaning = "A large count of items or requests."
-banned = ["myriad", "plethora"]
+banned = ["myriad", "plethora", "numerous"]
 scope = "all"
 category = "vocabulary"
 source = "authored"
@@ -222,6 +230,78 @@ meaning = "Independently deployed service in a distributed system."
 banned = ["micro-service"]
 scope = "all"
 category = "spelling"
+source = "authored"
+
+[[terms]]
+preferred = "make sure"
+meaning = "Verify or guarantee that a condition holds."
+banned = ["ensure", "ensures"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "but"
+meaning = "Introduce a contrasting statement or exception."
+banned = ["however"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "so"
+meaning = "Introduce a consequence or result."
+banned = ["therefore"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "get"
+meaning = "Fetch, read, or acquire a value or resource."
+banned = ["obtain", "obtains", "obtaining", "obtained"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "for each"
+meaning = "Applies individually to every item in a group."
+banned = ["per"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "more"
+meaning = "Extra or further items beyond the current set."
+banned = ["additional"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "enough"
+meaning = "Meets the required amount or threshold."
+banned = ["sufficient"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "about"
+meaning = "Relating to a topic, module, or field."
+banned = ["regarding", "concerning"]
+scope = "all"
+category = "vocabulary"
+source = "authored"
+
+[[terms]]
+preferred = "later"
+meaning = "Happening after a prior step or event."
+banned = ["subsequently"]
+scope = "all"
+category = "vocabulary"
 source = "authored"
 
 [acronyms]

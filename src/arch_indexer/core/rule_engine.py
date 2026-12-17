@@ -768,7 +768,7 @@ def load_builtin_entrypoint_rules() -> tuple[EntrypointRule, ...]:
 _VALID_STYLE_GATES = frozenset({"off", "advisory", "error"})
 _VALID_STYLE_SCOPES = frozenset({"all", "docs", "procedural", "descriptions"})
 _VALID_STYLE_RULE_IDS = frozenset(
-    {f"STYLE-{i:02d}" for i in range(1, 15) if i != 13}
+    {f"STYLE-{i:02d}" for i in range(1, 17) if i != 13}
     | {"STYLE-01-outlier", "STYLE-02-outlier", "FACT-01"}
 )
 _STYLE_KEYS = frozenset(
