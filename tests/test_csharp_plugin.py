@@ -950,7 +950,7 @@ def test_aspnet_core_controller_edge_cases(tmp_path: Path) -> None:
         "namespace App.Controllers;\n"
         "public partial class OrdersController\n"
         "{\n"
-        '    [HttpGet(template: "details")]\n'
+        '    [HttpGet(template: "[action]")]\n'
         '    [ActionName(name: "Details")]\n'
         "    public void GetDetails() {}\n"
         "\n"
@@ -986,7 +986,7 @@ def test_aspnet_core_controller_edge_cases(tmp_path: Path) -> None:
     assert eps[("HEAD", "/Sales/Orders/ping", "App.Controllers.OrdersController.Ping")] == [
         "Authorize"
     ]
-    assert eps[("GET", "/Sales/Orders/details", "App.Controllers.OrdersController.GetDetails")] == [
+    assert eps[("GET", "/Sales/Orders/Details", "App.Controllers.OrdersController.GetDetails")] == [
         "Authorize"
     ]
     assert eps[("POST", "/Sales/Orders/Submit", "App.Controllers.OrdersController.Submit")] == [
@@ -1016,8 +1016,64 @@ def test_aspnet_core_controller_edge_cases(tmp_path: Path) -> None:
         if ep["kind"] == "http"
     }
     assert partial_eps == {
-        ("GET", "/Sales/Orders/details", "App.Controllers.OrdersController.GetDetails"): [
+        ("GET", "/Sales/Orders/Details", "App.Controllers.OrdersController.GetDetails"): [
             "Authorize"
         ],
         ("POST", "/Sales/Orders/Submit", "App.Controllers.OrdersController.Submit"): ["Authorize"],
     }
+
+
+def test_aspnet_core_stacked_route_and_ancestor_allow_anonymous(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    base_auth = tmp_path / "BaseController.Auth.cs"
+    base_auth.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[Authorize]\n"
+        "public abstract partial class BaseController : ControllerBase {}\n",
+        encoding="utf-8",
+    )
+    base_anon = tmp_path / "BaseController.Anon.cs"
+    base_anon.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "namespace App.Controllers;\n"
+        "[AllowAnonymous]\n"
+        "public abstract partial class BaseController {}\n",
+        encoding="utf-8",
+    )
+    derived = tmp_path / "ItemsController.cs"
+    derived.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("items")]\n'
+        "public class ItemsController : BaseController\n"
+        "{\n"
+        '    [HttpGet("list")]\n'
+        '    [Route("all")]\n'
+        "    public void List() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[base_auth, base_anon, derived],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]): json.loads(
+            ep["auth_symbols_json"]
+        )
+        for ep in res.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert eps == {
+        ("GET", "/items/list", "App.Controllers.ItemsController.List"): [],
+        ("GET", "/items/all", "App.Controllers.ItemsController.List"): [],
+    }
+

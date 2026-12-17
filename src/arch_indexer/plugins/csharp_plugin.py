@@ -1186,7 +1186,8 @@ def _extract_controller_entrypoints(
             meta = class_meta.get(anc, {})
             if meta.get("allow_anon"):
                 auth_chain.clear()
-            auth_chain.extend(meta.get("auth", ()))
+            else:
+                auth_chain.extend(meta.get("auth", ()))
 
     ctrl_token = tname[:-10] if tname.endswith("Controller") and len(tname) > 10 else tname
     for member, m_attrs in method_nodes:
@@ -1225,14 +1226,14 @@ def _extract_controller_entrypoints(
         if not verbs_and_templates:
             verbs_and_templates = [("ANY", tmpl) for tmpl in route_templates]
         elif route_templates:
-            combined: list[tuple[str, str]] = []
-            for verb, tmpl in verbs_and_templates:
-                if tmpl:
-                    combined.append((verb, tmpl))
-                else:
-                    for r_tmpl in route_templates:
-                        combined.append((verb, r_tmpl))
-            verbs_and_templates = combined
+            distinct_verbs = list(dict.fromkeys(verb for verb, _ in verbs_and_templates))
+            combined: list[tuple[str, str]] = [
+                (verb, tmpl) for verb, tmpl in verbs_and_templates if tmpl
+            ]
+            for verb in distinct_verbs:
+                for r_tmpl in route_templates:
+                    combined.append((verb, r_tmpl))
+            verbs_and_templates = list(dict.fromkeys(combined))
 
         if not verbs_and_templates:
             continue
