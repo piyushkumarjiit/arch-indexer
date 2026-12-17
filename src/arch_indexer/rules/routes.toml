@@ -147,6 +147,7 @@ language = "go"
 primitive = "fluent_builder"
 kind = "http"
 manifest_packages = ["github.com/gofiber/fiber"]
+import_prefixes = ["github.com/gofiber/fiber"]
 builder_constructors = ["fiber.New"]
 prefix_methods = ["Group"]
 mount_methods = ["Mount"]

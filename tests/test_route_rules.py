@@ -10,6 +10,7 @@ from typing import Any
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.route_rules import (
     DeclarativeRouteSource,
+    _is_pack_active,
     evaluate_route_example,
     generate_coverage_matrix,
     load_builtin_route_packs,
@@ -879,6 +880,7 @@ def test_fiber_activates_via_go_mod_without_import_refs(tmp_path: Path) -> None:
             "}\n"
         ),
     )
+    fiber_pack = next(p for p in load_builtin_route_packs() if p.id == "builtin:routes.fiber")
     store = IndexStore(":memory:")
     try:
         with store.conn:
@@ -887,8 +889,20 @@ def test_fiber_activates_via_go_mod_without_import_refs(tmp_path: Path) -> None:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 ("main.go", "go", "deadbeef", 10, "main", "tree_sitter"),
             )
+        assert _is_pack_active(fiber_pack, repo, store.conn, []) is True
+        assert DeclarativeRouteSource().extract_routes(repo, store.conn, []) == []
+
+        with store.conn:
+            store.conn.execute(
+                "INSERT INTO unresolved_refs (file_path, line, raw_symbol, language, ref_kind) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("main.go", 2, "github.com/gofiber/fiber/v2", "go", "import"),
+            )
         routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
         got = {(r["method"], r["route_or_trigger"], r["rule_id"]) for r in routes}
         assert got == {("GET", "/ping", "builtin:routes.fiber")}
+
+        (repo / "go.mod").unlink()
+        assert _is_pack_active(fiber_pack, repo, store.conn, []) is True
     finally:
         store.close()
