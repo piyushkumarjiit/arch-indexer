@@ -530,11 +530,7 @@ def detect_framework_coverage(
                 active_dirs.add(best)
         if not active_dirs:
             continue
-        closest = [
-            h
-            for h in manifest_hits
-            if h.ecosystem == eco and h.dir_prefix in active_dirs
-        ]
+        closest = [h for h in manifest_hits if h.ecosystem == eco and h.dir_prefix in active_dirs]
         if closest:
             unit_closest_hits[uid] = closest
             if http_routes_by_unit.get(uid, 0) > 0:

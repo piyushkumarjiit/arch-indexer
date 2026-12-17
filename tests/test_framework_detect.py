@@ -461,6 +461,7 @@ def test_spec_routes_resolved_via_symbol_fqname(tmp_path: Path) -> None:
                 "file_path": "internal/server/user.go",
                 "start_line": 1,
                 "end_line": 3,
+                "body_sha256": "abc123",
                 "signature": "func GetUser()",
             }
         ]
@@ -588,14 +589,17 @@ def test_multi_manifest_unit_does_not_shadow_shorter_sibling_dirs(tmp_path: Path
 
 def test_gradle_dependency_with_trailing_quoted_exclusion_or_comment(tmp_path: Path) -> None:
     (tmp_path / "build.gradle.kts").write_text(
-        'dependencies {\n'
-        '    implementation("org.springframework.boot:spring-boot-starter-web") { exclude(module = "spring-boot-starter-tomcat") }\n'
+        "dependencies {\n"
+        '    implementation("org.springframework.boot:spring-boot-starter-web") '
+        '{ exclude(module = "spring-boot-starter-tomcat") }\n'
         '    api("io.javalin:javalin:5.6.0") // "other-lib"\n'
-        '}\n',
+        "}\n",
         encoding="utf-8",
     )
     (tmp_path / "src" / "main" / "kotlin").mkdir(parents=True)
-    (tmp_path / "src" / "main" / "kotlin" / "App.kt").write_text("fun main() {}\n", encoding="utf-8")
+    (tmp_path / "src" / "main" / "kotlin" / "App.kt").write_text(
+        "fun main() {}\n", encoding="utf-8"
+    )
 
     store = _seed_store(
         tmp_path,
@@ -636,7 +640,12 @@ def test_pyproject_non_dict_tables_do_not_crash_build_graph(tmp_path: Path) -> N
         tmp_path,
         files=[
             {"path": "app.py", "language": "python", "unit_id": "python:root", "ecosystem": "pypi"},
-            {"path": "sub/mod.py", "language": "python", "unit_id": "python:sub", "ecosystem": "pypi"},
+            {
+                "path": "sub/mod.py",
+                "language": "python",
+                "unit_id": "python:sub",
+                "ecosystem": "pypi",
+            },
         ],
     )
     try:
