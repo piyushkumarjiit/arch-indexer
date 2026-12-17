@@ -759,3 +759,162 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
     ]
     bar_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Bar")
     assert json.loads(bar_call["args_json"] or "[]") == [{"kind": "other", "pos": 0, "text": "x=1"}]
+
+
+def test_aspnet_core_controller_routing_and_auth(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    base_ctrl = tmp_path / "ApiControllerBase.cs"
+    base_ctrl.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[ApiController]\n"
+        "[Authorize]\n"
+        '[Route("api/[controller]")]\n'
+        "public abstract class ApiControllerBase : ControllerBase {}\n",
+        encoding="utf-8",
+    )
+    users_ctrl = tmp_path / "UsersController.cs"
+    users_ctrl.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "public class UsersController : ApiControllerBase\n"
+        "{\n"
+        "    [HttpGet]\n"
+        "    public void ListUsers() {}\n"
+        "\n"
+        '    [HttpGet("{id:int}", Name = "GetUser")]\n'
+        "    [AllowAnonymous]\n"
+        "    public void GetUser(int id) {}\n"
+        "\n"
+        '    [HttpPost("create")]\n'
+        '    [Authorize(Roles = "Admin")]\n'
+        "    public void CreateUser() {}\n"
+        "\n"
+        '    [HttpGet("/health")]\n'
+        "    [AllowAnonymous]\n"
+        "    public void Health() {}\n"
+        "\n"
+        '    [HttpDelete("{id}")]\n'
+        "    public void DeleteUser(int id) {}\n"
+        "\n"
+        "    [NonAction]\n"
+        '    [HttpGet("ignored")]\n'
+        "    public void Helper() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    admin_ctrl = tmp_path / "ReportsController.cs"
+    admin_ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Area("Admin")]\n'
+        '[Route("[area]/[controller]/[action]")]\n'
+        "[Controller]\n"
+        "public class ReportsController\n"
+        "{\n"
+        "    [HttpGet]\n"
+        "    public void SummaryAsync() {}\n"
+        "\n"
+        '    [AcceptVerbs("GET", "HEAD", Route = "~/ping")]\n'
+        "    public void Ping() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[base_ctrl, users_ctrl, admin_ctrl],
+    )
+    result = CSharpPlugin().index_unit_tier2(unit)
+    eps = {
+        (ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]): json.loads(
+            ep["auth_symbols_json"]
+        )
+        for ep in result.entrypoints
+        if ep["kind"] == "http"
+    }
+
+    assert ("GET", "/api/Users", "App.Controllers.UsersController.ListUsers") in eps
+    assert eps[("GET", "/api/Users", "App.Controllers.UsersController.ListUsers")] == ["Authorize"]
+
+    assert ("GET", "/api/Users/{id:int}", "App.Controllers.UsersController.GetUser") in eps
+    assert eps[("GET", "/api/Users/{id:int}", "App.Controllers.UsersController.GetUser")] == []
+
+    assert ("POST", "/api/Users/create", "App.Controllers.UsersController.CreateUser") in eps
+    assert eps[("POST", "/api/Users/create", "App.Controllers.UsersController.CreateUser")] == [
+        "Authorize",
+        'Authorize(Roles = "Admin")',
+    ]
+
+    assert ("GET", "/health", "App.Controllers.UsersController.Health") in eps
+    assert eps[("GET", "/health", "App.Controllers.UsersController.Health")] == []
+
+    assert ("DELETE", "/api/Users/{id}", "App.Controllers.UsersController.DeleteUser") in eps
+    assert eps[("DELETE", "/api/Users/{id}", "App.Controllers.UsersController.DeleteUser")] == [
+        "Authorize"
+    ]
+
+    assert not any(sym.endswith(".Helper") for _, _, sym in eps)
+
+    assert (
+        "GET",
+        "/Admin/Reports/Summary",
+        "App.Controllers.ReportsController.SummaryAsync",
+    ) in eps
+    assert ("GET", "/ping", "App.Controllers.ReportsController.Ping") in eps
+    assert ("HEAD", "/ping", "App.Controllers.ReportsController.Ping") in eps
+    assert len(eps) == 8
+
+
+def test_aspnet_core_controller_partial_tier2_inherits_base_route(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    base_ctrl = tmp_path / "ApiControllerBase.cs"
+    base_ctrl.write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[ApiController]\n"
+        "[Authorize]\n"
+        '[Route("api/[controller]")]\n'
+        "public abstract class ApiControllerBase : ControllerBase {}\n",
+        encoding="utf-8",
+    )
+    items_ctrl = tmp_path / "ItemsController.cs"
+    items_ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "public class ItemsController : ApiControllerBase\n"
+        "{\n"
+        '    [HttpGet("{id}")]\n'
+        "    public void GetItem(int id) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    partial_unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[items_ctrl],
+    )
+    result = CSharpPlugin().index_unit_tier2(
+        partial_unit,
+        symbol_context={
+            "fqnames": {"csharp": []},
+            "unit_files": {"csharp:app": [base_ctrl, items_ctrl]},
+        },
+    )
+    assert len(result.entrypoints) == 1
+    ep = result.entrypoints[0]
+    assert ep["method"] == "GET"
+    assert ep["route_or_trigger"] == "/api/Items/{id}"
+    assert ep["symbol_fqname"] == "App.Controllers.ItemsController.GetItem"
+    assert json.loads(ep["auth_symbols_json"]) == ["Authorize"]
