@@ -10,6 +10,7 @@ dependencies = [
     { name = "protobuf" },
     { name = "pyyaml" },
     { name = "tree-sitter" },
+    { name = "tree-sitter-c-sharp" },
     { name = "tree-sitter-go" },
     { name = "tree-sitter-java" },
     { name = "tree-sitter-python" },
@@ -36,6 +37,7 @@ requires-dist = [
     { name = "pyyaml", specifier = "==6.0.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tree-sitter", specifier = "==0.23.2" },
+    { name = "tree-sitter-c-sharp", specifier = "==0.23.0" },
     { name = "tree-sitter-go", specifier = "==0.23.4" },
     { name = "tree-sitter-java", specifier = "==0.23.5" },
     { name = "tree-sitter-python", specifier = "==0.23.6" },
@@ -315,6 +317,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ca/55/b404fa49cb5c2926ad6fe1cac033dd486ef69f1afeb7828452d21e1e05c1/tree_sitter-0.23.2-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:29224bdc2a3b9af535b7725e249d3ee291b2e90708e82832e73acc175e40dc48", size = 574407, upload-time = "2024-10-24T15:30:45.018Z" },
     { url = "https://files.pythonhosted.org/packages/c2/c8/eea2104443ab973091107ef3e730683bd8e6cb51dd025cef853d3fff9dae/tree_sitter-0.23.2-cp313-cp313-win_amd64.whl", hash = "sha256:c58d89348162fbc3aea1fe6511a66ee189fc0e4e4bbe937026f29e4ecef17763", size = 117854, upload-time = "2024-10-24T15:30:47.817Z" },
     { url = "https://files.pythonhosted.org/packages/89/4d/1728d9ce32a1d851081911b7e47830f5e740431f2bb920f54bb8c26175bc/tree_sitter-0.23.2-cp313-cp313-win_arm64.whl", hash = "sha256:0ff2037be5edab7801de3f6a721b9cf010853f612e2008ee454e0e0badb225a6", size = 102492, upload-time = "2024-10-24T15:30:48.892Z" },
+]
+
+[[package]]
+name = "tree-sitter-c-sharp"
+version = "0.23.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/11/a1be9a4531e3fc766ba2e0634b7c6ba68388ccbbc85792080c8ff26a9b14/tree_sitter_c_sharp-0.23.0-cp38-abi3-macosx_10_9_x86_64.whl", hash = "sha256:c3db2a24a5cee7800473a12bb15ef38c95131c89ae4c76fd1ebf0339227a1ee2", size = 369888, upload-time = "2024-09-01T10:03:59.572Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/ac/917e31a7f100b438320d425b453def4c663640c0bc0c36abb7eadae371ef/tree_sitter_c_sharp-0.23.0-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:715a2a70869a8dc845a408a2758a1c7d958fd6d1db3205ee116a1c8c3f1b5b96", size = 416643, upload-time = "2024-09-01T10:04:01.02Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/b3/4098be7360af74d9603d0ce264c4d52ca4ef2f5fcef8daa96910208bec68/tree_sitter_c_sharp-0.23.0-cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:8b10c4670747fcaf5276355c7aec4b8d189b02f3efbf8b9cf81d3814514048fe", size = 412909, upload-time = "2024-09-01T10:04:02.327Z" },
+    { url = "https://files.pythonhosted.org/packages/56/be/e20bb812af1ea4c35d901b3a6bf95a6c18cfb8710c5a4d26d250053e615e/tree_sitter_c_sharp-0.23.0-cp38-abi3-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:cbcb8b5cb498a19ff48c03828b0ab08d3778fdbbdee72ce6436b2de270b21d4b", size = 400447, upload-time = "2024-09-01T10:04:03.466Z" },
+    { url = "https://files.pythonhosted.org/packages/17/2f/695aba99aa2d565c5bbfa8603fa7608e23bd56885fc058d44f4890f28ab8/tree_sitter_c_sharp-0.23.0-cp38-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:382add46deaea95e4c233c21a8f555f70b4f5c0a28d4a2fa56ea34e25979af64", size = 395530, upload-time = "2024-09-01T10:04:04.709Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/14/fc8a881e6738b532a5b6ac01d534f529379c4d701859df002eb04f9b3c26/tree_sitter_c_sharp-0.23.0-cp38-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:596eb9ee60c55beed0885700dc085e573f053f3179fe0b4240c62a23c470a869", size = 395292, upload-time = "2024-09-01T10:04:05.83Z" },
+    { url = "https://files.pythonhosted.org/packages/00/2a/157849b6e0e8325fdd862339710bb535a8f174aca4311d9ddacf0ca69af8/tree_sitter_c_sharp-0.23.0-cp38-abi3-win_amd64.whl", hash = "sha256:bbfb1b5679bb0f76912741969c7ab8bb33f2482d5e24a33ce11e3291a1309110", size = 375234, upload-time = "2024-09-01T10:04:07.504Z" },
 ]
 
 [[package]]
