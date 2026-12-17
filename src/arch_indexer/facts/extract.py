@@ -1015,10 +1015,27 @@ class _Extractor:
     ) -> dict[str, Any]:
         name: str | None = None
         if self.language == "csharp" and node.type in ("argument", "attribute_argument"):
-            nc = node.child_by_field_name("name_colon") or node.child_by_field_name("name_equals")
-            if nc is not None:
-                name = _text(nc.child_by_field_name("name") or nc, self.source).rstrip(":= ")
-            if node.named_children:
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                name = _text(name_node, self.source).strip()
+                if node.named_children:
+                    node = node.named_children[-1]
+            elif (
+                len(node.named_children) == 1
+                and node.named_children[0].type == "assignment_expression"
+            ):
+                assign = node.named_children[0]
+                left = assign.child_by_field_name("left")
+                right = assign.child_by_field_name("right")
+                if left is not None and right is not None:
+                    name = _text(left, self.source).strip()
+                    node = right
+                else:
+                    node = assign
+            elif len(node.named_children) == 2 and node.named_children[0].type == "identifier":
+                name = _text(node.named_children[0], self.source).strip()
+                node = node.named_children[1]
+            elif node.named_children:
                 node = node.named_children[-1]
         if self.language == "python" and node.type == "keyword_argument":
             name = _text(node.child_by_field_name("name"), self.source)

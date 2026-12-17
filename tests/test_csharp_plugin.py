@@ -606,10 +606,10 @@ def test_csharp_tier2_inheritance_base_and_generics(tmp_path: Path) -> None:
         files=[a_ctrl, base_svc, child_svc],
     )
     result = CSharpPlugin().index_unit_tier2(unit)
-    calls = {(r["enclosing_fqname"], r["symbol_fqname"]) for r in result.references if r["ref_kind"] == "call"}
+    calls = [(r["enclosing_fqname"], r["symbol_fqname"]) for r in result.references if r["ref_kind"] == "call"]
 
     assert ("App.AController.Handle", "App.BaseService.BaseMethod") in calls
-    assert ("App.AController.Handle", "App.BaseService.Get") in calls
+    assert calls.count(("App.AController.Handle", "App.BaseService.Get")) == 2
     assert ("App.AController.Handle", "App.AController.Local") in calls
     assert ("App.ChildService.Save", "App.BaseService.Save") in calls
     assert ("App.ChildService.Save", "App.ChildService.Save") not in calls
@@ -674,8 +674,7 @@ def test_csharp_facts_edge_cases() -> None:
     calls = [(f["name_text"], f["name_fqname"]) for f in facts if f["kind"] == "call"]
     for target in ("_svc.Run", "PropSvc.Run", "psvc.Run", "paramSvc.Run", "localSvc.Run"):
         assert (target, "Api.Core.IService.Run") in calls
-    assert ("_svc.Get", "Api.Core.IService.Get") in calls
-    assert ("_svc.Get", "Api.Core.IService.Get") in calls
+    assert calls.count(("_svc.Get", "Api.Core.IService.Get")) == 2
     assert ("Helper", "Api.Demo.Helper") in calls
 
     registers = [f for f in facts if f["kind"] == "register"]
@@ -691,3 +690,59 @@ def test_csharp_facts_edge_cases() -> None:
     compares = {(f["name_text"], f["receiver_text"]) for f in facts if f["kind"] == "compare"}
     assert ("path", "prefix") in compares
     assert ("path", "eq") in compares
+
+
+def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
+    from arch_indexer.core.ast_roles import RefRole, classify_ast_roles
+    from arch_indexer.facts import extract_facts
+
+    src = (
+        "namespace Api;\n"
+        '[Authorize(Roles = "Admin")]\n'
+        '[HttpGet(Name: "x")]\n'
+        "public class C\n"
+        "{\n"
+        "    private IService? _svc;\n"
+        "    public IService? Svc { get; }\n"
+        "    public List<Order> Handle(IService? opt)\n"
+        "    {\n"
+        '        Foo(bar: "baz");\n'
+        "        Local<int>();\n"
+        "        _svc.Get<int>();\n"
+        "        opt?.Get<int>();\n"
+        "        return new List<Order>();\n"
+        "    }\n"
+        "}\n"
+    )
+    roles = classify_ast_roles(
+        src,
+        "csharp",
+        [
+            (6, 12),   # IService in field
+            (7, 11),   # IService in property
+            (8, 11),   # List in method return
+            (8, 16),   # Order in method return type arg
+            (8, 30),   # IService in param
+            (11, 8),   # Local in Local<int>()
+            (12, 13),  # Get in _svc.Get<int>()
+            (13, 13),  # Get in opt?.Get<int>()
+        ],
+    )
+    assert roles[(6, 12)] == RefRole.TYPE_REF
+    assert roles[(7, 11)] == RefRole.TYPE_REF
+    assert roles[(8, 11)] == RefRole.TYPE_REF
+    assert roles[(8, 16)] == RefRole.TYPE_REF
+    assert roles[(8, 30)] == RefRole.TYPE_REF
+    assert roles[(11, 8)] == RefRole.METHOD_CALL
+    assert roles[(12, 13)] == RefRole.METHOD_CALL
+    assert roles[(13, 13)] == RefRole.METHOD_CALL
+
+    tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
+    facts = extract_facts("csharp", "C.cs", src.encode("utf-8"), tree.root_node, "Api")
+    decs = {f["name_text"]: json.loads(f["args_json"] or "[]") for f in facts if f["kind"] == "decorator"}
+    assert decs["Authorize"] == [{"kind": "literal", "name": "Roles", "pos": 0, "text": '"Admin"'}]
+    assert decs["HttpGet"] == [{"kind": "literal", "name": "Name", "pos": 0, "text": '"x"'}]
+    foo_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Foo")
+    assert json.loads(foo_call["args_json"] or "[]") == [
+        {"kind": "literal", "name": "bar", "pos": 0, "text": '"baz"'}
+    ]

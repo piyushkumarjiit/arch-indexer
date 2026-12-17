@@ -466,25 +466,42 @@ _CSHARP_TYPE_ANC = frozenset(
 )
 
 
+_CSHARP_TYPE_WRAPPERS = frozenset(
+    {"generic_name", "nullable_type", "array_type", "qualified_name"}
+)
+
+
 def _classify_csharp(node: Node) -> RefRole:
     ancs, parent = _ancestors(node), node.parent
     if _has_anc(ancs, frozenset({"using_directive"})):
         return RefRole.IMPORT
     if _has_anc(ancs, frozenset({"attribute"})):
         return RefRole.ANNOTATION
-    if _is_field(parent, "invocation_expression", "function", node):
-        return RefRole.METHOD_CALL
-    if _is_field(parent, "member_access_expression", "name", node):
-        if _is_field(parent.parent, "invocation_expression", "function", parent):
-            return RefRole.METHOD_CALL
-        if _is_lhs(parent, _CSHARP_ASSIGN):
-            return RefRole.WRITE
-        return RefRole.FIELD_READ
-    if _is_field(parent, "member_binding_expression", "name", node):
+    call_node = (
+        parent
         if (
             parent is not None
-            and parent.parent is not None
-            and _is_field(parent.parent.parent, "invocation_expression", "function", parent.parent)
+            and parent.type == "generic_name"
+            and not _has_anc(ancs, frozenset({"type_argument_list"}))
+        )
+        else node
+    )
+    call_parent = call_node.parent
+    if _is_field(call_parent, "invocation_expression", "function", call_node):
+        return RefRole.METHOD_CALL
+    if _is_field(call_parent, "member_access_expression", "name", call_node):
+        if _is_field(call_parent.parent, "invocation_expression", "function", call_parent):
+            return RefRole.METHOD_CALL
+        if _is_lhs(call_parent, _CSHARP_ASSIGN):
+            return RefRole.WRITE
+        return RefRole.FIELD_READ
+    if _is_field(call_parent, "member_binding_expression", "name", call_node):
+        if (
+            call_parent is not None
+            and call_parent.parent is not None
+            and _is_field(
+                call_parent.parent.parent, "invocation_expression", "function", call_parent.parent
+            )
         ):
             return RefRole.METHOD_CALL
         return RefRole.FIELD_READ
@@ -495,11 +512,16 @@ def _classify_csharp(node: Node) -> RefRole:
                 if obj is not None and obj.start_byte <= node.start_byte <= obj.end_byte:
                     return RefRole.CONSTRUCTOR_CALL
                 break
+    type_node = node
+    while type_node.parent is not None and type_node.parent.type in _CSHARP_TYPE_WRAPPERS:
+        type_node = type_node.parent
+    type_parent = type_node.parent
     if (
         _has_anc(ancs, _CSHARP_TYPE_ANC)
-        or _is_field(parent, "variable_declaration", "type", node)
-        or _is_field(parent, "parameter", "type", node)
-        or _is_field(parent, "method_declaration", "returns", node)
+        or _is_field(type_parent, "variable_declaration", "type", type_node)
+        or _is_field(type_parent, "parameter", "type", type_node)
+        or _is_field(type_parent, "method_declaration", "returns", type_node)
+        or _is_field(type_parent, "property_declaration", "type", type_node)
     ):
         return RefRole.TYPE_REF
     if _is_lhs(node, _CSHARP_ASSIGN):
