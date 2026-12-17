@@ -43,6 +43,7 @@ arch-indexer query [<repo>] entrypoints [--module <mod>] [--limit 100] [--kind <
 arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entrypoints|all] [--limit 100] [--include-tests] [--json]
 arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests] [--json]
+arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
 
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
@@ -138,7 +139,7 @@ arch-indexer mcp --repo /path/to/repo --docs-dir docs
 
   ```bash
   arch-indexer check-arch /path/to/repo --ai-audit --format json
-  # Advisory JSON includes ai_audit.{dead_fe_routes,unresolved_fe_routes,unwired_handlers,unprotected_mutating_routes,potential_secrets,limitations,summary} (with summary.filtered_noise_violations)
+  # Advisory JSON includes ai_audit.{dead_fe_routes,unresolved_fe_routes,unwired_handlers,unprotected_mutating_routes,potential_secrets,coverage_diagnostics,limitations,summary} (with summary.filtered_noise_violations)
   ```
 - **`check-style`**: Deterministic clear-writing linter (inspired by simplified technical writing practice) for `docs/DESIGN.md` and `docs/USER_GUIDE.md` (or `--file` paths, plus `docs/arch/descriptions.json` with `--include-descriptions`). Enforces sentence- and paragraph-length limits (`STYLE-01`..`STYLE-03`, `STYLE-01-outlier`, `STYLE-02-outlier`), procedural step rules (`STYLE-04`, `STYLE-06`), voice/tense/filler/modal/nominalization checks (`STYLE-05`, `STYLE-07`..`STYLE-10`), controlled-vocabulary and spelling rules from `rules/vocabulary.toml` (`STYLE-11`, `STYLE-14`), undefined-acronym reporting (`STYLE-12`), and phantom-identifier verification against `index.db` (`FACT-01`, skipped when `index.db` is absent), with inline `<!-- style-ignore-* -->` suppressions, per-rule percentage thresholds (`--max-pct`, `--min-units`), and `[style]` settings in `.arch-indexer.toml`. Exits `0` when within thresholds (or with `--advisory`), `3` when any rule exceeds `max_pct`, and `1` on invalid arguments or malformed config (see [section 8.7 of the spec](docs/SPEC.md)).
 - **`pr-check`**: Base-vs-head architectural diff, blast-radius analysis, and sticky Markdown PR comment renderer (`--base <ref>`, `--head HEAD`). Computes new and newly surfaced architectural findings and impacted entrypoints/modules/boundaries without LLM calls, emits `markdown` (default), `json`, or `both` to stdout, and optionally writes `--json-out` (`pr-check-report.v1.json`) and `--md-out`. Exits `0` by default (`--fail-on none` / `--advisory`) or when clean, `3` when `--fail-on high|medium|all` is triggered, and `1` on runtime or argument errors (see [section 8.8 of the spec](docs/SPEC.md)). To run it on pull requests, call the reusable workflow `.github/workflows/pr-check.yml` (`uses: piyushkumarjiit/arch-indexer/.github/workflows/pr-check.yml@<sha>` with `arch_indexer_ref: <sha>`); it uploads the JSON report as an artifact and upserts the sticky comment, and [`arch-pr-check.yml`](.github/workflows/arch-pr-check.yml) is the dogfood caller.

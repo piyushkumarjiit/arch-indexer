@@ -2860,6 +2860,12 @@ def build_graph(
             records.append(entry)
         return records
 
+    from arch_indexer.core.framework_detect import detect_framework_coverage
+
+    coverage_diagnostics = detect_framework_coverage(
+        repo, file_rows, entrypoint_rows, symbol_rows=symbol_rows
+    )
+
     return {
         "schema_version": SCHEMA_VERSION,
         "repo_name": repo.name,
@@ -2881,6 +2887,7 @@ def build_graph(
         "resources": resources,
         "sidecars": sidecars,
         "unresolved_refs_count": len(unresolved_rows),
+        "coverage_diagnostics": coverage_diagnostics,
     }
 
 
