@@ -507,7 +507,6 @@ def test_symbol_resolver_deterministic_callable_preference() -> None:
     assert r1.refs_by_file["a.py"] == r2.refs_by_file["a.py"]
 
 
-
 def _job_rule_pairs(repo: Path, cache_dir: Path) -> list[tuple[str, str]]:
     run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
     paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
@@ -558,6 +557,4 @@ def test_celery_task_not_duplicated_by_saq_pack(tmp_path: Path) -> None:
     _write(repo / "worker.py", _SAQ_WORKER)
     pairs = _job_rule_pairs(repo, tmp_path / "cache_sc")
     assert ("worker.real_job", "builtin:routes.saq") in pairs
-    assert [rid for fq, rid in pairs if fq == "celery_jobs.reconcile"] == [
-        "builtin:routes.celery"
-    ]
+    assert [rid for fq, rid in pairs if fq == "celery_jobs.reconcile"] == ["builtin:routes.celery"]

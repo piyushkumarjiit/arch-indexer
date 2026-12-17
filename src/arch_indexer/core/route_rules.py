@@ -1297,9 +1297,7 @@ def _ts_unquote(text: str) -> str | None:
     )
 
 
-def _ts_call_parts(
-    node: Node, src: bytes
-) -> tuple[str | None, str | None, str | None, list[Node]]:
+def _ts_call_parts(node: Node, src: bytes) -> tuple[str | None, str | None, str | None, list[Node]]:
     args_n = node.child_by_field_name("arguments")
     args = [c for c in args_n.named_children if c.type != "comment"] if args_n else []
     if node.type == "new_expression":
@@ -1409,11 +1407,7 @@ def _scan_call_source(
             line = node.start_point[0] + 1
             if h_spec == "jobs_array" and args:
                 for jname, jpath in _ts_bree_jobs(args[0], src):
-                    fq = (
-                        res.resolve_bree_job(jname, jpath, fp, shared_modules)
-                        if res
-                        else None
-                    )
+                    fq = res.resolve_bree_job(jname, jpath, fp, shared_modules) if res else None
                     emit(jname, jname, line, fq)
                 continue
             h_node = (
