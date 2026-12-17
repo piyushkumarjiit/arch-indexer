@@ -1076,4 +1076,3 @@ def test_aspnet_core_stacked_route_and_ancestor_allow_anonymous(tmp_path: Path) 
         ("GET", "/items/list", "App.Controllers.ItemsController.List"): [],
         ("GET", "/items/all", "App.Controllers.ItemsController.List"): [],
     }
-
