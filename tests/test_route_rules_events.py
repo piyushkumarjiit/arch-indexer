@@ -410,10 +410,11 @@ def test_go_cron_do_and_newtask_reject_unrelated_receivers_and_files(tmp_path: P
         (
             "package main\n\n"
             'import "github.com/go-co-op/gocron"\n\n'
+            "func onceInit() {}\n"
             "func rotateLogs() {}\n"
             "func runTask() {}\n"
             "func setupSched(once interface{ Do(func()) }) {\n"
-            "\tonce.Do(rotateLogs)\n"
+            "\tonce.Do(onceInit)\n"
             "\ts := gocron.NewScheduler(nil)\n"
             "\ts.Every(1).Minute().Do(rotateLogs)\n"
             "\t_ = gocron.NewTask(runTask)\n"
@@ -422,6 +423,7 @@ def test_go_cron_do_and_newtask_reject_unrelated_receivers_and_files(tmp_path: P
     )
     eps, _ = _index_and_reach(repo, tmp_path / "go_fp_cache", "rotateLogs")
     jobs = [e for e in eps if e["kind"] == "job"]
+    assert len(jobs) == 2
     assert all(j["file_path"] == "sched.go" for j in jobs)
     names = {j["name"] for j in jobs}
     assert {"rotateLogs", "runTask"} == names
