@@ -848,7 +848,8 @@ def test_aspnet_core_class_library_auxiliary_package_not_flagged(tmp_path: Path)
     (tmp_path / "Data" / "Data.csproj").write_text(
         '<Project Sdk="Microsoft.NET.Sdk">\n'
         "  <ItemGroup>\n"
-        '    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8.0.0" />\n'
+        '    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore"'
+        ' Version="8.0.0" />\n'
         "  </ItemGroup>\n"
         "</Project>\n",
         encoding="utf-8",
