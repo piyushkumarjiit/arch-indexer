@@ -671,7 +671,7 @@ _DECL_REF_KINDS = ("type", "read")
 # scip-java gives every method/constructor occurrence a ``().`` descriptor, so a Java
 # reference that is not ``call`` (field/param/return type, annotation, qualifier,
 # instanceof) never issues a boundary request and emits evidence only.
-_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go", ".rs")
+_CALL_ONLY_BOUNDARY_SUFFIXES = (".java", ".go", ".rs", ".cs")
 _SPRING_DATA_REPO_PREFIXES = (
     "org.springframework.data.repository.",
     "org.springframework.data.jpa.repository.",
@@ -943,6 +943,12 @@ def _repository_stores(
             continue
         from_sym = symbols_by_fqname[from_fq]
         classified = classify(to_fq, eco_by_file.get(from_sym["file_path"]))
+        if (
+            classified is None
+            and from_sym["file_path"].endswith(".cs")
+            and to_fq in ("DbContext", "IdentityDbContext")
+        ):
+            classified = classify("Microsoft.EntityFrameworkCore.DbContext", "nuget")
         if classified is None or classified[0] != "datastore":
             continue
         repo_stores.setdefault(from_fq, []).append(classified)

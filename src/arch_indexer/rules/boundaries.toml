@@ -2537,3 +2537,270 @@ ecosystems = ["npm"]
 match = { call_arg = { call = ["knex", "Sequelize", "DataSource", "createConnection"], arg0 = "oracle", kwarg = ["client", "dialect", "type"] } }
 confidence = "exact"
 examples = { positive = ["DataSource(oracle)"], negative = ["DataSource(pg)"] }
+
+# --- NuGet / C# rules ---
+
+[[rule]]
+id = "builtin:nuget.efcore"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "efcore"
+label = "Entity Framework Core"
+ecosystems = ["nuget"]
+match = { package = "microsoft.entityframeworkcore", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.DbContext"], negative = ["Acme.EntityFrameworkCore.Wrapper"] }
+
+[[rule]]
+id = "builtin:nuget.efcore.sqlserver"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server"
+ecosystems = ["nuget"]
+match = { package = "microsoft.entityframeworkcore.sqlserver", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.EntityFrameworkCore.SqlServer"], negative = ["Acme.SqlServer.Wrapper"] }
+
+[[rule]]
+id = "builtin:nuget.efcore.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["nuget"]
+match = { package = "microsoft.entityframeworkcore.sqlite", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.EntityFrameworkCore.Sqlite"], negative = ["Acme.Sqlite.Wrapper"] }
+
+[[rule]]
+id = "builtin:nuget.dapper"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "dapper"
+label = "SQL database (Dapper)"
+ecosystems = ["nuget"]
+match = { package = "dapper", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Dapper", "Dapper.SqlMapper.QueryAsync"], negative = ["Acme.DapperHelper.Query"] }
+
+[[rule]]
+id = "builtin:nuget.npgsql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+ecosystems = ["nuget"]
+match = { package = "npgsql", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Npgsql", "Npgsql.EntityFrameworkCore.PostgreSQL"], negative = ["Acme.NpgsqlHelper.Connect"] }
+
+[[rule]]
+id = "builtin:nuget.microsoft.data.sqlclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server"
+ecosystems = ["nuget"]
+match = { package = "microsoft.data.sqlclient", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.Data.SqlClient", "Microsoft.Data.SqlClient.SqlConnection"], negative = ["Acme.SqlClientHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.system.data.sqlclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlserver"
+label = "SQL Server"
+ecosystems = ["nuget"]
+match = { package = "system.data.sqlclient", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["System.Data.SqlClient", "System.Data.SqlClient.SqlConnection"], negative = ["Acme.SqlClientHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.microsoft.data.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["nuget"]
+match = { package = "microsoft.data.sqlite", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.Data.Sqlite", "Microsoft.Data.Sqlite.SqliteConnection"], negative = ["Acme.SqliteHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.system.data.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["nuget"]
+match = { package = "system.data.sqlite", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["System.Data.SQLite", "System.Data.SQLite.SQLiteConnection"], negative = ["Acme.SqliteHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.pomelo.mysql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+ecosystems = ["nuget"]
+match = { package = "pomelo.entityframeworkcore.mysql", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Pomelo.EntityFrameworkCore.MySql"], negative = ["Acme.PomeloHelper.Connect"] }
+
+[[rule]]
+id = "builtin:nuget.mysqlconnector"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+ecosystems = ["nuget"]
+match = { package = "mysqlconnector", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["MySqlConnector", "MySqlConnector.MySqlConnection"], negative = ["Acme.MySqlConnectorHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.mysql.data"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+ecosystems = ["nuget"]
+match = { package = "mysql.data", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["MySql.Data", "MySql.Data.MySqlClient.MySqlConnection"], negative = ["Acme.MySqlDataHelper.Open"] }
+
+[[rule]]
+id = "builtin:nuget.stackexchange.redis"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "redis"
+label = "Redis"
+ecosystems = ["nuget"]
+match = { package = "stackexchange.redis", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["StackExchange.Redis", "StackExchange.Redis.ConnectionMultiplexer"], negative = ["Acme.RedisHelper.Get"] }
+
+[[rule]]
+id = "builtin:nuget.mongodb.driver"
+kind = "data_store"
+boundary_kind = "nosql"
+canonical = "mongodb"
+label = "MongoDB"
+ecosystems = ["nuget"]
+match = { package = "mongodb.driver", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["MongoDB.Driver", "MongoDB.Driver.MongoClient"], negative = ["Acme.MongoHelper.Find"] }
+
+[[rule]]
+id = "builtin:nuget.masstransit"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "masstransit"
+label = "Message bus (MassTransit)"
+ecosystems = ["nuget"]
+match = { package = "masstransit", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["MassTransit", "MassTransit.IPublishEndpoint"], negative = ["Acme.MassTransitHelper.Publish"] }
+
+[[rule]]
+id = "builtin:nuget.rabbitmq.client"
+kind = "data_store"
+boundary_kind = "queue"
+canonical = "rabbitmq"
+label = "RabbitMQ"
+ecosystems = ["nuget"]
+match = { package = "rabbitmq.client", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["RabbitMQ.Client", "RabbitMQ.Client.ConnectionFactory"], negative = ["Acme.RabbitHelper.Send"] }
+
+[[rule]]
+id = "builtin:nuget.azure.storage.blobs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "azure-blob"
+label = "Azure Blob Storage"
+ecosystems = ["nuget"]
+match = { package = "azure.storage.blobs", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Azure.Storage.Blobs", "Azure.Storage.Blobs.BlobServiceClient"], negative = ["Acme.AzureBlobHelper.Upload"] }
+
+[[rule]]
+id = "builtin:nuget.awssdk.s3"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "s3"
+label = "Amazon S3"
+ecosystems = ["nuget"]
+match = { package = "awssdk.s3", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["AWSSDK.S3"], negative = ["Acme.S3Helper.Upload"] }
+
+[[rule]]
+id = "builtin:nuget.amazon.s3"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "s3"
+label = "Amazon S3"
+ecosystems = ["nuget"]
+match = { package = "amazon.s3", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Amazon.S3", "Amazon.S3.AmazonS3Client"], negative = ["Acme.AmazonS3Helper.Upload"] }
+
+[[rule]]
+id = "builtin:nuget.grpc.net.client"
+kind = "external"
+boundary_kind = "grpc"
+canonical = "grpc"
+label = "gRPC service"
+ecosystems = ["nuget"]
+match = { package = "grpc.net.client", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Grpc.Net.Client", "Grpc.Net.Client.GrpcChannel"], negative = ["Acme.GrpcHelper.Connect"] }
+
+[[rule]]
+id = "builtin:nuget.system.net.http"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+ecosystems = ["nuget"]
+match = { package = "system.net.http", anchor = "root" }
+request_calls = ["HttpClient.GetAsync", "HttpClient.PostAsync", "HttpClient.PutAsync", "HttpClient.DeleteAsync", "HttpClient.PatchAsync", "HttpClient.SendAsync", "HttpClient.GetStringAsync", "HttpClient.GetByteArrayAsync", "HttpClient.GetStreamAsync"]
+confidence = "exact"
+examples = { positive = ["System.Net.Http.HttpClient"], negative = ["Acme.HttpClientHelper.Get"] }
+
+[[rule]]
+id = "builtin:nuget.microsoft.extensions.http"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+ecosystems = ["nuget"]
+match = { package = "microsoft.extensions.http", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["Microsoft.Extensions.Http"], negative = ["Acme.HttpFactoryHelper.Create"] }
+
+[[rule]]
+id = "builtin:nuget.sendgrid"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "sendgrid"
+label = "SendGrid"
+ecosystems = ["nuget"]
+match = { package = "sendgrid", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["SendGrid", "SendGrid.SendGridClient"], negative = ["Acme.SendGridHelper.Send"] }
+
+[[rule]]
+id = "builtin:nuget.mailkit"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (MailKit)"
+ecosystems = ["nuget"]
+match = { package = "mailkit", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["MailKit", "MailKit.Net.Smtp.SmtpClient"], negative = ["Acme.MailKitHelper.Send"] }
