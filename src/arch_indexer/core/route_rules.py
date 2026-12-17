@@ -17,19 +17,24 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tree_sitter import Node, Parser
+import tree_sitter_go as tsgo
+import tree_sitter_rust as tsrust
+import tree_sitter_typescript as tstypescript
+from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import _get_language
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
+from arch_indexer.synthetic import module_symbol_fqname
 
-_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator", "fluent_builder"})
+_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator", "fluent_builder", "event_listener"})
 _MANIFEST_NAMES = (
     "pyproject.toml",
     "requirements.txt",
     "requirements-dev.txt",
     "Cargo.toml",
     "package.json",
+    "go.mod",
 )
 _EXAMPLE_RE = re.compile(
     r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
@@ -60,6 +65,10 @@ class RoutePack:
     mount_methods: tuple[str, ...] = ()
     route_methods: Mapping[str, str] = field(default_factory=dict)
     handler_wrappers: Mapping[str, str] = field(default_factory=dict)
+    class_names: tuple[str, ...] = ()
+    class_attrs: tuple[str, ...] = ()
+    listener_calls: tuple[Mapping[str, Any], ...] = ()
+    trait_impls: tuple[Mapping[str, Any], ...] = ()
 
 
 def _norm_method_map(raw: Any) -> dict[str, str]:
@@ -97,6 +106,18 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
             raise ValueError(f"Pack {pack_id} has empty method_decorators")
         if primitive == "fluent_builder" and (not route_methods or not builder_ctors):
             raise ValueError(f"Pack {pack_id} must define route_methods and builder_constructors")
+        listener_calls = tuple(dict(c) for c in entry.get("listener_calls", ()))
+        trait_impls = tuple(dict(t) for t in entry.get("trait_impls", ()))
+        class_names = tuple(str(c) for c in entry.get("class_names", ()))
+        class_attrs = tuple(str(a) for a in entry.get("class_attrs", ()))
+        if (
+            primitive == "event_listener"
+            and not method_decs
+            and not listener_calls
+            and not trait_impls
+            and not (class_names and class_attrs)
+        ):
+            raise ValueError(f"Event listener pack {pack_id} has no match rules")
         ex_raw = entry.get("examples") or {}
         examples = {
             "positive": tuple(str(x) for x in ex_raw.get("positive", ())),
@@ -126,6 +147,10 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 mount_methods=tuple(str(m).strip() for m in entry.get("mount_methods", ())),
                 route_methods=route_methods,
                 handler_wrappers=handler_wrappers,
+                class_names=class_names,
+                class_attrs=class_attrs,
+                listener_calls=listener_calls,
+                trait_impls=trait_impls,
             )
         )
     return tuple(packs)
@@ -297,6 +322,10 @@ def _is_excluded_path(file_path: str, exclude_dir_segments: tuple[str, ...]) -> 
     return bool(parts & set(exclude_dir_segments))
 
 
+def _manifest_has_package(text: str, pkg: str) -> bool:
+    return bool(re.search(rf"(?<![a-z0-9_.-]){re.escape(pkg)}(?![a-z0-9_.-])", text))
+
+
 def _is_pack_active(
     pack: RoutePack,
     repo_root: Path,
@@ -328,17 +357,20 @@ def _is_pack_active(
         t = str(tgt)
         if _matches_prefix(t, pack.import_prefixes):
             return True
-    roots = [repo_root] + [u.root_dir for u in units if u.root_dir != repo_root]
-    for root_dir in roots:
+    roots = [repo_root]
+    for u in units:
+        if u.root_dir not in roots:
+            roots.append(u.root_dir)
+    for root in roots:
         for name in _MANIFEST_NAMES:
-            mpath = root_dir / name
+            mpath = root / name
             if not mpath.is_file():
                 continue
             try:
                 text = mpath.read_text(encoding="utf-8", errors="replace").lower()
             except OSError:
                 continue
-            if any(pkg in text for pkg in pack.manifest_packages):
+            if any(_manifest_has_package(text, pkg) for pkg in pack.manifest_packages):
                 return True
     return False
 
@@ -562,8 +594,8 @@ def _extract_controller_decorator_pack(
     return routes
 
 
-def _ts_text(node: Node, src: bytes) -> str:
-    return src[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+def _ts_text(node: Node | None, src: bytes) -> str:
+    return src[node.start_byte : node.end_byte].decode("utf-8", errors="replace") if node else ""
 
 
 def _ts_args(call_node: Node) -> list[Node]:
@@ -957,6 +989,9 @@ def evaluate_route_example(
     for pack in resolved:
         if pack.framework != fw:
             continue
+        if pack.primitive == "event_listener":
+            actual.extend(_evaluate_event_example(pack, target))
+            continue
         if pack.primitive == "fluent_builder":
             for r in _extract_fluent_routes_from_bytes(
                 pack, target.encode("utf-8"), "<example>", {}
@@ -977,6 +1012,415 @@ def evaluate_route_example(
     return actual, expected
 
 
+@lru_cache(maxsize=4)
+def _ts_parser(language: str) -> Parser:
+    langs = {"typescript": tstypescript.language_tsx, "rust": tsrust.language, "go": tsgo.language}
+    if language not in langs:
+        raise ValueError(f"Unsupported tree-sitter language: {language}")
+    return Parser(Language(langs[language]()))
+
+
+def _is_excluded_source_path(fp: str) -> bool:
+    return is_test_path(fp) or is_vendor_path(fp) or "tests_cfg" in Path(fp).parts
+
+
+class _SymbolResolver:
+    """Fast per-pack symbol & reference resolver backed by SQLite."""
+
+    def __init__(self, conn: sqlite3.Connection, language: str) -> None:
+        self.by_file_name: dict[tuple[str, str], str] = {}
+        self.by_file_line: dict[tuple[str, int], str] = {}
+        self.by_file_spans: dict[str, list[tuple[int, int, str]]] = {}
+        self.unique_by_name: dict[str, str] = {}
+        self.refs_by_file: dict[str, dict[str, str]] = {}
+        counts: dict[str, int] = {}
+        q = (
+            "SELECT s.fqname, s.name, s.kind, s.file_path, s.start_line, s.end_line "
+            "FROM symbols s JOIN files f ON f.path = s.file_path WHERE f.language = ?"
+        )
+        for fq, name, kind, fp, sl, el in conn.execute(q, (language,)):
+            fp_s, fq_s, nm = str(fp), str(fq), str(name)
+            if _is_excluded_source_path(fp_s):
+                continue
+            self.by_file_name.setdefault((fp_s, nm), fq_s)
+            self.by_file_line.setdefault((fp_s, int(sl)), fq_s)
+            if kind in ("function", "method"):
+                self.by_file_spans.setdefault(fp_s, []).append((int(sl), int(el), fq_s))
+            counts[nm] = counts.get(nm, 0) + 1
+            self.unique_by_name[nm] = fq_s if counts[nm] == 1 else self.unique_by_name.pop(nm, "")
+            if counts[nm] > 1:
+                self.unique_by_name.pop(nm, None)
+        rq = (
+            'SELECT r.file_path, r.symbol_fqname FROM "references" r '
+            "JOIN files f ON f.path = r.file_path WHERE f.language = ?"
+        )
+        for fp, sym_fq in conn.execute(rq, (language,)):
+            self.refs_by_file.setdefault(str(fp), {}).setdefault(
+                str(sym_fq).rsplit(".", 1)[-1], str(sym_fq)
+            )
+
+    def resolve(self, ident: str, file_path: str) -> str | None:
+        short = ident.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        return (
+            self.by_file_name.get((file_path, short))
+            or self.refs_by_file.get(file_path, {}).get(short)
+            or self.unique_by_name.get(short)
+        )
+
+    def enclosing_at(self, file_path: str, line: int) -> str | None:
+        spans = [
+            (el - sl, fq)
+            for sl, el, fq in self.by_file_spans.get(file_path, ())
+            if sl <= line <= el
+        ]
+        return min(spans)[1] if spans else None
+
+
+def _eval_trigger_spec(
+    spec: Any, pos: Mapping[int, str], kw: Mapping[str, str], default: str
+) -> str:
+    for part in (p.strip() for p in str("" if spec is None else spec).split("|") if p.strip()):
+        if part.startswith("const:"):
+            return part[6:]
+        if part.startswith("kw:") and (v := kw.get(part[3:])):
+            return v
+        if part.isdigit() and (v := pos.get(int(part))):
+            return v
+    return default
+
+
+def _py_ident_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return [n for elt in node.elts for n in _py_ident_names(elt)]
+    return []
+
+
+def _py_call_name(func: ast.AST) -> tuple[str | None, str | None]:
+    if isinstance(func, ast.Name):
+        return None, func.id
+    if isinstance(func, ast.Attribute):
+        return _root_attr_name(func.value), func.attr
+    return None, None
+
+
+def _ev_row(
+    pack: RoutePack,
+    name: str,
+    trig: str,
+    fp: str,
+    line: int,
+    fq: str | None,
+    end: int | None = None,
+) -> dict[str, Any]:
+    row = {
+        "kind": pack.kind,
+        "name": name,
+        "method": None,
+        "route_or_trigger": trig,
+        "file_path": fp,
+        "line": line,
+        "col": 0,
+        "symbol_fqname": fq,
+        "auth_symbols_json": "[]",
+        "confidence": "exact",
+        "rule_id": pack.id,
+    }
+    return {**row, "block_end_line": end} if end is not None else row
+
+
+def _py_str(n: ast.AST) -> str | None:
+    return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value else None
+
+
+def _match_py_call_spec(call: ast.Call, spec: Mapping[str, Any]) -> tuple[str, list[str]] | None:
+    recv, callee = _py_call_name(call.func)
+    hints = tuple(spec.get("receiver_hints") or ())
+    if callee not in spec.get("callees", ()) or (hints and recv not in hints):
+        return None
+    pos = {i: s for i, a in enumerate(call.args) if (s := _py_str(a)) is not None}
+    kw = {k.arg: s for k in call.keywords if k.arg and (s := _py_str(k.value)) is not None}
+    trig = _eval_trigger_spec(spec.get("trigger_arg"), pos, kw, callee)
+    handlers: list[str] = []
+    h_raw = spec.get("handler_arg")
+    for part in (p.strip() for p in str("" if h_raw is None else h_raw).split("|")):
+        if part.startswith("kw:"):
+            keys = set(part[3:].split(","))
+            for k in call.keywords:
+                if k.arg in keys:
+                    handlers.extend(_py_ident_names(k.value))
+        elif part.isdigit() and int(part) < len(call.args):
+            handlers.extend(_py_ident_names(call.args[int(part)]))
+        elif part == "last" and call.args:
+            handlers.extend(_py_ident_names(call.args[-1]))
+    return (trig, handlers) if handlers else None
+
+
+def _parse_py_event_decorator(dec: ast.AST, pack: RoutePack) -> str | None:
+    call = dec if isinstance(dec, ast.Call) else None
+    _recv, name = _py_call_name(call.func if call is not None else dec)
+    if not name or name.lower() not in pack.method_decorators:
+        return None
+    if call is not None:
+        for kw in call.keywords:
+            if kw.arg in ("name", "trigger") and (s := _py_str(kw.value)):
+                return s
+        if call.args and (s := _py_str(call.args[0])):
+            return s
+    return name
+
+
+def _scan_py_source(
+    pack: RoutePack, src: str, fp: str, res: _SymbolResolver | None
+) -> list[dict[str, Any]]:
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    routes: list[dict[str, Any]] = []
+    cls_tgts = set(pack.class_names)
+    attr_tgts = set(pack.class_attrs)
+    base_tgts = set(pack.controller_bases)
+
+    def emit(name: str, trig: str, ln: int, fq: str | None) -> None:
+        routes.append(_ev_row(pack, name, trig, fp, ln, fq))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and pack.method_decorators:
+            for dec in node.decorator_list:
+                if trig := _parse_py_event_decorator(dec, pack):
+                    fq = res.by_file_line.get((fp, node.lineno)) if res else None
+                    emit(
+                        node.name,
+                        trig,
+                        node.lineno,
+                        fq or (res.resolve(node.name, fp) if res else None),
+                    )
+        elif isinstance(node, ast.ClassDef):
+            bases = {getattr(b, "id", None) or getattr(b, "attr", None) for b in node.bases}
+            if base_tgts & bases:
+                for s in node.body:
+                    if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == "run":
+                        fq = res.by_file_line.get((fp, s.lineno)) if res else None
+                        emit(f"{node.name}.run", node.name, s.lineno, fq)
+            if node.name in cls_tgts and attr_tgts:
+                for s in node.body:
+                    if isinstance(s, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id in attr_tgts for t in s.targets
+                    ):
+                        for h in _py_ident_names(s.value):
+                            emit(h, node.name, s.lineno, res.resolve(h, fp) if res else None)
+        elif isinstance(node, ast.Call):
+            for spec in pack.listener_calls:
+                if matched := _match_py_call_spec(node, spec):
+                    for h in matched[1]:
+                        emit(h, matched[0], node.lineno, res.resolve(h, fp) if res else None)
+    return routes
+
+
+def _ts_unquote(text: str) -> str | None:
+    s = text.strip()
+    return (
+        s[1:-1]
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"', "`") and "${" not in s
+        else None
+    )
+
+
+def _ts_call_parts(node: Node, src: bytes) -> tuple[str | None, str | None, list[Node]]:
+    args_n = node.child_by_field_name("arguments")
+    args = [c for c in args_n.named_children if c.type != "comment"] if args_n else []
+    if node.type == "new_expression":
+        txt = _ts_text(node.child_by_field_name("constructor"), src)
+        return (
+            (txt.rsplit(".", 1)[0] if "." in txt else None),
+            (txt.rsplit(".", 1)[-1] or None),
+            args,
+        )
+    fn = node.child_by_field_name("function")
+    if fn and fn.type in ("member_expression", "selector_expression"):
+        obj = fn.child_by_field_name("object") or fn.child_by_field_name("operand")
+        prop = fn.child_by_field_name("property") or fn.child_by_field_name("field")
+        return _ts_text(obj, src).rsplit(".", 1)[-1], _ts_text(prop, src), args
+    return None, (_ts_text(fn, src) if fn else None), args
+
+
+def _walk_ts_nodes(root: Node, types: tuple[str, ...]) -> list[Node]:
+    out, stack = [], [root]
+    while stack:
+        cur = stack.pop()
+        if cur.type in types:
+            out.append(cur)
+        stack.extend(reversed(cur.children))
+    return out
+
+
+def _ts_bree_jobs(arg: Node, src: bytes) -> list[str]:
+    names: list[str] = []
+    for obj in _walk_ts_nodes(arg, ("pair",)):
+        if _ts_text(obj.child_by_field_name("key"), src).strip("'\"") != "jobs":
+            continue
+        val = obj.child_by_field_name("value")
+        for elt in val.named_children if val and val.type == "array" else ():
+            if elt.type == "string" and (uq := _ts_unquote(_ts_text(elt, src))):
+                names.append(uq)
+            elif elt.type == "object":
+                for p in elt.named_children:
+                    k = _ts_text(p.child_by_field_name("key"), src).strip("'\"")
+                    if (
+                        p.type == "pair"
+                        and k == "name"
+                        and (uq := _ts_unquote(_ts_text(p.child_by_field_name("value"), src)))
+                    ):
+                        names.append(uq)
+    return names
+
+
+def _scan_call_source(
+    pack: RoutePack, src: bytes, fp: str, mod_name: str, res: _SymbolResolver | None
+) -> list[dict[str, Any]]:
+    is_go = pack.language == "go"
+    tree = _ts_parser(pack.language).parse(src)
+    base_mod_fq = "" if is_go else module_symbol_fqname(mod_name, fp, shared=False)
+    node_types = ("call_expression",) if is_go else ("call_expression", "new_expression")
+    routes: list[dict[str, Any]] = []
+
+    def emit(name: str, trig: str, ln: int, fq: str | None, end: int | None = None) -> None:
+        routes.append(_ev_row(pack, name, trig, fp, ln, fq, end))
+
+    for node in _walk_ts_nodes(tree.root_node, node_types):
+        recv, callee, args = _ts_call_parts(node, src)
+        if not callee:
+            continue
+        for spec in pack.listener_calls:
+            hints = tuple(spec.get("receiver_hints") or ())
+            if (
+                callee not in spec.get("callees", ())
+                or (recv and recv in (spec.get("exclude_receivers") or ()))
+                or (hints and recv not in hints)
+            ):
+                continue
+            pos = {
+                i: uq
+                for i, a in enumerate(args)
+                if (uq := _ts_unquote(_ts_text(a, src))) is not None
+            }
+            trig = _eval_trigger_spec(spec.get("trigger_arg"), pos, {}, callee)
+            h_raw = spec.get("handler_arg")
+            h_spec = str("" if h_raw is None else h_raw)
+            line = node.start_point[0] + 1
+            if h_spec == "jobs_array" and args:
+                for jname in _ts_bree_jobs(args[0], src):
+                    emit(jname, jname, line, res.resolve(jname, fp) if res else None)
+                continue
+            h_node = (
+                args[int(h_spec)]
+                if h_spec.isdigit() and int(h_spec) < len(args)
+                else (args[-1] if h_spec == "last" and args else None)
+            )
+            if h_node is None:
+                continue
+            if h_node.type in ("arrow_function", "function_expression", "function"):
+                emit(
+                    f"{pack.kind}:{trig}",
+                    trig,
+                    line,
+                    f"{base_mod_fq}#L{line}",
+                    h_node.end_point[0] + 1,
+                )
+            elif h_node.type == "func_literal":
+                emit(f"cron@{line}", trig, line, res.enclosing_at(fp, line) if res else None)
+            elif h_node.type in ("identifier", "member_expression", "selector_expression"):
+                h_name = _ts_text(h_node, src).rsplit(".", 1)[-1]
+                emit(h_name, trig, line, res.resolve(h_name, fp) if res else None)
+    return routes
+
+
+def _scan_rust_source(
+    pack: RoutePack, src: bytes, fp: str, res: _SymbolResolver | None
+) -> list[dict[str, Any]]:
+    tree = _ts_parser("rust").parse(src)
+    routes: list[dict[str, Any]] = []
+    for impl in _walk_ts_nodes(tree.root_node, ("impl_item",)):
+        tr_n, ty_n, body_n = (
+            impl.child_by_field_name("trait"),
+            impl.child_by_field_name("type"),
+            impl.child_by_field_name("body"),
+        )
+        if not tr_n or not ty_n or not body_n:
+            continue
+        tr_s = _ts_text(tr_n, src).split("<", 1)[0].rsplit("::", 1)[-1].strip()
+        ty_s = _ts_text(ty_n, src).split("<", 1)[0].rsplit("::", 1)[-1].strip()
+        methods = {
+            m
+            for sp in pack.trait_impls
+            if tr_s in sp.get("traits", ())
+            for m in sp.get("methods", ())
+        }
+        for child in body_n.named_children if methods else ():
+            if (
+                child.type == "function_item"
+                and (mn := _ts_text(child.child_by_field_name("name"), src)) in methods
+            ):
+                ln = child.start_point[0] + 1
+                fq = (res.by_file_line.get((fp, ln)) if res else None) or f"{ty_s}.{mn}"
+                routes.append(_ev_row(pack, f"{ty_s}.{mn}", f"{tr_s}:{ty_s}", fp, ln, fq))
+    return routes
+
+
+def _evaluate_event_example(pack: RoutePack, target: str) -> list[tuple[str, str]]:
+    kind_lbl = pack.kind.upper()
+    rows: list[dict[str, Any]] = []
+    if pack.language == "python":
+        rows = _scan_py_source(
+            pack,
+            f"{target}\ndef _(): pass" if target.startswith("@") else target,
+            "<example>",
+            None,
+        )
+    elif pack.language in ("typescript", "go"):
+        src = f"package main\nfunc _() {{\n{target}\n}}" if pack.language == "go" else target
+        rows = _scan_call_source(pack, src.encode("utf-8"), "<example>", "example", None)
+    elif pack.language == "rust" and "::" in target and target.startswith("impl "):
+        head, method = target.rsplit("::", 1)
+        rows = _scan_rust_source(
+            pack, f"{head} {{ fn {method.strip()}() {{}} }}".encode(), "<example>", None
+        )
+        return [(kind_lbl, r["name"]) for r in rows]
+    return [(kind_lbl, r["route_or_trigger"]) for r in rows]
+
+
+def _extract_event_listener_pack(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    rows = [
+        (str(fp), str(mod))
+        for fp, mod in conn.execute(
+            "SELECT path, module FROM files WHERE language = ?", (pack.language,)
+        )
+        if not _is_excluded_source_path(str(fp))
+    ]
+    if not rows:
+        return []
+    res = _SymbolResolver(conn, pack.language)
+    routes: list[dict[str, Any]] = []
+    for fp, mod in rows:
+        try:
+            raw = (repo_root / fp).read_bytes()
+        except OSError:
+            continue
+        if pack.language == "python":
+            routes.extend(_scan_py_source(pack, raw.decode("utf-8", errors="replace"), fp, res))
+        elif pack.language in ("typescript", "go"):
+            routes.extend(_scan_call_source(pack, raw, fp, mod, res))
+        elif pack.language == "rust":
+            routes.extend(_scan_rust_source(pack, raw, fp, res))
+    return routes
+
+
 class DeclarativeRouteSource:
     """Post-merge RouteSource evaluating declarative framework packs from ``routes.toml``."""
 
@@ -994,4 +1438,6 @@ class DeclarativeRouteSource:
                 routes.extend(_extract_controller_decorator_pack(pack, repo_root, conn))
             elif pack.primitive == "fluent_builder":
                 routes.extend(_extract_fluent_builder_pack(pack, repo_root, conn))
+            elif pack.primitive == "event_listener":
+                routes.extend(_extract_event_listener_pack(pack, repo_root, conn))
         return routes

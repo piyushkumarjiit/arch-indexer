@@ -72,7 +72,7 @@ def build_synthetic_symbols(
         if not end_line or path not in module_fq_by_path:
             continue
         fqname = entry.get("symbol_fqname")
-        if fqname and path in shared_paths:
+        if fqname and path in shared_paths and not fqname.endswith(f"@{path}"):
             fqname = f"{fqname}@{path}"
         elif not fqname:
             fqname = f"{module_fq_by_path[path]}#L{entry['line']}"

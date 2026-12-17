@@ -1,0 +1,350 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for declarative event_listener packs (Socket.IO + Python/JS/Rust/Go job roots)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.route_rules import (
+    evaluate_route_example,
+    generate_coverage_matrix,
+    load_builtin_route_packs,
+)
+from arch_indexer.core.store import IndexStore
+from arch_indexer.indexer import run_index
+from arch_indexer.reach import query_reach
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _index_and_reach(
+    repo: Path, cache_dir: Path, target: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    store = IndexStore(paths.index_db)
+    try:
+        eps = store.get_entrypoint_records()
+        reach = query_reach(store.conn, target)
+        return eps, reach
+    finally:
+        store.close()
+
+
+def test_event_listener_packs_registered_and_examples_pass() -> None:
+    packs = load_builtin_route_packs()
+    pack_ids = {p.id for p in packs}
+    expected_ids = {
+        "builtin:routes.socketio",
+        "builtin:routes.saq",
+        "builtin:routes.arq",
+        "builtin:routes.celery",
+        "builtin:routes.apscheduler",
+        "builtin:routes.node-cron",
+        "builtin:routes.croner",
+        "builtin:routes.bree",
+        "builtin:routes.loco-workers",
+        "builtin:routes.go-cron",
+    }
+    assert expected_ids.issubset(pack_ids)
+
+    matrix = generate_coverage_matrix(packs)
+    assert matrix == generate_coverage_matrix(packs)
+    event_packs = [p for p in packs if p.primitive == "event_listener"]
+    assert len(event_packs) >= 10
+    for pack in event_packs:
+        for pos in pack.examples.get("positive", ()):
+            actual, expected = evaluate_route_example(pos, packs)
+            assert expected, f"Positive example {pos!r} must expect a route"
+            assert actual == expected, f"Pack {pack.id} failed {pos!r}: {actual}"
+        for neg in pack.examples.get("negative", ()):
+            actual, expected = evaluate_route_example(neg, packs)
+            assert expected == []
+            assert actual == [], f"Pack {pack.id} matched negative {neg!r}: {actual}"
+
+
+def test_socketio_event_listener_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        json.dumps({"name": "rt-app", "dependencies": {"socket.io": "^4.7.0"}}),
+    )
+    _write(
+        repo / "server" / "monitor-service.js",
+        "function saveMonitor(data) { return data; }\nmodule.exports = { saveMonitor };\n",
+    )
+    _write(
+        repo / "server" / "socket-handler.js",
+        (
+            "const { saveMonitor } = require('./monitor-service');\n"
+            "function registerHandlers(io) {\n"
+            "  io.on('connection', (socket) => {\n"
+            "    socket.on('monitor:save', async (data) => {\n"
+            "      saveMonitor(data);\n"
+            "    });\n"
+            "  });\n"
+            "  process.on('SIGINT', () => {});\n"
+            "}\n"
+            "module.exports = { registerHandlers };\n"
+        ),
+    )
+    eps, reach = _index_and_reach(repo, cache, "saveMonitor")
+    events = [e for e in eps if e["kind"] == "event"]
+    triggers = {e["route_or_trigger"] for e in events}
+    assert "connection" in triggers
+    assert "monitor:save" in triggers
+    assert "SIGINT" not in triggers
+    assert any(
+        c["entrypoint"]["kind"] == "event" and c["entrypoint"]["route_or_trigger"] == "monitor:save"
+        for c in reach["chains"]
+    )
+
+
+def test_socketio_client_only_negative(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        json.dumps({"name": "fe-app", "dependencies": {"socket.io-client": "^4.7.0"}}),
+    )
+    _write(
+        repo / "client" / "ws.js",
+        (
+            "import { io } from 'socket.io-client';\n"
+            "const socket = io();\n"
+            "socket.on('ping', () => {});\n"
+        ),
+    )
+    run_index(repo, offline=True, force_full=True, cache_dir=cache)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    store = IndexStore(paths.index_db)
+    try:
+        events = [e for e in store.get_entrypoint_records() if e["kind"] == "event"]
+    finally:
+        store.close()
+    assert events == []
+
+
+def test_python_saq_arq_celery_apscheduler_job_roots_and_reach(tmp_path: Path) -> None:
+    # 1. SAQ (litestar-fullstack pattern)
+    saq_repo = tmp_path / "saq_repo"
+    _write(
+        saq_repo / "pyproject.toml",
+        '[project]\nname = "saq-app"\ndependencies = ["saq>=0.15", "litestar-saq>=0.2"]\n',
+    )
+    _write(saq_repo / "app" / "__init__.py", "")
+    _write(saq_repo / "app" / "mailer.py", "def deliver_email(to):\n    return to\n")
+    _write(
+        saq_repo / "app" / "tasks.py",
+        (
+            "from app.mailer import deliver_email\n\n"
+            "async def send_digest(ctx, user_id):\n"
+            "    return deliver_email(user_id)\n\n"
+            "async def cleanup_sessions(ctx):\n"
+            "    return True\n"
+        ),
+    )
+    _write(
+        saq_repo / "app" / "worker.py",
+        (
+            "from saq import CronJob, Queue\n"
+            "from app.tasks import cleanup_sessions, send_digest\n\n"
+            "queue = Queue.from_url('redis://localhost', functions=[send_digest])\n"
+            "cron = CronJob(cleanup_sessions, cron='0 * * * *')\n"
+        ),
+    )
+    eps, reach = _index_and_reach(saq_repo, tmp_path / "saq_cache", "app.mailer.deliver_email")
+    jobs = [e for e in eps if e["kind"] == "job"]
+    assert {j["symbol_fqname"] for j in jobs} >= {
+        "app.tasks.send_digest",
+        "app.tasks.cleanup_sessions",
+    }
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])
+
+    # 2. arq
+    arq_repo = tmp_path / "arq_repo"
+    _write(arq_repo / "pyproject.toml", '[project]\nname = "arq-app"\ndependencies = ["arq"]\n')
+    _write(
+        arq_repo / "worker.py",
+        (
+            "from arq import cron\n\n"
+            "def charge_card():\n    return 1\n\n"
+            "async def process_order(ctx):\n    return charge_card()\n\n"
+            "async def nightly_sync(ctx):\n    return 2\n\n"
+            "class WorkerSettings:\n"
+            "    functions = [process_order]\n"
+            "    cron_jobs = [cron(nightly_sync, hour=2)]\n"
+        ),
+    )
+    eps, reach = _index_and_reach(arq_repo, tmp_path / "arq_cache", "worker.charge_card")
+    assert {"worker.process_order", "worker.nightly_sync"}.issubset(
+        {e["symbol_fqname"] for e in eps if e["kind"] == "job"}
+    )
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])
+
+    # 3. Celery + APScheduler
+    cel_repo = tmp_path / "cel_repo"
+    _write(
+        cel_repo / "pyproject.toml",
+        '[project]\nname = "cel-app"\ndependencies = ["celery", "apscheduler"]\n',
+    )
+    _write(
+        cel_repo / "jobs.py",
+        (
+            "from celery import Celery, shared_task\n"
+            "from apscheduler.schedulers.background import BackgroundScheduler\n\n"
+            "app = Celery('demo')\n"
+            "scheduler = BackgroundScheduler()\n\n"
+            "def write_ledger():\n    return 1\n\n"
+            "@app.task\n"
+            "def settle_invoice():\n    return write_ledger()\n\n"
+            "@scheduler.scheduled_job('interval', minutes=5)\n"
+            "def heartbeat():\n    return True\n\n"
+            "def prune_tokens():\n    return True\n\n"
+            "scheduler.add_job(prune_tokens, 'cron', hour=0)\n"
+        ),
+    )
+    eps, reach = _index_and_reach(cel_repo, tmp_path / "cel_cache", "jobs.write_ledger")
+    job_fqs = {e["symbol_fqname"] for e in eps if e["kind"] == "job"}
+    assert {"jobs.settle_invoice", "jobs.heartbeat", "jobs.prune_tokens"}.issubset(job_fqs)
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])
+
+
+def test_js_node_cron_croner_bree_job_roots_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "js_jobs"
+    _write(
+        repo / "package.json",
+        json.dumps(
+            {
+                "name": "js-jobs",
+                "dependencies": {"node-cron": "^3.0.0", "croner": "^8.0.0", "bree": "^9.0.0"},
+            }
+        ),
+    )
+    _write(
+        repo / "server" / "cleanup.js",
+        (
+            "function deleteExpired() { return true; }\n"
+            "function runCleanup() { return deleteExpired(); }\n"
+            "module.exports = { deleteExpired, runCleanup };\n"
+        ),
+    )
+    _write(
+        repo / "server" / "status.js",
+        "function refreshStatus() { return 'ok'; }\nmodule.exports = { refreshStatus };\n",
+    )
+    _write(
+        repo / "jobs" / "billing-sync.js",
+        "function syncBilling() { return true; }\nmodule.exports = syncBilling;\n",
+    )
+    _write(
+        repo / "server" / "scheduler.js",
+        (
+            "const cron = require('node-cron');\n"
+            "const { Cron } = require('croner');\n"
+            "const Bree = require('bree');\n"
+            "const { runCleanup } = require('./cleanup');\n"
+            "const { refreshStatus } = require('./status');\n\n"
+            "cron.schedule('*/5 * * * *', runCleanup);\n"
+            "new Cron('0 * * * *', () => {\n"
+            "  refreshStatus();\n"
+            "});\n"
+            "const bree = new Bree({ jobs: [{ name: 'billing-sync' }] });\n"
+        ),
+    )
+    eps, reach_clean = _index_and_reach(repo, tmp_path / "cache1", "deleteExpired")
+    jobs = [e for e in eps if e["kind"] == "job"]
+    triggers = {j["route_or_trigger"] for j in jobs}
+    assert "*/5 * * * *" in triggers
+    assert "0 * * * *" in triggers
+    assert "billing-sync" in triggers
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach_clean["chains"])
+
+    _, reach_status = _index_and_reach(repo, tmp_path / "cache2", "refreshStatus")
+    assert any(
+        c["entrypoint"]["kind"] == "job" and c["entrypoint"]["route_or_trigger"] == "0 * * * *"
+        for c in reach_status["chains"]
+    )
+
+
+def test_rust_loco_workers_and_scheduler_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "loco_repo"
+    _write(
+        repo / "Cargo.toml",
+        '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\nloco-rs = "0.10"\n',
+    )
+    _write(
+        repo / "src" / "mailer.rs",
+        "pub fn send_smtp() {}\n",
+    )
+    _write(
+        repo / "src" / "workers" / "email.rs",
+        (
+            "use crate::mailer::send_smtp;\n"
+            "pub struct EmailWorker;\n"
+            "impl BackgroundWorker<String> for EmailWorker {\n"
+            "    async fn perform(&self, _args: String) {\n"
+            "        send_smtp();\n"
+            "    }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "tasks" / "cleanup.rs",
+        ("pub struct CleanupTask;\nimpl Task for CleanupTask {\n    async fn run(&self) {}\n}\n"),
+    )
+    _write(
+        repo / "tests_cfg" / "fake_worker.rs",
+        (
+            "pub struct FakeWorker;\n"
+            "impl BackgroundWorker<String> for FakeWorker {\n"
+            "    async fn perform(&self, _a: String) {}\n"
+            "}\n"
+        ),
+    )
+    eps, reach = _index_and_reach(repo, tmp_path / "rust_cache", "send_smtp")
+    jobs = [e for e in eps if e["kind"] == "job"]
+    assert any("EmailWorker" in (j.get("symbol_fqname") or "") for j in jobs)
+    assert any("CleanupTask" in (j.get("symbol_fqname") or "") for j in jobs)
+    assert not any("tests_cfg" in j["file_path"] for j in jobs)
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])
+
+
+def test_go_cron_job_roots_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "go_repo"
+    _write(
+        repo / "go.mod",
+        (
+            "module example.com/cronapp\n\ngo 1.22\n\n"
+            "require (\n\tgithub.com/robfig/cron/v3 v3.0.1\n"
+            "\tgithub.com/go-co-op/gocron v1.37.0\n)\n"
+        ),
+    )
+    _write(
+        repo / "main.go",
+        (
+            "package main\n\n"
+            'import (\n\t"github.com/robfig/cron/v3"\n\t"github.com/go-co-op/gocron"\n)\n\n'
+            "func writeAudit() {}\n"
+            "func syncInventory() { writeAudit() }\n"
+            "func rotateLogs() {}\n\n"
+            "func setup() {\n"
+            "\tc := cron.New()\n"
+            '\tc.AddFunc("@every 1m", syncInventory)\n'
+            "\ts := gocron.NewScheduler(nil)\n"
+            "\ts.Every(1).Minute().Do(rotateLogs)\n"
+            "}\n"
+        ),
+    )
+    eps, reach = _index_and_reach(repo, tmp_path / "go_cache", "writeAudit")
+    jobs = [e for e in eps if e["kind"] == "job"]
+    assert any(j.get("symbol_fqname", "").endswith("syncInventory") for j in jobs)
+    assert any(j.get("symbol_fqname", "").endswith("rotateLogs") for j in jobs)
+    assert any(c["entrypoint"]["kind"] == "job" for c in reach["chains"])

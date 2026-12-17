@@ -1,0 +1,1 @@
+- Added the declarative `event_listener` primitive to `core/route_rules.py` and `rules/routes.toml` covering Socket.IO (`socketio`), Python job/scheduler frameworks (`saq`, `arq`, `celery`, `apscheduler`), JS/TS job schedulers (`node-cron`, `croner`, `bree`), Rust Loco workers/tasks (`loco-workers`), and Go cron (`go-cron`), linking extracted roots into `reach`.
