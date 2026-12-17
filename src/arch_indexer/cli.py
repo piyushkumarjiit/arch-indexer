@@ -1368,7 +1368,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 gradle_args=args.gradle_args,
                 gradle_online=args.gradle_online,
             )
-            if rc == EXIT_OK:
+            if rc in (EXIT_OK, EXIT_DELTA_DETECTED):
                 graph_path = Path(args.repo) / args.docs_dir / "graph.json"
                 if graph_path.is_file():
                     try:

@@ -654,3 +654,64 @@ def test_pyproject_non_dict_tables_do_not_crash_build_graph(tmp_path: Path) -> N
         store.close()
 
     assert graph["coverage_diagnostics"] == []
+
+
+def test_litestar_and_litestar_security_marked_supported(tmp_path: Path) -> None:
+    (tmp_path / "svc_a").mkdir()
+    (tmp_path / "svc_a" / "pyproject.toml").write_text(
+        '[project]\nname = "a"\ndependencies = ["litestar>=2.0"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "svc_a" / "routes.py").write_text("pass\n", encoding="utf-8")
+
+    (tmp_path / "svc_b").mkdir()
+    (tmp_path / "svc_b" / "pyproject.toml").write_text(
+        '[project]\nname = "b"\ndependencies = ["litestar-security>=0.1"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "svc_b" / "routes.py").write_text("pass\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "svc_a/routes.py",
+                "language": "python",
+                "unit_id": "python:svc_a",
+                "ecosystem": "pypi",
+            },
+            {
+                "path": "svc_b/routes.py",
+                "language": "python",
+                "unit_id": "python:svc_b",
+                "ecosystem": "pypi",
+            },
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    by_unit = {d["unit_id"]: d for d in graph["coverage_diagnostics"]}
+    assert set(by_unit) == {"python:svc_a", "python:svc_b"}
+    for uid in ("python:svc_a", "python:svc_b"):
+        assert by_unit[uid]["framework"] == "litestar"
+        assert by_unit[uid]["reason"] == "framework_detected_no_routes"
+
+
+def test_cli_index_emits_coverage_warnings_on_delta(tmp_path: Path, capsys) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\ndependencies = ["falcon>=3.1"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "routes.py").write_text(
+        "class HealthResource:\n    pass\n", encoding="utf-8"
+    )
+
+    rc = main(["index", str(tmp_path), "--offline", "--cache-dir", str(tmp_path / ".cache")])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "Warning:" in captured.err
+    assert "unsupported_framework (falcon)" in captured.err

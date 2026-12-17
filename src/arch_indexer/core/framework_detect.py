@@ -92,8 +92,9 @@ _ROUTE_DIR_KEYWORDS = frozenset(
 def _build_catalog() -> dict[str, dict[str, tuple[str, bool]]]:
     specs: dict[str, tuple[str, str]] = {
         "pypi": (
-            "fastapi flask django djangorestframework starlette",
-            "litestar falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
+            "fastapi flask django djangorestframework starlette litestar "
+            "litestar-security=litestar",
+            "falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
             "connexion chalice hug cherrypy masonite",
         ),
         "npm": (
