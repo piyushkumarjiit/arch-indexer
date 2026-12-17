@@ -30,6 +30,7 @@ _MANIFEST_NAMES = (
     "requirements-dev.txt",
     "Cargo.toml",
     "package.json",
+    "go.mod",
 )
 _EXAMPLE_RE = re.compile(
     r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
@@ -897,7 +898,7 @@ def _extract_fluent_routes_from_bytes(
                 if matched:
                     builder_vars[vname] = pref
                     return
-        if node.type in ("assignment_expression", "short_var_declaration"):
+        if node.type in ("assignment_expression", "assignment_statement", "short_var_declaration"):
             left_n = node.child_by_field_name("left")
             right_n = node.child_by_field_name("right")
             if left_n is not None and left_n.type == "expression_list":

@@ -825,6 +825,16 @@ def test_fiber_fluent_routes_groups_and_mount(tmp_path: Path) -> None:
             '\tadmin.Get("/stats", adminStats)\n'
             '\tapp.Mount("/admin", admin)\n'
             '\tclient.Get("/not-a-route")\n'
+            '\tcache.New().Get("/not-fiber-cache", listUsers)\n'
+            '\tresty.New().Get("/not-fiber-resty", listUsers)\n'
+            "\treturn app\n"
+            "}\n\n"
+            "func setupAssigned() *fiber.App {\n"
+            "\tvar app *fiber.App\n"
+            "\tapp = fiber.New()\n"
+            "\tvar v2 fiber.Router\n"
+            '\tv2 = app.Group("/v2")\n'
+            '\tv2.Get("/health", listUsers)\n'
             "\treturn app\n"
             "}\n"
         ),
@@ -838,7 +848,10 @@ def test_fiber_fluent_routes_groups_and_mount(tmp_path: Path) -> None:
     assert ("PUT", "/items/:id", "builtin:routes.fiber") in got
     assert ("DELETE", "/items/:id", "builtin:routes.fiber") in got
     assert ("GET", "/admin/stats", "builtin:routes.fiber") in got
-    assert all(r[1] != "/not-a-route" for r in got)
+    assert ("GET", "/v2/health", "builtin:routes.fiber") in got
+    assert all(
+        r[1] not in ("/not-a-route", "/not-fiber-cache", "/not-fiber-resty") for r in got
+    )
     by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
     assert by_route[("POST", "/api/users")]["symbol_fqname"] is not None
     assert by_route[("POST", "/api/users")]["symbol_fqname"].endswith("createUser")
@@ -847,3 +860,37 @@ def test_fiber_fluent_routes_groups_and_mount(tmp_path: Path) -> None:
     fiber_row = next(row for row in matrix if row["id"] == "builtin:routes.fiber")
     assert fiber_row["language"] == "go"
     assert fiber_row["primitive"] == "fluent_builder"
+
+
+def test_fiber_activates_via_go_mod_without_import_refs(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(
+        repo / "go.mod",
+        "module example.com/fiberdemo\n\ngo 1.22\n\nrequire github.com/gofiber/fiber/v2 v2.52.0\n",
+    )
+    _write(
+        repo / "main.go",
+        (
+            "package main\n\n"
+            "func ping(c *fiber.Ctx) error { return nil }\n\n"
+            "func setup() *fiber.App {\n"
+            "\tvar app *fiber.App\n"
+            "\tapp = fiber.New()\n"
+            '\tapp.Get("/ping", ping)\n'
+            "\treturn app\n"
+            "}\n"
+        ),
+    )
+    store = IndexStore(":memory:")
+    try:
+        with store.conn:
+            store.conn.execute(
+                "INSERT INTO files (path, language, sha256, line_count, module, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("main.go", "go", "deadbeef", 10, "main", "tree_sitter"),
+            )
+        routes = DeclarativeRouteSource().extract_routes(repo, store.conn, [])
+        got = {(r["method"], r["route_or_trigger"], r["rule_id"]) for r in routes}
+        assert got == {("GET", "/ping", "builtin:routes.fiber")}
+    finally:
+        store.close()
