@@ -1021,7 +1021,8 @@ class _Extractor:
                 if node.named_children:
                     node = node.named_children[-1]
             elif (
-                len(node.named_children) == 1
+                node.type == "attribute_argument"
+                and len(node.named_children) == 1
                 and node.named_children[0].type == "assignment_expression"
             ):
                 assign = node.named_children[0]
@@ -1032,7 +1033,11 @@ class _Extractor:
                     node = right
                 else:
                     node = assign
-            elif len(node.named_children) == 2 and node.named_children[0].type == "identifier":
+            elif (
+                node.type == "attribute_argument"
+                and len(node.named_children) == 2
+                and node.named_children[0].type == "identifier"
+            ):
                 name = _text(node.named_children[0], self.source).strip()
                 node = node.named_children[1]
             elif node.named_children:

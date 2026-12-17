@@ -710,6 +710,7 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
         "        Local<int>();\n"
         "        _svc.Get<int>();\n"
         "        opt?.Get<int>();\n"
+        "        Bar(x = 1);\n"
         "        return new List<Order>();\n"
         "    }\n"
         "}\n"
@@ -745,4 +746,8 @@ def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
     foo_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Foo")
     assert json.loads(foo_call["args_json"] or "[]") == [
         {"kind": "literal", "name": "bar", "pos": 0, "text": '"baz"'}
+    ]
+    bar_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Bar")
+    assert json.loads(bar_call["args_json"] or "[]") == [
+        {"kind": "other", "pos": 0, "text": "x=1"}
     ]
