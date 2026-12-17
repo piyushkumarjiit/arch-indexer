@@ -1283,7 +1283,7 @@ def test_csharp_program_main_and_top_level_statements(tmp_path: Path) -> None:
 
     top_level = tmp_path / "Program.cs"
     top_level.write_text(
-        'using System;\nConsole.WriteLine("boot");\n',
+        'using System;\nConsole.WriteLine("boot");\nConsole.WriteLine("ready-to-serve");\n',
         encoding="utf-8",
     )
     explicit_main_dir = tmp_path / "Explicit"
@@ -1316,6 +1316,10 @@ def test_csharp_program_main_and_top_level_statements(tmp_path: Path) -> None:
     ]
     assert ("Program.cs", "Program", "Program.<Main>$") in mains
     assert ("Explicit/Program.cs", "Main", "ExplicitApp.Program.Main") in mains
+    prog_sym = next(s for s in res.symbols if s["fqname"] == "Program.<Main>$")
+    assert prog_sym["start_line"] == 2
+    assert prog_sym["end_line"] == 3
+    assert prog_sym["end_col"] == len('Console.WriteLine("ready-to-serve");')
 
 
 def test_csharp_background_service_and_hosted_service(tmp_path: Path) -> None:
@@ -1393,3 +1397,66 @@ def test_csharp_azure_function_entrypoints(tmp_path: Path) -> None:
         "App.Functions.OrderFunctions.Cleanup",
     ) in fn_eps
     assert ("job", "Legacy", "LegacyFunc", "App.Functions.OrderFunctions.Legacy") in fn_eps
+
+
+def test_aspnet_minimal_api_callbacks_named_args_prefixless_group_and_multiline_span(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    handlers = tmp_path / "TodoHandlers.cs"
+    handlers.write_text(
+        "namespace App.Api;\n"
+        "public static class TodoHandlers\n"
+        "{\n"
+        '    public static string List() => "ok";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    program = tmp_path / "Program.cs"
+    program.write_text(
+        "using Microsoft.AspNetCore.Builder;\n"
+        "using App.Api;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "var app = builder.Build();\n"
+        "app.UseEndpoints(endpoints => {\n"
+        '    endpoints.MapGet("/health", () => "ok");\n'
+        "});\n"
+        "Configure(b => {\n"
+        '    b.MapPost("/cb", () => "cb");\n'
+        "});\n"
+        'var named = app.MapGroup(prefix: "/api");\n'
+        'named.MapGet(pattern: "/items", handler: TodoHandlers.List)'
+        '.RequireAuthorization(policyNames: "Admin");\n'
+        'var authed = app.RequireAuthorization("Ops");\n'
+        'authed.MapGet("/secret", () => "secret");\n'
+        "app\n"
+        '    .MapGroup("/admin")\n'
+        '    .MapGet("/stats", () => "stats");\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[handlers, program],
+    )
+    res = CSharpPlugin().index_unit_tier2(unit)
+    by_route = {
+        (ep["method"], ep["route_or_trigger"]): ep for ep in res.entrypoints if ep["kind"] == "http"
+    }
+    assert ("GET", "/health") in by_route
+    assert ("POST", "/cb") in by_route
+    assert by_route[("GET", "/api/items")]["symbol_fqname"] == "App.Api.TodoHandlers.List"
+    assert json.loads(by_route[("GET", "/api/items")]["auth_symbols_json"]) == [
+        'RequireAuthorization("Admin")'
+    ]
+    assert json.loads(by_route[("GET", "/secret")]["auth_symbols_json"]) == [
+        'RequireAuthorization("Ops")'
+    ]
+    stats_ep = by_route[("GET", "/admin/stats")]
+    assert stats_ep["line"] == 17
+    assert stats_ep["col"] == len("    .")

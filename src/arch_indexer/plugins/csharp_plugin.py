@@ -426,6 +426,7 @@ class CSharpPlugin(LanguagePlugin):
                         "visibility": "internal",
                         "decorators_json": "[]",
                         **definition_extras("csharp", first_gs, src, cols),
+                        "end_col": cols.col(last_gs.end_point[0], last_gs.end_point[1]),
                     }
                 )
         return file_records, symbol_records
@@ -1443,11 +1444,17 @@ def _extract_minimal_api_entrypoints(
                 return mname, resolved or enclosing_fq
         return fallback_name, enclosing_fq
 
-    def _eval_chain(inv: Node) -> tuple[tuple[str, list[str], bool] | None, list[dict[str, Any]]]:
-        chain = _unwrap_fluent_chain(inv, src)
+    def _eval_chain(
+        inv: Node,
+    ) -> tuple[
+        tuple[str, list[str], bool] | None,
+        list[dict[str, Any]],
+        Node | None,
+        list[tuple[Node, str, list[Node]]],
+    ]:
+        base_recv, chain = _unwrap_fluent_chain(inv, src)
         if not chain:
-            return None, []
-        base_recv = chain[0][0]
+            return None, [], None, []
         prefix = ""
         auth: list[str] = []
         allow_anon = False
@@ -1530,7 +1537,20 @@ def _extract_minimal_api_entrypoints(
             and any(m in ("RequireAuthorization", "AllowAnonymous") for _, m, _ in chain)
         ):
             groups[_text(base_recv, src).strip()] = (prefix, final_auth, allow_anon)
-        return (prefix, final_auth, allow_anon), pending_routes
+        return (prefix, final_auth, allow_anon), pending_routes, base_recv, chain
+
+    def _visit_non_chain(
+        base_recv: Node | None, chain: list[tuple[Node, str, list[Node]]]
+    ) -> None:
+        if base_recv is not None:
+            if base_recv.type == "invocation_expression":
+                for ch in base_recv.named_children:
+                    _visit(ch)
+            else:
+                _visit(base_recv)
+        for _, _, args in chain:
+            for arg in args:
+                _visit(arg)
 
     def _visit(node: Node) -> None:
         if node.type == "variable_declarator":
@@ -1543,15 +1563,24 @@ def _extract_minimal_api_entrypoints(
                         (c for c in eq.named_children if c.type == "invocation_expression"), None
                     )
             if vname and init is not None:
-                group_state, routes = _eval_chain(init)
-                if group_state is not None and group_state[0]:
+                group_state, routes, base_recv, chain = _eval_chain(init)
+                if group_state is not None and (
+                    group_state[0] or group_state[1] or group_state[2]
+                ):
                     groups[vname] = group_state
                 entrypoints.extend(routes)
+                if chain:
+                    _visit_non_chain(base_recv, chain)
+                else:
+                    for ch in init.named_children:
+                        _visit(ch)
                 return
         elif node.type == "invocation_expression":
-            _group_state, routes = _eval_chain(node)
+            _group_state, routes, base_recv, chain = _eval_chain(node)
             entrypoints.extend(routes)
-            return
+            if chain:
+                _visit_non_chain(base_recv, chain)
+                return
         for ch in node.named_children:
             _visit(ch)
 
@@ -1559,26 +1588,31 @@ def _extract_minimal_api_entrypoints(
         _visit(r)
 
 
-def _unwrap_fluent_chain(inv: Node, src: bytes) -> list[tuple[Node | None, str, list[Node]]]:
-    """Unwrap `a.B(...).C(...)` into `[(a, 'B', args_B), (inv_B, 'C', args_C)]`."""
-    steps: list[tuple[Node | None, str, list[Node]]] = []
+def _unwrap_fluent_chain(
+    inv: Node, src: bytes
+) -> tuple[Node | None, list[tuple[Node, str, list[Node]]]]:
+    """Unwrap `a.B(...).C(...)` into `(a, [(node_B, 'B', args_B), (node_C, 'C', args_C)])`."""
+    steps: list[tuple[Node, str, list[Node]]] = []
+    base_recv: Node | None = None
     cur: Node | None = inv
     while cur is not None and cur.type == "invocation_expression":
         fn = cur.child_by_field_name("function")
         if fn is None or fn.type != "member_access_expression":
             break
-        mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
+        mname_node = fn.child_by_field_name("name")
+        mname = _strip_generics(_text(mname_node, src))
         recv = fn.child_by_field_name("expression")
         arg_list = cur.child_by_field_name("arguments")
         args = [
-            a.named_children[0] if a.type == "argument" and a.named_children else a
+            a.named_children[-1] if a.named_children else a
             for a in (arg_list.named_children if arg_list is not None else ())
             if a.type == "argument"
         ]
-        steps.append((recv, mname, args))
+        steps.append((mname_node if mname_node is not None else cur, mname, args))
+        base_recv = recv
         cur = recv if recv is not None and recv.type == "invocation_expression" else None
     steps.reverse()
-    return steps
+    return base_recv, steps
 
 
 def _extract_cs_string_arg(node: Node | None, src: bytes) -> str | None:
