@@ -744,3 +744,135 @@ def test_cli_index_emits_coverage_warnings_on_delta(tmp_path: Path, capsys) -> N
     assert rc == 2
     assert "Warning:" in captured.err
     assert "unsupported_framework (falcon)" in captured.err
+
+
+def test_aspnet_core_csproj_framework_detection(tmp_path: Path) -> None:
+    (tmp_path / "Api").mkdir()
+    (tmp_path / "Api" / "Api.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Web">\n'
+        "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Api" / "Controllers").mkdir()
+    (tmp_path / "Api" / "Controllers" / "UsersController.cs").write_text(
+        "namespace Api.Controllers;\npublic class UsersController {}\n",
+        encoding="utf-8",
+    )
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "Api/Controllers/UsersController.cs",
+                "language": "csharp",
+                "unit_id": "csharp:Api",
+                "ecosystem": "nuget",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == [
+        {
+            "unit_id": "csharp:Api",
+            "reason": "framework_detected_no_routes",
+            "framework": "aspnet-core",
+            "manifest_evidence": {"file": "Api/Api.csproj", "line": 1},
+            "candidate_route_files": ["Api/Controllers/UsersController.cs"],
+        }
+    ]
+
+    (tmp_path / "Unsupported").mkdir()
+    (tmp_path / "Unsupported" / "Svc.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <ItemGroup>\n"
+        '    <PackageReference Include="FastEndpoints" Version="5.0.0" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Unsupported" / "Endpoints.cs").write_text(
+        "namespace Unsupported;\npublic class PingEndpoint {}\n",
+        encoding="utf-8",
+    )
+    store2 = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "Api/Controllers/UsersController.cs",
+                "language": "csharp",
+                "unit_id": "csharp:Api",
+                "ecosystem": "nuget",
+            },
+            {
+                "path": "Unsupported/Endpoints.cs",
+                "language": "csharp",
+                "unit_id": "csharp:Unsupported",
+                "ecosystem": "nuget",
+            },
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "GetUsers",
+                "method": "GET",
+                "route_or_trigger": "/api/Users",
+                "file_path": "Api/Controllers/UsersController.cs",
+                "line": 2,
+                "symbol_fqname": "Api.Controllers.UsersController.GetUsers",
+            }
+        ],
+    )
+    try:
+        graph2 = build_graph(store2, tmp_path, evaluate_rules=False)
+    finally:
+        store2.close()
+
+    assert graph2["coverage_diagnostics"] == [
+        {
+            "unit_id": "csharp:Unsupported",
+            "reason": "unsupported_framework",
+            "framework": "fastendpoints",
+            "manifest_evidence": {"file": "Unsupported/Svc.csproj", "line": 3},
+            "candidate_route_files": ["Unsupported/Endpoints.cs"],
+        }
+    ]
+
+
+def test_aspnet_core_class_library_auxiliary_package_not_flagged(tmp_path: Path) -> None:
+    (tmp_path / "Data").mkdir()
+    (tmp_path / "Data" / "Data.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <ItemGroup>\n"
+        '    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore"'
+        ' Version="8.0.0" />\n'
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Data" / "AppDbContext.cs").write_text(
+        "namespace Data;\npublic class AppDbContext {}\n",
+        encoding="utf-8",
+    )
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "Data/AppDbContext.cs",
+                "language": "csharp",
+                "unit_id": "csharp:Data",
+                "ecosystem": "nuget",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []

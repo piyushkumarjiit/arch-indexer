@@ -51,6 +51,17 @@ _TYPE_NODE_KINDS = {
 _STD_NS_PREFIXES = ("System", "Microsoft.CSharp")
 _NS_SCAN_RE = re.compile(r"(?m)^\s*namespace\s+([A-Za-z_][\w.]*)")
 _USING_SCAN_RE = re.compile(r"(?m)^\s*using\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;")
+_HTTP_ATTR_MAP = {
+    "HttpGet": "GET",
+    "HttpPost": "POST",
+    "HttpPut": "PUT",
+    "HttpDelete": "DELETE",
+    "HttpPatch": "PATCH",
+    "HttpHead": "HEAD",
+    "HttpOptions": "OPTIONS",
+}
+_ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
+_MULTI_SLASH_RE = re.compile(r"/{2,}")
 
 
 def _text(node: Node | None, src: bytes) -> str:
@@ -473,7 +484,6 @@ class CSharpPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
     ) -> IndexResult:
-        del include_tests
         repo_root = unit.root_dir.resolve()
         file_records, symbol_records = (
             definitions if definitions is not None else self.extract_definitions(unit)
@@ -541,13 +551,17 @@ class CSharpPlugin(LanguagePlugin):
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         relations: list[dict[str, Any]] = []
+        entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
         seen_rels: set[tuple[str, str, str]] = set()
         base_map: dict[str, list[str]] = {}
+        class_meta: dict[str, dict[str, Any]] = {}
 
         for _srel, sib_src, sib_root in sibling_trees:
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
+                if tnode.type == "class_declaration":
+                    _merge_class_meta(class_meta, child_fq, tnode, sib_src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
                     raw_base = _base_type_name(base_node, sib_src)
@@ -570,6 +584,8 @@ class CSharpPlugin(LanguagePlugin):
             )
             parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
             for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
+                if tnode.type == "class_declaration":
+                    _merge_class_meta(class_meta, child_fq, tnode, src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
                     raw_base = _base_type_name(base_node, src)
@@ -607,7 +623,9 @@ class CSharpPlugin(LanguagePlugin):
                         )
 
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
-            for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
+            cols = LineColumns(src)
+            is_test = not include_tests and is_test_path(rel_path)
+            for tnode, child_fq, tname, current_ns in _walk_types(root_node, src):
                 self._extract_type_calls(
                     tnode,
                     src,
@@ -622,6 +640,18 @@ class CSharpPlugin(LanguagePlugin):
                     base_map,
                     references,
                 )
+                if not is_test and tnode.type == "class_declaration":
+                    _extract_controller_entrypoints(
+                        tnode,
+                        src,
+                        rel_path,
+                        child_fq,
+                        tname,
+                        cols,
+                        class_meta,
+                        base_map,
+                        entrypoints,
+                    )
 
             primary_ns = _primary_namespace(
                 root_node, src, str(unit.metadata.get("root_namespace") or "")
@@ -653,7 +683,7 @@ class CSharpPlugin(LanguagePlugin):
             files=file_records,
             symbols=symbol_records,
             references=references,
-            entrypoints=[],
+            entrypoints=entrypoints,
             infra_artifacts=[],
             facts=facts,
             symbol_relations=relations,
@@ -926,3 +956,308 @@ class CSharpPlugin(LanguagePlugin):
                         }
                     )
             stack.extend(reversed(cur.children))
+
+
+def _unquote_cs(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith('@"') and s.endswith('"') and len(s) >= 3:
+        return s[2:-1].replace('""', '"')
+    if s.startswith('"""') and s.endswith('"""') and len(s) >= 6:
+        return s[3:-3]
+    if s.startswith('"') and s.endswith('"') and len(s) >= 2:
+        return s[1:-1]
+    return ""
+
+
+def _parse_attr_list(node: Node, src: bytes) -> list[dict[str, Any]]:
+    attrs: list[dict[str, Any]] = []
+    for child in node.children:
+        if child.type != "attribute_list":
+            continue
+        for attr in child.named_children:
+            if attr.type != "attribute":
+                continue
+            raw_name = _text(attr.child_by_field_name("name"), src).strip()
+            short = raw_name.rsplit(".", 1)[-1]
+            name = short[:-9] if short.endswith("Attribute") and len(short) > 9 else short
+            pos: list[str] = []
+            named: dict[str, str] = {}
+            arg_list = next(
+                (c for c in attr.named_children if c.type == "attribute_argument_list"), None
+            )
+            for arg in arg_list.named_children if arg_list is not None else ():
+                if arg.type != "attribute_argument":
+                    continue
+                assign = next(
+                    (c for c in arg.named_children if c.type == "assignment_expression"), None
+                )
+                if assign is not None:
+                    key = _text(assign.child_by_field_name("left"), src).strip().lower()
+                    val = _unquote_cs(_text(assign.child_by_field_name("right"), src))
+                    if key:
+                        named[key] = val
+                    continue
+                name_node = arg.child_by_field_name("name")
+                if name_node is not None:
+                    key = _text(name_node, src).strip().lower()
+                    val_node = next((c for c in arg.named_children if c != name_node), None)
+                    if key:
+                        named[key] = _unquote_cs(_text(val_node, src))
+                    continue
+                colon = next((c for c in arg.named_children if c.type == "name_colon"), None)
+                if colon is not None:
+                    key = _text(colon.named_children[0] if colon.named_children else colon, src)
+                    val_node = next((c for c in arg.named_children if c != colon), None)
+                    named[key.strip().lower()] = _unquote_cs(_text(val_node, src))
+                    continue
+                if len(arg.named_children) == 2 and arg.named_children[0].type == "identifier":
+                    key = _text(arg.named_children[0], src).strip().lower()
+                    if key:
+                        named[key] = _unquote_cs(_text(arg.named_children[1], src))
+                    continue
+                pos.append(_unquote_cs(_text(arg, src)))
+            attrs.append(
+                {
+                    "name": name,
+                    "raw": _text(attr, src).strip(),
+                    "pos": pos,
+                    "named": named,
+                }
+            )
+    return attrs
+
+
+def _attr_arg(attr: dict[str, Any], named_key: str, default: str = "") -> str:
+    pos = attr["pos"]
+    if pos and pos[0]:
+        return pos[0]
+    return attr["named"].get(named_key, "") or default
+
+
+def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
+    mods = {_text(c, src).strip() for c in tnode.children if c.type == "modifier"}
+    attrs = _parse_attr_list(tnode, src)
+    routes = [_attr_arg(a, "template") for a in attrs if a["name"] == "Route"]
+    area = next((_attr_arg(a, "areaname") for a in attrs if a["name"] == "Area"), "")
+    return {
+        "abstract": "abstract" in mods,
+        "routes": [r for r in routes if r is not None],
+        "area": area,
+        "auth": [a["raw"] for a in attrs if a["name"] == "Authorize"],
+        "allow_anon": any(a["name"] == "AllowAnonymous" for a in attrs),
+        "is_ctrl_attr": any(a["name"] in ("ApiController", "Controller") for a in attrs),
+        "is_non_ctrl": any(a["name"] == "NonController" for a in attrs),
+    }
+
+
+def _merge_class_meta(
+    class_meta: dict[str, dict[str, Any]], fq: str, tnode: Node, src: bytes
+) -> None:
+    meta = _collect_class_meta(tnode, src)
+    prev = class_meta.get(fq)
+    if prev is None:
+        class_meta[fq] = meta
+        return
+    prev["abstract"] = prev["abstract"] or meta["abstract"]
+    prev["routes"] = list(dict.fromkeys([*prev["routes"], *meta["routes"]]))
+    prev["area"] = prev["area"] or meta["area"]
+    prev["auth"] = list(dict.fromkeys([*prev["auth"], *meta["auth"]]))
+    prev["allow_anon"] = prev["allow_anon"] or meta["allow_anon"]
+    prev["is_ctrl_attr"] = prev["is_ctrl_attr"] or meta["is_ctrl_attr"]
+    prev["is_non_ctrl"] = prev["is_non_ctrl"] or meta["is_non_ctrl"]
+
+
+def _ancestors_bfs(start: str, base_map: dict[str, list[str]]) -> Iterator[str]:
+    queue = [start]
+    seen: set[str] = set()
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        yield cur
+        queue.extend(base_map.get(cur, ()))
+
+
+def _is_controller_class(
+    type_fq: str,
+    tname: str,
+    class_meta: dict[str, dict[str, Any]],
+    base_map: dict[str, list[str]],
+    has_http_action: bool,
+) -> bool:
+    meta = class_meta.get(type_fq, {})
+    if meta.get("abstract") or meta.get("is_non_ctrl"):
+        return False
+    if meta.get("is_ctrl_attr"):
+        return True
+    for anc in _ancestors_bfs(type_fq, base_map):
+        if anc == type_fq:
+            continue
+        simple = anc.rsplit(".", 1)[-1]
+        if class_meta.get(anc, {}).get("is_ctrl_attr"):
+            return True
+        if simple.endswith(("ControllerBase", "Controller")):
+            return True
+    return tname.endswith("Controller") and has_http_action
+
+
+def _is_verbless_action(member: Node, src: bytes) -> bool:
+    """Whether a method with no route attribute is still an action of a class-routed controller."""
+    mods = {_text(c, src).strip() for c in member.children if c.type == "modifier"}
+    if "public" not in mods or mods & {"static", "abstract"}:
+        return False
+    return member.child_by_field_name("type_parameters") is None and not any(
+        c.type == "type_parameter_list" for c in member.children
+    )
+
+
+def _substitute_route_tokens(template: str, controller: str, action: str, area: str) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        tok = match.group(1).lower()
+        if tok == "controller":
+            return controller
+        if tok == "action":
+            return action
+        return area
+
+    return _ROUTE_TOKEN_RE.sub(_repl, template)
+
+
+def _combine_aspnet_route(
+    class_tmpl: str, method_tmpl: str, controller: str, action: str, area: str
+) -> str:
+    if method_tmpl.startswith(("~/", "/")):
+        raw = method_tmpl[2:] if method_tmpl.startswith("~/") else method_tmpl[1:]
+    else:
+        c_part = class_tmpl.strip("/")
+        m_part = method_tmpl.strip("/")
+        raw = "/".join(p for p in (c_part, m_part) if p)
+    expanded = _substitute_route_tokens(raw, controller, action, area)
+    normalized = _MULTI_SLASH_RE.sub("/", "/" + expanded.lstrip("~/"))
+    return normalized if normalized == "/" else normalized.rstrip("/") or "/"
+
+
+def _extract_controller_entrypoints(
+    tnode: Node,
+    src: bytes,
+    rel_path: str,
+    type_fq: str,
+    tname: str,
+    cols: LineColumns,
+    class_meta: dict[str, dict[str, Any]],
+    base_map: dict[str, list[str]],
+    entrypoints: list[dict[str, Any]],
+) -> None:
+    body = tnode.child_by_field_name("body")
+    if body is None:
+        return
+    method_nodes: list[tuple[Node, list[dict[str, Any]]]] = []
+    has_http_action = False
+    for member in body.children:
+        if member.type != "method_declaration":
+            continue
+        m_attrs = _parse_attr_list(member, src)
+        if any(a["name"] == "NonAction" for a in m_attrs):
+            continue
+        if any(a["name"] in _HTTP_ATTR_MAP or a["name"] == "AcceptVerbs" for a in m_attrs):
+            has_http_action = True
+        method_nodes.append((member, m_attrs))
+
+    if not _is_controller_class(type_fq, tname, class_meta, base_map, has_http_action):
+        return
+
+    ancestors = list(_ancestors_bfs(type_fq, base_map))
+    class_routes: list[str] = []
+    area = ""
+    auth_chain: list[str] = []
+    for anc in ancestors:
+        meta = class_meta.get(anc, {})
+        if not class_routes and meta.get("routes"):
+            class_routes = list(meta["routes"])
+        if not area and meta.get("area"):
+            area = str(meta["area"])
+    has_class_route = bool(class_routes)
+    if not class_routes:
+        class_routes = [""]
+
+    if not class_meta.get(type_fq, {}).get("allow_anon"):
+        for anc in reversed(ancestors):
+            meta = class_meta.get(anc, {})
+            if meta.get("allow_anon"):
+                auth_chain.clear()
+            else:
+                auth_chain.extend(meta.get("auth", ()))
+
+    ctrl_token = tname[:-10] if tname.endswith("Controller") and len(tname) > 10 else tname
+    for member, m_attrs in method_nodes:
+        mname = _text(member.child_by_field_name("name"), src).strip()
+        if not mname:
+            continue
+        action_attr = next((a for a in m_attrs if a["name"] == "ActionName"), None)
+        if action_attr is not None:
+            action_token = _attr_arg(action_attr, "name", mname)
+        elif mname.endswith("Async") and len(mname) > 5:
+            action_token = mname[:-5]
+        else:
+            action_token = mname
+
+        if any(a["name"] == "AllowAnonymous" for a in m_attrs):
+            auth_symbols: list[str] = []
+        else:
+            auth_symbols = list(
+                dict.fromkeys(
+                    [*auth_chain, *(a["raw"] for a in m_attrs if a["name"] == "Authorize")]
+                )
+            )
+
+        verbs_and_templates: list[tuple[str, str]] = []
+        route_templates: list[str] = []
+        for a in m_attrs:
+            if a["name"] in _HTTP_ATTR_MAP:
+                verbs_and_templates.append((_HTTP_ATTR_MAP[a["name"]], _attr_arg(a, "template")))
+            elif a["name"] == "AcceptVerbs":
+                tmpl = a["named"].get("route", "") or a["named"].get("template", "")
+                for verb in a["pos"]:
+                    if verb:
+                        verbs_and_templates.append((verb.upper(), tmpl))
+            elif a["name"] == "Route":
+                route_templates.append(_attr_arg(a, "template"))
+        if not verbs_and_templates:
+            verbs_and_templates = [("ANY", tmpl) for tmpl in route_templates]
+        if not verbs_and_templates and has_class_route and _is_verbless_action(member, src):
+            verbs_and_templates = [("ANY", "")]
+        elif route_templates:
+            distinct_verbs = list(dict.fromkeys(verb for verb, _ in verbs_and_templates))
+            combined: list[tuple[str, str]] = [
+                (verb, tmpl) for verb, tmpl in verbs_and_templates if tmpl
+            ]
+            for verb in distinct_verbs:
+                for r_tmpl in route_templates:
+                    combined.append((verb, r_tmpl))
+            verbs_and_templates = list(dict.fromkeys(combined))
+
+        if not verbs_and_templates:
+            continue
+
+        m_line = member.start_point[0] + 1
+        m_col = cols.col(member.start_point[0], member.start_point[1])
+        m_fq = f"{type_fq}.{mname}"
+        auth_json = json.dumps(auth_symbols)
+        for http_method, m_tmpl in verbs_and_templates:
+            target_prefixes = [""] if m_tmpl.startswith(("~/", "/")) else class_routes
+            for c_tmpl in target_prefixes:
+                route = _combine_aspnet_route(c_tmpl, m_tmpl, ctrl_token, action_token, area)
+                entrypoints.append(
+                    {
+                        "kind": "http",
+                        "name": mname,
+                        "method": http_method,
+                        "route_or_trigger": route,
+                        "file_path": rel_path,
+                        "line": m_line,
+                        "col": m_col,
+                        "symbol_fqname": m_fq,
+                        "auth_symbols_json": auth_json,
+                    }
+                )
