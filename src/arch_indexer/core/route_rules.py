@@ -576,11 +576,11 @@ def _ts_args(call_node: Node) -> list[Node]:
 def _ts_str(node: Node | None, src: bytes) -> str | None:
     if node is None:
         return None
-    if node.type in ("string", "string_literal"):
+    if node.type in ("string", "string_literal", "interpreted_string_literal"):
         raw = _ts_text(node, src).strip()
         if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
             return raw[1:-1]
-    elif node.type == "template_string":
+    elif node.type in ("template_string", "raw_string_literal"):
         raw = _ts_text(node, src).strip()
         if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`" and "${" not in raw:
             return raw[1:-1]
@@ -600,18 +600,44 @@ def _ts_str_or_list(node: Node | None, src: bytes) -> list[str]:
             if val is not None:
                 out.append(val)
         return out
+    if node.type == "composite_literal":
+        body = node.child_by_field_name("body")
+        if body is not None:
+            out = []
+            for elem in body.named_children:
+                target = (
+                    elem.named_children[0]
+                    if elem.type == "literal_element" and elem.named_children
+                    else elem
+                )
+                val = _ts_str(target, src)
+                if val is not None:
+                    out.append(val)
+            return out
     return []
 
 
-def _unwrap_fluent_chain(node: Node, src: bytes) -> tuple[Node, list[tuple[Node, str, list[Node]]]]:
+def _unwrap_fluent_chain(
+    node: Node, src: bytes, constructors: tuple[str, ...] = ()
+) -> tuple[Node, list[tuple[Node, str, list[Node]]]]:
     """Unwrap ``a.b(...).c(...)`` into ``(root_node, [(call, method, args), ...])``."""
     steps: list[tuple[Node, str, list[Node]]] = []
     cur = node
     while cur.type == "call_expression":
         fn = cur.child_by_field_name("function")
-        if fn is None or fn.type not in ("field_expression", "member_expression"):
+        if fn is None or fn.type not in (
+            "field_expression",
+            "member_expression",
+            "selector_expression",
+        ):
             break
-        recv = fn.child_by_field_name("value") or fn.child_by_field_name("object")
+        if constructors and _matches_ctor(_ts_text(fn, src), constructors):
+            break
+        recv = (
+            fn.child_by_field_name("value")
+            or fn.child_by_field_name("object")
+            or fn.child_by_field_name("operand")
+        )
         prop = fn.child_by_field_name("field") or fn.child_by_field_name("property")
         if recv is None or prop is None:
             break
@@ -674,7 +700,12 @@ def _resolve_handler_symbol(
 ) -> tuple[str | None, str | None]:
     if handler_node is None:
         return None, None
-    if handler_node.type in ("identifier", "scoped_identifier", "member_expression"):
+    if handler_node.type in (
+        "identifier",
+        "scoped_identifier",
+        "member_expression",
+        "selector_expression",
+    ):
         raw = _ts_text(handler_node, src).strip()
         short = raw.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
         fq = file_symbols.get(short)
@@ -750,7 +781,7 @@ def _extract_fluent_routes_from_bytes(
         out_dest: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, str]:
         if expr.type in ("new_expression", "call_expression"):
-            root, steps = _unwrap_fluent_chain(expr, source_bytes)
+            root, steps = _unwrap_fluent_chain(expr, source_bytes, pack.builder_constructors)
         else:
             return False, ""
         base_prefix = _builder_root_prefix(
@@ -855,18 +886,24 @@ def _extract_fluent_routes_from_bytes(
         return True, cur_prefix
 
     def _walk(node: Node) -> None:
-        if node.type in ("variable_declarator", "let_declaration"):
+        if node.type in ("variable_declarator", "let_declaration", "var_spec"):
             name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
             val_n = node.child_by_field_name("value")
+            if val_n is not None and val_n.type == "expression_list":
+                val_n = val_n.named_children[0] if val_n.named_children else None
             if name_n is not None and name_n.type == "identifier" and val_n is not None:
                 vname = _ts_text(name_n, source_bytes)
                 matched, pref = _eval_expr(val_n, target_var=vname)
                 if matched:
                     builder_vars[vname] = pref
                     return
-        if node.type == "assignment_expression":
+        if node.type in ("assignment_expression", "short_var_declaration"):
             left_n = node.child_by_field_name("left")
             right_n = node.child_by_field_name("right")
+            if left_n is not None and left_n.type == "expression_list":
+                left_n = left_n.named_children[0] if len(left_n.named_children) == 1 else None
+            if right_n is not None and right_n.type == "expression_list":
+                right_n = right_n.named_children[0] if len(right_n.named_children) == 1 else None
             if left_n is not None and left_n.type == "identifier" and right_n is not None:
                 vname = _ts_text(left_n, source_bytes)
                 matched, pref = _eval_expr(right_n, target_var=vname)

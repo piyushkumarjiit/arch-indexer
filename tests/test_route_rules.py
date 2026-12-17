@@ -796,3 +796,54 @@ def test_koa_and_express_mixed_repo_disambiguation(tmp_path: Path) -> None:
         ("GET", "/exp-users", None),
         ("GET", "/exp-named", None),
     }
+
+
+def test_fiber_fluent_routes_groups_and_mount(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "go.mod",
+        "module example.com/fiberdemo\n\ngo 1.22\n\nrequire github.com/gofiber/fiber/v2 v2.52.0\n",
+    )
+    _write(
+        repo / "main.go",
+        (
+            "package main\n\n"
+            'import "github.com/gofiber/fiber/v2"\n\n'
+            "func listUsers(c *fiber.Ctx) error { return nil }\n"
+            "func createUser(c *fiber.Ctx) error { return nil }\n"
+            "func authMiddleware(c *fiber.Ctx) error { return c.Next() }\n"
+            "func adminStats(c *fiber.Ctx) error { return nil }\n"
+            "func handleCustom(c *fiber.Ctx) error { return nil }\n\n"
+            "func setup() *fiber.App {\n"
+            "\tapp := fiber.New()\n"
+            '\tapi := app.Group("/api")\n'
+            '\tapi.Get("/users", listUsers)\n'
+            '\tapi.Post("/users", authMiddleware, createUser)\n'
+            '\tapp.Add([]string{"PUT", "DELETE"}, "/items/:id", handleCustom)\n'
+            "\tadmin := fiber.New()\n"
+            '\tadmin.Get("/stats", adminStats)\n'
+            '\tapp.Mount("/admin", admin)\n'
+            '\tclient.Get("/not-a-route")\n'
+            "\treturn app\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert ("GET", "/api/users", "builtin:routes.fiber") in got
+    assert ("POST", "/api/users", "builtin:routes.fiber") in got
+    assert ("PUT", "/items/:id", "builtin:routes.fiber") in got
+    assert ("DELETE", "/items/:id", "builtin:routes.fiber") in got
+    assert ("GET", "/admin/stats", "builtin:routes.fiber") in got
+    assert all(r[1] != "/not-a-route" for r in got)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert by_route[("POST", "/api/users")]["symbol_fqname"] is not None
+    assert by_route[("POST", "/api/users")]["symbol_fqname"].endswith("createUser")
+
+    matrix = generate_coverage_matrix()
+    fiber_row = next(row for row in matrix if row["id"] == "builtin:routes.fiber")
+    assert fiber_row["language"] == "go"
+    assert fiber_row["primitive"] == "fluent_builder"
