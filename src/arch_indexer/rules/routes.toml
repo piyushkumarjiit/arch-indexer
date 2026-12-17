@@ -292,3 +292,40 @@ negative = [
   'gin::gin.Default().GET("/users", listUsers) -> NONE',
   'fiber::client.Get("/not-fiber", handler) -> NONE',
 ]
+
+[[pack]]
+id = "builtin:routes.poem"
+framework = "poem"
+language = "rust"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["poem"]
+import_prefixes = ["poem"]
+builder_constructors = ["Route::new", "Route::default"]
+mount_methods = ["nest"]
+
+[pack.route_methods]
+at = "SPEC_ARG"
+
+[pack.handler_wrappers]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+connect = "CONNECT"
+trace = "TRACE"
+any = "ANY"
+
+[pack.examples]
+positive = [
+  'poem::Route::new().at("/hello/:name", get(hello)) -> GET /hello/:name',
+  'poem::Route::new().at("/items", get(list).post(create)) -> GET /items, POST /items',
+  'poem::Route::new().nest("/api", Route::new().at("/ping", get(ping))) -> GET /api/ping',
+]
+negative = [
+  'axum::Router::new().route("/items", get(list)) -> NONE',
+  'poem::vec.at("/not-poem", get(x)) -> NONE',
+]

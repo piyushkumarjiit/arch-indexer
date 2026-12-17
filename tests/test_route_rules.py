@@ -928,3 +928,47 @@ def test_fiber_nested_group_call_does_not_mutate_parent_prefix(tmp_path: Path) -
         assert ("GET", "/users/health", "builtin:routes.fiber") not in got
     finally:
         store.close()
+
+
+def test_poem_fluent_builder_routes_and_negative_controls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        '[package]\nname = "demo-poem"\nversion = "0.1.0"\n[dependencies]\npoem = "3"\n',
+    )
+    _write(
+        repo / "src" / "main.rs",
+        (
+            "use poem::{get, handler, post, Route};\n\n"
+            '#[handler]\nfn hello() -> &\'static str { "hi" }\n'
+            '#[handler]\nfn list_items() -> &\'static str { "[]" }\n'
+            '#[handler]\nfn create_item() -> &\'static str { "ok" }\n'
+            '#[handler]\nfn ping() -> &\'static str { "pong" }\n\n'
+            "fn main() {\n"
+            '    let api = Route::new().at("/ping", get(ping));\n'
+            '    let v2 = Route::new().at("/v2/status", get(ping));\n'
+            "    let _app = Route::new()\n"
+            '        .at("/hello/:name", poem::get(hello))\n'
+            '        .at("/items", get(list_items).post(create_item))\n'
+            '        .nest("/api", api)\n'
+            '        .nest_no_strip("/v2", v2);\n'
+            "    let helper = FakeRoute::new();\n"
+            '    helper.at("/not-poem", get(hello));\n'
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert got == {
+        ("GET", "/hello/:name", "builtin:routes.poem"),
+        ("GET", "/items", "builtin:routes.poem"),
+        ("POST", "/items", "builtin:routes.poem"),
+        ("GET", "/api/ping", "builtin:routes.poem"),
+        ("GET", "/v2/status", "builtin:routes.poem"),
+    }
+    hello_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/hello/:name")
+    assert hello_ep["symbol_fqname"] is not None
+    assert hello_ep["symbol_fqname"].endswith("hello")
