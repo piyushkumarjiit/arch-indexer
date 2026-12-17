@@ -83,6 +83,7 @@ _EXPRESS_MOUNT_MARKER = re.compile(
     rb"""(?<![\w$])(?:express\s*\(|(?:express\.)?Router\s*\()|\.use\s*\(""",
 )
 _EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
+_HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
 _FASTIFY_ROUTE_MARKERS = (
     b"fastify",
@@ -3819,7 +3820,10 @@ class TypeScriptPlugin(LanguagePlugin):
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
-        is_hono_only = b"hono" in source_bytes and b"express" not in source_bytes
+        is_hono_only = bool(
+            _HONO_MODULE_MARKER.search(source_bytes)
+            and not _EXPRESS_MODULE_MARKER.search(source_bytes)
+        )
         scan_fastify = not is_test and b"astify" in source_bytes
         module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
         fastify_prefix = (

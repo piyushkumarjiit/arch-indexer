@@ -566,3 +566,73 @@ def test_fluent_builder_incremental_edit_equivalence(tmp_path: Path) -> None:
     inc_graph, _ = _index_entrypoints(repo, cache, force_full=False)
     full_graph, _ = _index_entrypoints(repo, tmp_path / "cache_full", force_full=True)
     assert _normalize_graph(inc_graph) == _normalize_graph(full_graph)
+
+
+def test_hono_wrapper_initializers_inline_mounts_and_express_disambiguation(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-mixed", "dependencies": {"hono": "^4.0.0", "express": "^4.19.0"}}\n',
+    )
+    _write(
+        repo / "src" / "factory.ts",
+        (
+            "import { Hono } from 'hono'\n"
+            "function listUsers(c: any) { return c.json([]) }\n"
+            "function listBooks(c: any) { return c.json([]) }\n"
+            "function getBook(c: any) { return c.json({}) }\n"
+            "function health(c: any) { return c.text('ok') }\n"
+            "function handleEvent(c: any) { return c.text('ok') }\n\n"
+            "export const createApp = () => {\n"
+            "  const app = new Hono().basePath('/api')\n"
+            "  app.get('/users', listUsers)\n"
+            "  app.route('/books', new Hono().get('/', listBooks).get('/:id', getBook))\n"
+            "  return app\n"
+            "}\n\n"
+            "const serve = (opts: any) => opts\n"
+            "const server = serve({ fetch: new Hono().get('/health', health).fetch })\n\n"
+            "let makeHandler: any\n"
+            "makeHandler = () => {\n"
+            "  const sub = new Hono()\n"
+            "  sub.post('/events', handleEvent)\n"
+            "  return sub\n"
+            "}\n"
+            "export { server, makeHandler }\n"
+        ),
+    )
+    _write(
+        repo / "src" / "cron.ts",
+        (
+            "import { Hono } from 'hono'\n"
+            "function listJobs(c: any) { return c.json([]) }\n"
+            "// validate cronExpression before scheduling\n"
+            "const cronApp = new Hono().basePath('/cron')\n"
+            "cronApp.get('/jobs', listJobs)\n"
+            "export default cronApp\n"
+        ),
+    )
+    _write(
+        repo / "src" / "honor_express.ts",
+        (
+            "function listHonor(_req: any, res: any) { res.json([]) }\n"
+            "export function registerHonorRoutes(router: any) {\n"
+            "  // honor cache headers\n"
+            "  router.get('/honor-roll', listHonor)\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert ("GET", "/api/users", "builtin:routes.hono") in got
+    assert ("GET", "/api/books", "builtin:routes.hono") in got
+    assert ("GET", "/api/books/:id", "builtin:routes.hono") in got
+    assert ("GET", "/health", "builtin:routes.hono") in got
+    assert ("POST", "/events", "builtin:routes.hono") in got
+    assert ("GET", "/cron/jobs", "builtin:routes.hono") in got
+    assert ("GET", "/jobs", None) not in got
+    assert ("GET", "/honor-roll", None) in got

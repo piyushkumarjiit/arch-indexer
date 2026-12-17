@@ -716,7 +716,11 @@ def _extract_fluent_routes_from_bytes(
             "rule_id": pack.id,
         }
 
-    def _eval_expr(expr: Node, target_var: str | None = None) -> tuple[bool, str]:
+    def _eval_expr(
+        expr: Node,
+        target_var: str | None = None,
+        out_dest: list[dict[str, Any]] | None = None,
+    ) -> tuple[bool, str]:
         if expr.type in ("new_expression", "call_expression"):
             root, steps = _unwrap_fluent_chain(expr, source_bytes)
         else:
@@ -728,11 +732,16 @@ def _extract_fluent_routes_from_bytes(
             return False, ""
 
         cur_prefix = base_prefix
-        dest = var_routes.setdefault(target_var, []) if target_var else top_routes
-        if target_var is None and root.type == "identifier":
-            rname = _ts_text(root, source_bytes)
-            if rname in builder_vars:
-                dest = var_routes.setdefault(rname, [])
+        if out_dest is not None:
+            dest = out_dest
+        elif target_var:
+            dest = var_routes.setdefault(target_var, [])
+        else:
+            dest = top_routes
+            if root.type == "identifier":
+                rname = _ts_text(root, source_bytes)
+                if rname in builder_vars:
+                    dest = var_routes.setdefault(rname, [])
 
         for call_node, mname, args in steps:
             if mname in pack.prefix_methods:
@@ -741,17 +750,21 @@ def _extract_fluent_routes_from_bytes(
                     cur_prefix = _join_route_path(cur_prefix, p)
             elif mname in pack.mount_methods and len(args) >= 2:
                 mp = _ts_str(args[0], source_bytes)
-                if mp is not None and args[1].type == "identifier":
-                    sub_var = _ts_text(args[1], source_bytes)
-                    if sub_var in var_routes or sub_var in builder_vars:
-                        mounted_vars.add(sub_var)
-                        mount_base = _join_route_path(cur_prefix, mp)
-                        for r in var_routes.get(sub_var, ()):
-                            cloned = dict(r)
-                            cloned["route_or_trigger"] = _join_route_path(
-                                mount_base, r["route_or_trigger"]
-                            )
-                            dest.append(cloned)
+                if mp is not None:
+                    mount_base = _join_route_path(cur_prefix, mp)
+                    sub_routes: list[dict[str, Any]] = []
+                    if args[1].type == "identifier":
+                        sub_var = _ts_text(args[1], source_bytes)
+                        if sub_var in var_routes or sub_var in builder_vars:
+                            mounted_vars.add(sub_var)
+                            sub_routes = [dict(r) for r in var_routes.get(sub_var, ())]
+                    elif args[1].type in ("new_expression", "call_expression"):
+                        _eval_expr(args[1], out_dest=sub_routes)
+                    for r in sub_routes:
+                        r["route_or_trigger"] = _join_route_path(
+                            mount_base, r["route_or_trigger"]
+                        )
+                        dest.append(r)
             elif mname.lower() in pack.route_methods:
                 spec = pack.route_methods[mname.lower()]
                 if spec == "SPEC_ARG" and len(args) >= 2:
@@ -794,7 +807,7 @@ def _extract_fluent_routes_from_bytes(
                 matched, pref = _eval_expr(val_n, target_var=vname)
                 if matched:
                     builder_vars[vname] = pref
-                return
+                    return
         if node.type == "assignment_expression":
             left_n = node.child_by_field_name("left")
             right_n = node.child_by_field_name("right")
@@ -803,7 +816,7 @@ def _extract_fluent_routes_from_bytes(
                 matched, pref = _eval_expr(right_n, target_var=vname)
                 if matched:
                     builder_vars[vname] = pref
-                return
+                    return
         if node.type == "call_expression":
             matched, _ = _eval_expr(node)
             if matched:
