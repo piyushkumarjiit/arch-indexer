@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Iterable, Iterator
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_c_sharp as tscsharp
@@ -16,6 +16,7 @@ from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.extract import extract_facts
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -48,6 +49,8 @@ _TYPE_NODE_KINDS = {
     "enum_declaration": "enum",
 }
 _STD_NS_PREFIXES = ("System", "Microsoft.CSharp")
+_NS_SCAN_RE = re.compile(r"(?m)^\s*namespace\s+([A-Za-z_][\w.]*)")
+_USING_SCAN_RE = re.compile(r"(?m)^\s*using\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;")
 
 
 def _text(node: Node | None, src: bytes) -> str:
@@ -221,6 +224,45 @@ class CSharpPlugin(LanguagePlugin):
     @property
     def has_tier1_indexer(self) -> bool:
         return False
+
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Widen partial Tier-2 to C# files sharing or importing changed namespaces."""
+        if not changed_rels or not path_by_rel:
+            return changed_rels
+        changed_ns: set[str] = set()
+        deleted_dirs: set[str] = set()
+        for rel in changed_rels:
+            p = path_by_rel.get(rel)
+            if p is None or not p.is_file():
+                deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                continue
+            changed_ns.update(_NS_SCAN_RE.findall(text))
+        if not changed_ns and not deleted_dirs:
+            return changed_rels
+
+        widened = set(changed_rels)
+        for rel, p in path_by_rel.items():
+            if rel in widened or not rel.endswith(".cs") or not p.is_file():
+                continue
+            if PurePosixPath(rel).parent.as_posix() in deleted_dirs:
+                widened.add(rel)
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            file_ns = set(_NS_SCAN_RE.findall(text))
+            file_usings = set(_USING_SCAN_RE.findall(text))
+            if (file_ns & changed_ns) or (file_usings & changed_ns):
+                widened.add(rel)
+        return sorted(widened)
 
     def detect(
         self, repo: Path, chunk_files: int = DEFAULT_CHUNK_FILES, *, include_tests: bool = False
@@ -449,6 +491,7 @@ class CSharpPlugin(LanguagePlugin):
                 type_by_name_sets.setdefault(sym["name"], set()).add(sym["fqname"])
             else:
                 local_non_types.add(sym["fqname"])
+                known_fqs.add(sym["fqname"])
         for fq in known_fqs - type_kinds.keys() - local_non_types:
             if "." in fq and fq.rsplit(".", 1)[0] in known_fqs:
                 continue
@@ -458,11 +501,63 @@ class CSharpPlugin(LanguagePlugin):
         }
         known_ns.update(build_fqname_prefixes(known_fqs))
 
+        # Forward context: parse sibling unit files during partial_tier2 without emitting them.
+        full_unit_files = (
+            symbol_context.get("unit_files", {}).get(unit.unit_id) if symbol_context else None
+        )
+        target_paths = {p.resolve() for p in unit.files}
+        sibling_paths = [p for p in (full_unit_files or ()) if p.resolve() not in target_paths]
+        sibling_trees: list[tuple[str, bytes, Node]] = []
+        for sib in sibling_paths:
+            sib_rel = _rel_to(sib, repo_root)
+            try:
+                sib_src = sib.read_bytes()
+            except OSError:
+                continue
+            sib_tree = self._parser.parse(sib_src)
+            sibling_trees.append((sib_rel, sib_src, sib_tree.root_node))
+            sib_ns = _primary_namespace(sib_tree.root_node, sib_src, "")
+            if sib_ns:
+                known_ns.add(sib_ns)
+            for tnode, tfq, tname, _ns in _walk_types(sib_tree.root_node, sib_src):
+                type_kinds[tfq] = _TYPE_NODE_KINDS[tnode.type]
+                known_fqs.add(tfq)
+                type_by_name_sets.setdefault(tname, set()).add(tfq)
+                tbody = tnode.child_by_field_name("body")
+                for member in tbody.children if tbody is not None else ():
+                    if member.type in ("method_declaration", "constructor_declaration"):
+                        mname = _text(member.child_by_field_name("name"), sib_src).strip()
+                        if mname:
+                            known_fqs.add(f"{tfq}.{mname}")
+        type_by_name = {name: sorted(fqs) for name, fqs in type_by_name_sets.items()}
+        known_ns.update(build_fqname_prefixes(known_fqs))
+
+        methods_by_type: dict[str, dict[str, str]] = {}
+        for fq in known_fqs:
+            if "." in fq:
+                owner, mname = fq.rsplit(".", 1)
+                methods_by_type.setdefault(owner, {})[mname] = fq
+
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
         relations: list[dict[str, Any]] = []
+        facts: list[dict[str, Any]] = []
         seen_rels: set[tuple[str, str, str]] = set()
+        base_map: dict[str, list[str]] = {}
 
+        for _srel, sib_src, sib_root in sibling_trees:
+            sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
+            for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
+                base_list = next((c for c in tnode.children if c.type == "base_list"), None)
+                for base_node in base_list.named_children if base_list is not None else ():
+                    raw_base = _base_type_name(base_node, sib_src)
+                    if raw_base:
+                        target_fq = self._resolve_base(
+                            raw_base, current_ns, sib_imp, sib_alias, known_fqs, type_by_name
+                        )
+                        base_map.setdefault(child_fq, []).append(target_fq)
+
+        parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
             try:
@@ -473,6 +568,7 @@ class CSharpPlugin(LanguagePlugin):
             imported_ns, aliases = self._extract_file_usings(
                 tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
             )
+            parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
             for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
@@ -482,6 +578,7 @@ class CSharpPlugin(LanguagePlugin):
                     target_fq = self._resolve_base(
                         raw_base, current_ns, imported_ns, aliases, known_fqs, type_by_name
                     )
+                    base_map.setdefault(child_fq, []).append(target_fq)
                     tkind = type_kinds.get(target_fq)
                     simple = target_fq.rsplit(".", 1)[-1]
                     is_iface = tkind == "interface" or (
@@ -509,6 +606,42 @@ class CSharpPlugin(LanguagePlugin):
                             }
                         )
 
+        for rel_path, src, root_node, imported_ns, aliases in parsed_files:
+            for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
+                self._extract_type_calls(
+                    tnode,
+                    src,
+                    rel_path,
+                    child_fq,
+                    current_ns,
+                    imported_ns,
+                    aliases,
+                    known_fqs,
+                    type_by_name,
+                    methods_by_type,
+                    base_map,
+                    references,
+                )
+
+            primary_ns = _primary_namespace(
+                root_node, src, str(unit.metadata.get("root_namespace") or "")
+            )
+            file_imports = dict(aliases)
+            for ns in imported_ns:
+                file_imports.setdefault(ns.rsplit(".", 1)[-1], ns)
+            facts.extend(
+                extract_facts(
+                    "csharp",
+                    rel_path,
+                    src,
+                    root_node,
+                    primary_ns,
+                    imports=file_imports,
+                    known_fqnames=known_fqs,
+                    known_names={k: v[0] for k, v in type_by_name.items() if len(v) == 1},
+                )
+            )
+
         return IndexResult(
             unit_id=unit.unit_id,
             tier=IndexingTier.TIER2,
@@ -522,7 +655,7 @@ class CSharpPlugin(LanguagePlugin):
             references=references,
             entrypoints=[],
             infra_artifacts=[],
-            facts=[],
+            facts=facts,
             symbol_relations=relations,
         )
 
@@ -547,3 +680,249 @@ class CSharpPlugin(LanguagePlugin):
             if len(matches) == 1:
                 return matches[0]
         return raw_base
+
+    @staticmethod
+    def _collect_usings_only(root: Node, src: bytes) -> tuple[list[str], dict[str, str]]:
+        imported_ns: list[str] = []
+        aliases: dict[str, str] = {}
+        kinds = ("identifier", "qualified_name", "generic_name")
+        for child in _iter_using_directives(root):
+            alias_node = child.child_by_field_name("name")
+            tnode = next(
+                (c for c in child.named_children if c != alias_node and c.type in kinds), None
+            )
+            target = _text(tnode, src).strip()
+            if not target:
+                continue
+            if alias_node is not None:
+                aliases[_text(alias_node, src).strip()] = target
+            else:
+                imported_ns.append(target)
+        return imported_ns, aliases
+
+    @staticmethod
+    def _resolve_method_on_type(
+        start: str | Iterable[str],
+        method_name: str,
+        methods_by_type: dict[str, dict[str, str]],
+        base_map: dict[str, list[str]],
+    ) -> str | None:
+        queue = [start] if isinstance(start, str) else list(start)
+        seen: set[str] = set()
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            hit = methods_by_type.get(cur, {}).get(method_name)
+            if hit:
+                return hit
+            queue.extend(base_map.get(cur, ()))
+        return None
+
+    @staticmethod
+    def _bind_params(plist: Node | None, src: bytes, res_type: Any, env: dict[str, str]) -> None:
+        for p in plist.named_children if plist is not None else ():
+            if p.type == "parameter":
+                pname = _text(p.child_by_field_name("name"), src).strip()
+                ptype = res_type(_text(p.child_by_field_name("type"), src))
+                if pname and ptype:
+                    env[pname] = ptype
+
+    @staticmethod
+    def _bind_var_decl(vdecl: Node | None, src: bytes, res_type: Any, env: dict[str, str]) -> None:
+        if vdecl is None:
+            return
+        declared = res_type(_text(vdecl.child_by_field_name("type"), src))
+        for decl in vdecl.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            vname = _text(decl.child_by_field_name("name"), src).strip()
+            val = decl.child_by_field_name("value") or next(
+                (c for c in decl.named_children if c.type == "object_creation_expression"), None
+            )
+            vtype = (
+                res_type(_text(val.child_by_field_name("type"), src))
+                if val is not None and val.type == "object_creation_expression"
+                else declared
+            )
+            if vname and vtype:
+                env[vname] = vtype
+
+    def _extract_type_calls(
+        self,
+        tnode: Node,
+        src: bytes,
+        rel_path: str,
+        type_fq: str,
+        current_ns: str,
+        imported_ns: list[str],
+        aliases: dict[str, str],
+        known_fqs: set[str],
+        type_by_name: dict[str, list[str]],
+        methods_by_type: dict[str, dict[str, str]],
+        base_map: dict[str, list[str]],
+        references: list[dict[str, Any]],
+    ) -> None:
+        def _res_type(raw: str) -> str:
+            cleaned = _strip_generics(raw).rstrip("?")
+            if not cleaned or cleaned == "var":
+                return ""
+            return self._resolve_base(
+                cleaned, current_ns, imported_ns, aliases, known_fqs, type_by_name
+            )
+
+        class_env: dict[str, str] = {}
+        for ch in tnode.children:
+            if ch.type == "parameter_list":
+                self._bind_params(ch, src, _res_type, class_env)
+
+        body = tnode.child_by_field_name("body")
+        if body is None:
+            return
+        for member in body.children:
+            if member.type == "field_declaration":
+                vdecl = next(
+                    (c for c in member.named_children if c.type == "variable_declaration"), None
+                )
+                self._bind_var_decl(vdecl, src, _res_type, class_env)
+            elif member.type == "property_declaration":
+                pname = _text(member.child_by_field_name("name"), src).strip()
+                ptype = _res_type(_text(member.child_by_field_name("type"), src))
+                if pname and ptype:
+                    class_env[pname] = ptype
+            elif member.type == "constructor_declaration":
+                ctor_params: dict[str, str] = {}
+                self._bind_params(
+                    member.child_by_field_name("parameters"), src, _res_type, ctor_params
+                )
+                cbody = member.child_by_field_name("body")
+                if cbody is not None:
+                    stack = [cbody]
+                    while stack:
+                        cur = stack.pop()
+                        if cur.type == "assignment_expression":
+                            lhs = (
+                                _text(cur.child_by_field_name("left"), src)
+                                .strip()
+                                .removeprefix("this.")
+                            )
+                            rhs = cur.child_by_field_name("right")
+                            if rhs is not None and rhs.type == "identifier":
+                                rname = _text(rhs, src).strip()
+                                if rname in ctor_params and lhs and lhs not in class_env:
+                                    class_env[lhs] = ctor_params[rname]
+                        stack.extend(cur.children)
+
+        for member in body.children:
+            if member.type not in ("method_declaration", "constructor_declaration"):
+                continue
+            mname = _text(member.child_by_field_name("name"), src).strip()
+            if not mname:
+                continue
+            enclosing_fq = f"{type_fq}.{mname}"
+            env = dict(class_env)
+            self._bind_params(member.child_by_field_name("parameters"), src, _res_type, env)
+            mbody = member.child_by_field_name("body") or next(
+                (c for c in member.children if c.type == "arrow_expression_clause"), None
+            )
+            if mbody is not None:
+                self._walk_method_calls(
+                    mbody,
+                    src,
+                    rel_path,
+                    type_fq,
+                    enclosing_fq,
+                    env,
+                    _res_type,
+                    known_fqs,
+                    methods_by_type,
+                    base_map,
+                    references,
+                )
+
+    def _walk_method_calls(
+        self,
+        mbody: Node,
+        src: bytes,
+        rel_path: str,
+        type_fq: str,
+        enclosing_fq: str,
+        env: dict[str, str],
+        res_type: Any,
+        known_fqs: set[str],
+        methods_by_type: dict[str, dict[str, str]],
+        base_map: dict[str, list[str]],
+        references: list[dict[str, Any]],
+    ) -> None:
+        stack = [mbody]
+        while stack:
+            cur = stack.pop()
+            if cur.type == "variable_declaration":
+                self._bind_var_decl(cur, src, res_type, env)
+            elif cur.type == "object_creation_expression":
+                tname = res_type(_text(cur.child_by_field_name("type"), src))
+                if tname and tname in known_fqs:
+                    simple = tname.rsplit(".", 1)[-1]
+                    ctor_fq = f"{tname}.{simple}"
+                    target = ctor_fq if ctor_fq in known_fqs else tname
+                    references.append(
+                        {
+                            "file_path": rel_path,
+                            "line": cur.start_point[0] + 1,
+                            "col": cur.start_point[1],
+                            "symbol_fqname": target,
+                            "ref_kind": "call",
+                            "enclosing_fqname": enclosing_fq,
+                            "ref_role": "constructor_call",
+                        }
+                    )
+            elif cur.type == "invocation_expression":
+                fn = cur.child_by_field_name("function")
+                target_fq: str | None = None
+                if fn is not None and fn.type in ("identifier", "generic_name"):
+                    target_fq = self._resolve_method_on_type(
+                        type_fq, _strip_generics(_text(fn, src)), methods_by_type, base_map
+                    )
+                elif fn is not None and fn.type in (
+                    "member_access_expression",
+                    "conditional_access_expression",
+                ):
+                    if fn.type == "member_access_expression":
+                        recv_txt = _text(fn.child_by_field_name("expression"), src).strip()
+                        m_name = _strip_generics(_text(fn.child_by_field_name("name"), src))
+                    else:
+                        recv_txt = _text(fn.child_by_field_name("condition"), src).strip()
+                        bind = next(
+                            (c for c in fn.named_children if c.type == "member_binding_expression"),
+                            None,
+                        )
+                        m_name = (
+                            _strip_generics(_text(bind.child_by_field_name("name"), src))
+                            if bind
+                            else ""
+                        )
+                    recv_clean = recv_txt.removeprefix("this.").strip()
+                    if recv_txt == "base":
+                        start_types: str | list[str] = base_map.get(type_fq, [])
+                    elif recv_txt == "this":
+                        start_types = type_fq
+                    else:
+                        start_types = env.get(recv_clean) or res_type(recv_clean)
+                    if start_types and m_name:
+                        target_fq = self._resolve_method_on_type(
+                            start_types, m_name, methods_by_type, base_map
+                        )
+                if target_fq and target_fq in known_fqs:
+                    references.append(
+                        {
+                            "file_path": rel_path,
+                            "line": cur.start_point[0] + 1,
+                            "col": cur.start_point[1],
+                            "symbol_fqname": target_fq,
+                            "ref_kind": "call",
+                            "enclosing_fqname": enclosing_fq,
+                            "ref_role": "method_call",
+                        }
+                    )
+            stack.extend(reversed(cur.children))

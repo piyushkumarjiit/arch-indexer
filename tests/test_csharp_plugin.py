@@ -295,3 +295,467 @@ def test_csharp_positional_record_namespace_using_and_type_resolution(tmp_path: 
         (r["file_path"], r["symbol_fqname"]) for r in res.references if r["ref_kind"] == "import"
     }
     assert ("PartA.cs", "Domain.Models") in import_refs
+
+
+def test_csharp_di_controller_interface_service_reach(tmp_path: Path) -> None:
+    """Red-on-base: Controller -> IOrderService -> OrderService reach via ctor & primary-ctor DI."""
+    from arch_indexer.reach import query_reach
+
+    (tmp_path / "App.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Web" />\n', encoding="utf-8"
+    )
+    (tmp_path / "IOrderService.cs").write_text(
+        "namespace Api.Contracts;\n\n"
+        "public interface IOrderService\n"
+        "{\n"
+        "    void Create(string item);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AuditHelper.cs").write_text(
+        "namespace Api.Services;\n\n"
+        "public class AuditHelper\n"
+        "{\n"
+        "    public void Record(string item) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "OrderService.cs").write_text(
+        "using Api.Contracts;\n\n"
+        "namespace Api.Services;\n\n"
+        "public class OrderService : IOrderService\n"
+        "{\n"
+        "    /// <summary>Creates an order and records audit.</summary>\n"
+        "    public void Create(string item)\n"
+        "    {\n"
+        "        var helper = new AuditHelper();\n"
+        "        helper.Record(item);\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "OrderController.cs").write_text(
+        "using Api.Contracts;\n\n"
+        "namespace Api.Controllers;\n\n"
+        "public class OrderController\n"
+        "{\n"
+        "    private readonly IOrderService _svc;\n\n"
+        "    public OrderController(IOrderService svc)\n"
+        "    {\n"
+        "        _svc = svc;\n"
+        "    }\n\n"
+        "    public void Post(string item)\n"
+        "    {\n"
+        "        _svc.Create(item);\n"
+        "    }\n"
+        "}\n\n"
+        "public class BillingController(IOrderService primarySvc)\n"
+        "{\n"
+        "    public void Post(string item)\n"
+        "    {\n"
+        "        primarySvc.Create(item);\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    rc = run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache")
+    assert rc in (0, 2)
+
+    import sqlite3
+
+    conn = sqlite3.connect(next((tmp_path / ".cache").rglob("index.db")))
+    try:
+        call_refs = {
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                'SELECT file_path, symbol_fqname, ref_role FROM "references" '
+                "WHERE ref_kind = 'call'"
+            ).fetchall()
+        }
+        assert (
+            "OrderController.cs",
+            "Api.Contracts.IOrderService.Create",
+            "method_call",
+        ) in call_refs
+        assert (
+            "OrderService.cs",
+            "Api.Services.AuditHelper.Record",
+            "method_call",
+        ) in call_refs
+        assert (
+            "OrderService.cs",
+            "Api.Services.AuditHelper",
+            "constructor_call",
+        ) in call_refs
+
+        doc = conn.execute(
+            "SELECT docstring FROM symbols WHERE fqname = 'Api.Services.OrderService.Create'"
+        ).fetchone()
+        assert doc is not None and doc[0] is not None and "Creates an order" in doc[0]
+
+        # PR-W2-C2a will emit ASP.NET Core entrypoints; seed them here to verify reach end-to-end.
+        conn.executemany(
+            "INSERT INTO entrypoints "
+            "(kind, name, method, route_or_trigger, file_path, line, symbol_fqname) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "http",
+                    "Post",
+                    "POST",
+                    "/api/orders",
+                    "OrderController.cs",
+                    13,
+                    "Api.Controllers.OrderController.Post",
+                ),
+                (
+                    "http",
+                    "Post",
+                    "POST",
+                    "/api/billing",
+                    "OrderController.cs",
+                    21,
+                    "Api.Controllers.BillingController.Post",
+                ),
+            ],
+        )
+        conn.commit()
+        result = query_reach(conn, "Api.Services.AuditHelper.Record")
+        callers = {chain["entrypoint"]["symbol_fqname"] for chain in result["chains"]}
+        assert "Api.Controllers.OrderController.Post" in callers
+        assert "Api.Controllers.BillingController.Post" in callers
+    finally:
+        conn.close()
+
+
+def test_csharp_partial_tier2_two_direction_edit_equiv(tmp_path: Path) -> None:
+    """Red-on-base: two-direction C# partial Tier-2 edit-equivalence (forward & reverse)."""
+    import shutil
+
+    def _run_and_read(repo: Path, cache: Path, docs: Path, *, force_full: bool) -> dict:
+        rc = run_index(
+            repo,
+            cache_dir=str(cache),
+            docs_dir=str(docs),
+            offline=True,
+            force_full=force_full,
+        )
+        assert rc in (0, 2)
+        return json.loads((docs / "graph.json").read_text(encoding="utf-8"))
+
+    repo = tmp_path / "inc" / "app"
+    repo.mkdir(parents=True)
+    (repo / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk" />\n', encoding="utf-8")
+    iface_file = repo / "IWorker.cs"
+    iface_file.write_text(
+        "namespace App.Core;\n\npublic interface IWorker\n{\n    void Run();\n}\n",
+        encoding="utf-8",
+    )
+    impl_file = repo / "Worker.cs"
+    impl_file.write_text(
+        "using App.Core;\n\n"
+        "namespace App.Impl;\n\n"
+        "public class Worker : IWorker\n"
+        "{\n"
+        "    public void Run() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    caller_file = repo / "Runner.cs"
+    caller_file.write_text(
+        "using App.Core;\n\n"
+        "namespace App.Host;\n\n"
+        "public class Runner(IWorker worker)\n"
+        "{\n"
+        "    public void Execute() { worker.Run(); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    inc_cache = tmp_path / "inc_cache"
+    inc_docs = tmp_path / "inc_docs"
+    _run_and_read(repo, inc_cache, inc_docs, force_full=True)
+
+    # Direction 1 (forward context): edit Runner.cs; must still resolve IWorker.Run from IWorker.cs.
+    caller_file.write_text(
+        caller_file.read_text(encoding="utf-8") + "\n// touch\n",
+        encoding="utf-8",
+    )
+    inc_graph_fwd = _run_and_read(repo, inc_cache, inc_docs, force_full=False)
+    full_fwd = tmp_path / "full_fwd" / "app"
+    shutil.copytree(repo, full_fwd)
+    full_graph_fwd = _run_and_read(
+        full_fwd, tmp_path / "ff_cache", tmp_path / "ff_docs", force_full=True
+    )
+    assert inc_graph_fwd == full_graph_fwd
+
+    # Direction 2 (reverse widening): edit IWorker.cs to add a new method; Worker.cs & Runner.cs
+    # must stay edit-equivalent with a fresh full index.
+    iface_file.write_text(
+        "namespace App.Core;\n\n"
+        "public interface IWorker\n"
+        "{\n"
+        "    void Run();\n"
+        "    void Stop();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    inc_graph_rev = _run_and_read(repo, inc_cache, inc_docs, force_full=False)
+    full_rev = tmp_path / "full_rev" / "app"
+    shutil.copytree(repo, full_rev)
+    full_graph_rev = _run_and_read(
+        full_rev, tmp_path / "fr_cache", tmp_path / "fr_docs", force_full=True
+    )
+    assert inc_graph_rev == full_graph_rev
+
+
+def test_csharp_ast_roles_and_facts(tmp_path: Path) -> None:
+    """Red-on-base: ast_roles and facts/extract support for C#."""
+    from arch_indexer.core.ast_roles import RefRole, classify_ast_roles
+    from arch_indexer.facts import extract_facts
+
+    src = (
+        "using Api.Core;\n"
+        "namespace Api;\n"
+        "[ApiController]\n"
+        "public class Demo\n"
+        "{\n"
+        "    private readonly IService _svc;\n"
+        "    public void Handle(int id)\n"
+        "    {\n"
+        "        var x = new Helper();\n"
+        "        _svc.Run(id);\n"
+        "    }\n"
+        "}\n"
+    )
+    # line 1 col 6 -> Api (import); line 3 col 1 -> ApiController (annotation);
+    # line 9 col 20 -> Helper (constructor_call); line 10 col 13 -> Run (method_call)
+    roles = classify_ast_roles(src, "csharp", [(1, 6), (3, 1), (9, 20), (10, 13)])
+    assert roles[(1, 6)] == RefRole.IMPORT
+    assert roles[(3, 1)] == RefRole.ANNOTATION
+    assert roles[(9, 20)] == RefRole.CONSTRUCTOR_CALL
+    assert roles[(10, 13)] == RefRole.METHOD_CALL
+
+    tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
+    facts = extract_facts(
+        "csharp",
+        "Demo.cs",
+        src.encode("utf-8"),
+        tree.root_node,
+        "Api",
+        known_fqnames={"Api.Core.IService", "Api.Core.IService.Run", "Api.Helper"},
+        known_names={"IService": "Api.Core.IService", "Helper": "Api.Helper"},
+    )
+    kinds = {(f["kind"], f["name_text"]) for f in facts}
+    assert ("decorator", "ApiController") in kinds
+    assert ("call", "Helper") in kinds
+    assert ("call", "_svc.Run") in kinds
+    svc_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "_svc.Run")
+    assert svc_call["name_fqname"] == "Api.Core.IService.Run"
+
+
+def test_csharp_tier2_inheritance_base_and_generics(tmp_path: Path) -> None:
+    from arch_indexer.plugins.base import IndexUnit
+
+    a_ctrl = tmp_path / "AController.cs"
+    a_ctrl.write_text(
+        "namespace App;\n"
+        "public class AController(ChildService svc)\n"
+        "{\n"
+        "    public void Handle(ChildService? opt)\n"
+        "    {\n"
+        "        svc.BaseMethod();\n"
+        "        svc.Get<int>();\n"
+        "        opt?.Get<int>();\n"
+        "        Local<int>();\n"
+        "    }\n"
+        "    private void Local<T>() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    base_svc = tmp_path / "BaseService.cs"
+    base_svc.write_text(
+        "namespace App;\n"
+        "public class BaseService\n"
+        "{\n"
+        "    public void BaseMethod() {}\n"
+        "    public virtual void Save() {}\n"
+        "    public void Get<T>() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    child_svc = tmp_path / "ChildService.cs"
+    child_svc.write_text(
+        "namespace App;\n"
+        "public class ChildService : BaseService\n"
+        "{\n"
+        "    public override void Save()\n"
+        "    {\n"
+        "        base.Save();\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    unit = IndexUnit(
+        unit_id="csharp:app",
+        name="app",
+        language="csharp",
+        root_dir=tmp_path,
+        files=[a_ctrl, base_svc, child_svc],
+    )
+    result = CSharpPlugin().index_unit_tier2(unit)
+    calls = [
+        (r["enclosing_fqname"], r["symbol_fqname"])
+        for r in result.references
+        if r["ref_kind"] == "call"
+    ]
+
+    assert ("App.AController.Handle", "App.BaseService.BaseMethod") in calls
+    assert calls.count(("App.AController.Handle", "App.BaseService.Get")) == 2
+    assert ("App.AController.Handle", "App.AController.Local") in calls
+    assert ("App.ChildService.Save", "App.BaseService.Save") in calls
+    assert ("App.ChildService.Save", "App.ChildService.Save") not in calls
+
+
+def test_csharp_facts_edge_cases() -> None:
+    from arch_indexer.facts import extract_facts
+
+    src = (
+        "namespace Api\n"
+        "{\n"
+        "    using CoreAlias = Api.Core;\n"
+        "    public class Demo(IService? psvc)\n"
+        "    {\n"
+        "        private readonly IService? _svc;\n"
+        "        public IService? PropSvc { get; }\n"
+        "        public void Handle(IService? paramSvc, OrderHandler handler, "
+        "string path, WebApp app)\n"
+        "        {\n"
+        "            IService? localSvc = null;\n"
+        "            _svc.Run();\n"
+        "            PropSvc.Run();\n"
+        "            psvc.Run();\n"
+        "            paramSvc.Run();\n"
+        "            localSvc.Run();\n"
+        "            _svc.Get<Order>();\n"
+        "            _svc?.Get<Order>();\n"
+        "            Helper<Order>();\n"
+        '            app.MapGet("/orders", handler.GetOrders);\n'
+        '            if (path.StartsWith("/api") || path.Equals("/health")) {}\n'
+        "        }\n"
+        "        private void Helper<T>() {}\n"
+        "    }\n"
+        "}\n"
+    )
+    tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
+    facts = extract_facts(
+        "csharp",
+        "Demo.cs",
+        src.encode("utf-8"),
+        tree.root_node,
+        "Api",
+        known_fqnames={
+            "Api.Core.IService",
+            "Api.Core.IService.Run",
+            "Api.Core.IService.Get",
+            "Api.OrderHandler",
+            "Api.OrderHandler.GetOrders",
+            "Api.Demo.Helper",
+        },
+        known_names={
+            "IService": "Api.Core.IService",
+            "OrderHandler": "Api.OrderHandler",
+        },
+    )
+
+    imports = [f for f in facts if f["kind"] == "import"]
+    assert any(
+        f["name_text"] == "Api.Core"
+        and json.loads(f["args_json"] or "{}").get("alias") == "CoreAlias"
+        for f in imports
+    )
+
+    calls = [(f["name_text"], f["name_fqname"]) for f in facts if f["kind"] == "call"]
+    for target in ("_svc.Run", "PropSvc.Run", "psvc.Run", "paramSvc.Run", "localSvc.Run"):
+        assert (target, "Api.Core.IService.Run") in calls
+    assert calls.count(("_svc.Get", "Api.Core.IService.Get")) == 2
+    assert ("Helper", "Api.Demo.Helper") in calls
+
+    registers = [f for f in facts if f["kind"] == "register"]
+    assert any(
+        f["name_text"] == "app.MapGet"
+        and any(
+            a.get("kind") == "ref" and a.get("ref_fqname") == "Api.OrderHandler.GetOrders"
+            for a in json.loads(f["args_json"] or "[]")
+        )
+        for f in registers
+    )
+
+    compares = {(f["name_text"], f["receiver_text"]) for f in facts if f["kind"] == "compare"}
+    assert ("path", "prefix") in compares
+    assert ("path", "eq") in compares
+
+
+def test_csharp_named_args_and_ast_roles_generics_nullable() -> None:
+    from arch_indexer.core.ast_roles import RefRole, classify_ast_roles
+    from arch_indexer.facts import extract_facts
+
+    src = (
+        "namespace Api;\n"
+        '[Authorize(Roles = "Admin")]\n'
+        '[HttpGet(Name: "x")]\n'
+        "public class C\n"
+        "{\n"
+        "    private IService? _svc;\n"
+        "    public IService? Svc { get; }\n"
+        "    public List<Order> Handle(IService? opt)\n"
+        "    {\n"
+        '        Foo(bar: "baz");\n'
+        "        Local<int>();\n"
+        "        _svc.Get<int>();\n"
+        "        opt?.Get<int>();\n"
+        "        Bar(x = 1);\n"
+        "        return new List<Order>();\n"
+        "    }\n"
+        "}\n"
+    )
+    roles = classify_ast_roles(
+        src,
+        "csharp",
+        [
+            (6, 12),  # IService in field
+            (7, 11),  # IService in property
+            (8, 11),  # List in method return
+            (8, 16),  # Order in method return type arg
+            (8, 30),  # IService in param
+            (11, 8),  # Local in Local<int>()
+            (12, 13),  # Get in _svc.Get<int>()
+            (13, 13),  # Get in opt?.Get<int>()
+        ],
+    )
+    assert roles[(6, 12)] == RefRole.TYPE_REF
+    assert roles[(7, 11)] == RefRole.TYPE_REF
+    assert roles[(8, 11)] == RefRole.TYPE_REF
+    assert roles[(8, 16)] == RefRole.TYPE_REF
+    assert roles[(8, 30)] == RefRole.TYPE_REF
+    assert roles[(11, 8)] == RefRole.METHOD_CALL
+    assert roles[(12, 13)] == RefRole.METHOD_CALL
+    assert roles[(13, 13)] == RefRole.METHOD_CALL
+
+    tree = Parser(Language(tscsharp.language())).parse(src.encode("utf-8"))
+    facts = extract_facts("csharp", "C.cs", src.encode("utf-8"), tree.root_node, "Api")
+    decs = {
+        f["name_text"]: json.loads(f["args_json"] or "[]")
+        for f in facts
+        if f["kind"] == "decorator"
+    }
+    assert decs["Authorize"] == [{"kind": "literal", "name": "Roles", "pos": 0, "text": '"Admin"'}]
+    assert decs["HttpGet"] == [{"kind": "literal", "name": "Name", "pos": 0, "text": '"x"'}]
+    foo_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Foo")
+    assert json.loads(foo_call["args_json"] or "[]") == [
+        {"kind": "literal", "name": "bar", "pos": 0, "text": '"baz"'}
+    ]
+    bar_call = next(f for f in facts if f["kind"] == "call" and f["name_text"] == "Bar")
+    assert json.loads(bar_call["args_json"] or "[]") == [{"kind": "other", "pos": 0, "text": "x=1"}]
