@@ -28,6 +28,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import tree_sitter_c_sharp as tscsharp
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
@@ -84,6 +85,15 @@ _CLASS_NODES = {
     "java": frozenset(
         {"class_declaration", "interface_declaration", "record_declaration", "enum_declaration"}
     ),
+    "csharp": frozenset(
+        {
+            "class_declaration",
+            "interface_declaration",
+            "struct_declaration",
+            "record_declaration",
+            "enum_declaration",
+        }
+    ),
     "go": frozenset({"type_spec"}),
     "rust": frozenset({"struct_item", "enum_item", "trait_item"}),
 }
@@ -93,6 +103,7 @@ _FUNCTION_NODES = {
         {"function_declaration", "generator_function_declaration", "method_definition"}
     ),
     "java": frozenset({"method_declaration", "constructor_declaration"}),
+    "csharp": frozenset({"method_declaration", "constructor_declaration"}),
     "go": frozenset({"function_declaration", "method_declaration"}),
     "rust": frozenset({"function_item"}),
 }
@@ -161,6 +172,8 @@ def _language(key: str) -> Language:
         return Language(tsgo.language())
     if key == "rust":
         return Language(tsrust.language())
+    if key == "csharp":
+        return Language(tscsharp.language())
     return Language(tsjava.language())
 
 
@@ -173,7 +186,7 @@ def _query(key: str) -> Query:
 def _grammar_key(language: str, rel_path: str) -> str | None:
     if language == "typescript":
         return "tsx" if rel_path.endswith((".tsx", ".jsx", ".js", ".mjs", ".cjs")) else "typescript"
-    return language if language in ("python", "java", "go", "rust") else None
+    return language if language in ("python", "java", "go", "rust", "csharp") else None
 
 
 def _text(node: Node | None, source: bytes) -> str:
@@ -389,6 +402,27 @@ class _Extractor:
                 self._go_import(node, imports, specs)
             elif self.language == "rust" and node.type == "use_declaration":
                 self._rust_import(node, imports, specs)
+            elif self.language == "csharp" and node.type == "using_directive":
+                alias_node = node.child_by_field_name("name")
+                tnode = next(
+                    (
+                        c
+                        for c in node.named_children
+                        if c != alias_node
+                        and c.type in ("identifier", "qualified_name", "generic_name")
+                    ),
+                    None,
+                )
+                raw = _text(tnode, self.source).strip()
+                if raw:
+                    key = (
+                        _text(alias_node, self.source).strip()
+                        if alias_node
+                        else raw.rsplit(".", 1)[-1]
+                    )
+                    if key:
+                        imports[key] = raw
+                    specs.append((node, raw, None))
         imports.update(self._explicit_imports)
         self.imports = imports
         self.import_specs = specs
@@ -508,8 +542,8 @@ class _Extractor:
         candidates.append(f"{self.module}.{text}" if self.module else text)
         if class_fq and head not in _SELF_NAMES:
             candidates.append(f"{class_fq}.{text}")
-        if self.names and "." not in text and text not in local_names and text in self.names:
-            candidates.append(self.names[text])
+        if self.names and head not in local_names and head in self.names:
+            candidates.append(self.names[head] + suffix)
         if self.known is None:
             return candidates[0] if candidates else None
         for candidate in candidates:
@@ -619,7 +653,10 @@ class _Extractor:
                     pname = _text(pat, self.source)
                     if pname and pat is not None and pat.type == "identifier":
                         out.append(pname)
-            elif self.language == "java" and child.type == "formal_parameter":
+            elif self.language in ("java", "csharp") and child.type in (
+                "formal_parameter",
+                "parameter",
+            ):
                 pname = _text(child.child_by_field_name("name"), self.source)
                 if pname:
                     out.append(pname)
@@ -698,6 +735,20 @@ class _Extractor:
                         vname = _text(child, self.source)
                         if vname and vname != "_":
                             names.add(vname)
+        elif self.language == "csharp":
+            if node.type == "variable_declaration":
+                for decl in node.named_children:
+                    if decl.type == "variable_declarator":
+                        vname = _text(decl.child_by_field_name("name"), self.source)
+                        if vname:
+                            names.add(vname)
+            elif node.type in ("foreach_statement", "catch_declaration"):
+                vname = _text(
+                    node.child_by_field_name("left") or node.child_by_field_name("name"),
+                    self.source,
+                )
+                if vname:
+                    names.add(vname)
         elif self.language == "rust" and node.type in ("let_declaration", "for_expression"):
             names.update(_pattern_identifiers(node.child_by_field_name("pattern"), self.source))
 
@@ -709,16 +760,36 @@ class _Extractor:
         if cached is not None:
             return cached
         found: list[tuple[str, int, str]] = []
-        if self.language == "java" and scope is not None:
-            # Class fields (e.g. DI services / WebClient / RestTemplate) act like aliases.
+        if self.language in ("java", "csharp") and scope is not None:
+            # Class fields (and C# 12 primary-constructor params) act like aliases.
             cur = scope.parent
             while cur is not None:
-                if cur.type in _CLASS_NODES["java"]:
+                if cur.type in _CLASS_NODES[self.language]:
+                    if self.language == "csharp":
+                        for ch in cur.children:
+                            if ch.type == "parameter_list":
+                                for p in ch.named_children:
+                                    if p.type == "parameter":
+                                        pname = _text(p.child_by_field_name("name"), self.source)
+                                        ptype = _strip_generics(
+                                            _text(p.child_by_field_name("type"), self.source)
+                                        )
+                                        if pname and ptype:
+                                            found.append((pname, p.start_point[0], ptype))
                     body = cur.child_by_field_name("body")
                     if body is not None:
                         for member in body.named_children:
                             if member.type == "field_declaration":
                                 self._collect_java_field_alias(member, found)
+                            elif (
+                                self.language == "csharp" and member.type == "property_declaration"
+                            ):
+                                pname = _text(member.child_by_field_name("name"), self.source)
+                                ptype = _strip_generics(
+                                    _text(member.child_by_field_name("type"), self.source)
+                                )
+                                if pname and ptype:
+                                    found.append((pname, member.start_point[0], ptype))
                     break
                 cur = cur.parent
         stack = list(reversed(owner.children))
@@ -736,15 +807,22 @@ class _Extractor:
         return found
 
     def _collect_java_field_alias(self, node: Node, found: list[tuple[str, int, str]]) -> None:
-        declared = _strip_generics(_text(node.child_by_field_name("type"), self.source))
+        vdecl = next(
+            (c for c in node.named_children if c.type == "variable_declaration"),
+            node,
+        )
+        declared = _strip_generics(_text(vdecl.child_by_field_name("type"), self.source))
         if not declared or declared == "var":
             return
         row = node.start_point[0]
-        for declarator in node.named_children:
+        for declarator in vdecl.named_children:
             if declarator.type != "variable_declarator":
                 continue
             name = _text(declarator.child_by_field_name("name"), self.source)
-            value = declarator.child_by_field_name("value")
+            value = declarator.child_by_field_name("value") or next(
+                (c for c in declarator.named_children if c.type == "object_creation_expression"),
+                None,
+            )
             type_text = declared
             if value is not None and value.type == "object_creation_expression":
                 type_text = _strip_generics(_text(value.child_by_field_name("type"), self.source))
@@ -775,14 +853,21 @@ class _Extractor:
                     callee = ""
                 if callee:
                     found.append((_text(name, self.source), row, callee))
-        elif self.language == "java":
-            if node.type == "local_variable_declaration":
+        elif self.language in ("java", "csharp"):
+            if node.type in ("local_variable_declaration", "variable_declaration"):
                 declared = _strip_generics(_text(node.child_by_field_name("type"), self.source))
                 for declarator in node.named_children:
                     if declarator.type != "variable_declarator":
                         continue
                     name = _text(declarator.child_by_field_name("name"), self.source)
-                    value = declarator.child_by_field_name("value")
+                    value = declarator.child_by_field_name("value") or next(
+                        (
+                            c
+                            for c in declarator.named_children
+                            if c.type == "object_creation_expression"
+                        ),
+                        None,
+                    )
                     type_text = declared
                     if value is not None and value.type == "object_creation_expression":
                         type_text = _strip_generics(
@@ -790,7 +875,7 @@ class _Extractor:
                         )
                     if name and type_text and type_text != "var":
                         found.append((name, row, type_text))
-            elif node.type == "formal_parameter":
+            elif node.type in ("formal_parameter", "parameter"):
                 name = _text(node.child_by_field_name("name"), self.source)
                 type_text = _strip_generics(_text(node.child_by_field_name("type"), self.source))
                 if name and type_text:
@@ -915,6 +1000,12 @@ class _Extractor:
         mod_fq: str | None = None,
     ) -> dict[str, Any]:
         name: str | None = None
+        if self.language == "csharp" and node.type in ("argument", "attribute_argument"):
+            nc = node.child_by_field_name("name_colon") or node.child_by_field_name("name_equals")
+            if nc is not None:
+                name = _text(nc.child_by_field_name("name") or nc, self.source).rstrip(":= ")
+            if node.named_children:
+                node = node.named_children[-1]
         if self.language == "python" and node.type == "keyword_argument":
             name = _text(node.child_by_field_name("name"), self.source)
             value = node.child_by_field_name("value")
@@ -1627,6 +1718,27 @@ class _Extractor:
 
     def _callee_parts(self, call: Node, callee: Node) -> tuple[str, str | None, bool]:
         """(callee text, receiver text, is constructor call)."""
+        if self.language == "csharp":
+            if call.type == "object_creation_expression":
+                return _strip_generics(_compact(_text(callee, self.source))), None, True
+            if callee.type == "member_access_expression":
+                receiver_node = callee.child_by_field_name("expression")
+                name = _text(callee.child_by_field_name("name"), self.source)
+                if receiver_node is None:
+                    return name, None, False
+                receiver = _compact(_text(receiver_node, self.source))
+                return (f"{receiver}.{name}" if "(" not in receiver else name), receiver, False
+            if callee.type == "conditional_access_expression":
+                receiver_node = callee.child_by_field_name("condition")
+                binding = next(
+                    (c for c in callee.named_children if c.type == "member_binding_expression"),
+                    None,
+                )
+                name = _text(binding.child_by_field_name("name"), self.source) if binding else ""
+                if receiver_node is None:
+                    return name, None, False
+                receiver = _compact(_text(receiver_node, self.source))
+                return (f"{receiver}.{name}" if "(" not in receiver else name), receiver, False
         if self.language == "java":
             if call.type == "object_creation_expression":
                 return _strip_generics(_compact(_text(callee, self.source))), None, True
@@ -1717,7 +1829,7 @@ class _Extractor:
         self, node: Node, captures: dict[str, list[Node]], root: Node
     ) -> dict[str, Any]:
         target = _first(captures, "target") or node.parent
-        if target is not None and target.type == "modifiers":
+        while target is not None and target.type in ("modifiers", "attribute_list"):
             target = target.parent
         target_node = target if target is not None else node
         names, class_fq, function = self.scope_of(target_node)
@@ -1732,6 +1844,10 @@ class _Extractor:
                 args_node = inner.child_by_field_name("arguments")
         elif self.language == "java":
             args_node = node.child_by_field_name("arguments")
+        elif self.language == "csharp":
+            args_node = node.child_by_field_name("arguments") or next(
+                (c for c in node.children if c.type == "attribute_argument_list"), None
+            )
         aliases = self.aliases(function, root)
         local_names = self._local_scope_names(function)
         args = self.classify_arguments(

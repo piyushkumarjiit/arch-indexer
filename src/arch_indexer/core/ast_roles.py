@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from functools import cache
 
+import tree_sitter_c_sharp as tscsharp
 import tree_sitter_go as tsgo
 import tree_sitter_java as tsjava
 import tree_sitter_python as tspython
@@ -64,6 +65,8 @@ def _get_language(lang_key: str) -> Language | None:
         return Language(tstypescript.language_typescript())
     if lang_key == "tsx":
         return Language(tstypescript.language_tsx())
+    if lang_key == "csharp":
+        return Language(tscsharp.language())
     return None
 
 
@@ -451,6 +454,59 @@ def collect_imported_packages(root: Node, language: str, source: bytes) -> froze
     return frozenset()
 
 
+_CSHARP_ASSIGN = frozenset({"assignment_expression", "compound_assignment_expression"})
+_CSHARP_TYPE_ANC = frozenset(
+    {
+        "type_argument_list",
+        "base_list",
+        "cast_expression",
+        "as_expression",
+        "is_pattern_expression",
+    }
+)
+
+
+def _classify_csharp(node: Node) -> RefRole:
+    ancs, parent = _ancestors(node), node.parent
+    if _has_anc(ancs, frozenset({"using_directive"})):
+        return RefRole.IMPORT
+    if _has_anc(ancs, frozenset({"attribute"})):
+        return RefRole.ANNOTATION
+    if _is_field(parent, "invocation_expression", "function", node):
+        return RefRole.METHOD_CALL
+    if _is_field(parent, "member_access_expression", "name", node):
+        if _is_field(parent.parent, "invocation_expression", "function", parent):
+            return RefRole.METHOD_CALL
+        if _is_lhs(parent, _CSHARP_ASSIGN):
+            return RefRole.WRITE
+        return RefRole.FIELD_READ
+    if _is_field(parent, "member_binding_expression", "name", node):
+        if (
+            parent is not None
+            and parent.parent is not None
+            and _is_field(parent.parent.parent, "invocation_expression", "function", parent.parent)
+        ):
+            return RefRole.METHOD_CALL
+        return RefRole.FIELD_READ
+    if not _has_anc(ancs, frozenset({"type_argument_list"})):
+        for a in ancs:
+            if a.type == "object_creation_expression":
+                obj = a.child_by_field_name("type")
+                if obj is not None and obj.start_byte <= node.start_byte <= obj.end_byte:
+                    return RefRole.CONSTRUCTOR_CALL
+                break
+    if (
+        _has_anc(ancs, _CSHARP_TYPE_ANC)
+        or _is_field(parent, "variable_declaration", "type", node)
+        or _is_field(parent, "parameter", "type", node)
+        or _is_field(parent, "method_declaration", "returns", node)
+    ):
+        return RefRole.TYPE_REF
+    if _is_lhs(node, _CSHARP_ASSIGN):
+        return RefRole.WRITE
+    return RefRole.UNKNOWN
+
+
 def classify_ast_node(
     node: Node,
     language: str,
@@ -467,6 +523,8 @@ def classify_ast_node(
         return _classify_python(node, source, imported_pkgs)
     if lang_key == "rust":
         return _classify_rust(node, source, imported_pkgs)
+    if lang_key == "csharp":
+        return _classify_csharp(node)
     return _classify_ts(node)
 
 
