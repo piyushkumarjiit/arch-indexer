@@ -115,6 +115,7 @@ primitive = "fluent_builder"
 kind = "http"
 manifest_packages = ['"@koa/router"', '"koa-router"', '"koa"']
 import_prefixes = ["@koa/router", "koa-router", "koa"]
+require_file_import = true
 builder_constructors = ["new Router", "new KoaRouter", "Router", "KoaRouter"]
 prefix_methods = ["prefix"]
 mount_methods = ["use"]
@@ -255,3 +256,38 @@ listener_calls = [
   { callees = ["NewTask"], import_prefixes = ["github.com/go-co-op/gocron"], receiver_hints = ["gocron"], trigger_arg = "const:gocron", handler_arg = 0 },
 ]
 examples = { positive = ['go-cron::c.AddFunc("@every 1m", syncInventory) -> JOB @every 1m', "go-cron::s.Every(1).Minute().Do(rotateLogs) -> JOB gocron"], negative = ["go-cron::c.Start() -> NONE", "go-cron::once.Do(initFn) -> NONE", "go-cron::httpClient.Do(req) -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.fiber"
+framework = "fiber"
+language = "go"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["github.com/gofiber/fiber"]
+import_prefixes = ["github.com/gofiber/fiber"]
+builder_constructors = ["fiber.New"]
+prefix_methods = ["Group"]
+mount_methods = ["Mount"]
+
+[pack.route_methods]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+all = "ANY"
+add = "METHOD_ARG"
+
+[pack.examples]
+positive = [
+  'fiber::fiber.New().Get("/users", listUsers) -> GET /users',
+  'fiber::app := fiber.New(); api := app.Group("/api"); api.Get("/items", listItems) -> GET /api/items',
+  'fiber::fiber.New().Add([]string{"PUT", "DELETE"}, "/posts/:id", handlePost) -> PUT /posts/:id, DELETE /posts/:id',
+  'fiber::fiber.New().Post("/items", authMiddleware, createItem) -> POST /items',
+]
+negative = [
+  'gin::gin.Default().GET("/users", listUsers) -> NONE',
+  'fiber::client.Get("/not-fiber", handler) -> NONE',
+]
