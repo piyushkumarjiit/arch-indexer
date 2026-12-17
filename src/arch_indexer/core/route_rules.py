@@ -803,9 +803,7 @@ def _extract_fluent_routes_from_bytes(
                                 sub_var = _ts_text(routes_recv, source_bytes)
                                 if sub_var in var_routes or sub_var in builder_vars:
                                     mounted_vars.add(sub_var)
-                                    sub_routes.extend(
-                                        dict(r) for r in var_routes.get(sub_var, ())
-                                    )
+                                    sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
                             else:
                                 _eval_expr(routes_recv, out_dest=sub_routes)
                         else:
