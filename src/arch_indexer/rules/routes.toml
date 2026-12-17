@@ -106,3 +106,36 @@ negative = [
   "express::express().get('/users', handler) -> NONE",
   "hono::helper.get('/not-hono', handler) -> NONE",
 ]
+
+[[pack]]
+id = "builtin:routes.koa"
+framework = "koa"
+language = "typescript"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ['"@koa/router"', '"koa-router"', '"koa"']
+import_prefixes = ["@koa/router", "koa-router", "koa"]
+builder_constructors = ["new Router", "new KoaRouter", "Router", "KoaRouter"]
+prefix_methods = ["prefix"]
+mount_methods = ["use"]
+
+[pack.route_methods]
+get = "GET"
+post = "POST"
+put = "PUT"
+patch = "PATCH"
+delete = "DELETE"
+del = "DELETE"
+head = "HEAD"
+options = "OPTIONS"
+all = "ANY"
+
+[pack.examples]
+positive = [
+  "koa::new Router().prefix('/api').get('/users', listUsers) -> GET /api/users",
+  "koa::new KoaRouter().del('/items/:id', deleteItem).post('/items', createItem) -> DELETE /items/:id, POST /items",
+]
+negative = [
+  "express::express().get('/users', handler) -> NONE",
+  "koa::helper.get('/not-koa', handler) -> NONE",
+]

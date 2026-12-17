@@ -682,3 +682,49 @@ def test_fluent_builder_rebound_var_does_not_leak_state(tmp_path: Path) -> None:
     assert ("GET", "/d", "builtin:routes.hono") in got
     assert ("GET", "/q/a", "builtin:routes.hono") not in got
     assert ("GET", "/p/b", "builtin:routes.hono") not in got
+
+
+def test_koa_fluent_builder_routes_and_negative_controls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-koa", "dependencies": {"koa": "^2.15.0", "@koa/router": "^12.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "routes.ts",
+        (
+            "import Router from '@koa/router'\n"
+            "import KoaRouter from 'koa-router'\n\n"
+            "function listUsers(ctx: any) { ctx.body = [] }\n"
+            "function createUser(ctx: any) { ctx.body = {} }\n"
+            "function deleteUser(ctx: any) { ctx.status = 204 }\n"
+            "function healthCheck(ctx: any) { ctx.body = 'ok' }\n\n"
+            "const users = new Router().prefix('/api')\n"
+            "users.get('/users', listUsers)\n"
+            "users.post('/users', createUser)\n"
+            "users.del('/users/:id', deleteUser)\n\n"
+            "const sub = new KoaRouter()\n"
+            "sub.all('/health', healthCheck)\n\n"
+            "const root = new Router()\n"
+            "root.use('/ops', sub)\n"
+            "const helper = { get: (_p: string, _fn: any) => {} }\n"
+            "helper.get('/not-koa', listUsers)\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    koa_eps = [ep for ep in all_eps if ep.get("rule_id") == "builtin:routes.koa"]
+    got = {(ep["method"], ep["route_or_trigger"]) for ep in koa_eps}
+    assert got == {
+        ("GET", "/api/users"),
+        ("POST", "/api/users"),
+        ("DELETE", "/api/users/:id"),
+        ("ANY", "/ops/health"),
+    }
+    assert ("GET", "/not-koa") not in got
+    users_get = next(
+        ep for ep in koa_eps if ep["route_or_trigger"] == "/api/users" and ep["method"] == "GET"
+    )
+    assert users_get["symbol_fqname"] is not None
+    assert users_get["symbol_fqname"].endswith("listUsers")
