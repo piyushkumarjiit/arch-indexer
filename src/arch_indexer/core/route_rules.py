@@ -1394,7 +1394,6 @@ def _scan_call_source(
             chain_hints = tuple(spec.get("receiver_chain_hints") or ())
             if (
                 callee not in spec.get("callees", ())
-                or (recv and recv in (spec.get("exclude_receivers") or ()))
                 or (hints and recv not in hints)
                 or (chain_hints and not any(ch in (recv_full or "") for ch in chain_hints))
             ):

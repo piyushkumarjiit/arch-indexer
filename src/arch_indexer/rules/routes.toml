@@ -148,7 +148,7 @@ primitive = "event_listener"
 kind = "event"
 manifest_packages = ["socket.io"]
 import_prefixes = ["socket.io"]
-listener_calls = [{ callees = ["on", "once"], receiver_hints = ["io", "socket", "nsp", "clientSocket"], exclude_receivers = ["process", "fs", "stream", "req", "res", "app", "router", "db", "knex"], trigger_arg = 0, handler_arg = 1 }]
+listener_calls = [{ callees = ["on", "once"], receiver_hints = ["io", "socket", "nsp", "clientSocket"], trigger_arg = 0, handler_arg = 1 }]
 examples = { positive = ["socketio::socket.on('monitor:save', saveMonitor) -> EVENT monitor:save", "socketio::io.on('connection', onConnect) -> EVENT connection"], negative = ["socketio::process.on('SIGINT', shutdown) -> NONE", "socketio::app.get('/health', health) -> NONE"] }
 
 [[pack]]
