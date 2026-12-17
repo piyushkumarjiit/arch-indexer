@@ -126,6 +126,12 @@ def _build_catalog() -> dict[str, dict[str, tuple[str, bool]]]:
             "axum actix-web",
             "rocket poem warp tide tonic salvo gotham ntex loco-rs=loco",
         ),
+        "nuget": (
+            "microsoft.net.sdk.web=aspnet-core microsoft.aspnetcore.app=aspnet-core "
+            "microsoft.aspnetcore.mvc=aspnet-core microsoft.aspnetcore.mvc.core=aspnet-core "
+            "microsoft.aspnetcore.openapi=aspnet-core swashbuckle.aspnetcore=aspnet-core",
+            "carter fastendpoints nancy servicestack",
+        ),
     }
     catalog: dict[str, dict[str, tuple[str, bool]]] = {}
     for eco, (sup_str, unsup_str) in specs.items():
@@ -145,6 +151,11 @@ _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _REQ_DEV_RE = re.compile(r"(?:^|[-_])(dev|test|lint|docs?)(?:[-_.]|$)", re.IGNORECASE)
 _GRADLE_DEP_RE = re.compile(
     r"""^\s*(?:implementation|api|compileOnly|runtimeOnly)\b[^#\n]*?["']([^"']+)["']"""
+)
+_CSPROJ_SDK_RE = re.compile(r"""<Project\b[^<>]*\bSdk\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_CSPROJ_PKG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?PackageReference\b[^<>]*\b(?:Include|Update)\s*=\s*["']([^"']+)["']""",
+    re.IGNORECASE,
 )
 
 
@@ -404,6 +415,28 @@ def _parse_gradle(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
     return hits
 
 
+def _parse_csproj(rel: str, dir_prefix: str, text: str) -> list[_ManifestHit]:
+    cleaned = _XML_DOCTYPE_RE.sub("", _XML_COMMENT_RE.sub("", text))
+    lines = text.splitlines()
+    catalog = _FRAMEWORK_CATALOG["nuget"]
+    hits: list[_ManifestHit] = []
+    if sdk_m := _CSPROJ_SDK_RE.search(cleaned):
+        sdk = sdk_m.group(1).strip().lower()
+        if sdk in catalog:
+            fw, supported = catalog[sdk]
+            hits.append(
+                _ManifestHit("nuget", dir_prefix, fw, supported, rel, _find_line(lines, sdk))
+            )
+    for m in _CSPROJ_PKG_RE.finditer(cleaned):
+        pkg = m.group(1).strip()
+        low = pkg.lower()
+        if low not in catalog:
+            continue
+        fw, supported = catalog[low]
+        hits.append(_ManifestHit("nuget", dir_prefix, fw, supported, rel, _find_line(lines, pkg)))
+    return hits
+
+
 def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[str]]]:
     if not repo_root.is_dir():
         return [], {}
@@ -448,6 +481,12 @@ def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[
             ):
                 manifest_dirs.setdefault("maven", set()).add(dir_prefix)
                 hits.extend(_parse_gradle(rel, dir_prefix, text))
+            elif (
+                fname.lower().endswith(".csproj")
+                and (text := _read_text(fpath, max_bytes=1 << 20)) is not None
+            ):
+                manifest_dirs.setdefault("nuget", set()).add(dir_prefix)
+                hits.extend(_parse_csproj(rel, dir_prefix, text))
     return hits, manifest_dirs
 
 
