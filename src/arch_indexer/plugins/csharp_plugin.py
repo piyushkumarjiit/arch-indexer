@@ -62,6 +62,22 @@ _HTTP_ATTR_MAP = {
 }
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
+_MINIMAL_MAP_VERBS = {
+    "MapGet": "GET",
+    "MapPost": "POST",
+    "MapPut": "PUT",
+    "MapDelete": "DELETE",
+    "MapPatch": "PATCH",
+}
+_HOSTED_SERVICE_BASES = frozenset({"BackgroundService", "IHostedService"})
+_AZFUNC_TRIGGER_KINDS = {
+    "TimerTrigger": "scheduled",
+    "QueueTrigger": "queue",
+    "ServiceBusTrigger": "queue",
+    "EventHubTrigger": "event",
+    "EventGridTrigger": "event",
+    "CosmosDBTrigger": "event",
+}
 
 
 def _text(node: Node | None, src: bytes) -> str:
@@ -393,6 +409,25 @@ class CSharpPlugin(LanguagePlugin):
                                     member, src, rel_path, f"{tfq}.{mname}", mname, "method", cols
                                 )
                             )
+            global_stmts = [c for c in tree.root_node.children if c.type == "global_statement"]
+            if global_stmts:
+                first_gs, last_gs = global_stmts[0], global_stmts[-1]
+                symbol_records.append(
+                    {
+                        "fqname": "Program.<Main>$",
+                        "name": "<Main>$",
+                        "kind": "function",
+                        "file_path": rel_path,
+                        "start_line": first_gs.start_point[0] + 1,
+                        "end_line": last_gs.end_point[0] + 1,
+                        "body_sha256": hashlib.sha256(
+                            b"\n".join(src[g.start_byte : g.end_byte] for g in global_stmts)
+                        ).hexdigest(),
+                        "visibility": "internal",
+                        "decorators_json": "[]",
+                        **definition_extras("csharp", first_gs, src, cols),
+                    }
+                )
         return file_records, symbol_records
 
     def _make_symbol(
@@ -649,6 +684,110 @@ class CSharpPlugin(LanguagePlugin):
                         tname,
                         cols,
                         class_meta,
+                        base_map,
+                        entrypoints,
+                    )
+                    _extract_non_http_class_entrypoints(
+                        tnode,
+                        src,
+                        rel_path,
+                        child_fq,
+                        tname,
+                        cols,
+                        class_meta,
+                        base_map,
+                        entrypoints,
+                    )
+                    tbody = tnode.child_by_field_name("body")
+                    if tbody is not None:
+                        for member in tbody.children:
+                            if member.type != "method_declaration":
+                                continue
+                            mname = _text(member.child_by_field_name("name"), src).strip()
+                            mbody = member.child_by_field_name("body") or next(
+                                (c for c in member.children if c.type == "arrow_expression_clause"),
+                                None,
+                            )
+                            if mbody is not None:
+                                _extract_minimal_api_entrypoints(
+                                    self,
+                                    [mbody],
+                                    src,
+                                    rel_path,
+                                    cols,
+                                    child_fq,
+                                    f"{child_fq}.{mname}" if mname else child_fq,
+                                    current_ns,
+                                    imported_ns,
+                                    aliases,
+                                    known_fqs,
+                                    type_by_name,
+                                    methods_by_type,
+                                    base_map,
+                                    entrypoints,
+                                )
+
+            global_stmts = [c for c in root_node.children if c.type == "global_statement"]
+            if global_stmts:
+                primary_ns_gs = _primary_namespace(
+                    root_node, src, str(unit.metadata.get("root_namespace") or "")
+                )
+
+                def _res_gs_type(
+                    raw: str,
+                    _ns: str = primary_ns_gs,
+                    _imp: list[str] = imported_ns,
+                    _ali: dict[str, str] = aliases,
+                ) -> str:
+                    cleaned = _strip_generics(raw).rstrip("?")
+                    if not cleaned or cleaned == "var":
+                        return ""
+                    return self._resolve_base(cleaned, _ns, _imp, _ali, known_fqs, type_by_name)
+
+                gs_env: dict[str, str] = {}
+                for gs in global_stmts:
+                    self._walk_method_calls(
+                        gs,
+                        src,
+                        rel_path,
+                        "Program",
+                        "Program.<Main>$",
+                        gs_env,
+                        _res_gs_type,
+                        known_fqs,
+                        methods_by_type,
+                        base_map,
+                        references,
+                    )
+                if not is_test:
+                    first_gs = global_stmts[0]
+                    entrypoints.append(
+                        {
+                            "kind": "main",
+                            "name": "Program",
+                            "method": None,
+                            "route_or_trigger": rel_path,
+                            "file_path": rel_path,
+                            "line": first_gs.start_point[0] + 1,
+                            "col": cols.col(first_gs.start_point[0], first_gs.start_point[1]),
+                            "symbol_fqname": "Program.<Main>$",
+                            "auth_symbols_json": "[]",
+                        }
+                    )
+                    _extract_minimal_api_entrypoints(
+                        self,
+                        global_stmts,
+                        src,
+                        rel_path,
+                        cols,
+                        "Program",
+                        "Program.<Main>$",
+                        primary_ns_gs,
+                        imported_ns,
+                        aliases,
+                        known_fqs,
+                        type_by_name,
+                        methods_by_type,
                         base_map,
                         entrypoints,
                     )
@@ -1261,3 +1400,314 @@ def _extract_controller_entrypoints(
                         "auth_symbols_json": auth_json,
                     }
                 )
+
+
+def _extract_minimal_api_entrypoints(
+    plugin: CSharpPlugin,
+    roots: list[Node],
+    src: bytes,
+    rel_path: str,
+    cols: LineColumns,
+    type_fq: str,
+    enclosing_fq: str,
+    current_ns: str,
+    imported_ns: list[str],
+    aliases: dict[str, str],
+    known_fqs: set[str],
+    type_by_name: dict[str, list[str]],
+    methods_by_type: dict[str, dict[str, str]],
+    base_map: dict[str, list[str]],
+    entrypoints: list[dict[str, Any]],
+) -> None:
+    """Extract Minimal API routes (`MapGet`..`MapMethods`, `MapGroup`, `RequireAuthorization`)."""
+    groups: dict[str, tuple[str, list[str], bool]] = {}
+
+    def _resolve_handler(arg_node: Node | None, fallback_name: str) -> tuple[str, str]:
+        if arg_node is None:
+            return fallback_name, enclosing_fq
+        if arg_node.type == "identifier":
+            hname = _text(arg_node, src).strip()
+            if hname:
+                resolved = plugin._resolve_method_on_type(type_fq, hname, methods_by_type, base_map)
+                return hname, resolved or enclosing_fq
+        elif arg_node.type == "member_access_expression":
+            recv_raw = _text(arg_node.child_by_field_name("expression"), src).strip()
+            mname = _strip_generics(_text(arg_node.child_by_field_name("name"), src))
+            if recv_raw and mname:
+                target_type = plugin._resolve_base(
+                    recv_raw, current_ns, imported_ns, aliases, known_fqs, type_by_name
+                )
+                resolved = methods_by_type.get(target_type, {}).get(mname)
+                if not resolved and f"{target_type}.{mname}" in known_fqs:
+                    resolved = f"{target_type}.{mname}"
+                return mname, resolved or enclosing_fq
+        return fallback_name, enclosing_fq
+
+    def _eval_chain(inv: Node) -> tuple[tuple[str, list[str], bool] | None, list[dict[str, Any]]]:
+        chain = _unwrap_fluent_chain(inv, src)
+        if not chain:
+            return None, []
+        base_recv = chain[0][0]
+        prefix = ""
+        auth: list[str] = []
+        allow_anon = False
+        if base_recv is not None and base_recv.type == "identifier":
+            g = groups.get(_text(base_recv, src).strip())
+            if g is not None:
+                prefix, auth, allow_anon = g[0], list(g[1]), g[2]
+
+        pending_routes: list[dict[str, Any]] = []
+        for call_node, mname, args in chain:
+            if mname == "MapGroup":
+                seg = _extract_cs_string_arg(args[0], src) if args else None
+                if seg is not None:
+                    prefix = _join_minimal_route(prefix, seg)
+            elif mname == "RequireAuthorization":
+                allow_anon = False
+                policies = [
+                    p for p in (_extract_cs_string_arg(a, src) for a in args) if p is not None
+                ]
+                if policies:
+                    for p in policies:
+                        label = f'RequireAuthorization("{p}")'
+                        if label not in auth:
+                            auth.append(label)
+                elif "RequireAuthorization" not in auth:
+                    auth.append("RequireAuthorization")
+            elif mname == "AllowAnonymous":
+                allow_anon = True
+                auth = []
+            elif mname in _MINIMAL_MAP_VERBS or mname == "MapMethods":
+                if mname == "MapMethods":
+                    tmpl = _extract_cs_string_arg(args[0], src) if args else None
+                    if tmpl is None:
+                        continue
+                    verbs = _extract_map_methods_verbs(args[1], src) if len(args) >= 2 else ["ANY"]
+                    handler_arg = args[2] if len(args) >= 3 else None
+                else:
+                    verbs = [_MINIMAL_MAP_VERBS[mname]]
+                    tmpl = _extract_cs_string_arg(args[0], src) if args else None
+                    if tmpl is not None:
+                        handler_arg = args[1] if len(args) >= 2 else None
+                    elif len(args) == 1 and args[0].type in (
+                        "identifier",
+                        "member_access_expression",
+                    ):
+                        tmpl = ""
+                        handler_arg = args[0]
+                    elif len(args) >= 2 and _extract_cs_string_arg(args[1], src) is not None:
+                        tmpl = _extract_cs_string_arg(args[1], src)
+                        handler_arg = args[0]
+                    else:
+                        continue
+                route = _join_minimal_route(prefix, tmpl)
+                line = call_node.start_point[0] + 1
+                col = cols.col(call_node.start_point[0], call_node.start_point[1])
+                for verb in verbs:
+                    ep_name, sym_fq = _resolve_handler(handler_arg, f"{verb} {route}")
+                    pending_routes.append(
+                        {
+                            "kind": "http",
+                            "name": ep_name,
+                            "method": verb,
+                            "route_or_trigger": route,
+                            "file_path": rel_path,
+                            "line": line,
+                            "col": col,
+                            "symbol_fqname": sym_fq,
+                            "auth_symbols_json": "[]",
+                        }
+                    )
+        final_auth = [] if allow_anon else list(dict.fromkeys(auth))
+        auth_json = json.dumps(final_auth)
+        for ep in pending_routes:
+            ep["auth_symbols_json"] = auth_json
+        if (
+            not pending_routes
+            and base_recv is not None
+            and base_recv.type == "identifier"
+            and not any(m == "MapGroup" for _, m, _ in chain)
+            and any(m in ("RequireAuthorization", "AllowAnonymous") for _, m, _ in chain)
+        ):
+            groups[_text(base_recv, src).strip()] = (prefix, final_auth, allow_anon)
+        return (prefix, final_auth, allow_anon), pending_routes
+
+    def _visit(node: Node) -> None:
+        if node.type == "variable_declarator":
+            vname = _text(node.child_by_field_name("name"), src).strip()
+            init = next((c for c in node.named_children if c.type == "invocation_expression"), None)
+            if init is None:
+                eq = next((c for c in node.children if c.type == "equals_value_clause"), None)
+                if eq is not None:
+                    init = next(
+                        (c for c in eq.named_children if c.type == "invocation_expression"), None
+                    )
+            if vname and init is not None:
+                group_state, routes = _eval_chain(init)
+                if group_state is not None and group_state[0]:
+                    groups[vname] = group_state
+                entrypoints.extend(routes)
+                return
+        elif node.type == "invocation_expression":
+            _group_state, routes = _eval_chain(node)
+            entrypoints.extend(routes)
+            return
+        for ch in node.named_children:
+            _visit(ch)
+
+    for r in roots:
+        _visit(r)
+
+
+def _unwrap_fluent_chain(inv: Node, src: bytes) -> list[tuple[Node | None, str, list[Node]]]:
+    """Unwrap `a.B(...).C(...)` into `[(a, 'B', args_B), (inv_B, 'C', args_C)]`."""
+    steps: list[tuple[Node | None, str, list[Node]]] = []
+    cur: Node | None = inv
+    while cur is not None and cur.type == "invocation_expression":
+        fn = cur.child_by_field_name("function")
+        if fn is None or fn.type != "member_access_expression":
+            break
+        mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
+        recv = fn.child_by_field_name("expression")
+        arg_list = cur.child_by_field_name("arguments")
+        args = [
+            a.named_children[0] if a.type == "argument" and a.named_children else a
+            for a in (arg_list.named_children if arg_list is not None else ())
+            if a.type == "argument"
+        ]
+        steps.append((recv, mname, args))
+        cur = recv if recv is not None and recv.type == "invocation_expression" else None
+    steps.reverse()
+    return steps
+
+
+def _extract_cs_string_arg(node: Node | None, src: bytes) -> str | None:
+    if node is None:
+        return None
+    if node.type in ("string_literal", "verbatim_string_literal", "raw_string_literal"):
+        return _unquote_cs(_text(node, src))
+    return None
+
+
+def _extract_map_methods_verbs(node: Node | None, src: bytes) -> list[str]:
+    if node is None:
+        return ["ANY"]
+    verbs: list[str] = []
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type in ("string_literal", "verbatim_string_literal"):
+            val = _unquote_cs(_text(cur, src)).strip().upper()
+            if val:
+                verbs.append(val)
+        elif cur.type == "member_access_expression":
+            expr_txt = _text(cur.child_by_field_name("expression"), src).strip()
+            if expr_txt.endswith("HttpMethods"):
+                v = _text(cur.child_by_field_name("name"), src).strip().upper()
+                if v:
+                    verbs.append(v)
+        else:
+            stack.extend(reversed(cur.named_children))
+    return list(dict.fromkeys(verbs)) or ["ANY"]
+
+
+def _join_minimal_route(prefix: str, path: str) -> str:
+    parts = [p.strip("/") for p in (prefix, path) if p and p.strip("/")]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _extract_non_http_class_entrypoints(
+    tnode: Node,
+    src: bytes,
+    rel_path: str,
+    type_fq: str,
+    tname: str,
+    cols: LineColumns,
+    class_meta: dict[str, dict[str, Any]],
+    base_map: dict[str, list[str]],
+    entrypoints: list[dict[str, Any]],
+) -> None:
+    """Extract `Program.Main`, `BackgroundService`/`IHostedService`, and `[Function]` roots."""
+    body = tnode.child_by_field_name("body")
+    if body is None:
+        return
+    is_abstract = bool(class_meta.get(type_fq, {}).get("abstract"))
+    is_hosted = not is_abstract and any(
+        anc != type_fq and anc.rsplit(".", 1)[-1] in _HOSTED_SERVICE_BASES
+        for anc in _ancestors_bfs(type_fq, base_map)
+    )
+    hosted_candidates: dict[str, tuple[Node, int, int]] = {}
+
+    for member in body.children:
+        if member.type != "method_declaration":
+            continue
+        mname = _text(member.child_by_field_name("name"), src).strip()
+        if not mname:
+            continue
+        mods = {_text(c, src).strip() for c in member.children if c.type == "modifier"}
+        mline = member.start_point[0] + 1
+        mcol = cols.col(member.start_point[0], member.start_point[1])
+        m_fq = f"{type_fq}.{mname}"
+
+        if mname == "Main" and "static" in mods:
+            entrypoints.append(
+                {
+                    "kind": "main",
+                    "name": "Main",
+                    "method": None,
+                    "route_or_trigger": m_fq,
+                    "file_path": rel_path,
+                    "line": mline,
+                    "col": mcol,
+                    "symbol_fqname": m_fq,
+                    "auth_symbols_json": "[]",
+                }
+            )
+
+        if is_hosted and mname in ("ExecuteAsync", "StartAsync"):
+            hosted_candidates[mname] = (member, mline, mcol)
+
+        if not is_abstract:
+            m_attrs = _parse_attr_list(member, src)
+            fn_attr = next((a for a in m_attrs if a["name"] in ("Function", "FunctionName")), None)
+            if fn_attr is not None:
+                fn_name = _attr_arg(fn_attr, "name", mname) or mname
+                kind = "job"
+                plist = member.child_by_field_name("parameters")
+                for param in plist.named_children if plist is not None else ():
+                    if param.type != "parameter":
+                        continue
+                    for pattr in _parse_attr_list(param, src):
+                        if pattr["name"] in _AZFUNC_TRIGGER_KINDS:
+                            kind = _AZFUNC_TRIGGER_KINDS[pattr["name"]]
+                            break
+                entrypoints.append(
+                    {
+                        "kind": kind,
+                        "name": mname,
+                        "method": None,
+                        "route_or_trigger": fn_name,
+                        "file_path": rel_path,
+                        "line": mline,
+                        "col": mcol,
+                        "symbol_fqname": m_fq,
+                        "auth_symbols_json": "[]",
+                    }
+                )
+
+    if is_hosted and hosted_candidates:
+        chosen = "ExecuteAsync" if "ExecuteAsync" in hosted_candidates else "StartAsync"
+        _node, hline, hcol = hosted_candidates[chosen]
+        entrypoints.append(
+            {
+                "kind": "job",
+                "name": chosen,
+                "method": None,
+                "route_or_trigger": f"{tname}.{chosen}",
+                "file_path": rel_path,
+                "line": hline,
+                "col": hcol,
+                "symbol_fqname": f"{type_fq}.{chosen}",
+                "auth_symbols_json": "[]",
+            }
+        )
