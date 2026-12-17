@@ -625,6 +625,34 @@ def _matches_ctor(name: str, constructors: tuple[str, ...]) -> bool:
     return any(name == c or name.endswith("::" + c) or name.endswith("." + c) for c in constructors)
 
 
+def _mounted_routes_receiver(arg: Node, src: bytes) -> Node | None:
+    if arg.type != "call_expression" or _ts_args(arg):
+        return None
+    fn_n = arg.child_by_field_name("function")
+    if fn_n is None or fn_n.type not in ("field_expression", "member_expression"):
+        return None
+    prop_n = fn_n.child_by_field_name("field") or fn_n.child_by_field_name("property")
+    if prop_n is None or _ts_text(prop_n, src) != "routes":
+        return None
+    return fn_n.child_by_field_name("value") or fn_n.child_by_field_name("object")
+
+
+def _extract_ctor_prefix(root: Node, src: bytes) -> str:
+    for arg in _ts_args(root):
+        if arg.type != "object":
+            continue
+        for child in arg.named_children:
+            if child.type != "pair":
+                continue
+            key_n = child.child_by_field_name("key")
+            val_n = child.child_by_field_name("value")
+            if key_n is not None and _ts_text(key_n, src).strip("'\"") == "prefix":
+                p = _ts_str(val_n, src)
+                if p is not None:
+                    return p
+    return ""
+
+
 def _builder_root_prefix(
     root: Node, builder_vars: Mapping[str, str], constructors: tuple[str, ...], src: bytes
 ) -> str | None:
@@ -633,11 +661,11 @@ def _builder_root_prefix(
     if root.type == "new_expression":
         ctor = root.child_by_field_name("constructor")
         if ctor is not None and _matches_ctor("new " + _ts_text(ctor, src), constructors):
-            return ""
+            return _extract_ctor_prefix(root, src)
     elif root.type == "call_expression":
         fn = root.child_by_field_name("function")
         if fn is not None and _matches_ctor(_ts_text(fn, src), constructors):
-            return ""
+            return _extract_ctor_prefix(root, src)
     return None
 
 
@@ -753,21 +781,36 @@ def _extract_fluent_routes_from_bytes(
                 p = _ts_str(args[0] if args else None, source_bytes)
                 if p is not None:
                     cur_prefix = _join_route_path(cur_prefix, p)
-            elif mname in pack.mount_methods and len(args) >= 2:
+            elif mname in pack.mount_methods and args:
                 mp = _ts_str(args[0], source_bytes)
                 if mp is not None:
                     mount_base = _join_route_path(cur_prefix, mp)
-                    sub_routes: list[dict[str, Any]] = []
-                    if args[1].type == "identifier":
-                        sub_var = _ts_text(args[1], source_bytes)
+                    mount_args = args[1:]
+                else:
+                    mount_base = cur_prefix
+                    mount_args = args
+                sub_routes: list[dict[str, Any]] = []
+                for arg in mount_args:
+                    if arg.type == "identifier":
+                        sub_var = _ts_text(arg, source_bytes)
                         if sub_var in var_routes or sub_var in builder_vars:
                             mounted_vars.add(sub_var)
-                            sub_routes = [dict(r) for r in var_routes.get(sub_var, ())]
-                    elif args[1].type in ("new_expression", "call_expression"):
-                        _eval_expr(args[1], out_dest=sub_routes)
-                    for r in sub_routes:
-                        r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
-                        dest.append(r)
+                            sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
+                    elif arg.type in ("new_expression", "call_expression"):
+                        routes_recv = _mounted_routes_receiver(arg, source_bytes)
+                        if routes_recv is not None:
+                            if routes_recv.type == "identifier":
+                                sub_var = _ts_text(routes_recv, source_bytes)
+                                if sub_var in var_routes or sub_var in builder_vars:
+                                    mounted_vars.add(sub_var)
+                                    sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
+                            else:
+                                _eval_expr(routes_recv, out_dest=sub_routes)
+                        else:
+                            _eval_expr(arg, out_dest=sub_routes)
+                for r in sub_routes:
+                    r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
+                    dest.append(r)
             elif mname.lower() in pack.route_methods:
                 spec = pack.route_methods[mname.lower()]
                 if spec == "SPEC_ARG" and len(args) >= 2:
@@ -799,6 +842,16 @@ def _extract_fluent_routes_from_bytes(
                         args[-1] if len(args) >= 2 else None, file_symbols, source_bytes
                     )
                     dest.append(_make_route(spec, full_p, hn, hfq, call_node))
+        if (
+            target_var is None
+            and out_dest is None
+            and root.type == "identifier"
+            and steps
+            and all(mname in pack.prefix_methods for _, mname, _ in steps)
+        ):
+            rname = _ts_text(root, source_bytes)
+            if rname in builder_vars:
+                builder_vars[rname] = cur_prefix
         return True, cur_prefix
 
     def _walk(node: Node) -> None:
@@ -838,6 +891,10 @@ def _extract_fluent_routes_from_bytes(
 def _extract_fluent_builder_pack(
     pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
+    imported_files = _files_importing_pack(pack, conn) if pack.import_prefixes else None
+    if imported_files is not None and not imported_files:
+        return []
+
     file_symbols: dict[str, dict[str, str]] = {}
     for fq, name, fp in conn.execute(
         "SELECT s.fqname, s.name, s.file_path FROM symbols s "
@@ -853,6 +910,8 @@ def _extract_fluent_builder_pack(
         (pack.language,),
     ):
         fp_s = str(fp)
+        if imported_files is not None and fp_s not in imported_files:
+            continue
         if _is_excluded_path(fp_s, pack.exclude_dir_segments):
             continue
         full_path = repo_root / fp_s

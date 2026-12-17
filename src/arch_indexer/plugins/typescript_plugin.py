@@ -84,6 +84,7 @@ _EXPRESS_MOUNT_MARKER = re.compile(
 )
 _EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
 _HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
+_KOA_MODULE_MARKER = re.compile(rb"""['"](?:@koa/router|koa-router|koa)(?:/|['"])""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
 _FASTIFY_ROUTE_MARKERS = (
     b"fastify",
@@ -3820,10 +3821,9 @@ class TypeScriptPlugin(LanguagePlugin):
         curr_dir = os.path.dirname(rel_path)
         is_test = not include_tests and is_test_path_for_entrypoints(rel_path)
         is_legacy_test_only = is_test and not is_test_path(rel_path)
-        is_hono_only = bool(
-            _HONO_MODULE_MARKER.search(source_bytes)
-            and not _EXPRESS_MODULE_MARKER.search(source_bytes)
-        )
+        has_express_module = bool(_EXPRESS_MODULE_MARKER.search(source_bytes))
+        is_hono_only = bool(_HONO_MODULE_MARKER.search(source_bytes) and not has_express_module)
+        is_koa_only = bool(_KOA_MODULE_MARKER.search(source_bytes) and not has_express_module)
         scan_fastify = not is_test and b"astify" in source_bytes
         module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
         fastify_prefix = (
@@ -4133,9 +4133,10 @@ class TypeScriptPlugin(LanguagePlugin):
                         )
                 else:
                     bound_names.update(_require_bound_names(node, source_bytes))
-                express_receiver = _express_receiver_name(node, source_bytes)
-                if express_receiver:
-                    express_receivers.add(express_receiver)
+                if not is_hono_only and not is_koa_only:
+                    express_receiver = _express_receiver_name(node, source_bytes)
+                    if express_receiver:
+                        express_receivers.add(express_receiver)
                 name_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if (
@@ -4311,6 +4312,7 @@ class TypeScriptPlugin(LanguagePlugin):
                             express_match.group(1) in express_receivers
                             or (
                                 not is_hono_only
+                                and not is_koa_only
                                 and _is_express_receiver(express_match.group(1), express_receivers)
                             )
                         )
