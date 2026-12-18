@@ -1,0 +1,300 @@
+{
+  "schema_version": "2.1",
+  "tier": "2-only",
+  "timestamp_utc": "2026-12-18T06:40:23.322872+00:00",
+  "host": {
+    "nproc": 16,
+    "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "runner_label": "agentic-dev"
+  },
+  "key_changelog_total": 0,
+  "repos": {
+    "aspnetcore-realworld": {
+      "slug": "aspnetcore-realworld",
+      "track": "csharp",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 5.318,
+        "peak_rss_mb": 63.88,
+        "files": 90,
+        "nodes": 96,
+        "edges": 168
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "src/Conduit/Domain/Article.cs",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "coverage_diagnostics",
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 19,
+          "fn": 19,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 1,
+          "fp": 3,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 0.25
+        },
+        "data_stores": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 18
+        }
+      },
+      "negative_controls": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 18,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 16.075,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "Conduit.Infrastructure.DatabaseInitializer.InitializeAsync",
+            "passed": false,
+            "median_ms": 4.553,
+            "chains_found": 4,
+            "cli_wall_ms": 1107.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "Conduit.ServicesExtensions.AddConduitDatabase",
+            "passed": false,
+            "median_ms": 10.494,
+            "chains_found": 0,
+            "cli_wall_ms": 834.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "Conduit.ServicesExtensions.AddJwt",
+            "passed": false,
+            "median_ms": 4.885,
+            "chains_found": 0,
+            "cli_wall_ms": 578.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "Conduit.Infrastructure.Security.PasswordHasher.Hash",
+            "passed": false,
+            "median_ms": 7.298,
+            "chains_found": 0,
+            "cli_wall_ms": 977.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "Conduit.Infrastructure.Security.JwtTokenGenerator.CreateToken",
+            "passed": false,
+            "median_ms": 16.075,
+            "chains_found": 0,
+            "cli_wall_ms": 898.0
+          }
+        ]
+      }
+    },
+    "clean-architecture": {
+      "slug": "clean-architecture",
+      "track": "csharp",
+      "status": "PASS",
+      "failure_reason": "",
+      "cold_index": {
+        "exit_code": 2,
+        "wall_time_sec": 5.154,
+        "peak_rss_mb": 63.98,
+        "files": 121,
+        "nodes": 109,
+        "edges": 95
+      },
+      "incremental_noop": {
+        "passed": true,
+        "counts": {
+          "added_files": 0,
+          "added_symbols": 0,
+          "deleted_files": 0,
+          "deleted_symbols": 0,
+          "modified_files": 0,
+          "modified_symbols": 0,
+          "moved_symbols": 0
+        }
+      },
+      "edit_equivalence": {
+        "passed": true,
+        "edited_file": "src/AppHost/Extensions.cs",
+        "reason": "ok"
+      },
+      "ai_audit": {
+        "exit_code": 0,
+        "timed_out": false,
+        "ai_audit_keys": [
+          "coverage_diagnostics",
+          "dead_fe_routes",
+          "include_infra",
+          "index_db_used",
+          "limitations",
+          "potential_secrets",
+          "summary",
+          "unprotected_mutating_routes",
+          "unresolved_fe_routes",
+          "unwired_handlers"
+        ]
+      },
+      "scores": {
+        "http_routes": {
+          "tp": 0,
+          "fp": 6,
+          "fn": 12,
+          "recall": 0.0,
+          "precision": 0.0
+        },
+        "entrypoints": {
+          "tp": 2,
+          "fp": 1,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 0.6667
+        },
+        "data_stores": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 4,
+          "recall": 0.0,
+          "precision": null
+        },
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "audit_hygiene": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": null,
+          "precision": null,
+          "unadjudicated_count": 3
+        }
+      },
+      "negative_controls": {
+        "total": 4,
+        "passed": 4,
+        "failed": 0,
+        "failures": []
+      },
+      "unadjudicated_count": 3,
+      "key_changelog_count": 0,
+      "reach": {
+        "passed": false,
+        "queries_total": 5,
+        "queries_passed": 0,
+        "max_median_ms": 9.604,
+        "results": [
+          {
+            "id": "RC-01",
+            "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.InitialiseAsync",
+            "passed": false,
+            "median_ms": 9.04,
+            "chains_found": 0,
+            "cli_wall_ms": 1023.0
+          },
+          {
+            "id": "RC-02",
+            "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.TrySeedAsync",
+            "passed": false,
+            "median_ms": 9.604,
+            "chains_found": 0,
+            "cli_wall_ms": 881.0
+          },
+          {
+            "id": "RC-03",
+            "target_symbol": "Microsoft.Extensions.DependencyInjection.DependencyInjection.AddInfrastructureServices",
+            "passed": false,
+            "median_ms": 8.463,
+            "chains_found": 0,
+            "cli_wall_ms": 607.0
+          },
+          {
+            "id": "RC-04",
+            "target_symbol": "CleanArchitecture.Application.TodoItems.Commands.CreateTodoItem.CreateTodoItemCommandHandler.Handle",
+            "passed": false,
+            "median_ms": 5.942,
+            "chains_found": 0,
+            "cli_wall_ms": 604.0
+          },
+          {
+            "id": "RC-05",
+            "target_symbol": "CleanArchitecture.Application.TodoLists.Queries.GetTodos.GetTodosQueryHandler.Handle",
+            "passed": false,
+            "median_ms": 4.418,
+            "chains_found": 0,
+            "cli_wall_ms": 588.0
+          }
+        ]
+      }
+    }
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0
+  }
+}

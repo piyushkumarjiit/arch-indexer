@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-VALID_TRACKS = frozenset({"core", "rust", "holdout"})
+VALID_TRACKS = frozenset({"core", "rust", "csharp", "holdout"})
 VALID_SIZES = frozenset({"small", "medium", "large"})
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 

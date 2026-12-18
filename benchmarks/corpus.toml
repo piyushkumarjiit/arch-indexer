@@ -203,3 +203,27 @@ framework_versions = { loco = "0.x", axum = "0.7+", sea_orm = "1.x" }
 license = "Apache-2.0"
 key_path = "benchmarks/keys/loco.json"
 key_sha256 = "83f09f92b3c3374368239cfa809059bcdf1dae959c86e5c7f9ea45c4cce23141"
+
+[[repos]]
+slug = "aspnetcore-realworld"
+repo = "gothinkster/aspnetcore-realworld-example-app"
+sha = "0b3599256ed4acbf839f10d5cc265f09f942135e"
+track = "csharp"
+size_class = "small"
+languages = ["csharp"]
+framework_versions = { aspnetcore = "10.x", efcore = "10.x", mediator = "3.x" }
+license = "MIT"
+key_path = "benchmarks/keys/aspnetcore-realworld.json"
+key_sha256 = "038d381a78aa3149353e6cd0169444e42690b84aa5845335694ae2b9e68fbaf4"
+
+[[repos]]
+slug = "clean-architecture"
+repo = "jasontaylordev/CleanArchitecture"
+sha = "daf46a6d250f85cf27e0489229f05cd3ccdde891"
+track = "csharp"
+size_class = "medium"
+languages = ["csharp"]
+framework_versions = { aspnetcore = "10.x", efcore = "10.x", mediatr = "15.x", aspire = "13.x" }
+license = "MIT"
+key_path = "benchmarks/keys/clean-architecture.json"
+key_sha256 = "10e6a50f60cfbe9936707f990eb53e7471f08b48d03630e114e1a2ac347ca9af"
