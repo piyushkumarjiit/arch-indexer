@@ -93,15 +93,66 @@ def _seed_arch_map_repo(
         },
     ]
 
+    nodes: list[dict[str, Any]] = [
+        {
+            "id": "ep:POST:/api/orders",
+            "kind": "entrypoint",
+            "label": "POST /api/orders",
+            "module_id": "mod:api",
+            "file": "src/api/orders.py",
+            "line": 9,
+        },
+        {
+            "id": "sym:app.api.orders.create_order",
+            "kind": "service",
+            "label": "create_order",
+            "module_id": "mod:api",
+            "file": "src/api/orders.py",
+            "line": 10,
+        },
+        {
+            "id": "sym:app.util.strings.slugify",
+            "kind": "service",
+            "label": "slugify",
+            "module_id": "mod:util",
+            "file": "src/util/strings.py",
+            "line": 4,
+        },
+        {
+            "id": "sym:tests.test_orders.test_create",
+            "kind": "service",
+            "label": "test_create",
+            "module_id": "mod:tests",
+            "file": "tests/test_orders.py",
+            "line": 3,
+        },
+    ]
+
     edges: list[dict[str, Any]] = [
         {
-            "source": "mod:api",
+            "source": "ep:POST:/api/orders",
             "target": "ds:postgres",
             "kind": "writes",
             "file": "src/api/orders.py",
         },
-        {"source": "mod:api", "target": "ext:stripe", "kind": "calls", "file": "src/api/orders.py"},
-        {"source": "mod:util", "target": "mod:api", "kind": "calls", "file": "src/util/strings.py"},
+        {
+            "source": "ep:POST:/api/orders",
+            "target": "ext:stripe",
+            "kind": "calls",
+            "file": "src/api/orders.py",
+        },
+        {
+            "source": "sym:app.util.strings.slugify",
+            "target": "sym:app.api.orders.create_order",
+            "kind": "calls",
+            "file": "src/util/strings.py",
+        },
+        {
+            "source": "sym:tests.test_orders.test_create",
+            "target": "sym:app.api.orders.create_order",
+            "kind": "calls",
+            "file": "tests/test_orders.py",
+        },
     ]
 
     for i in range(num_extra_modules):
@@ -151,8 +202,9 @@ def _seed_arch_map_repo(
     docs = repo / "docs"
     docs.mkdir(parents=True)
     graph: dict[str, Any] = {
-        "repo": "demo-repo",
-        "commit": stale_commit or "abc123456789",
+        "repo_name": "demo-repo",
+        "generated_at_commit": stale_commit or "abc123456789",
+        "nodes": nodes,
         "edges": edges,
         "coverage_diagnostics": (
             [
@@ -203,6 +255,40 @@ def test_arch_map_ranking_prioritizes_entrypoint_and_boundary_modules(tmp_path: 
     assert text.index("## api ") < text.index("## util ")
     assert "POST /api/orders [auth:require_auth]" in text
     assert "BOUNDARIES ds:postgres, ext:stripe" in text
+    assert "repo=demo-repo commit=abc123456789 " in text
+    assert res["summary"]["repo"] == "demo-repo"
+    assert res["summary"]["commit"] == "abc123456789"
+    assert "## api [score=33 files=1 eps=2 boundaries=2 in=1]" in text
+
+
+def test_arch_map_resolves_real_build_graph_in_degree_and_metadata(tmp_path: Path) -> None:
+    from arch_indexer.arch_map import build_arch_map
+    from arch_indexer.graph import build_graph
+
+    repo, cache_dir = _seed_arch_map_repo(tmp_path, num_extra_modules=0)
+    db_path = cache_dir / "repos" / get_repo_cache_id(repo) / "index.db"
+    store = IndexStore(db_path)
+    try:
+        real_graph = build_graph(store, repo, include_tests=False)
+        res = build_arch_map(store.conn, repo_root=repo, graph=real_graph, max_tokens=2000)
+    finally:
+        store.close()
+
+    assert res["summary"]["repo"] == repo.name
+    assert "## util [score=3 files=1 eps=0 boundaries=0 in=1]" in res["map_text"]
+
+
+def test_arch_map_respects_include_tests_for_graph_edges(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_arch_map_repo(tmp_path, num_extra_modules=0)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        without_tests = handlers.dispatch("arch_map", {"max_tokens": 2000, "include_tests": False})
+        with_tests = handlers.dispatch("arch_map", {"max_tokens": 2000, "include_tests": True})
+    finally:
+        handlers.close()
+
+    assert "## api [score=33 files=1 eps=2 boundaries=2 in=1]" in without_tests["map_text"]
+    assert "## api [score=35 files=1 eps=2 boundaries=2 in=2]" in with_tests["map_text"]
 
 
 def test_arch_map_focus_filter_and_byte_determinism(tmp_path: Path) -> None:

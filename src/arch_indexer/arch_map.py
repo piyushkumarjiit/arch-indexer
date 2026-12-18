@@ -48,6 +48,10 @@ def _parse_auth_badge(raw_json: str | None) -> str:
     return f"[auth:{syms[0]},+{len(syms) - 1}]"
 
 
+def _strip_mod_prefix(mod_id: str) -> str:
+    return mod_id[4:] if mod_id.startswith("mod:") else mod_id
+
+
 def _build_part_map(overview: Mapping[str, Any] | None) -> dict[str, str]:
     if not overview:
         return {}
@@ -66,8 +70,7 @@ def _build_part_map(overview: Mapping[str, Any] | None) -> dict[str, str]:
             if isinstance(raw_mods, list):
                 for mod in raw_mods:
                     if isinstance(mod, str) and mod.strip():
-                        clean = mod[4:] if mod.startswith("mod:") else mod
-                        mod_to_part[clean] = pid
+                        mod_to_part[_strip_mod_prefix(mod)] = pid
     return mod_to_part
 
 
@@ -242,6 +245,20 @@ def build_arch_map(
             }
         )
 
+    node_to_mod: dict[str, str] = {}
+    raw_nodes = graph_map.get("nodes")
+    if isinstance(raw_nodes, list):
+        for node in raw_nodes:
+            if not isinstance(node, Mapping):
+                continue
+            nf = str(node.get("file") or "")
+            if nf and not in_scope(nf, include_tests=include_tests):
+                continue
+            nid = str(node.get("id") or "")
+            mid = str(node.get("module_id") or "")
+            if nid and mid:
+                node_to_mod[nid] = _strip_mod_prefix(mid)
+
     mod_boundaries: dict[str, set[str]] = {}
     mod_boundary_edges: dict[str, int] = {}
     mod_in_degree: dict[str, int] = {}
@@ -250,15 +267,19 @@ def build_arch_map(
         for edge in edges:
             if not isinstance(edge, Mapping):
                 continue
+            ef = str(edge.get("file") or "")
+            if ef and not in_scope(ef, include_tests=include_tests):
+                continue
             src = str(edge.get("source") or "")
             tgt = str(edge.get("target") or "")
-            ef = str(edge.get("file") or "")
-            src_mod = src[4:] if src.startswith("mod:") else file_to_mod.get(ef)
-            if tgt.startswith(_BOUNDARY_PREFIXES) and src_mod:
-                mod_boundaries.setdefault(src_mod, set()).add(tgt)
-                mod_boundary_edges[src_mod] = mod_boundary_edges.get(src_mod, 0) + 1
-            if tgt.startswith("mod:") and src != tgt:
-                tgt_mod = tgt[4:]
+            src_mod = node_to_mod.get(src) or (file_to_mod.get(ef) if ef else None)
+            if tgt.startswith(_BOUNDARY_PREFIXES):
+                if src_mod:
+                    mod_boundaries.setdefault(src_mod, set()).add(tgt)
+                    mod_boundary_edges[src_mod] = mod_boundary_edges.get(src_mod, 0) + 1
+                continue
+            tgt_mod = node_to_mod.get(tgt)
+            if src_mod and tgt_mod and src_mod != tgt_mod:
                 mod_in_degree[tgt_mod] = mod_in_degree.get(tgt_mod, 0) + 1
     elif _has_table(conn, "call_edges"):
         sym_to_mod: dict[str, str] = {}
@@ -310,8 +331,10 @@ def build_arch_map(
 
     ranked_modules.sort(key=lambda m: (-m["score"], m["module_id"]))
 
-    repo_name = str(graph_map.get("repo") or (repo_root.name if repo_root else "") or "repo")
-    commit = meta.get("created_at_commit") or str(graph_map.get("commit") or "")
+    repo_name = str(
+        graph_map.get("repo_name") or (repo_root.name if repo_root else "") or "repo"
+    )
+    commit = meta.get("created_at_commit") or str(graph_map.get("generated_at_commit") or "")
     lines = _build_header(
         repo_name=repo_name,
         commit=commit,
