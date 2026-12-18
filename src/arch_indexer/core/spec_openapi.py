@@ -448,6 +448,8 @@ def _extract_operation_auth_symbols(
     for req in raw_sec:
         if not isinstance(req, dict):
             continue
+        if len(req) == 0:
+            return []
         for scheme_name in req:
             if not isinstance(scheme_name, str) or not scheme_name.strip():
                 continue

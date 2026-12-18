@@ -20,6 +20,7 @@ from arch_indexer.blast_radius import (
 from arch_indexer.checks.ai_audit import _MUTATING_METHODS, _is_public_allowlisted_route
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.source_scope import in_scope
+from arch_indexer.dataflow.sarif import _entrypoint_id_for_row
 from arch_indexer.query import DEFAULT_QUERY_LIMIT
 
 _CSV_COLUMNS = (
@@ -136,7 +137,7 @@ def build_inventory(
     ds_filter = datastore.strip() if isinstance(datastore, str) and datastore.strip() else None
 
     rows = (
-        list_entrypoints(conn, order_by="file_path, line, kind, name, id")
+        list_entrypoints(conn, order_by="file_path, line, kind, name")
         if _has_table(conn, "entrypoints")
         else []
     )
@@ -144,8 +145,12 @@ def build_inventory(
     sym_files = _load_symbol_files(conn)
     taint_counts = _load_dataflow_counts(conn)
 
+    used_ids: set[str] = set()
     matched: list[dict[str, Any]] = []
     for row in rows:
+        ep_id = _entrypoint_id_for_row(row, used_ids)
+        if ep_id is None:
+            continue
         ep_kind = str(row.get("kind") or "").strip().lower()
         if ep_kind == "api_call":
             continue
@@ -193,7 +198,6 @@ def build_inventory(
             continue
 
         module_id = file_modules.get(file_path) or gidx.files_to_module.get(file_path)
-        ep_id = str(row.get("id") or "")
         matched.append(
             {
                 "id": ep_id,

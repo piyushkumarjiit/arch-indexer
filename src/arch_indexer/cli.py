@@ -1670,6 +1670,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     limit=args.limit,
                     include_tests=args.include_tests,
                 )
+            except (OSError, ValueError, sqlite3.DatabaseError) as e:
+                sys.stderr.write(f"Error: {e}\n")
+                return EXIT_ERROR
             finally:
                 store.close()
             if args.format == "json":

@@ -165,11 +165,6 @@ def _seed_inventory_repo(tmp_path: Path) -> tuple[Path, Path]:
                 },
             ]
         )
-        post_row = store.conn.execute(
-            "SELECT id FROM entrypoints WHERE name = 'create_order'"
-        ).fetchone()
-        assert post_row is not None
-        post_id = str(post_row["id"])
         store.conn.execute(
             "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -182,7 +177,7 @@ def _seed_inventory_repo(tmp_path: Path) -> tuple[Path, Path]:
                     "tool": "opengrep",
                     "tool_version": "1.0.0",
                     "rule_id": "py.sqli",
-                    "entry_id": post_id,
+                    "entry_id": 'ep:POST:/api/orders, "v1"',
                     "source_fqname": "orders.create_order",
                     "source_file": "src/orders.py",
                     "source_line": 10,
@@ -286,6 +281,12 @@ def test_openapi_route_source_extracts_security_and_empty_override(tmp_path: Pat
                 "      security:",
                 "        - ApiKeyAuth: []",
                 "      responses: {'201': {description: Created}}",
+                "    delete:",
+                "      operationId: deleteOrder",
+                "      security:",
+                "        - {}",
+                "        - BearerAuth: []",
+                "      responses: {'204': {description: No Content}}",
                 "  /health:",
                 "    get:",
                 "      operationId: healthCheck",
@@ -335,6 +336,7 @@ def test_openapi_route_source_extracts_security_and_empty_override(tmp_path: Pat
     }
     assert by_op[("GET", "/orders")] == ["BearerAuth"]
     assert by_op[("POST", "/orders")] == ["ApiKeyAuth"]
+    assert by_op[("DELETE", "/orders")] == []
     assert by_op[("GET", "/health")] == []
 
 
@@ -354,6 +356,7 @@ def test_inventory_joins_routes_auth_datastores_sinks_and_dataflow(tmp_path: Pat
 
     by_name = {item["symbol_fqname"]: item for item in payload["items"]}
     post_orders = by_name["orders.create_order"]
+    assert post_orders["id"] == 'ep:POST:/api/orders, "v1"'
     assert post_orders["authenticated"] is False
     assert post_orders["unprotected_mutating"] is True
     assert post_orders["auth_symbols"] == []
@@ -469,3 +472,13 @@ def test_mcp_api_inventory_read_only(tmp_path: Path) -> None:
         assert handlers._store.read_only is True
     finally:
         handlers.close()
+
+
+def test_cli_inventory_malformed_graph_returns_error(tmp_path: Path, capsys: Any) -> None:
+    repo, cache_dir = _seed_inventory_repo(tmp_path)
+    _write(repo / "docs" / "graph.json", "{not valid json")
+    rc = cli_main(["query", str(repo), "inventory", "--cache-dir", str(cache_dir)])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Error:" in captured.err
