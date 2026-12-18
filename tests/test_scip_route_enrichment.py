@@ -826,6 +826,12 @@ def test_const_assign_re_matches_existing_forms(tmp_path: Path) -> None:
         ('List<String> ROUTES = "/r"', "ROUTES", "/r"),
         ('val PREFIX = "/k"', "PREFIX", "/k"),
         ('const API_PREFIX: &str = "/rust";', "API_PREFIX", "/rust"),
+        ('const val = "/api"', "val", "/api"),
+        ('export const val = "/api";', "val", "/api"),
+        ('export = "/api"', "export", "/api"),
+        ('const val : string = "/api"', "val", "/api"),
+        ('val = "/api"', "val", "/api"),
+        ('public String = "/api"', "String", "/api"),
     ]
     for line, expected_name, expected_val in cases:
         m = _CONST_ASSIGN_RE.match(line)

@@ -22,8 +22,8 @@ _MAX_CONST_LINE_LEN = 4096
 
 # Possessive quantifiers and non-overlapping trailing semicolon/whitespace groups prevent ReDoS.
 _CONST_ASSIGN_RE = re.compile(
-    r"""^\s*+(?:export\s++)?+(?:(?:public|private|protected|static|final|readonly|const|let|var|val)\s++)*+"""
-    r"""(?:[A-Za-z_][A-Za-z0-9_<>\[\]]*+\s++)?([A-Za-z_][A-Za-z0-9_]*+)\s*+(?::[^=\n]++)?=\s*+"""
+    r"""^\s*+(?:export\s++(?=[A-Za-z_]))?+(?:(?:public|private|protected|static|final|readonly|const|let|var|val)\s++(?=[A-Za-z_]))*+"""
+    r"""(?:[A-Za-z_][A-Za-z0-9_<>\[\]]*+\s++(?=[A-Za-z_]))?+([A-Za-z_][A-Za-z0-9_]*+)\s*+(?::[^=\n]++)?=\s*+"""
     r"""(['"`])([^'"`]*+)\2\s*+(?:;\s*+)?(?:(?://|#).*)?$"""
 )
 _PY_MOUNT_RE = re.compile(
