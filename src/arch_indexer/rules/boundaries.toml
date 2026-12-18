@@ -2330,6 +2330,39 @@ confidence = "exact"
 examples = { positive = ["redbean-node.R"], negative = ["acme.redbean_helper.store"] }
 
 [[rule]]
+id = "builtin:npm.drizzle_orm"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "drizzle"
+label = "SQL database (Drizzle ORM)"
+ecosystems = ["npm"]
+match = { package = "drizzle-orm", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["drizzle-orm.drizzle", "drizzle-orm/pg-core.pgTable"], negative = ["acme.drizzle_helper.query"] }
+
+[[rule]]
+id = "builtin:npm.mikro_orm"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mikro-orm"
+label = "SQL database (MikroORM)"
+ecosystems = ["npm"]
+match = { package = "@mikro-orm", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["@mikro-orm/core.MikroORM", "@mikro-orm/postgresql"], negative = ["acme.mikro_orm_helper.find"] }
+
+[[rule]]
+id = "builtin:npm.objection"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "objection"
+label = "SQL database (Objection.js)"
+ecosystems = ["npm"]
+match = { package = "objection", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["objection.Model"], negative = ["acme.objection_helper.query"] }
+
+[[rule]]
 id = "builtin:npm.ioredis"
 kind = "data_store"
 boundary_kind = "cache"
