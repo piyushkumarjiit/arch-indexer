@@ -663,6 +663,17 @@ _AUTH_DICT_TOKENS = (
 )
 
 
+_AUTH_DICT_NEGATION_TOKENS = (
+    "exclude",
+    "skip",
+    "no_",
+    "disable",
+    "bypass",
+    "allow_anonymous",
+    "public",
+)
+
+
 def _ast_auth_values(node: ast.AST, kw_name: str) -> list[str]:
     if isinstance(node, ast.Name):
         return [node.id]
@@ -683,6 +694,8 @@ def _ast_auth_values(node: ast.AST, kw_name: str) -> list[str]:
             if isinstance(v, ast.Constant) and v.value in (False, None):
                 continue
             kl = k.value.lower()
+            if any(neg in kl for neg in _AUTH_DICT_NEGATION_TOKENS):
+                continue
             if kw_name != "opt" or any(tok in kl for tok in _AUTH_DICT_TOKENS):
                 out.append(f"{kw_name}:{k.value}")
         return out
@@ -871,6 +884,22 @@ _MEMBER_NODE_TYPES = (
 _MIDDLEWARE_METHODS = frozenset(
     {"use", "layer", "with", "around", "middleware", "onbeforehandle", "derive"}
 )
+_WRAPPING_MIDDLEWARE_METHODS = frozenset({"layer", "with"})
+
+
+def _is_wildcard_path(path: str) -> bool:
+    return path.strip() in ("*", "/*", "/**")
+
+
+def _split_handler_and_mw(route_args: list[Node]) -> tuple[Node | None, list[Node]]:
+    args = (
+        route_args[:-1]
+        if len(route_args) >= 2 and route_args[-1].type == "object"
+        else route_args
+    )
+    if not args:
+        return None, []
+    return args[-1], args[:-1]
 
 
 def _member_parts(fn: Node, src: bytes) -> tuple[Node | None, str | None]:
@@ -1192,6 +1221,8 @@ def _extract_fluent_routes_from_bytes(
         cur_prefix = base_prefix
         rname = _ts_text(root, source_bytes) if root.type == "identifier" else None
         cur_auth: list[str] = list(var_auth.get(rname, ())) if rname else []
+        root_auth: list[str] = list(cur_auth)
+        saw_prefix_step = False
         if out_dest is not None:
             dest = out_dest
         elif target_var:
@@ -1206,6 +1237,7 @@ def _extract_fluent_routes_from_bytes(
             dest = top_routes
             if rname and rname in builder_vars:
                 dest = var_routes.setdefault(rname, [])
+        dest_start = len(dest)
 
         for call_node, mname, args in steps:
             if mname in pack.prefix_methods:
@@ -1218,8 +1250,10 @@ def _extract_fluent_routes_from_bytes(
                     dest.extend(_run_group_cb(args[1], _join_route_path(cur_prefix, p), cur_auth))
                 elif p is not None:
                     cur_prefix = _join_route_path(cur_prefix, p)
+                    saw_prefix_step = True
             elif mname in pack.mount_methods and args:
                 mp = _ts_str(args[0], source_bytes)
+                kw_p: str | None = None
                 if mp is not None:
                     mount_base = _join_route_path(cur_prefix, mp)
                     mount_args = args[1:]
@@ -1232,7 +1266,11 @@ def _extract_fluent_routes_from_bytes(
                         _join_route_path(cur_prefix, kw_p) if kw_p is not None else cur_prefix
                     )
                     mount_args = args
+                scoped_mount = (mp is not None and not _is_wildcard_path(mp)) or (
+                    kw_p is not None and not _is_wildcard_path(kw_p)
+                )
                 sub_routes: list[dict[str, Any]] = []
+                mount_auth: list[str] = []
                 for arg in mount_args:
                     if arg.type == "keyword_argument":
                         continue
@@ -1255,18 +1293,38 @@ def _extract_fluent_routes_from_bytes(
                             continue
                         if _eval_expr(arg, out_dest=sub_routes)[0]:
                             continue
-                    cur_auth.extend(
+                    mount_auth.extend(
                         _extract_auth_middleware([arg], pack.auth_middleware_patterns, source_bytes)
                     )
+                if mount_auth and not scoped_mount:
+                    cur_auth.extend(mount_auth)
+                    if not saw_prefix_step:
+                        root_auth.extend(mount_auth)
                 for r in sub_routes:
                     r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
-                    _merge_route_auth(r, cur_auth)
+                    _merge_route_auth(r, [*cur_auth, *mount_auth])
                     dest.append(r)
             elif mname.lower() in _MIDDLEWARE_METHODS:
-                mw_args = args[1:] if args and _ts_str(args[0], source_bytes) is not None else args
-                cur_auth.extend(
-                    _extract_auth_middleware(mw_args, pack.auth_middleware_patterns, source_bytes)
+                first_str = _ts_str(args[0], source_bytes) if args else None
+                if first_str is not None and not _is_wildcard_path(first_str):
+                    continue
+                mw_args = args[1:] if first_str is not None else args
+                mw_auth = _extract_auth_middleware(
+                    mw_args, pack.auth_middleware_patterns, source_bytes
                 )
+                if not mw_auth:
+                    continue
+                cur_auth.extend(mw_auth)
+                if not saw_prefix_step:
+                    root_auth.extend(mw_auth)
+                if mname.lower() in _WRAPPING_MIDDLEWARE_METHODS:
+                    retro_start = (
+                        0
+                        if out_dest is None and dest is not top_routes and not saw_prefix_step
+                        else dest_start
+                    )
+                    for r in dest[retro_start:]:
+                        _merge_route_auth(r, mw_auth)
             elif mname.lower() in pack.route_methods:
                 spec = pack.route_methods[mname.lower()]
                 if spec == "SPEC_ARG" and len(args) >= 2:
@@ -1291,12 +1349,11 @@ def _extract_fluent_routes_from_bytes(
                         continue
                     full_p = _join_route_path(cur_prefix, sub_p)
                     pos_args = [a for a in args[2:] if a.type != "keyword_argument"]
+                    handler_node, mw_nodes = _split_handler_and_mw(pos_args)
                     mw_auth = _extract_auth_middleware(
-                        pos_args[:-1], pack.auth_middleware_patterns, source_bytes
+                        mw_nodes, pack.auth_middleware_patterns, source_bytes
                     )
-                    hn, hfq = _resolve_handler_symbol(
-                        pos_args[-1] if pos_args else None, file_symbols, source_bytes
-                    )
+                    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, source_bytes)
                     for meth in methods:
                         dest.append(
                             _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
@@ -1304,8 +1361,7 @@ def _extract_fluent_routes_from_bytes(
                 elif args:
                     pos_args = [a for a in args if a.type != "keyword_argument"]
                     sub_p = _ts_str(pos_args[0] if pos_args else None, source_bytes)
-                    handler_node = pos_args[-1] if len(pos_args) >= 2 else None
-                    mw_nodes = pos_args[1:-1] if len(pos_args) >= 3 else []
+                    handler_node, mw_nodes = _split_handler_and_mw(pos_args[1:])
                     if sub_p is None and len(pos_args) >= 2:
                         alt_p = _ts_str(pos_args[1], source_bytes)
                         if alt_p is not None:
@@ -1329,9 +1385,12 @@ def _extract_fluent_routes_from_bytes(
                         dest.append(
                             _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
                         )
-        dest_var = target_var or (rname if rname and rname in builder_vars else None)
-        if dest_var and out_dest is None and cur_auth:
-            var_auth[dest_var] = list(dict.fromkeys(cur_auth))
+        if out_dest is None:
+            if target_var:
+                if cur_auth:
+                    var_auth[target_var] = list(dict.fromkeys(cur_auth))
+            elif rname and rname in builder_vars and root_auth:
+                var_auth[rname] = list(dict.fromkeys(root_auth))
         if (
             pack.mutating_prefix
             and target_var is None

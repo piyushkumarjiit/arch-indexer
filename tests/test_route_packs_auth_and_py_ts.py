@@ -297,3 +297,209 @@ def test_all_routes_toml_examples_pass() -> None:
             actual, expected = evaluate_route_example(neg, packs)
             assert expected == []
             assert actual == [], f"{pack.id} matched negative {neg!r}: {actual}"
+
+
+def test_scoped_middleware_does_not_leak_var_auth(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "package.json",
+        json.dumps({"dependencies": {"hono": "^4.0.0", "@koa/router": "^12.0.0"}}),
+    )
+    _write(
+        tmp_path / "go.mod",
+        "module example.com/svc\n\nrequire github.com/gofiber/fiber/v2 v2.52.0\n",
+    )
+    _write(
+        tmp_path / "src" / "hono_scoped.ts",
+        """import { Hono } from "hono";
+function jwtVerify() {}
+function createOrder() {}
+function deleteAdmin() {}
+function createWildcard() {}
+
+const app = new Hono();
+app.use("/admin/*", jwtVerify);
+app.basePath("/chained").use(jwtVerify).post("/users", deleteAdmin);
+app.post("/public/orders", createOrder);
+
+const locked = new Hono();
+locked.use("*", jwtVerify);
+locked.post("/locked/items", createWildcard);
+""",
+    )
+    _write(
+        tmp_path / "src" / "koa_scoped.ts",
+        """import Router from "@koa/router";
+function verifySession() {}
+function koaPublic() {}
+function koaAdmin() {}
+
+const adminRouter = new Router();
+adminRouter.post("/panel", koaAdmin);
+
+const router = new Router();
+router.use("/admin", verifySession);
+router.use("/sub", verifySession, adminRouter.routes());
+router.post("/koa/public", koaPublic);
+""",
+    )
+    _write(
+        tmp_path / "main.go",
+        """package main
+import "github.com/gofiber/fiber/v2"
+func jwtMiddleware() {}
+func adminAction() {}
+func publicSignup() {}
+
+func main() {
+    app := fiber.New()
+    app.Use("/admin", jwtMiddleware)
+    app.Group("/chained").Use(jwtMiddleware).Post("/run", adminAction)
+    app.Post("/fiber/public", publicSignup)
+}
+""",
+    )
+
+    eps, audit = _index_entrypoints(tmp_path, tmp_path / ".cache")
+    by_route = {(e["method"], e["route_or_trigger"]): e for e in eps if e["kind"] == "http"}
+
+    assert json.loads(by_route[("POST", "/chained/users")]["auth_symbols_json"]) == ["jwtVerify"]
+    assert json.loads(by_route[("POST", "/public/orders")]["auth_symbols_json"]) == []
+    assert json.loads(by_route[("POST", "/locked/items")]["auth_symbols_json"]) == ["jwtVerify"]
+    assert json.loads(by_route[("POST", "/sub/panel")]["auth_symbols_json"]) == ["verifySession"]
+    assert json.loads(by_route[("POST", "/koa/public")]["auth_symbols_json"]) == []
+    assert json.loads(by_route[("POST", "/chained/run")]["auth_symbols_json"]) == ["jwtMiddleware"]
+    assert json.loads(by_route[("POST", "/fiber/public")]["auth_symbols_json"]) == []
+
+    unprotected = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
+    assert ("POST", "/public/orders") in unprotected
+    assert ("POST", "/koa/public") in unprotected
+    assert ("POST", "/fiber/public") in unprotected
+    assert ("POST", "/chained/users") not in unprotected
+    assert ("POST", "/chained/run") not in unprotected
+    assert ("POST", "/locked/items") not in unprotected
+    assert ("POST", "/sub/panel") not in unprotected
+
+
+def test_elysia_hook_arg_preserves_handler_and_avoids_false_auth(tmp_path: Path) -> None:
+    _write(tmp_path / "package.json", json.dumps({"dependencies": {"elysia": "^1.0.0"}}))
+    _write(
+        tmp_path / "src" / "elysia_hooks.ts",
+        """import { Elysia } from "elysia";
+const SessionSchema = {};
+const TokenSchema = {};
+function authGuard() {}
+function createAdminItem() {}
+function createSession() {}
+function createToken() {}
+
+const app = new Elysia()
+  .post("/admin/items", authGuard, createAdminItem)
+  .post("/sessions", createSession, { body: SessionSchema })
+  .route("POST", "/records", createToken, { body: TokenSchema });
+""",
+    )
+
+    eps, audit = _index_entrypoints(tmp_path, tmp_path / ".cache")
+    by_route = {(e["method"], e["route_or_trigger"]): e for e in eps if e["kind"] == "http"}
+
+    sess = by_route[("POST", "/sessions")]
+    assert sess["name"] == "createSession"
+    assert sess["symbol_fqname"] is not None
+    assert json.loads(sess["auth_symbols_json"]) == []
+
+    tok = by_route[("POST", "/records")]
+    assert tok["name"] == "createToken"
+    assert tok["symbol_fqname"] is not None
+    assert json.loads(tok["auth_symbols_json"]) == []
+
+    unprotected = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
+    assert ("POST", "/sessions") in unprotected
+    assert ("POST", "/records") in unprotected
+    assert ("POST", "/admin/items") not in unprotected
+
+
+def test_litestar_opt_auth_exclusion_keys_not_treated_as_auth(tmp_path: Path) -> None:
+    _write(tmp_path / "pyproject.toml", '[project]\nname = "svc"\ndependencies = ["litestar"]\n')
+    _write(
+        tmp_path / "app.py",
+        """from litestar import Controller, post
+
+def auth_guard():
+    pass
+
+class UserController(Controller):
+    path = "/users"
+
+    @post("/guarded", guards=[auth_guard])
+    def guarded(self):
+        return {}
+
+    @post("/excluded", opt={"exclude_from_auth": True})
+    def excluded(self):
+        return {}
+
+    @post("/skipped", opt={"skip_auth": True, "no_auth": True, "bypass_auth": True})
+    def skipped(self):
+        return {}
+""",
+    )
+
+    eps, audit = _index_entrypoints(tmp_path, tmp_path / ".cache")
+    by_route = {(e["method"], e["route_or_trigger"]): e for e in eps if e["kind"] == "http"}
+
+    assert json.loads(by_route[("POST", "/users/guarded")]["auth_symbols_json"]) == ["auth_guard"]
+    assert json.loads(by_route[("POST", "/users/excluded")]["auth_symbols_json"]) == []
+    assert json.loads(by_route[("POST", "/users/skipped")]["auth_symbols_json"]) == []
+
+    unprotected = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
+    assert ("POST", "/users/excluded") in unprotected
+    assert ("POST", "/users/skipped") in unprotected
+    assert ("POST", "/users/guarded") not in unprotected
+
+
+def test_rust_trailing_with_and_layer_middleware(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "Cargo.toml",
+        '[package]\nname = "svc"\nversion = "0.1.0"\n\n[dependencies]\npoem = "3"\nloco-rs = "0.12"\n',
+    )
+    _write(
+        tmp_path / "src" / "poem_app.rs",
+        """use poem::{get, post, Route};
+fn health() {}
+fn create() {}
+
+fn public_routes() -> Route {
+    Route::new().at("/health", get(health))
+}
+
+fn protected_routes() {
+    let app = Route::new()
+        .at("/items", post(create))
+        .with(JwtAuth::new());
+}
+""",
+    )
+    _write(
+        tmp_path / "src" / "loco_app.rs",
+        """use loco_rs::controller::Routes;
+fn create_note() {}
+
+fn routes() -> Routes {
+    Routes::new()
+        .prefix("api/notes")
+        .add("/", post(create_note))
+        .layer(JwtLayer::new())
+}
+""",
+    )
+
+    eps, audit = _index_entrypoints(tmp_path, tmp_path / ".cache")
+    by_route = {(e["method"], e["route_or_trigger"]): e for e in eps if e["kind"] == "http"}
+
+    assert json.loads(by_route[("GET", "/health")]["auth_symbols_json"]) == []
+    assert json.loads(by_route[("POST", "/items")]["auth_symbols_json"]) == ["JwtAuth::new"]
+    assert json.loads(by_route[("POST", "/api/notes")]["auth_symbols_json"]) == ["JwtLayer::new"]
+
+    unprotected = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
+    assert ("POST", "/items") not in unprotected
+    assert ("POST", "/api/notes") not in unprotected
