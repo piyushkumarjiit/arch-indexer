@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Read-only MCP handlers for CLI query parity tools."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+from arch_indexer.core.plugin_types import IndexingTier
+from arch_indexer.query import (
+    DEFAULT_QUERY_LIMIT,
+    QueryError,
+    _rebase_rel_path,
+    query_entrypoints,
+    query_file_symbols,
+    query_module_summary,
+    query_units,
+)
+
+if TYPE_CHECKING:
+    from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
+
+_MODULE_SECTIONS = ("summary", "files", "symbols", "entrypoints", "all")
+
+ENTRYPOINTS_SCHEMA: dict[str, Any] = {
+    "name": "entrypoints",
+    "description": "List indexed entrypoints with optional module, kind, and substring filters.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "module": {"type": "string"},
+            "kind": {"type": ["string", "array"]},
+            "grep": {"type": "string"},
+            "include_tests": {"type": "boolean", "default": False},
+            "limit": {"type": "integer", "default": DEFAULT_QUERY_LIMIT},
+        },
+        "required": [],
+    },
+}
+
+FILE_SYMBOLS_SCHEMA: dict[str, Any] = {
+    "name": "file_symbols",
+    "description": "List indexed file metadata and symbols for a repo-relative file path.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"rel_path": {"type": "string"}},
+        "required": ["rel_path"],
+    },
+}
+
+MODULE_SUMMARY_SCHEMA: dict[str, Any] = {
+    "name": "module_summary",
+    "description": "Summarize files, symbols, and entrypoints for a module.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "module": {"type": "string"},
+            "section": {
+                "type": "string",
+                "enum": list(_MODULE_SECTIONS),
+                "default": "summary",
+            },
+            "limit": {"type": "integer", "default": DEFAULT_QUERY_LIMIT},
+            "include_tests": {"type": "boolean", "default": False},
+        },
+        "required": ["module"],
+    },
+}
+
+UNITS_SCHEMA: dict[str, Any] = {
+    "name": "units",
+    "description": "List per-unit indexing tiers and Tier-2 fallback reasons.",
+    "inputSchema": {"type": "object", "properties": {}, "required": []},
+}
+
+COVERAGE_SCHEMA: dict[str, Any] = {
+    "name": "coverage",
+    "description": "Return framework coverage diagnostics from cached graph.json.",
+    "inputSchema": {"type": "object", "properties": {}, "required": []},
+}
+
+
+def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
+    from arch_indexer.mcp.handlers import McpToolError
+
+    val = args.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise McpToolError(f"argument '{key}' must be a string")
+    stripped = val.strip()
+    return stripped or None
+
+
+def _parse_kind_arg(raw: Any) -> list[str] | None:
+    from arch_indexer.mcp.handlers import McpToolError
+
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if not parts:
+            raise McpToolError("argument 'kind' must not be empty")
+        return parts
+    if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        parts = [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
+        if len(parts) != len(raw) or not parts:
+            raise McpToolError("argument 'kind' must be a non-empty string or list of strings")
+        return parts
+    raise McpToolError("argument 'kind' must be a string or list of strings")
+
+
+def _fetch_entrypoint_meta(
+    conn: sqlite3.Connection, ids: list[Any]
+) -> dict[Any, tuple[str | None, str | None]]:
+    from arch_indexer.mcp.handlers import _has_column
+
+    if not ids:
+        return {}
+    has_conf = _has_column(conn, "entrypoints", "confidence")
+    has_rule = _has_column(conn, "entrypoints", "rule_id")
+    if not has_conf and not has_rule:
+        return {}
+    conf_col = "confidence" if has_conf else "NULL AS confidence"
+    rule_col = "rule_id" if has_rule else "NULL AS rule_id"
+    ph = ", ".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT id, {conf_col}, {rule_col} FROM entrypoints WHERE id IN ({ph})",
+        ids,
+    ).fetchall()
+    return {row["id"]: (row["confidence"], row["rule_id"]) for row in rows}
+
+
+def handle_entrypoints(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return filtered entrypoints enriched with confidence, rule_id, and file_line."""
+    from arch_indexer.mcp.handlers import _opt_bool, _opt_int
+
+    module = _opt_str(arguments, "module")
+    kind = _parse_kind_arg(arguments.get("kind"))
+    grep = _opt_str(arguments, "grep")
+    include_tests = _opt_bool(arguments, "include_tests", False)
+    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 500)
+
+    store, _ = handlers.open_store()
+    rows, total = query_entrypoints(
+        store.conn,
+        module=module,
+        include_tests=include_tests,
+        limit=limit,
+        kind=kind,
+        grep=grep,
+    )
+    meta = _fetch_entrypoint_meta(store.conn, [r["id"] for r in rows])
+    enriched: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        confidence, rule_id = meta.get(row["id"], (None, None))
+        item["confidence"] = confidence
+        item["rule_id"] = rule_id
+        item["file_line"] = f"{row['file_path']}:{row['line']}"
+        enriched.append(item)
+    return {
+        "found": bool(enriched),
+        "total": total,
+        "returned": len(enriched),
+        "entrypoints": enriched,
+    }
+
+
+def handle_file_symbols(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return file metadata and symbols for ``rel_path``, or ``found=False`` if unindexed."""
+    from arch_indexer.mcp.handlers import _req_str
+
+    rel_path = _req_str(arguments, "rel_path")
+    store, resolved_root = handlers.open_store()
+    try:
+        file_info, symbols = query_file_symbols(store.conn, rel_path)
+    except QueryError:
+        rebased = _rebase_rel_path(rel_path, resolved_root)
+        if rebased is None:
+            return {"found": False, "file": {"path": rel_path}, "count": 0, "symbols": []}
+        try:
+            file_info, symbols = query_file_symbols(store.conn, rebased)
+        except QueryError:
+            return {"found": False, "file": {"path": rel_path}, "count": 0, "symbols": []}
+
+    out_symbols = [
+        {**sym, "file_line": f"{sym['file_path']}:{sym['start_line']}"} for sym in symbols
+    ]
+    return {
+        "found": True,
+        "file": file_info,
+        "count": len(out_symbols),
+        "symbols": out_symbols,
+    }
+
+
+def handle_module_summary(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return bounded module summary or a specific section (files, symbols, entrypoints, all)."""
+    from arch_indexer.mcp.handlers import McpToolError, _opt_bool, _opt_int, _req_str
+
+    module = _req_str(arguments, "module")
+    raw_section = arguments.get("section", "summary")
+    if not isinstance(raw_section, str) or raw_section not in _MODULE_SECTIONS:
+        raise McpToolError(f"argument 'section' must be one of: {', '.join(_MODULE_SECTIONS)}")
+    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 500)
+    include_tests = _opt_bool(arguments, "include_tests", False)
+
+    store, _ = handlers.open_store()
+    summary = query_module_summary(
+        store.conn,
+        module,
+        include_tests=include_tests,
+        section=None if raw_section == "summary" else raw_section,
+        limit=limit,
+    )
+    return {"found": True, **summary}
+
+
+def handle_units(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Return per-unit indexing tiers and fallback counts."""
+    _ = arguments
+    store, _ = handlers.open_store()
+    units = query_units(store.conn)
+    tier1_units = sum(1 for u in units if u.get("tier") == IndexingTier.TIER1.value)
+    tier2_units = sum(1 for u in units if u.get("tier") == IndexingTier.TIER2.value)
+    return {
+        "total": len(units),
+        "tier1_units": tier1_units,
+        "tier2_units": tier2_units,
+        "units": units,
+    }
+
+
+def handle_coverage(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Return mtime-cached ``coverage_diagnostics`` from ``graph.json``."""
+    _ = arguments
+    graph = handlers.load_graph()
+    if not graph:
+        return {"found": False, "total": 0, "diagnostics": []}
+    raw = graph.get("coverage_diagnostics")
+    diagnostics = [dict(d) for d in raw if isinstance(d, Mapping)] if isinstance(raw, list) else []
+    return {
+        "found": True,
+        "total": len(diagnostics),
+        "diagnostics": diagnostics,
+    }
