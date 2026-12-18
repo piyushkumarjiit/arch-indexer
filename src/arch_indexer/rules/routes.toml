@@ -487,3 +487,58 @@ builder_constructors = ["httprouter.New"]
 auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", handle = "METHOD_ARG", handler = "METHOD_ARG", handlerfunc = "METHOD_ARG" }
 examples = { positive = ['httprouter::r := httprouter.New(); r.GET("/users/:id", getUser); r.Handle("POST", "/items", createItem) -> GET /users/:id, POST /items'], negative = ['httprouter::gin.Default().GET("/users", getUser) -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.sveltekit"
+framework = "sveltekit"
+language = "typescript"
+primitive = "file_router"
+kind = "http"
+manifest_packages = ["@sveltejs/kit"]
+route_root_dirs = ["src/routes"]
+file_pattern = "+server.{ts,js}"
+param_syntax = "bracket"
+export_methods = { GET = "GET", POST = "POST", PUT = "PUT", PATCH = "PATCH", DELETE = "DELETE", HEAD = "HEAD", OPTIONS = "OPTIONS", fallback = "ANY" }
+examples = { positive = ["sveltekit::src/routes/users/[id]/+server.ts|export function GET() {} -> GET /users/{id}", "sveltekit::src/routes/(app)/posts/[...slug]/+server.ts|export const POST = async () => {} -> POST /posts/*slug"], negative = ["sveltekit::src/routes/users/+page.svelte|export function GET() {} -> NONE", "sveltekit::src/lib/helper.ts|export function GET() {} -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.nuxt"
+framework = "nuxt"
+language = "typescript"
+primitive = "file_router"
+kind = "http"
+manifest_packages = ["nuxt", "nitropack", "nitro"]
+route_root_dirs = ["server/api=/api", "server/routes=/"]
+file_pattern = "*.{ts,js}"
+param_syntax = "bracket"
+filename_method_suffix = true
+export_methods = { default = "ANY" }
+examples = { positive = ["nuxt::server/api/users/[id].delete.ts|export default defineEventHandler(() => {}) -> DELETE /api/users/{id}", "nuxt::server/routes/health.ts|export default defineEventHandler(() => 'ok') -> ANY /health"], negative = ["nuxt::server/utils/db.ts|export function query() {} -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.remix"
+framework = "remix"
+language = "typescript"
+primitive = "file_router"
+kind = "http"
+manifest_packages = ["@remix-run/node", "@remix-run/react", "@remix-run/cloudflare", "@remix-run/deno"]
+route_root_dirs = ["app/routes"]
+file_pattern = "*.{ts,tsx,js,jsx}"
+param_syntax = "dollar"
+export_methods = { loader = "GET", action = "POST" }
+examples = { positive = ["remix::app/routes/$orgId.projects.tsx|export async function loader() {}\nexport async function action() {} -> GET /{orgId}/projects, POST /{orgId}/projects"], negative = ["remix::app/components/Button.tsx|export function loader() {} -> NONE", "remix::app/routes/about.tsx|export default function About() {} -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.trpc"
+framework = "trpc"
+language = "typescript"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["@trpc/server"]
+import_prefixes = ["@trpc/server"]
+object_router = true
+route_prefix = "/trpc"
+builder_constructors = ["router", "t.router", "createTRPCRouter"]
+auth_middleware_patterns = ["protected", "auth", "admin", "jwt", "bearer", "guard", "session", "rbac", "acl", "verify"]
+route_methods = { query = "GET", mutation = "POST" }
+examples = { positive = ["trpc::t.router({ getUser: publicProcedure.query(() => null), createUser: protectedProcedure.mutation(() => null) }) -> GET /trpc/getUser, POST /trpc/createUser"], negative = ["trpc::helper.call({ query: () => null }) -> NONE"] }
