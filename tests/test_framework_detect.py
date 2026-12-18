@@ -170,7 +170,7 @@ def test_go_mod_and_cargo_toml_detection_ignores_indirect_and_dev_deps(tmp_path:
     (tmp_path / "main.go").write_text("package main\n", encoding="utf-8")
     (tmp_path / "Cargo.toml").write_text(
         '[package]\nname = "svc"\nversion = "0.1.0"\n\n'
-        '[dependencies]\nrocket = "0.5"\n\n'
+        '[dependencies]\nwarp = "0.3"\n\n'
         '[dev-dependencies]\naxum = "0.7"\n',
         encoding="utf-8",
     )
@@ -199,7 +199,7 @@ def test_go_mod_and_cargo_toml_detection_ignores_indirect_and_dev_deps(tmp_path:
     assert by_unit["go:root"]["framework"] == "beego"
     assert by_unit["go:root"]["reason"] == "unsupported_framework"
     assert by_unit["go:root"]["manifest_evidence"] == {"file": "go.mod", "line": 4}
-    assert by_unit["rust:svc"]["framework"] == "rocket"
+    assert by_unit["rust:svc"]["framework"] == "warp"
     assert by_unit["rust:svc"]["reason"] == "unsupported_framework"
     assert by_unit["rust:svc"]["manifest_evidence"] == {"file": "Cargo.toml", "line": 6}
 

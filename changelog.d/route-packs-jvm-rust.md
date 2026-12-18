@@ -1,0 +1,2 @@
+- Added non-Python Java annotation and Rust proc-macro attribute parsing (plus Rocket `mount("/api", routes![...])` prefix resolution and Java `method_invocation`/`method_reference` fluent-builder support) in `core/route_rules.py`, and populated Rust `decorators_json` in `rust_plugin.py`.
+- Added 4 declarative HTTP route packs to `rules/routes.toml`: Java `micronaut` (`@Controller`, `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`, `@Secured`/`@RolesAllowed`), Java `javalin` (`Javalin.create`), Rust `rocket` (`#[get]`..`#[route]` + `mount`), and Go `httprouter` (`httprouter.New`).

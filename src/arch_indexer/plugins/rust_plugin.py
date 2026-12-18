@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import tomllib
@@ -916,6 +917,7 @@ class RustPlugin(LanguagePlugin):
         columns: LineColumns,
     ) -> dict[str, Any]:
         sha = hashlib.sha256(_node_text(node, source_bytes).encode("utf-8")).hexdigest()
+        attrs = [_node_text(a, source_bytes) for a in _preceding_attributes(node)]
         return {
             "fqname": fqname,
             "name": name,
@@ -925,7 +927,7 @@ class RustPlugin(LanguagePlugin):
             "end_line": node.end_point[0] + 1,
             "body_sha256": sha,
             "visibility": _visibility_for_rust_node(node, source_bytes),
-            "decorators_json": "[]",
+            "decorators_json": json.dumps(attrs),
             **definition_extras("rust", node, source_bytes, columns),
         }
 
