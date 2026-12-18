@@ -242,6 +242,12 @@ def _seed_inventory_repo(tmp_path: Path) -> tuple[Path, Path]:
                 "kind": "data_store",
                 "file": "src/orders.py",
             },
+            {
+                "source": "ep:POST:/health",
+                "target": "res:bucket:uploads",
+                "kind": "resource",
+                "file": "src/health.py",
+            },
         ],
         "coverage_diagnostics": [{"unit_id": "u1", "reason": "partial", "framework": "fastapi"}],
     }
@@ -375,6 +381,7 @@ def test_inventory_joins_routes_auth_datastores_sinks_and_dataflow(tmp_path: Pat
 
     health = by_name["health.check"]
     assert health["unprotected_mutating"] is False
+    assert health["shared_resources"] == ["res:bucket:uploads"]
 
     summary = payload["summary"]
     assert summary["by_kind"] == {"http": 3}

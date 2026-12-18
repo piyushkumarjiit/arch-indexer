@@ -188,7 +188,7 @@ def build_inventory(
             fqs,
             impacted_files,
             set(),
-            [row],
+            [{**row, "id": ep_id}],
             graph_index=gidx,
         )
         data_stores, external_sinks, sidecars, shared_resources = _partition_boundaries(
