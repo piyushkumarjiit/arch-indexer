@@ -469,7 +469,8 @@ class UserController(Controller):
 def test_rust_trailing_with_and_layer_middleware(tmp_path: Path) -> None:
     _write(
         tmp_path / "Cargo.toml",
-        '[package]\nname = "svc"\nversion = "0.1.0"\n\n[dependencies]\npoem = "3"\nloco-rs = "0.12"\n',
+        '[package]\nname = "svc"\nversion = "0.1.0"\n\n'
+        '[dependencies]\npoem = "3"\nloco-rs = "0.12"\n',
     )
     _write(
         tmp_path / "src" / "poem_app.rs",

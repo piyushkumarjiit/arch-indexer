@@ -907,9 +907,7 @@ def _strip_route_prefix(route_path: str, prefix: str) -> str:
 
 def _split_handler_and_mw(route_args: list[Node]) -> tuple[Node | None, list[Node]]:
     args = (
-        route_args[:-1]
-        if len(route_args) >= 2 and route_args[-1].type == "object"
-        else route_args
+        route_args[:-1] if len(route_args) >= 2 and route_args[-1].type == "object" else route_args
     )
     if not args:
         return None, []
