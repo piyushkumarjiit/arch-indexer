@@ -676,6 +676,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_reach.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
     q_reach.add_argument("--cache-dir", default=None, help="Cache directory override")
+
+    # query arch-map
+    q_map = query_sub.add_parser(
+        "arch-map", help="Emit a deterministic, token-budgeted architecture map"
+    )
+    q_map.add_argument(
+        "--max-tokens",
+        type=_positive_int,
+        default=2000,
+        help="Token budget (200..16000, default: 2000)",
+    )
+    q_map.add_argument(
+        "--focus",
+        default=None,
+        help="Filter to modules, parts, or file paths matching prefix",
+    )
+    q_map.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include test files and test entrypoints",
+    )
+    q_map.add_argument(
+        "--docs-dir", default=DEFAULT_DOCS_DIR, help="Docs directory containing graph.json"
+    )
+    q_map.add_argument("--cache-dir", default=None, help="Cache directory override")
+    q_map.add_argument("--json", action="store_true", help="Emit JSON instead of compact text")
     parser.query_actions = frozenset(query_sub.choices)
 
     # 4. plan
@@ -1490,6 +1517,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 include_members=not getattr(args, "no_members", False),
                 via_dispatch=getattr(args, "via_dispatch", False),
                 cache_dir=args.cache_dir,
+                max_tokens=getattr(args, "max_tokens", 2000),
+                focus=getattr(args, "focus", None),
+                docs_dir=getattr(args, "docs_dir", DEFAULT_DOCS_DIR),
             )
         except QueryError as e:
             sys.stderr.write(f"Error: {e}\n")

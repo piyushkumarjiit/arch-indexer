@@ -45,6 +45,7 @@ arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-te
 arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests] [--json]
 arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
 arch-indexer query [<repo>] frameworks [--format text|json|markdown]
+arch-indexer query [<repo>] arch-map [--max-tokens 2000] [--focus <prefix>] [--include-tests] [--docs-dir docs] [--json]
 
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
@@ -98,7 +99,7 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 ### MCP Server Setup
 
-`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, and `coverage`.
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, and `arch_map`.
 
 - **Claude Code** (`claude mcp add` or `.mcp.json` at repo root):
 
