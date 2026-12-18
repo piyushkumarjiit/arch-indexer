@@ -36,10 +36,13 @@ _MANIFEST_NAMES = (
     "Cargo.toml",
     "package.json",
     "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
 )
 _EXAMPLE_RE = re.compile(
     r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
-    r"\((?P<base>[A-Za-z_][A-Za-z0-9_.]*)\)(?:\[path=(?P<cpath>'[^']*'|\"[^\"]*\")\])?::)?"
+    r"\((?P<base>@?[A-Za-z_][A-Za-z0-9_.]*)\)(?:\[path=(?P<cpath>'[^']*'|\"[^\"]*\")\])?::)?"
     r"(?P<target>.+?)\s*->\s*(?P<expected>.+)$",
     re.DOTALL,
 )
@@ -61,6 +64,7 @@ class RoutePack:
     function_decorators: bool
     method_decorators: Mapping[str, str]
     examples: Mapping[str, tuple[str, ...]]
+    class_decorators: tuple[str, ...] = ()
     exclude_dir_segments: tuple[str, ...] = ()
     require_file_import: bool = False
     builder_constructors: tuple[str, ...] = ()
@@ -147,6 +151,11 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 function_decorators=bool(entry.get("function_decorators", False)),
                 method_decorators=method_decs,
                 examples=examples,
+                class_decorators=tuple(
+                    str(d).strip().lstrip("@").lower()
+                    for d in entry.get("class_decorators", ())
+                    if str(d).strip()
+                ),
                 exclude_dir_segments=tuple(
                     str(s).strip().lower() for s in entry.get("exclude_dir_segments", ())
                 ),
@@ -345,6 +354,178 @@ def _root_attr_name(node: ast.AST) -> str | None:
     return cur.id if isinstance(cur, ast.Name) else None
 
 
+def _dotted_attr_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name):
+        return None
+    parts.append(cur.id)
+    return ".".join(reversed(parts))
+
+
+_HTTP_METHOD_NAMES = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
+)
+
+
+def _split_top_level_args(arg_str: str) -> list[str]:
+    items: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in arg_str:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            continue
+        if quote is not None:
+            cur.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            cur.append(ch)
+        elif ch in ("(", "[", "{"):
+            depth += 1
+            cur.append(ch)
+        elif ch in (")", "]", "}"):
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            part = "".join(cur).strip()
+            if part:
+                items.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _unquote_literal(raw: str) -> str | None:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1]
+    return None
+
+
+def _extract_attr_strings(raw: str) -> list[str]:
+    s = raw.strip()
+    lit = _unquote_literal(s)
+    if lit is not None:
+        return [lit]
+    if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+        out: list[str] = []
+        for item in _split_top_level_args(s[1:-1]):
+            val = _unquote_literal(item)
+            if val is not None:
+                out.append(val)
+        return out
+    return []
+
+
+def _parse_nonpy_attr(raw: str) -> tuple[str, str, str, list[str], dict[str, str]] | None:
+    """Parse Java ``@Ann(...)`` or Rust ``#[attr(...)]`` into parts."""
+    s = raw.strip()
+    if s.startswith("#[") and s.endswith("]"):
+        inner = s[2:-1].strip()
+    elif s.startswith("@"):
+        inner = s[1:].strip()
+    else:
+        return None
+    if not inner:
+        return None
+    paren_idx = inner.find("(")
+    if paren_idx == -1:
+        head, arg_str = inner, ""
+    elif inner.endswith(")"):
+        head, arg_str = inner[:paren_idx].strip(), inner[paren_idx + 1 : -1].strip()
+    else:
+        return None
+    if "::" in head:
+        prefix, short = head.rsplit("::", 1)
+    elif "." in head:
+        prefix, short = head.rsplit(".", 1)
+    else:
+        prefix, short = "", head
+    short = short.strip()
+    if not short or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", short):
+        return None
+    pos: list[str] = []
+    kw: dict[str, str] = {}
+    if arg_str:
+        for item in _split_top_level_args(arg_str):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                k_clean = k.strip().lower()
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k_clean):
+                    kw[k_clean] = v.strip()
+                    continue
+            pos.append(item)
+    return prefix.strip(), short, short.lower(), pos, kw
+
+
+def _parse_nonpy_decorator_routes(
+    dec_str: str,
+    method_decorators: Mapping[str, str],
+    import_prefixes: tuple[str, ...],
+    *,
+    allow_bare: bool,
+) -> list[tuple[str, str]]:
+    parsed = _parse_nonpy_attr(dec_str)
+    if parsed is None:
+        return []
+    prefix, _short, short_lower, pos, kw = parsed
+    if prefix:
+        if not _matches_prefix(prefix, import_prefixes):
+            return []
+    elif not allow_bare:
+        return []
+    mapped = method_decorators.get(short_lower)
+    if not mapped:
+        return []
+    paths: list[str] = []
+    for key in ("path", "value", "uri", "uris"):
+        if key in kw:
+            paths = _extract_attr_strings(kw[key])
+            if paths:
+                break
+    if not paths and pos:
+        paths = _extract_attr_strings(pos[0])
+    methods: list[str] = [mapped]
+    if mapped == "ANY":
+        m_raw = kw.get("http_method") or kw.get("method") or kw.get("methods")
+        if m_raw is None and pos:
+            m_raw = pos[0]
+        if m_raw is not None:
+            cand = [
+                (_unquote_literal(x) or x).strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1].upper()
+                for x in (
+                    _split_top_level_args(m_raw[1:-1])
+                    if (
+                        (m_raw.startswith("{") and m_raw.endswith("}"))
+                        or (m_raw.startswith("[") and m_raw.endswith("]"))
+                    )
+                    else [m_raw]
+                )
+            ]
+            valid = [m for m in cand if m in _HTTP_METHOD_NAMES]
+            if valid:
+                methods = valid
+    if not paths:
+        paths = [""]
+    return [(m, p) for m in methods for p in paths]
+
+
 def _parse_decorator_routes(
     dec_str: str,
     method_decorators: Mapping[str, str],
@@ -352,14 +533,21 @@ def _parse_decorator_routes(
     *,
     allow_bare: bool,
 ) -> list[tuple[str, str]]:
-    """Parse a Python decorator string into ``[(HTTP_METHOD, path), ...]``."""
-    expr_src = dec_str.strip().lstrip("@").strip()
+    """Parse a Python, Java, or Rust decorator/attribute into ``[(HTTP_METHOD, path), ...]``."""
+    stripped = dec_str.strip()
+    if stripped.startswith("#["):
+        return _parse_nonpy_decorator_routes(
+            stripped, method_decorators, import_prefixes, allow_bare=allow_bare
+        )
+    expr_src = stripped.lstrip("@").strip()
     if not expr_src:
         return []
     try:
         tree = ast.parse(expr_src, mode="eval")
     except SyntaxError:
-        return []
+        return _parse_nonpy_decorator_routes(
+            stripped, method_decorators, import_prefixes, allow_bare=allow_bare
+        )
     body = tree.body
     call_node: ast.Call | None = None
     if isinstance(body, ast.Call):
@@ -373,8 +561,8 @@ def _parse_decorator_routes(
             return []
         dec_name = func.id.lower()
     elif isinstance(func, ast.Attribute):
-        root = _root_attr_name(func.value)
-        if root not in import_prefixes:
+        dotted = _dotted_attr_name(func.value)
+        if not dotted or not _matches_prefix(dotted, import_prefixes):
             return []
         dec_name = func.attr.lower()
     else:
@@ -388,7 +576,7 @@ def _parse_decorator_routes(
     methods: list[str] = [mapped]
     if call_node is not None:
         for kw in call_node.keywords:
-            if kw.arg == "path":
+            if kw.arg in ("path", "value", "uri", "uris"):
                 paths = _extract_str_list(kw.value)
             elif kw.arg == "http_method" and mapped == "ANY":
                 parsed_methods = _extract_http_methods(kw.value)
@@ -607,7 +795,47 @@ def _resolve_controller_classes(
                     return val
         return ""
 
-    return {fq: _inherited_path(fq, set()) for fq in controllers}
+    out = {fq: _inherited_path(fq, set()) for fq in controllers}
+    if pack.class_decorators:
+        dec_cls_set = set(pack.class_decorators)
+        imp_files = _files_importing_pack(pack, conn) if pack.require_file_import else None
+        for fq, _name, fp, _sl, _el, dec_raw in conn.execute(
+            "SELECT s.fqname, s.name, s.file_path, s.start_line, s.end_line, s.decorators_json "
+            "FROM symbols s JOIN files f ON f.path = s.file_path "
+            "WHERE s.kind = 'class' AND s.decorators_json IS NOT NULL AND f.language = ?",
+            (pack.language,),
+        ):
+            fp_s = str(fp)
+            fq_s = str(fq)
+            if fq_s in out or is_test_path(fp_s) or is_vendor_path(fp_s):
+                continue
+            file_ok = imp_files is None or fp_s in imp_files
+            for dec in _decode_decorators(dec_raw):
+                parsed = _parse_nonpy_attr(dec)
+                if parsed is None:
+                    continue
+                prefix, _short, short_lower, pos, kw = parsed
+                if short_lower not in dec_cls_set:
+                    continue
+                if prefix:
+                    if not _matches_prefix(prefix, pack.import_prefixes):
+                        continue
+                elif not file_ok:
+                    continue
+                cpath = ""
+                for key in ("path", "value", "uri"):
+                    if key in kw:
+                        vals = _extract_attr_strings(kw[key])
+                        if vals:
+                            cpath = vals[0]
+                            break
+                if not cpath and pos:
+                    vals = _extract_attr_strings(pos[0])
+                    if vals:
+                        cpath = vals[0]
+                out[fq_s] = cpath
+                break
+    return out
 
 
 def _files_importing_prefixes(
@@ -715,12 +943,21 @@ def _extract_decorator_auth(
     kw_set = set(auth_kwargs)
     found: list[str] = []
     for dec_str in decs:
-        expr_src = dec_str.strip().lstrip("@").strip()
+        stripped = dec_str.strip()
+        if stripped.startswith("#["):
+            parsed_attr = _parse_nonpy_attr(stripped)
+            if parsed_attr is not None and parsed_attr[2] in dec_set:
+                found.append(parsed_attr[1])
+            continue
+        expr_src = stripped.lstrip("@").strip()
         if not expr_src:
             continue
         try:
             tree = ast.parse(expr_src, mode="eval")
         except SyntaxError:
+            parsed_attr = _parse_nonpy_attr(stripped)
+            if parsed_attr is not None and parsed_attr[2] in dec_set:
+                found.append(parsed_attr[1])
             continue
         body = tree.body
         call_node = body if isinstance(body, ast.Call) else None
@@ -789,6 +1026,69 @@ def _extract_class_auth_map(
     return out
 
 
+def _collect_rust_mount_prefixes(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection, imported_files: set[str]
+) -> dict[str, list[str]]:
+    """Collect Rocket ``.mount("/api", routes![...])`` prefixes keyed by handler name/path."""
+    if pack.language != "rust" or not pack.mount_methods or not imported_files:
+        return {}
+    ts_lang = _get_language("rust")
+    if ts_lang is None:
+        return {}
+    parser = Parser(ts_lang)
+    mounts: dict[str, list[str]] = {}
+    mount_names = set(pack.mount_methods)
+
+    def _walk_mounts(node: Node, src: bytes) -> None:
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if fn is not None and fn.type in _MEMBER_NODE_TYPES:
+                _recv, prop = _member_parts(fn, src)
+                if prop in mount_names:
+                    args = _ts_args(node)
+                    if len(args) >= 2:
+                        pref = _ts_str(args[0], src)
+                        if pref is not None and args[1].type == "macro_invocation":
+                            m_node = args[1].child_by_field_name("macro")
+                            if (
+                                m_node is not None
+                                and _ts_text(m_node, src).strip().rsplit("::", 1)[-1] == "routes"
+                            ):
+                                for ch in args[1].named_children:
+                                    if ch.type == "token_tree":
+                                        inner = _ts_text(ch, src)[1:-1]
+                                        inner = re.sub(r"//[^\n]*|/\*.*?\*/", "", inner, flags=re.S)
+                                        for item in inner.split(","):
+                                            raw = re.sub(r"\s*::\s*", "::", item.strip()).lstrip(
+                                                ":"
+                                            )
+                                            raw = raw.replace("::", ".")
+                                            while raw.startswith(("crate.", "self.", "super.")):
+                                                raw = raw.split(".", 1)[1]
+                                            if raw and re.fullmatch(
+                                                r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+                                                raw,
+                                            ):
+                                                mounts.setdefault(raw, []).append(pref)
+        for ch in node.named_children:
+            _walk_mounts(ch, src)
+
+    for fp in sorted(imported_files):
+        if is_test_path(fp) or is_vendor_path(fp):
+            continue
+        fpath = repo_root / fp
+        if not fpath.is_file():
+            continue
+        try:
+            src = fpath.read_bytes()
+        except OSError:
+            continue
+        if b"routes!" not in src:
+            continue
+        _walk_mounts(parser.parse(src).root_node, src)
+    return mounts
+
+
 def _extract_controller_decorator_pack(
     pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
@@ -797,6 +1097,7 @@ def _extract_controller_decorator_pack(
     if not controllers and not imported_files:
         return []
     class_auth = _extract_class_auth_map(controllers, pack, repo_root, conn)
+    rust_mounts = _collect_rust_mount_prefixes(pack, repo_root, conn, imported_files)
 
     routes: list[dict[str, Any]] = []
     for fq, name, kind, fp, sl, el, sc, dec_raw in conn.execute(
@@ -815,9 +1116,14 @@ def _extract_controller_decorator_pack(
             owner = str(fq).rsplit(".", 1)[0] if "." in str(fq) else ""
             if owner not in controllers:
                 continue
-            prefix = controllers[owner]
+            prefixes = [controllers[owner]]
         elif fp_s in imported_files:
-            prefix = ""
+            matched_mounts: list[str] = []
+            fq_s = str(fq)
+            for mkey, mprefs in rust_mounts.items():
+                if fq_s == mkey or fq_s.endswith("." + mkey) or str(name) == mkey:
+                    matched_mounts.extend(mprefs)
+            prefixes = list(dict.fromkeys(matched_mounts)) or [""]
         else:
             continue
         decs = _decode_decorators(dec_raw)
@@ -831,23 +1137,24 @@ def _extract_controller_decorator_pack(
                 continue
             dec_auth = _extract_decorator_auth([dec], (), pack.auth_kwargs)
             auth_json = json.dumps(list(dict.fromkeys([*base_auth, *dec_auth])))
-            for method, sub_path in parsed:
-                routes.append(
-                    {
-                        "kind": pack.kind,
-                        "name": str(name),
-                        "method": method,
-                        "route_or_trigger": _join_route_path(prefix, sub_path),
-                        "file_path": fp_s,
-                        "line": int(sl),
-                        "col": int(sc or 0),
-                        "block_end_line": int(el),
-                        "symbol_fqname": str(fq),
-                        "auth_symbols_json": auth_json,
-                        "confidence": "exact",
-                        "rule_id": pack.id,
-                    }
-                )
+            for prefix in prefixes:
+                for method, sub_path in parsed:
+                    routes.append(
+                        {
+                            "kind": pack.kind,
+                            "name": str(name),
+                            "method": method,
+                            "route_or_trigger": _join_route_path(prefix, sub_path),
+                            "file_path": fp_s,
+                            "line": int(sl),
+                            "col": int(sc or 0),
+                            "block_end_line": int(el),
+                            "symbol_fqname": str(fq),
+                            "auth_symbols_json": auth_json,
+                            "confidence": "exact",
+                            "rule_id": pack.id,
+                        }
+                    )
     return routes
 
 
@@ -876,7 +1183,7 @@ def _ts_str(node: Node | None, src: bytes) -> str | None:
     return None
 
 
-_CALL_NODE_TYPES = ("new_expression", "call_expression", "call")
+_CALL_NODE_TYPES = ("new_expression", "call_expression", "call", "method_invocation")
 _MEMBER_NODE_TYPES = (
     "field_expression",
     "member_expression",
@@ -1014,7 +1321,21 @@ def _unwrap_fluent_chain(
     """Unwrap ``a.b(...).c(...)`` into ``(root_node, [(call, method, args), ...])``."""
     steps: list[tuple[Node, str, list[Node]]] = []
     cur = node
-    while cur.type in ("call_expression", "call"):
+    while cur.type in ("call_expression", "call", "method_invocation"):
+        if cur.type == "method_invocation":
+            obj = cur.child_by_field_name("object")
+            name_n = cur.child_by_field_name("name")
+            if name_n is None:
+                break
+            prop_name = _ts_text(name_n, src)
+            full_name = f"{_ts_text(obj, src)}.{prop_name}" if obj is not None else prop_name
+            if constructors and _matches_ctor(full_name, constructors):
+                break
+            if obj is None:
+                break
+            steps.append((cur, prop_name, _ts_args(cur)))
+            cur = obj
+            continue
         fn = cur.child_by_field_name("function")
         if fn is None or fn.type not in _MEMBER_NODE_TYPES:
             break
@@ -1083,6 +1404,14 @@ def _builder_root_prefix(
         fn = root.child_by_field_name("function")
         if fn is not None and _matches_ctor(_ts_text(fn, src), constructors):
             return _extract_ctor_prefix(root, src)
+    elif root.type == "method_invocation":
+        obj = root.child_by_field_name("object")
+        name_n = root.child_by_field_name("name")
+        if name_n is not None:
+            prop_name = _ts_text(name_n, src)
+            full_name = f"{_ts_text(obj, src)}.{prop_name}" if obj is not None else prop_name
+            if _matches_ctor(full_name, constructors):
+                return _extract_ctor_prefix(root, src)
     return None
 
 
@@ -1097,6 +1426,7 @@ def _resolve_handler_symbol(
         "member_expression",
         "selector_expression",
         "attribute",
+        "method_reference",
     ):
         raw = _ts_text(handler_node, src).strip()
         short = raw.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
@@ -1524,7 +1854,7 @@ def _extract_fluent_routes_from_bytes(
                 if matched:
                     builder_vars[vname] = pref
                     return
-        if node.type in ("call_expression", "call"):
+        if node.type in ("call_expression", "call", "method_invocation"):
             matched, _ = _eval_expr(node)
             if matched:
                 return
@@ -1621,7 +1951,8 @@ def evaluate_route_example(
             ):
                 actual.append((r["method"], r["route_or_trigger"]))
         elif cls_name:
-            if base_name not in pack.controller_bases:
+            base_norm = base_name.lstrip("@").lower()
+            if base_name not in pack.controller_bases and base_norm not in pack.class_decorators:
                 continue
             for method, sub in _parse_decorator_routes(
                 target, pack.method_decorators, pack.import_prefixes, allow_bare=True

@@ -431,3 +431,59 @@ builder_constructors = ["restify.createServer", "createServer"]
 auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", del = "DELETE", head = "HEAD", opts = "OPTIONS" }
 examples = { positive = ["restify::restify.createServer().get('/users', listUsers).del('/users/:id', deleteUser) -> GET /users, DELETE /users/:id"], negative = ["restify::express().get('/users', handler) -> NONE", "restify::helper.get('/nope', handler) -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.micronaut"
+framework = "micronaut"
+language = "java"
+primitive = "controller_decorator"
+kind = "http"
+manifest_packages = ["micronaut-http-server", "micronaut-http-server-netty"]
+import_prefixes = ["io.micronaut"]
+require_file_import = true
+class_decorators = ["Controller"]
+auth_decorators = ["Secured", "RolesAllowed"]
+method_decorators = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", trace = "TRACE" }
+examples = { positive = ["micronaut::UserController(@Controller)[path='/users']::@Get('/{id}') -> GET /users/{id}", "micronaut::ItemController(@Controller)[path='/items']::@Post(value = '/create') -> POST /items/create"], negative = ["micronaut::SpringCtrl(RestController)[path='/s']::@GetMapping('/x') -> NONE", "micronaut::UserController(@Controller)[path='/users']::@org.springframework.web.bind.annotation.Get('/x') -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.javalin"
+framework = "javalin"
+language = "java"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["javalin"]
+import_prefixes = ["io.javalin"]
+require_file_import = true
+builder_constructors = ["Javalin.create", "Javalin.createStandalone"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS" }
+examples = { positive = ['javalin::Javalin.create().get("/users", Handler::list).post("/items", Handler::create); -> GET /users, POST /items'], negative = ['javalin::other.get("/nope", Handler::x); -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.rocket"
+framework = "rocket"
+language = "rust"
+primitive = "controller_decorator"
+kind = "http"
+manifest_packages = ["rocket"]
+import_prefixes = ["rocket"]
+require_file_import = true
+function_decorators = true
+mount_methods = ["mount"]
+method_decorators = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY" }
+examples = { positive = ['rocket::#[get("/users/<id>")] -> GET /users/<id>', 'rocket::#[route(POST, uri = "/items")] -> POST /items'], negative = ['rocket::#[actix_web::get("/items")] -> NONE', 'rocket::#[derive(Debug)] -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.httprouter"
+framework = "httprouter"
+language = "go"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["github.com/julienschmidt/httprouter"]
+import_prefixes = ["github.com/julienschmidt/httprouter"]
+require_file_import = true
+builder_constructors = ["httprouter.New"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", handle = "METHOD_ARG", handler = "METHOD_ARG", handlerfunc = "METHOD_ARG" }
+examples = { positive = ['httprouter::r := httprouter.New(); r.GET("/users/:id", getUser); r.Handle("POST", "/items", createItem) -> GET /users/:id, POST /items'], negative = ['httprouter::gin.Default().GET("/users", getUser) -> NONE'] }
