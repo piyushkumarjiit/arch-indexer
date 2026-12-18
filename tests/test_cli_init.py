@@ -270,3 +270,43 @@ def test_init_codex_section_update_preserves_siblings(tmp_path: Path, capsys) ->
         "args": ["mcp", "--repo", "."],
     }
     assert parsed["mcp_servers"]["other"] == {"command": "keep-me"}
+
+
+def test_init_codex_subtable_is_idempotent_and_check_passes(tmp_path: Path, capsys) -> None:
+    (tmp_path / ".codex").mkdir()
+    codex_toml = tmp_path / ".codex" / "config.toml"
+    initial = (
+        '[mcp_servers.arch-indexer]\n'
+        'command = "old-cmd"\n'
+        'args = ["old"]\n\n'
+        '[mcp_servers.arch-indexer.env]\n'
+        'ARCH_INDEXER_LOG = "info"\n'
+    )
+    codex_toml.write_text(initial, encoding="utf-8")
+
+    rc_check_before = main(["init", str(tmp_path), "--tools", "codex", "--check"])
+    capsys.readouterr()
+    assert rc_check_before == EXIT_VALIDATION_FAILED
+
+    rc_apply = main(["init", str(tmp_path), "--tools", "codex"])
+    capsys.readouterr()
+    assert rc_apply == EXIT_OK
+
+    after_apply = codex_toml.read_text(encoding="utf-8")
+    parsed = tomllib.loads(after_apply)
+    assert parsed["mcp_servers"]["arch-indexer"] == {
+        "command": "arch-indexer",
+        "args": ["mcp", "--repo", "."],
+        "env": {"ARCH_INDEXER_LOG": "info"},
+    }
+
+    rc_check_after = main(["init", str(tmp_path), "--tools", "codex", "--check"])
+    out_check = capsys.readouterr().out
+    assert rc_check_after == EXIT_OK
+    assert "unchanged" in out_check
+
+    rc_reapply = main(["init", str(tmp_path), "--tools", "codex"])
+    out_reapply = capsys.readouterr().out
+    assert rc_reapply == EXIT_OK
+    assert "unchanged" in out_reapply
+    assert codex_toml.read_text(encoding="utf-8") == after_apply

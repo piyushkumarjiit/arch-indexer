@@ -50,7 +50,6 @@ class InitResult:
     changes: tuple[PlannedFileChange, ...]
     has_drift: bool
     wrote_files: bool
-    indexed: bool = False
 
 
 def parse_tools_arg(tools_raw: str | None, repo_root: Path) -> tuple[str, ...]:
@@ -213,6 +212,9 @@ def _plan_codex_toml_file(
             new_raw = raw + "\n" + section_text
         else:
             new_raw = raw + "\n\n" + section_text
+
+    if new_raw == raw:
+        return PlannedFileChange(path=path, status="unchanged", content=raw, kind="mcp")
 
     try:
         tomllib.loads(new_raw)

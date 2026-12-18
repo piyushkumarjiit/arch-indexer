@@ -43,7 +43,7 @@ from arch_indexer.describe import (
     run_describe_plan,
 )
 from arch_indexer.indexer import run_index
-from arch_indexer.init_cmd import InitError, format_init_summary, run_init
+from arch_indexer.init_cmd import format_init_summary, run_init
 from arch_indexer.mcp import serve_stdio
 from arch_indexer.planner import run_plan
 from arch_indexer.query import (
@@ -1932,9 +1932,6 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 dry_run=args.dry_run,
                 check=args.check,
             )
-        except InitError as e:
-            sys.stderr.write(f"Error initializing MCP configuration: {e}\n")
-            return EXIT_ERROR
         except Exception as e:
             sys.stderr.write(f"Error initializing MCP configuration: {e}\n")
             return EXIT_ERROR
