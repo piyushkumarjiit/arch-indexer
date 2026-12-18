@@ -46,7 +46,7 @@ arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [-
 arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
 arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 arch-indexer query [<repo>] arch-map [--max-tokens 2000] [--focus <prefix>] [--include-tests] [--docs-dir docs] [--json]
-arch-indexer query [<repo>] inventory [--kind <k>] [--unauthenticated-only] [--mutating-only] [--datastore <id>] [--max-depth 6] [--format text|json|csv] [--limit 100] [--include-tests]
+arch-indexer query [<repo>] inventory [--kind <k>[,<k>...]] [--unauthenticated-only] [--mutating-only] [--datastore <id>] [--max-depth 6] [--format text|json|csv] [--limit 100] [--include-tests]
 
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
