@@ -276,10 +276,10 @@ def test_init_codex_subtable_is_idempotent_and_check_passes(tmp_path: Path, caps
     (tmp_path / ".codex").mkdir()
     codex_toml = tmp_path / ".codex" / "config.toml"
     initial = (
-        '[mcp_servers.arch-indexer]\n'
+        "[mcp_servers.arch-indexer]\n"
         'command = "old-cmd"\n'
         'args = ["old"]\n\n'
-        '[mcp_servers.arch-indexer.env]\n'
+        "[mcp_servers.arch-indexer.env]\n"
         'ARCH_INDEXER_LOG = "info"\n'
     )
     codex_toml.write_text(initial, encoding="utf-8")
