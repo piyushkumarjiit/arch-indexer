@@ -152,3 +152,76 @@ def test_trpc_router_procedures_and_protected_auth(tmp_path: Path) -> None:
     assert json.loads(by_key[("POST", "/trpc/admin.purge")]["auth_symbols_json"]) == [
         "protectedProcedure"
     ]
+
+
+def test_file_router_ignores_default_export_body_substrings(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "package.json", json.dumps({"dependencies": {"@remix-run/node": "^2.9.0"}}))
+    f1 = "app/routes/contact.tsx"
+    f2 = "app/routes/settings.tsx"
+    _write(
+        repo / f1,
+        "export default function Contact() {\n"
+        "  const loaderData = useLoaderData();\n"
+        "  return <form action='/contact' className='loader'>{loaderData}</form>;\n"
+        "}\n",
+    )
+    _write(
+        repo / f2,
+        "export async function loader() { return null; }\n"
+        "export default function Settings() {\n"
+        "  return <form action='/settings' className='loader' />;\n"
+        "}\n",
+    )
+
+    routes = _extract(repo, [f1, f2])
+    assert [(r["method"], r["route_or_trigger"]) for r in routes] == [("GET", "/settings")]
+
+
+def test_sveltekit_double_bracket_optional_params(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "package.json", json.dumps({"dependencies": {"@sveltejs/kit": "^2.0.0"}}))
+    f1 = "src/routes/[[lang]]/users/+server.ts"
+    f2 = "src/routes/[[lang=locale]]/posts/+server.ts"
+    f3 = "src/routes/noop/+server.ts"
+    _write(repo / f1, "export function GET() { return new Response('ok'); }\n")
+    _write(repo / f2, "export function POST() { return new Response('ok'); }\n")
+    _write(repo / f3, "export default function helper() { return 'GET fallback'; }\n")
+
+    routes = _extract(repo, [f1, f2, f3])
+    got = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert got == {
+        ("GET", "/{lang}/users"),
+        ("POST", "/{lang}/posts"),
+    }
+
+
+def test_trpc_auth_excludes_input_handler_and_handles_member_and_use(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "package.json", json.dumps({"dependencies": {"@trpc/server": "^11.0.0"}}))
+    f1 = "src/routers/auth.ts"
+    _write(
+        repo / f1,
+        "import { router, publicProcedure, t } from '../trpc';\n\n"
+        "export const authRouter = router({\n"
+        "  login: publicProcedure.input(authSchema).output(sessionSchema).mutation(handleAuth),\n"
+        "  verifyEmail: publicProcedure.input(verifyTokenSchema).mutation(verifyHandler),\n"
+        "  profile: t.protectedProcedure.query(getProfile),\n"
+        "  secret: publicProcedure.use(requireAuth).input(payloadSchema).mutation(saveSecret),\n"
+        "});\n",
+    )
+
+    routes = _extract(repo, [f1])
+    by_key = {(r["method"], r["route_or_trigger"]): r for r in routes}
+    assert set(by_key) == {
+        ("POST", "/trpc/login"),
+        ("POST", "/trpc/verifyEmail"),
+        ("GET", "/trpc/profile"),
+        ("POST", "/trpc/secret"),
+    }
+    assert json.loads(by_key[("POST", "/trpc/login")]["auth_symbols_json"]) == []
+    assert json.loads(by_key[("POST", "/trpc/verifyEmail")]["auth_symbols_json"]) == []
+    assert json.loads(by_key[("GET", "/trpc/profile")]["auth_symbols_json"]) == [
+        "t.protectedProcedure"
+    ]
+    assert json.loads(by_key[("POST", "/trpc/secret")]["auth_symbols_json"]) == ["requireAuth"]

@@ -512,7 +512,7 @@ route_root_dirs = ["server/api=/api", "server/routes=/"]
 file_pattern = "*.{ts,js}"
 param_syntax = "bracket"
 filename_method_suffix = true
-export_methods = { default = "ANY", defineEventHandler = "ANY", eventHandler = "ANY" }
+export_methods = { default = "ANY" }
 examples = { positive = ["nuxt::server/api/users/[id].delete.ts|export default defineEventHandler(() => {}) -> DELETE /api/users/{id}", "nuxt::server/routes/health.ts|export default defineEventHandler(() => 'ok') -> ANY /health"], negative = ["nuxt::server/utils/db.ts|export function query() {} -> NONE"] }
 
 [[pack]]

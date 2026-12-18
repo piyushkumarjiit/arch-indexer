@@ -1919,22 +1919,6 @@ def _extract_object_router_routes(
     routes: list[dict[str, Any]] = []
     visited_objs: set[tuple[int, int]] = set()
 
-    def _collect_auth(node: Node) -> list[str]:
-        if not pack.auth_middleware_patterns:
-            return []
-        found: list[str] = []
-        stack = [node]
-        while stack:
-            cur = stack.pop()
-            if cur.type == "identifier":
-                txt = _ts_text(cur, source_bytes)
-                low = txt.lower()
-                if any(pat in low for pat in pack.auth_middleware_patterns):
-                    found.append(txt)
-            elif cur.type in ("call_expression", "member_expression", "arguments"):
-                stack.extend(reversed(cur.named_children))
-        return list(dict.fromkeys(found))
-
     def _walk_router_obj(obj_node: Node, proc_prefix: str) -> None:
         key_span = (obj_node.start_byte, obj_node.end_byte)
         if key_span in visited_objs:
@@ -1962,9 +1946,14 @@ def _extract_object_router_routes(
                 ):
                     _walk_router_obj(v_args[0], proc_name)
                     continue
-                _, steps = _unwrap_fluent_chain(v_node, source_bytes)
+                root_expr, steps = _unwrap_fluent_chain(v_node, source_bytes)
+                auth_nodes: list[Node] = [root_expr]
                 for _, step_m, step_args in steps:
-                    http_m = pack.route_methods.get(step_m.lower())
+                    step_low = step_m.lower()
+                    if step_low in _MIDDLEWARE_METHODS:
+                        auth_nodes.extend(step_args)
+                        continue
+                    http_m = pack.route_methods.get(step_low)
                     if not http_m:
                         continue
                     h_name: str | None = proc_name
@@ -1972,7 +1961,9 @@ def _extract_object_router_routes(
                     if step_args and step_args[0].type == "identifier":
                         arg_name = _ts_text(step_args[0], source_bytes)
                         h_fq = file_symbols.get(arg_name, h_fq)
-                    auth_syms = _collect_auth(v_node)
+                    auth_syms = _extract_auth_middleware(
+                        auth_nodes, pack.auth_middleware_patterns, source_bytes
+                    )
                     route_path = _join_route_path(pack.route_prefix, proc_name)
                     routes.append(
                         {
@@ -2659,9 +2650,12 @@ def _normalize_route_segment(seg: str, param_syntax: str) -> str | None:
     if seg.startswith("(") and seg.endswith(")"):
         return None
     if seg.startswith("[[...") and seg.endswith("]]"):
-        return f"*{seg[5:-2]}"
+        return f"*{seg[5:-2].split('=', 1)[0]}"
     if seg.startswith("[...") and seg.endswith("]"):
-        return f"*{seg[4:-1]}"
+        return f"*{seg[4:-1].split('=', 1)[0]}"
+    if seg.startswith("[[") and seg.endswith("]]"):
+        inner = seg[2:-2].split("=", 1)[0]
+        return f"{{{inner}}}"
     if seg.startswith("[") and seg.endswith("]"):
         inner = seg[1:-1].split("=", 1)[0]
         return f"{{{inner}}}"
@@ -2741,11 +2735,6 @@ def _extract_file_router_exports(
         if stmt_txt.lstrip().startswith("export default"):
             if "default" in pack.export_methods:
                 found.append(("default", pack.export_methods["default"], stmt))
-                continue
-            for exp_k, exp_m in pack.export_methods.items():
-                if exp_k in stmt_txt:
-                    found.append((exp_k, exp_m, stmt))
-                    break
             continue
         decl = stmt.child_by_field_name("declaration")
         if decl is not None:
