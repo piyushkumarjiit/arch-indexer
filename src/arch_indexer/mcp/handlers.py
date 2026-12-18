@@ -32,6 +32,18 @@ from arch_indexer.mcp.audit_handlers import (
     handle_dead_routes,
 )
 from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
+from arch_indexer.mcp.query_handlers import (
+    COVERAGE_SCHEMA,
+    ENTRYPOINTS_SCHEMA,
+    FILE_SYMBOLS_SCHEMA,
+    MODULE_SUMMARY_SCHEMA,
+    UNITS_SCHEMA,
+    handle_coverage,
+    handle_entrypoints,
+    handle_file_symbols,
+    handle_module_summary,
+    handle_units,
+)
 from arch_indexer.query import (
     QueryError,
     SymbolNotFoundError,
@@ -164,6 +176,11 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     FLOW_TRACE_SCHEMA,
     ARCH_VIOLATIONS_SCHEMA,
     DEAD_ROUTES_SCHEMA,
+    ENTRYPOINTS_SCHEMA,
+    FILE_SYMBOLS_SCHEMA,
+    MODULE_SUMMARY_SCHEMA,
+    UNITS_SCHEMA,
+    COVERAGE_SCHEMA,
 ]
 
 
@@ -197,6 +214,11 @@ class ReadOnlyMcpHandlers:
             "flow_trace": lambda args: handle_flow_trace(self, args),
             "architecture_violations": lambda args: handle_architecture_violations(self, args),
             "dead_routes": lambda args: handle_dead_routes(self, args),
+            "entrypoints": lambda args: handle_entrypoints(self, args),
+            "file_symbols": lambda args: handle_file_symbols(self, args),
+            "module_summary": lambda args: handle_module_summary(self, args),
+            "units": lambda args: handle_units(self, args),
+            "coverage": lambda args: handle_coverage(self, args),
         }
 
     def close(self) -> None:

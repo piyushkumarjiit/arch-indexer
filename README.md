@@ -97,7 +97,7 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 ### MCP Server Setup
 
-`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, and `dead_routes`.
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, and `coverage`.
 
 - **Claude Code** (`claude mcp add` or `.mcp.json` at repo root):
 
