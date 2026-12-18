@@ -209,6 +209,81 @@ def render_coverage_matrix_markdown(packs: Sequence[RoutePack] | None = None) ->
     return "\n".join(lines) + "\n"
 
 
+def generate_full_coverage_matrix(
+    packs: Sequence[RoutePack] | None = None,
+) -> list[dict[str, Any]]:
+    """Return deterministic matrix rows across plugins, IDL sources, and declarative packs."""
+    from arch_indexer.core.framework_detect import builtin_framework_specs
+
+    resolved = load_builtin_route_packs() if packs is None else packs
+    rows: list[dict[str, Any]] = []
+    for spec in builtin_framework_specs():
+        rows.append(
+            {
+                "id": f"{spec.source_kind}:{spec.language}.{spec.framework}",
+                "framework": spec.framework,
+                "language": spec.language,
+                "source_kind": spec.source_kind,
+                "kind": spec.kind,
+                "auth_extraction": spec.auth_extraction,
+                "manifest_packages": list(spec.manifest_packages),
+            }
+        )
+    for p in resolved:
+        has_auth = bool(
+            getattr(p, "auth_decorators", ())
+            or getattr(p, "auth_kwargs", ())
+            or getattr(p, "auth_middleware_patterns", ())
+        )
+        pkgs = [pkg.strip().strip('"').strip("'").lower() for pkg in p.manifest_packages if pkg]
+        rows.append(
+            {
+                "id": p.id,
+                "framework": p.framework,
+                "language": p.language,
+                "source_kind": "pack",
+                "kind": p.kind,
+                "auth_extraction": has_auth,
+                "manifest_packages": pkgs,
+            }
+        )
+    rows.sort(key=lambda r: (r["language"], r["source_kind"], r["framework"], r["id"]))
+    return rows
+
+
+def render_full_coverage_matrix_markdown(
+    rows: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """Render the unified framework coverage matrix as a deterministic Markdown table."""
+    resolved = generate_full_coverage_matrix() if rows is None else rows
+    lines = [
+        "| Framework | Language | Source | Kind | Auth | Manifest Packages |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in resolved:
+        pkgs = ", ".join(f"`{p}`" for p in r["manifest_packages"]) or "—"
+        lines.append(
+            f"| `{r['framework']}` | {r['language']} | {r['source_kind']} | {r['kind']} | "
+            f"{'yes' if r['auth_extraction'] else 'no'} | {pkgs} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_full_coverage_matrix_text(
+    rows: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """Render the unified framework coverage matrix as deterministic tab-separated text."""
+    resolved = generate_full_coverage_matrix() if rows is None else rows
+    lines = []
+    for r in resolved:
+        pkgs = ",".join(r["manifest_packages"]) or "-"
+        auth = "yes" if r["auth_extraction"] else "no"
+        lines.append(
+            f"{r['framework']}\t{r['language']}\t{r['source_kind']}\t{r['kind']}\tauth={auth}\t{pkgs}"
+        )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def _join_route_path(prefix: str, path: str) -> str:
     pre = "/" + "/".join(s for s in (prefix or "").strip().split("/") if s)
     sub = "/" + "/".join(s for s in (path or "").strip().split("/") if s)

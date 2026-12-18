@@ -569,11 +569,14 @@ arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entryp
 arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests] [--json]
 arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
+arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 ```
 
 `query` accepts an optional `<repo>` path: when the first token after `query` is a known action and no directory of that name exists in the current working directory, `<repo>` defaults to `.`. If `<repo>` has no `index.db`, `query` walks up parent directories to the nearest indexed ancestor and notes `Note: using index of <ancestor> (queried from <path>)` on stderr. When no ancestor is indexed, it consults `git -C <path> rev-parse --show-toplevel` so the missing-index error advises indexing from the repository root rather than a subdirectory (the requested path when git cannot resolve one). Path arguments (`file-symbols <rel-path>`) remain relative to the resolved repository root; when run from a subdirectory below that root, root-relative is tried first and cwd-relative paths are re-based automatically.
 
 `query coverage` reads `coverage_diagnostics` (§6.1) from `<repo>/<docs-dir>/graph.json` rather than `index.db`, falling back to the nearest ancestor with that file (with the same `Note: using index of ...` line) and exiting `1` when none is found or the file is not a JSON object. Text mode prints one `<unit_id>\t<reason>\t<framework>\t<file>:<line>` row per diagnostic; `--json` prints the array. After a successful `index` (exit `0` or `2`), each diagnostic is also written to stderr as `Warning: <unit_id>: <reason> (<framework>)`; these warnings never change the exit code.
+
+`query frameworks` prints the unified framework coverage matrix across language plugins, IDL `RouteSource`s, and declarative `rules/routes.toml` packs without requiring an indexed repository. `--format` selects `text` (default tab-separated rows), `json` (array of `{id, framework, language, source_kind, kind, auth_extraction, manifest_packages}` objects), or `markdown` (GitHub-flavored Markdown table).
 
 `index --strict-tier1-any` evaluates every unit before touching the store and exits `4` when any unit whose language has a Tier 1 indexer falls back, online or offline; `--offline --strict-tier1` remains the narrower tool/runtime-unavailable check.
 

@@ -590,6 +590,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_cov.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
 
+    # query frameworks
+    q_fw = query_sub.add_parser(
+        "frameworks", help="List supported frameworks across plugins, IDL sources, and rule packs"
+    )
+    q_fw.add_argument(
+        "--format",
+        choices=["text", "json", "markdown"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
     # query module-summary
     q_mod = query_sub.add_parser("module-summary", help="Summarize module contents and flows")
     q_mod.add_argument("module", help="Module identifier")
@@ -1412,6 +1423,21 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return EXIT_ERROR
 
     elif args.command == "query":
+        if args.query_action == "frameworks":
+            from arch_indexer.core.route_rules import (
+                generate_full_coverage_matrix,
+                render_full_coverage_matrix_markdown,
+                render_full_coverage_matrix_text,
+            )
+
+            rows = generate_full_coverage_matrix()
+            if args.format == "json":
+                sys.stdout.write(json.dumps(rows, indent=2) + "\n")
+            elif args.format == "markdown":
+                sys.stdout.write(render_full_coverage_matrix_markdown(rows))
+            else:
+                sys.stdout.write(render_full_coverage_matrix_text(rows))
+            return EXIT_OK
         if args.query_action == "coverage":
             real_target = Path(os.path.realpath(os.path.expanduser(args.repo)))
             graph_path = Path(args.repo) / args.docs_dir / "graph.json"

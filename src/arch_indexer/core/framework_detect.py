@@ -89,64 +89,213 @@ _ROUTE_DIR_KEYWORDS = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class BuiltinFrameworkSpec:
+    """Metadata for a plugin-native or IDL-backed supported framework."""
+
+    framework: str
+    language: str
+    source_kind: str  # "plugin" | "idl"
+    kind: str  # "http" | "event" | "job"
+    auth_extraction: bool
+    manifest_packages: tuple[str, ...] = ()
+    ecosystem: str | None = None
+
+
+_BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
+    # Python (python_plugin.py)
+    BuiltinFrameworkSpec("fastapi", "python", "plugin", "http", True, ("fastapi",), "pypi"),
+    BuiltinFrameworkSpec("flask", "python", "plugin", "http", True, ("flask",), "pypi"),
+    BuiltinFrameworkSpec(
+        "django", "python", "plugin", "http", True, ("django", "djangorestframework"), "pypi"
+    ),
+    BuiltinFrameworkSpec("starlette", "python", "plugin", "http", True, ("starlette",), "pypi"),
+    # TypeScript / JS (typescript_plugin.py)
+    BuiltinFrameworkSpec("express", "typescript", "plugin", "http", False, ("express",), "npm"),
+    BuiltinFrameworkSpec("fastify", "typescript", "plugin", "http", False, ("fastify",), "npm"),
+    BuiltinFrameworkSpec(
+        "nestjs",
+        "typescript",
+        "plugin",
+        "http",
+        True,
+        ("@nestjs/core", "@nestjs/common"),
+        "npm",
+    ),
+    BuiltinFrameworkSpec("nextjs", "typescript", "plugin", "http", False, ("next",), "npm"),
+    # Go (go_plugin.py)
+    BuiltinFrameworkSpec("gin", "go", "plugin", "http", True, ("github.com/gin-gonic/gin",), "go"),
+    BuiltinFrameworkSpec("echo", "go", "plugin", "http", True, ("github.com/labstack/echo",), "go"),
+    BuiltinFrameworkSpec("chi", "go", "plugin", "http", True, ("github.com/go-chi/chi",), "go"),
+    BuiltinFrameworkSpec(
+        "gorilla-mux", "go", "plugin", "http", True, ("github.com/gorilla/mux",), "go"
+    ),
+    BuiltinFrameworkSpec("net/http", "go", "plugin", "http", False, (), "go"),
+    # Java (java_plugin.py)
+    BuiltinFrameworkSpec(
+        "spring-web",
+        "java",
+        "plugin",
+        "http",
+        True,
+        ("spring-boot-starter-web", "spring-webmvc", "spring-web"),
+        "maven",
+    ),
+    BuiltinFrameworkSpec(
+        "spring-webflux",
+        "java",
+        "plugin",
+        "http",
+        True,
+        ("spring-boot-starter-webflux",),
+        "maven",
+    ),
+    BuiltinFrameworkSpec(
+        "jaxrs",
+        "java",
+        "plugin",
+        "http",
+        True,
+        ("jakarta.ws.rs-api", "javax.ws.rs-api"),
+        "maven",
+    ),
+    BuiltinFrameworkSpec(
+        "jersey",
+        "java",
+        "plugin",
+        "http",
+        True,
+        ("jersey-server", "spring-boot-starter-jersey"),
+        "maven",
+    ),
+    BuiltinFrameworkSpec(
+        "quarkus",
+        "java",
+        "plugin",
+        "http",
+        True,
+        ("quarkus-rest", "quarkus-resteasy", "quarkus-resteasy-reactive"),
+        "maven",
+    ),
+    # Rust (rust_plugin.py)
+    BuiltinFrameworkSpec("axum", "rust", "plugin", "http", False, ("axum",), "cargo"),
+    BuiltinFrameworkSpec("actix-web", "rust", "plugin", "http", False, ("actix-web",), "cargo"),
+    # C# (csharp_plugin.py)
+    BuiltinFrameworkSpec(
+        "aspnet-core",
+        "csharp",
+        "plugin",
+        "http",
+        True,
+        (
+            "microsoft.net.sdk.web",
+            "microsoft.aspnetcore.app",
+            "microsoft.aspnetcore.mvc",
+            "microsoft.aspnetcore.mvc.core",
+            "microsoft.aspnetcore.openapi",
+            "swashbuckle.aspnetcore",
+        ),
+        "nuget",
+    ),
+    # IDL RouteSources (spec_proto.py, spec_openapi.py)
+    BuiltinFrameworkSpec(
+        "connect", "protobuf", "idl", "http", False, ("connectrpc.com/connect",), "go"
+    ),
+    BuiltinFrameworkSpec(
+        "grpc", "protobuf", "idl", "http", False, ("google.golang.org/grpc",), "go"
+    ),
+    BuiltinFrameworkSpec("openapi", "openapi", "idl", "http", False, (), None),
+)
+
+_UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
+    "pypi": (
+        "falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
+        "connexion chalice hug cherrypy masonite"
+    ),
+    "npm": (
+        "koa @koa/router=koa hono @hapi/hapi=hapi hapi restify polka elysia "
+        "@adonisjs/core=adonisjs sails @remix-run/node=remix @sveltejs/kit=sveltekit "
+        "nuxt @trpc/server=trpc @feathersjs/feathers=feathers @loopback/rest=loopback "
+        "nitropack=nitro nitro hyper-express"
+    ),
+    "go": (
+        "github.com/gofiber/fiber=fiber github.com/beego/beego=beego "
+        "github.com/revel/revel=revel github.com/kataras/iris=iris "
+        "github.com/julienschmidt/httprouter=httprouter github.com/valyala/fasthttp=fasthttp "
+        "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen"
+    ),
+    "maven": (
+        "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
+        "ktor-server-core=ktor ktor-server-netty=ktor vertx-web spark-core=sparkjava "
+        "dropwizard-core=dropwizard"
+    ),
+    "cargo": "rocket poem warp tide tonic salvo gotham ntex loco-rs=loco",
+    "nuget": "carter fastendpoints nancy servicestack",
+}
+
+
+def builtin_framework_specs() -> tuple[BuiltinFrameworkSpec, ...]:
+    """Return plugin-native and IDL-backed framework specs."""
+    return _BUILTIN_FRAMEWORK_SPECS
+
+
+_PEP503_RE = re.compile(r"[-_.]+")
+
+
+def _norm_pypi(name: str) -> str:
+    return _PEP503_RE.sub("-", name.strip()).lower()
+
+
+def _clean_manifest_pkg(pkg: str, ecosystem: str) -> str:
+    cleaned = pkg.strip().strip('"').strip("'").lower()
+    if ecosystem == "pypi":
+        return _norm_pypi(cleaned)
+    return cleaned
+
+
 def _build_catalog() -> dict[str, dict[str, tuple[str, bool]]]:
-    specs: dict[str, tuple[str, str]] = {
-        "pypi": (
-            "fastapi flask django djangorestframework starlette litestar "
-            "litestar-security=litestar",
-            "falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
-            "connexion chalice hug cherrypy masonite",
-        ),
-        "npm": (
-            "express fastify @nestjs/core=nestjs @nestjs/common=nestjs next=nextjs",
-            "koa @koa/router=koa hono @hapi/hapi=hapi hapi restify polka elysia "
-            "@adonisjs/core=adonisjs sails @remix-run/node=remix @sveltejs/kit=sveltekit "
-            "nuxt @trpc/server=trpc @feathersjs/feathers=feathers @loopback/rest=loopback "
-            "nitropack=nitro nitro hyper-express",
-        ),
-        "go": (
-            "github.com/gin-gonic/gin=gin github.com/labstack/echo=echo "
-            "github.com/go-chi/chi=chi github.com/gorilla/mux=gorilla-mux",
-            "github.com/gofiber/fiber=fiber github.com/beego/beego=beego "
-            "github.com/revel/revel=revel github.com/kataras/iris=iris "
-            "github.com/julienschmidt/httprouter=httprouter github.com/valyala/fasthttp=fasthttp "
-            "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen "
-            "connectrpc.com/connect=connect google.golang.org/grpc=grpc",
-        ),
-        "maven": (
-            "spring-boot-starter-web=spring-web spring-boot-starter-webflux=spring-webflux "
-            "spring-webmvc=spring-web spring-web jakarta.ws.rs-api=jaxrs "
-            "javax.ws.rs-api=jaxrs jersey-server=jersey spring-boot-starter-jersey=jersey",
-            "quarkus-rest=quarkus quarkus-resteasy=quarkus quarkus-resteasy-reactive=quarkus "
-            "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
-            "ktor-server-core=ktor ktor-server-netty=ktor vertx-web spark-core=sparkjava "
-            "dropwizard-core=dropwizard",
-        ),
-        "cargo": (
-            "axum actix-web",
-            "rocket poem warp tide tonic salvo gotham ntex loco-rs=loco",
-        ),
-        "nuget": (
-            "microsoft.net.sdk.web=aspnet-core microsoft.aspnetcore.app=aspnet-core "
-            "microsoft.aspnetcore.mvc=aspnet-core microsoft.aspnetcore.mvc.core=aspnet-core "
-            "microsoft.aspnetcore.openapi=aspnet-core swashbuckle.aspnetcore=aspnet-core",
-            "carter fastendpoints nancy servicestack",
-        ),
-    }
+    from arch_indexer.core.route_rules import load_builtin_route_packs
+
     catalog: dict[str, dict[str, tuple[str, bool]]] = {}
-    for eco, (sup_str, unsup_str) in specs.items():
+    for eco, raw in _UNSUPPORTED_CATALOG_SPECS.items():
         entries: dict[str, tuple[str, bool]] = {}
-        for supported, raw in ((True, sup_str), (False, unsup_str)):
-            for token in raw.split():
-                pkg, _, fw = token.partition("=")
-                entries[pkg] = (fw or pkg, supported)
+        for token in raw.split():
+            pkg, _, fw = token.partition("=")
+            entries[pkg] = (fw or pkg, False)
         catalog[eco] = entries
+
+    supported_fws: set[tuple[str, str]] = set()
+    for spec in _BUILTIN_FRAMEWORK_SPECS:
+        if not spec.ecosystem:
+            continue
+        supported_fws.add((spec.ecosystem, spec.framework))
+        entries = catalog.setdefault(spec.ecosystem, {})
+        for pkg in spec.manifest_packages:
+            entries[_clean_manifest_pkg(pkg, spec.ecosystem)] = (spec.framework, True)
+
+    for pack in load_builtin_route_packs():
+        if pack.kind != "http":
+            continue
+        eco = ecosystem_for_language(pack.language)
+        if not eco:
+            continue
+        supported_fws.add((eco, pack.framework))
+        entries = catalog.setdefault(eco, {})
+        for raw_pkg in pack.manifest_packages:
+            pkg = _clean_manifest_pkg(raw_pkg, eco)
+            if pkg:
+                entries[pkg] = (pack.framework, True)
+
+    for eco, entries in catalog.items():
+        for pkg, (fw, sup) in list(entries.items()):
+            if not sup and (eco, fw) in supported_fws:
+                entries[pkg] = (fw, True)
+
     return catalog
 
 
 _FRAMEWORK_CATALOG = _build_catalog()
 
-_PEP503_RE = re.compile(r"[-_.]+")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _REQ_DEV_RE = re.compile(r"(?:^|[-_])(dev|test|lint|docs?)(?:[-_.]|$)", re.IGNORECASE)
 _GRADLE_DEP_RE = re.compile(
@@ -167,10 +316,6 @@ class _ManifestHit:
     supported: bool
     file: str
     line: int
-
-
-def _norm_pypi(name: str) -> str:
-    return _PEP503_RE.sub("-", name.strip()).lower()
 
 
 def _find_line(

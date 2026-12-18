@@ -44,6 +44,7 @@ arch-indexer query [<repo>] module-summary <mod> [--section files|symbols|entryp
 arch-indexer query [<repo>] flow-trace <entrypoint-id> [--depth 6] [--include-tests] [--json]
 arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [--kinds <k>[,<k>...]] [--include-tests] [--json]
 arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
+arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]

@@ -162,7 +162,7 @@ def test_supported_framework_without_routes_emits_no_routes_diagnostic(tmp_path:
 def test_go_mod_and_cargo_toml_detection_ignores_indirect_and_dev_deps(tmp_path: Path) -> None:
     (tmp_path / "go.mod").write_text(
         "module example.com/svc\n\nrequire (\n"
-        "\tgithub.com/gofiber/fiber/v2 v2.52.0\n"
+        "\tgithub.com/beego/beego/v2 v2.2.0\n"
         "\tgithub.com/gin-gonic/gin v1.9.1 // indirect\n"
         ")\n",
         encoding="utf-8",
@@ -196,7 +196,7 @@ def test_go_mod_and_cargo_toml_detection_ignores_indirect_and_dev_deps(tmp_path:
 
     by_unit = {d["unit_id"]: d for d in graph["coverage_diagnostics"]}
     assert set(by_unit) == {"go:root", "rust:svc"}
-    assert by_unit["go:root"]["framework"] == "fiber"
+    assert by_unit["go:root"]["framework"] == "beego"
     assert by_unit["go:root"]["reason"] == "unsupported_framework"
     assert by_unit["go:root"]["manifest_evidence"] == {"file": "go.mod", "line": 4}
     assert by_unit["rust:svc"]["framework"] == "rocket"
@@ -278,8 +278,8 @@ def test_cli_query_coverage_from_subdirectory_uses_nearest_indexed_ancestor(
 def test_java_pom_and_requirements_txt_detection(tmp_path: Path) -> None:
     (tmp_path / "pom.xml").write_text(
         "<project>\n  <dependencies>\n"
-        "    <dependency>\n      <groupId>io.quarkus</groupId>\n"
-        "      <artifactId>quarkus-rest</artifactId>\n    </dependency>\n"
+        "    <dependency>\n      <groupId>io.dropwizard</groupId>\n"
+        "      <artifactId>dropwizard-core</artifactId>\n    </dependency>\n"
         "    <dependency>\n      <groupId>org.springframework</groupId>\n"
         "      <artifactId>spring-web</artifactId>\n"
         "      <scope>test</scope>\n    </dependency>\n"
@@ -319,7 +319,7 @@ def test_java_pom_and_requirements_txt_detection(tmp_path: Path) -> None:
 
     by_unit = {d["unit_id"]: d for d in graph["coverage_diagnostics"]}
     assert set(by_unit) == {"java:root", "python:py"}
-    assert by_unit["java:root"]["framework"] == "quarkus"
+    assert by_unit["java:root"]["framework"] == "dropwizard"
     assert by_unit["java:root"]["reason"] == "unsupported_framework"
     assert by_unit["java:root"]["manifest_evidence"] == {"file": "pom.xml", "line": 5}
     assert by_unit["python:py"]["framework"] == "sanic"
