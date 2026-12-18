@@ -308,7 +308,7 @@ def _build_handler_index(conn: sqlite3.Connection, resolver: _UnitScopeResolver)
 
     ep_sql = (
         "SELECT method, route_or_trigger, file_path FROM entrypoints "
-        "WHERE kind = 'http' AND rule_id IS NULL"
+        "WHERE kind = 'http' AND (rule_id IS NULL OR rule_id LIKE 'scip:%')"
     )
     plugin_routes = {
         (
