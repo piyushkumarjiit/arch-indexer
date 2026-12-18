@@ -320,4 +320,5 @@ def handle_arch_map(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any])
         max_tokens=max_tokens,
         focus=focus,
         include_tests=include_tests,
+        fmt=fmt,
     )

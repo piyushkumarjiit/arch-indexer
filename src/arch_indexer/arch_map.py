@@ -164,8 +164,11 @@ def build_arch_map(
     max_tokens: int = DEFAULT_ARCH_MAP_TOKENS,
     focus: str | None = None,
     include_tests: bool = False,
+    fmt: str = "compact",
 ) -> dict[str, Any]:
     """Build a deterministic, token-budgeted architecture map from read-only index data."""
+    if fmt not in ("compact", "json"):
+        raise QueryError("format must be 'compact' or 'json'")
     if (
         isinstance(max_tokens, bool)
         or not isinstance(max_tokens, int)
@@ -335,83 +338,92 @@ def build_arch_map(
         graph_map.get("repo_name") or (repo_root.name if repo_root else "") or "repo"
     )
     commit = meta.get("created_at_commit") or str(graph_map.get("generated_at_commit") or "")
-    lines = _build_header(
-        repo_name=repo_name,
-        commit=commit,
-        stale_warn=stale_warn,
-        scip_files=scip_files,
-        treesitter_files=treesitter_files,
-        coverage_warnings=coverage_warnings,
-        focus=focus_norm,
-    )
-
-    truncated = False
-    included_modules = 0
-    omitted_modules = 0
-    omitted_entrypoints = 0
-
-    if not ranked_modules:
-        lines.append("(no matching modules)")
-    else:
+    truncated, included_modules, omitted_modules, omitted_entrypoints = False, 0, 0, 0
+    if fmt == "json":
+        included_mods: list[dict[str, Any]] = []
+        base_map: dict[str, Any] = {
+            "repo": repo_name, "commit": commit[:12] if commit else "unknown", "focus": focus_norm,
+        }
         for idx, mod in enumerate(ranked_modules):
-            header_line, ep_lines, boundary_lines, sym_lines = _format_module_lines(mod)
-            full_block = [header_line, *ep_lines, *boundary_lines, *sym_lines]
-            candidate = "\n".join([*lines, *full_block])
-            if estimate_tokens(candidate) <= max_tokens:
-                lines.extend(full_block)
-                included_modules += 1
+            cand = json.dumps({**base_map, "modules": [*included_mods, mod]}, separators=(",", ":"))
+            if estimate_tokens(cand) <= max_tokens:
+                included_mods.append(mod)
                 continue
-
-            # Partial module fit: try header + as many detail lines as fit.
-            if estimate_tokens("\n".join([*lines, header_line])) <= max_tokens:
-                lines.append(header_line)
-                included_modules += 1
-                added_eps = 0
-                for ep_line in ep_lines:
-                    if estimate_tokens("\n".join([*lines, ep_line])) <= max_tokens:
-                        lines.append(ep_line)
-                        added_eps += 1
-                    else:
-                        break
-                omitted_entrypoints += len(ep_lines) - added_eps
-                for extra_line in [*boundary_lines, *sym_lines]:
-                    if estimate_tokens("\n".join([*lines, extra_line])) <= max_tokens:
-                        lines.append(extra_line)
-                    else:
-                        break
-                remaining = ranked_modules[idx + 1 :]
+            omitted_modules = len(ranked_modules) - idx
+            omitted_entrypoints = sum(m["entrypoint_count"] for m in ranked_modules[idx:])
+            truncated = True
+            break
+        included_modules = len(included_mods)
+        body_key, body_val = "map", {**base_map, "modules": included_mods}
+        est_tokens = estimate_tokens(json.dumps(body_val, separators=(",", ":")))
+    else:
+        lines = _build_header(
+            repo_name=repo_name,
+            commit=commit,
+            stale_warn=stale_warn,
+            scip_files=scip_files,
+            treesitter_files=treesitter_files,
+            coverage_warnings=coverage_warnings,
+            focus=focus_norm,
+        )
+        if not ranked_modules:
+            lines.append("(no matching modules)")
+        else:
+            for idx, mod in enumerate(ranked_modules):
+                header_line, ep_lines, boundary_lines, sym_lines = _format_module_lines(mod)
+                full_block = [header_line, *ep_lines, *boundary_lines, *sym_lines]
+                if estimate_tokens("\n".join([*lines, *full_block])) <= max_tokens:
+                    lines.extend(full_block)
+                    included_modules += 1
+                    continue
+                rem_start = idx
+                if estimate_tokens("\n".join([*lines, header_line])) <= max_tokens:
+                    lines.append(header_line)
+                    included_modules += 1
+                    rem_start = idx + 1
+                    added_eps = 0
+                    for ep_line in ep_lines:
+                        if estimate_tokens("\n".join([*lines, ep_line])) <= max_tokens:
+                            lines.append(ep_line)
+                            added_eps += 1
+                        else:
+                            break
+                    omitted_entrypoints += len(ep_lines) - added_eps
+                    for extra_line in [*boundary_lines, *sym_lines]:
+                        if estimate_tokens("\n".join([*lines, extra_line])) <= max_tokens:
+                            lines.append(extra_line)
+                        else:
+                            break
+                remaining = ranked_modules[rem_start:]
                 omitted_modules += len(remaining)
                 omitted_entrypoints += sum(m["entrypoint_count"] for m in remaining)
                 truncated = True
                 break
 
-            remaining = ranked_modules[idx:]
-            omitted_modules += len(remaining)
-            omitted_entrypoints += sum(m["entrypoint_count"] for m in remaining)
+        if truncated:
+            footer = (
+                f"... truncated: omitted {omitted_modules} modules, "
+                f"{omitted_entrypoints} entrypoints"
+            )
+            if estimate_tokens("\n".join([*lines, footer])) <= max_tokens:
+                lines.append(footer)
+
+        map_text = "\n".join(lines)
+        if estimate_tokens(map_text) > max_tokens:
+            map_text = map_text[: max_tokens * 4]
             truncated = True
-            break
-
-    if truncated:
-        footer = (
-            f"... truncated: omitted {omitted_modules} modules, {omitted_entrypoints} entrypoints"
-        )
-        if estimate_tokens("\n".join([*lines, footer])) <= max_tokens:
-            lines.append(footer)
-
-    map_text = "\n".join(lines)
-    if estimate_tokens(map_text) > max_tokens:
-        map_text = map_text[: max_tokens * 4]
-        truncated = True
+        body_key, body_val = "map_text", map_text
+        est_tokens = estimate_tokens(map_text)
 
     return {
-        "estimated_tokens": estimate_tokens(map_text),
+        "estimated_tokens": est_tokens,
         "max_tokens": max_tokens,
         "truncated": truncated,
         "staleness_warning": stale_warn,
         "coverage_warnings": coverage_warnings,
         "omitted_modules": omitted_modules,
         "omitted_entrypoints": omitted_entrypoints,
-        "map_text": map_text,
+        body_key: body_val,
         "summary": {
             "repo": repo_name,
             "commit": commit,

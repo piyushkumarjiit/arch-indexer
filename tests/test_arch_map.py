@@ -364,3 +364,31 @@ def test_arch_map_cli_and_mcp_parity(tmp_path: Path, capsys: Any) -> None:
         handlers.close()
 
     assert cli_payload == mcp_payload
+
+
+def test_arch_map_mcp_format_compact_vs_json_and_budget(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_arch_map_repo(tmp_path, num_extra_modules=10)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        compact_wide = handlers.dispatch("arch_map", {"max_tokens": 4000, "format": "compact"})
+        json_wide = handlers.dispatch("arch_map", {"max_tokens": 4000, "format": "json"})
+        compact_tight = handlers.dispatch("arch_map", {"max_tokens": 300, "format": "compact"})
+        json_tight = handlers.dispatch("arch_map", {"max_tokens": 300, "format": "json"})
+    finally:
+        handlers.close()
+
+    assert compact_wide != json_wide
+    assert "map_text" in compact_wide and "map" not in compact_wide
+    assert "map" in json_wide and "map_text" not in json_wide
+    assert isinstance(json_wide["map"], dict)
+    assert json_wide["map"]["repo"] == "demo-repo"
+    assert json_wide["map"]["modules"][0]["module_id"] == "api"
+    assert json_wide["map"]["modules"][0]["in_degree"] == 1
+    assert json_wide["estimated_tokens"] <= 4000
+    assert json_wide["truncated"] is False
+
+    assert compact_tight["estimated_tokens"] <= 300
+    assert json_tight["estimated_tokens"] <= 300
+    assert json_tight["truncated"] is True
+    assert json_tight["omitted_modules"] > 0
+    assert len(json_tight["map"]["modules"]) == json_tight["summary"]["included_modules"]
