@@ -80,6 +80,24 @@ COVERAGE_SCHEMA: dict[str, Any] = {
     "inputSchema": {"type": "object", "properties": {}, "required": []},
 }
 
+ARCH_MAP_SCHEMA: dict[str, Any] = {
+    "name": "arch_map",
+    "description": (
+        "Return a deterministic, token-budgeted architecture map ranked by entrypoints, "
+        "boundaries, and call degree."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "max_tokens": {"type": "integer", "default": 2000, "minimum": 200, "maximum": 16000},
+            "focus": {"type": "string"},
+            "include_tests": {"type": "boolean", "default": False},
+            "format": {"type": "string", "enum": ["compact", "json"], "default": "compact"},
+        },
+        "required": [],
+    },
+}
+
 
 def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
     from arch_indexer.mcp.handlers import McpToolError
@@ -252,3 +270,55 @@ def handle_coverage(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any])
         "total": len(diagnostics),
         "diagnostics": diagnostics,
     }
+
+
+def _load_overview(handlers: ReadOnlyMcpHandlers, resolved_root: Any) -> dict[str, Any]:
+    import json
+
+    from arch_indexer.core.graph_io import load_graph
+
+    ov_path = resolved_root / handlers.docs_dir / "arch" / "overview.json"
+    if not ov_path.is_file():
+        return {}
+    try:
+        return load_graph(ov_path)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def handle_arch_map(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a deterministic, token-budgeted architecture map."""
+    from arch_indexer.arch_map import (
+        DEFAULT_ARCH_MAP_TOKENS,
+        MAX_ARCH_MAP_TOKENS,
+        MIN_ARCH_MAP_TOKENS,
+        build_arch_map,
+    )
+    from arch_indexer.mcp.handlers import McpToolError, _opt_bool, _opt_int
+
+    max_tokens = _opt_int(
+        arguments,
+        "max_tokens",
+        DEFAULT_ARCH_MAP_TOKENS,
+        MIN_ARCH_MAP_TOKENS,
+        MAX_ARCH_MAP_TOKENS,
+    )
+    focus = _opt_str(arguments, "focus")
+    include_tests = _opt_bool(arguments, "include_tests", False)
+    fmt = arguments.get("format", "compact")
+    if not isinstance(fmt, str) or fmt not in ("compact", "json"):
+        raise McpToolError("argument 'format' must be 'compact' or 'json'")
+
+    store, resolved_root = handlers.open_store()
+    graph = handlers.load_graph()
+    overview = _load_overview(handlers, resolved_root)
+    return build_arch_map(
+        store.conn,
+        repo_root=resolved_root,
+        graph=graph,
+        overview=overview,
+        max_tokens=max_tokens,
+        focus=focus,
+        include_tests=include_tests,
+        fmt=fmt,
+    )

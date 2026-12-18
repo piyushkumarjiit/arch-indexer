@@ -1713,6 +1713,9 @@ def run_query(
     include_members: bool = True,
     via_dispatch: bool = False,
     cache_dir: str | Path | None = None,
+    max_tokens: int = 2000,
+    focus: str | None = None,
+    docs_dir: str = "docs",
 ) -> int:
     """Execute one query action, print its result, and return a process exit code."""
     if limit < 1:
@@ -1979,6 +1982,42 @@ def run_query(
             else:
                 for line in format_reach_lines(result):
                     print(line)
+            return 0
+
+        if action == "arch-map":
+            from arch_indexer.arch_map import build_arch_map
+            from arch_indexer.core.graph_io import load_graph
+
+            docs_root = Path(docs_dir)
+            if not docs_root.is_absolute():
+                docs_root = resolved_root / docs_root
+            graph: dict[str, Any] = {}
+            graph_path = docs_root / "graph.json"
+            if graph_path.is_file():
+                try:
+                    graph = load_graph(graph_path)
+                except (OSError, json.JSONDecodeError):
+                    graph = {}
+            overview: dict[str, Any] = {}
+            ov_path = docs_root / "arch" / "overview.json"
+            if ov_path.is_file():
+                try:
+                    overview = load_graph(ov_path)
+                except (OSError, json.JSONDecodeError):
+                    overview = {}
+            result = build_arch_map(
+                conn,
+                repo_root=resolved_root,
+                graph=graph,
+                overview=overview,
+                max_tokens=max_tokens,
+                focus=focus,
+                include_tests=include_tests,
+            )
+            if as_json:
+                _print_json(result)
+            else:
+                print(result["map_text"])
             return 0
     finally:
         conn.close()
