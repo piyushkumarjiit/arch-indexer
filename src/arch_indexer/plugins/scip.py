@@ -37,6 +37,7 @@ from arch_indexer.core.scip_pb2 import (
     UTF16CodeUnitOffsetFromLineStart,
     UTF32CodeUnitOffsetFromLineStart,
 )
+from arch_indexer.plugins.scip_routes import enrich_scip_entrypoints
 
 _DESC_PATTERN = re.compile(
     r"(?P<name>`(?:[^`]|``)+`|[^/\\#.:!()[\]]+)(?P<suffix>/|#|\.|:|!|\([^)]*\)\.)"
@@ -1947,6 +1948,15 @@ def _parse_scip_payload(
             if matched_fq is not None:
                 ep_copy["symbol_fqname"] = matched_fq
             aligned_entrypoints.append(ep_copy)
+
+    if aligned_entrypoints:
+        aligned_entrypoints = enrich_scip_entrypoints(
+            aligned_entrypoints,
+            symbols=symbols,
+            references=references,
+            symbol_relations=symbol_relations,
+            unit_root=unit.root_dir,
+        )
 
     return IndexResult(
         unit_id=unit.unit_id,
