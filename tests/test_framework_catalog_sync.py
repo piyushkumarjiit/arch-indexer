@@ -134,18 +134,31 @@ def test_query_frameworks_cli_json_and_markdown_deterministic(
 
 def test_drizzle_mikro_orm_objection_boundary_rules() -> None:
     rules_by_id = {r.id: r for r in load_builtin_boundary_rules()}
-    target_ids = ("builtin:npm.drizzle_orm", "builtin:npm.mikro_orm", "builtin:npm.objection")
-    for rid in target_ids:
+    expected_tokens: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+        "builtin:npm.drizzle_orm": (
+            ("drizzle-orm.drizzle", "drizzle-orm/pg-core.pgTable", "drizzle-orm/mysql-core"),
+            ("drizzle", "drizzle.client", "acme.drizzle_helper.query"),
+        ),
+        "builtin:npm.mikro_orm": (
+            ("@mikro-orm/core.MikroORM", "@mikro-orm/postgresql", "@mikro-orm/sqlite.SqliteDriver"),
+            ("mikro-orm.MikroORM", "@mikro-orm-helper/core", "acme.mikro_orm_helper.find"),
+        ),
+        "builtin:npm.objection": (
+            ("objection.Model", "objection.snakeCaseMappers"),
+            ("objection-helper.Model", "acme.objection_helper.query"),
+        ),
+    }
+    for rid, (positives, negatives) in expected_tokens.items():
         assert rid in rules_by_id, f"Missing boundary rule {rid}"
         rule = rules_by_id[rid]
         assert rule.kind == "data_store"
         assert rule.boundary_kind == "sql"
         assert rule.ecosystems == ("npm",)
-        for pos in rule.examples["positive"]:
+        for pos in positives:
             assert match_boundary_rule(rule, pos, ecosystem="npm"), (
-                f"{rid} failed positive example {pos!r}"
+                f"{rid} failed positive token {pos!r}"
             )
-        for neg in rule.examples["negative"]:
+        for neg in negatives:
             assert not match_boundary_rule(rule, neg, ecosystem="npm"), (
-                f"{rid} matched negative example {neg!r}"
+                f"{rid} matched negative token {neg!r}"
             )
