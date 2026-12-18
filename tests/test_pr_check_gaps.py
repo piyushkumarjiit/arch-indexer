@@ -115,6 +115,22 @@ def test_pr_check_detects_csharp_only_and_csproj_changes(tmp_path: Path) -> None
     assert _is_code_or_config_file("App.sln", repo, "docs")
     assert _is_code_or_config_file("Directory.Build.props", repo, "docs")
     assert _is_code_or_config_file("Directory.Packages.props", repo, "docs")
+    assert _is_code_or_config_file("packages.config", repo, "docs")
+
+    _commit_files(
+        repo,
+        {
+            "packages.config": (
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                "<packages>\n"
+                '  <package id="Newtonsoft.Json" version="13.0.3" targetFramework="net48" />\n'
+                "</packages>\n"
+            ),
+        },
+        "add packages.config",
+    )
+    pkg_cfg_report = run_pr_check(repo, base="HEAD^1", offline=True)
+    assert pkg_cfg_report["status"] == "ok"
 
 
 def test_pr_check_detects_proto_and_openapi_spec_changes(tmp_path: Path) -> None:
@@ -197,6 +213,13 @@ def test_pr_check_detects_proto_and_openapi_spec_changes(tmp_path: Path) -> None
     )
     oas_report = run_pr_check(repo, base="HEAD^1", offline=True)
     assert oas_report["status"] == "ok"
+
+    # Deleting an OpenAPI spec still triggers indexing instead of no_code_changes
+    (repo / "api/openapi.yaml").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "delete openapi spec")
+    deleted_oas_report = run_pr_check(repo, base="HEAD^1", offline=True)
+    assert deleted_oas_report["status"] == "ok"
 
 
 def test_pr_check_surfaces_coverage_diagnostics_in_json_and_markdown(tmp_path: Path) -> None:

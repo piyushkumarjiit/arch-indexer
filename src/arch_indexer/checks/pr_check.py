@@ -128,16 +128,7 @@ def _parse_changed_lines(repo: Path, base_sha: str, head_sha: str) -> dict[str, 
     return changed_lines
 
 
-def _is_openapi_spec_file(rel: str, full: Path) -> bool:
-    """Return True if ``full`` is a YAML or JSON OpenAPI 3.x / Swagger 2.x spec."""
-    if not rel.lower().endswith((".yaml", ".yml", ".json")) or not full.is_file():
-        return False
-    try:
-        if full.stat().st_size > _MAX_OPENAPI_PROBE_BYTES:
-            return False
-        text = full.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
+def _is_openapi_spec_text(rel: str, text: str) -> bool:
     if "openapi" not in text and "swagger" not in text:
         return False
     try:
@@ -151,7 +142,55 @@ def _is_openapi_spec_file(rel: str, full: Path) -> bool:
     return oas.startswith("3.") or swg.startswith("2.")
 
 
-def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
+def _read_git_blob_text(repo: Path, rev: str, rel: str, max_bytes: int) -> str | None:
+    spec = f"{rev}:{rel}"
+    size_proc = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-s", spec],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if size_proc.returncode != 0:
+        return None
+    try:
+        if int(size_proc.stdout.strip()) > max_bytes:
+            return None
+    except ValueError:
+        return None
+    blob_proc = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-p", spec],
+        capture_output=True,
+        check=False,
+    )
+    if blob_proc.returncode != 0:
+        return None
+    return blob_proc.stdout.decode("utf-8", errors="replace")
+
+
+def _is_openapi_spec_file(
+    rel: str, full: Path, *, repo: Path | None = None, base_sha: str | None = None
+) -> bool:
+    """Return True if ``full`` (or ``base_sha:rel``) is a YAML or JSON OpenAPI 3.x / Swagger 2.x spec."""
+    if not rel.lower().endswith((".yaml", ".yml", ".json")):
+        return False
+    if full.is_file():
+        try:
+            if full.stat().st_size <= _MAX_OPENAPI_PROBE_BYTES:
+                text = full.read_text(encoding="utf-8", errors="replace")
+                if _is_openapi_spec_text(rel, text):
+                    return True
+        except OSError:
+            pass
+    if repo is not None and base_sha is not None:
+        base_text = _read_git_blob_text(repo, base_sha, rel, _MAX_OPENAPI_PROBE_BYTES)
+        if base_text is not None and _is_openapi_spec_text(rel, base_text):
+            return True
+    return False
+
+
+def _is_code_or_config_file(
+    rel: str, repo: Path, docs_dir: str, base_sha: str | None = None
+) -> bool:
     norm_docs = docs_dir.strip("/")
     overview_rel = f"{norm_docs}/arch/overview.json" if norm_docs else "arch/overview.json"
     if rel in (REPO_CONFIG_NAME, overview_rel) or is_gateway_config_file(rel):
@@ -171,6 +210,7 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
             "Cargo.lock",
             "Directory.Build.props",
             "Directory.Packages.props",
+            "packages.config",
             *GRADLE_BUILD_FILES,
         )
         or fnmatch.fnmatch(base, "requirements*.txt")
@@ -178,7 +218,7 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
     ):
         return True
     full = repo / rel
-    if _is_openapi_spec_file(rel, full):
+    if _is_openapi_spec_file(rel, full, repo=repo, base_sha=base_sha):
         return True
     return is_infra_file(rel, full_path=full if full.is_file() else None)
 
@@ -544,7 +584,7 @@ def run_pr_check(
         "head_sha": head_sha,
         "index_tier": "tier2-offline" if offline else "tier1-auto",
     }
-    if not any(_is_code_or_config_file(p, repo, docs_dir) for p in changed_files):
+    if not any(_is_code_or_config_file(p, repo, docs_dir, base_sha=base_sha) for p in changed_files):
         return {
             **base_payload,
             "status": "no_code_changes",
