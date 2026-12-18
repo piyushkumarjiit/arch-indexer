@@ -43,6 +43,11 @@ on:
         required: false
         type: string
         default: "3.12"
+      sarif_upload:
+        description: "Upload PR check SARIF report to GitHub Code Scanning (requires security-events: write in caller)"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   pr-check:
@@ -112,6 +117,7 @@ jobs:
             --repo-slug "$REPO_SLUG"
             --json-out "$RUNNER_TEMP/pr-check-report.v1.json"
             --md-out "$RUNNER_TEMP/pr-check-comment.md"
+            --sarif-out "$RUNNER_TEMP/pr-check.sarif"
           )
           if [ "$OFFLINE" = "true" ]; then
             args+=(--offline)
@@ -121,15 +127,25 @@ jobs:
           done <<< "$EXTRA_FORBID"
           "$RUNNER_TEMP/arch-indexer-venv/bin/arch-indexer" pr-check "${args[@]}"
 
-      - name: Upload PR check JSON artifact
+      - name: Upload PR check artifacts
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: arch-indexer-pr-check-pr-${{ github.event.pull_request.number }}-${{ github.sha }}
-          path: ${{ runner.temp }}/pr-check-report.v1.json
+          path: |
+            ${{ runner.temp }}/pr-check-report.v1.json
+            ${{ runner.temp }}/pr-check.sarif
           retention-days: 90
           if-no-files-found: ignore
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: ${{ inputs.sarif_upload && !cancelled() && steps.check.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/pr-check.sarif
+          category: arch-indexer-pr-check
 
       - name: Upsert sticky PR comment
         if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
@@ -167,3 +183,11 @@ jobs:
                 body,
               });
             }
+
+      - name: Enforce PR check gate
+        if: ${{ steps.check.outcome == 'failure' && inputs.fail_on != 'none' }}
+        env:
+          FAIL_ON: ${{ inputs.fail_on }}
+        run: |
+          echo "arch-indexer pr-check failed with fail_on=$FAIL_ON" >&2
+          exit 1
