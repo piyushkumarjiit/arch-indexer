@@ -114,21 +114,15 @@ def _read_static_string_constant(
     if rel_path.endswith(".py"):
         snippet = "\n".join(lines[max(0, start - 1) : min(len(lines), end + 1)])
         try:
-            tree = ast.parse(snippet)
-            for node in ast.walk(tree):
+            for node in ast.walk(ast.parse(snippet)):
                 if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if (
-                            isinstance(target, ast.Name)
-                            and target.id == name
-                            and isinstance(node.value, ast.Constant)
-                            and isinstance(node.value.value, str)
-                        ):
-                            return node.value.value
-                elif (
-                    isinstance(node, ast.AnnAssign)
-                    and isinstance(node.target, ast.Name)
-                    and node.target.id == name
+                    targets = node.targets
+                elif isinstance(node, ast.AnnAssign):
+                    targets = [node.target]
+                else:
+                    continue
+                if (
+                    any(isinstance(t, ast.Name) and t.id == name for t in targets)
                     and isinstance(node.value, ast.Constant)
                     and isinstance(node.value.value, str)
                 ):
@@ -177,7 +171,6 @@ def _propagate_inherited_routes(
             if owner and sym.get("name"):
                 methods_by_owner.setdefault(owner, {})[sym["name"]] = sym
 
-    # Map base_fq -> set of implementing/extending child_fq
     children_of: dict[str, set[str]] = {}
     method_overrides: dict[str, set[str]] = {}
     for rel in symbol_relations:
@@ -209,22 +202,15 @@ def _propagate_inherited_routes(
                     stack.append(nxt)
         return out
 
-    # Track existing routes per symbol_fqname and deduplication keys
     by_sym_and_route: dict[tuple[str, str | None, str], int] = {}
     dedup_keys: set[tuple[str, int, str | None, str]] = set()
     result = [dict(ep) for ep in entrypoints]
     for idx, ep in enumerate(result):
         fq = ep.get("symbol_fqname") or ""
+        route = ep.get("route_or_trigger", "")
         if fq:
-            by_sym_and_route[(fq, ep.get("method"), ep.get("route_or_trigger", ""))] = idx
-        dedup_keys.add(
-            (
-                ep.get("file_path", ""),
-                int(ep.get("line") or 0),
-                ep.get("method"),
-                ep.get("route_or_trigger", ""),
-            )
-        )
+            by_sym_and_route[(fq, ep.get("method"), route)] = idx
+        dedup_keys.add((ep.get("file_path", ""), int(ep.get("line") or 0), ep.get("method"), route))
 
     for ep in list(result):
         base_fq = ep.get("symbol_fqname") or ""
@@ -265,8 +251,7 @@ def _propagate_inherited_routes(
             dkey = (
                 impl_sym.get("file_path", ""),
                 int(impl_sym.get("start_line") or 0),
-                ep.get("method"),
-                ep.get("route_or_trigger", ""),
+                *route_key[1:],
             )
             if dkey in dedup_keys:
                 continue
@@ -441,7 +426,6 @@ def _propagate_router_mounts(
             refs_by_file_line.setdefault((fp, ln), []).append(ref)
             candidate_files.add(fp)
 
-    # Map (target_file_path, router_name) -> list of (mount_file_path, mount_receiver, prefix)
     mounts_by_target: dict[tuple[str, str], list[tuple[str, str | None, str]]] = {}
     mounted_routers_in_file: dict[str, list[str]] = {}
     func_ranges: dict[tuple[str, str], tuple[int, int]] = {}
@@ -450,11 +434,7 @@ def _propagate_router_mounts(
             file_cache[fp] = _safe_read_lines(unit_root, fp)
         lines = file_cache[fp]
         for idx, line_text in enumerate(lines, start=1):
-            if (
-                "include_router" not in line_text
-                and ".use(" not in line_text
-                and ".Mount(" not in line_text
-            ):
+            if not any(t in line_text for t in ("include_router", ".use(", ".Mount(")):
                 continue
             line_refs = refs_by_file_line.get((fp, idx), ())
             if not line_refs:
@@ -492,9 +472,7 @@ def _propagate_router_mounts(
                 if rcol is not None and not (expr_start <= int(rcol) < expr_end):
                     continue
                 tsym = sym_by_fq.get(ref.get("symbol_fqname") or "")
-                if not tsym or not tsym.get("file_path"):
-                    continue
-                if tsym["file_path"] == fp:
+                if not tsym or tsym.get("file_path") in (None, "", fp):
                     continue
                 if _matches_router_symbol(tsym, router_leaf):
                     target_fp = tsym["file_path"]
