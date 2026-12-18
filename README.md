@@ -48,6 +48,10 @@ arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 arch-indexer query [<repo>] arch-map [--max-tokens 2000] [--focus <prefix>] [--include-tests] [--docs-dir docs] [--json]
 arch-indexer query [<repo>] inventory [--kind <k>[,<k>...]] [--unauthenticated-only] [--mutating-only] [--datastore <id>] [--max-depth 6] [--format text|json|csv] [--limit 100] [--include-tests]
 
+# Deterministic OpenAPI 3.1.0 specification export from indexed routes, auth guards, and boundaries
+arch-indexer export openapi <repo> [--out <path>] [--format yaml|json] [--title <str>] \
+  [--api-version <str>] [--server <url>]... [--include-internal] [--include-rpc] [--max-depth 6] [--docs-dir docs] [--cache-dir <dir>]
+
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 
