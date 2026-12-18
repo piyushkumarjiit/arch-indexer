@@ -74,7 +74,15 @@ def normalize_sarif_uri(raw_path: str | None) -> str:
     if not raw_path:
         return "."
     cleaned = str(raw_path).replace("\\", "/").lstrip("/")
-    segments = [seg for seg in cleaned.split("/") if seg and seg not in (".", "..")]
+    segments: list[str] = []
+    for seg in cleaned.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(seg)
     return "/".join(segments) if segments else "."
 
 
@@ -393,29 +401,27 @@ def _build_dataflow_code_flows(
 def dataflow_rows_to_sarif(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Convert ``dataflow_edges`` rows into a SARIF 2.1.0 document with ``codeFlows``."""
     results: list[dict[str, Any]] = []
-    dynamic_rules: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    rule_boundaries: dict[str, set[str]] = {}
     for row in rows:
         sink_boundary = str(row.get("sink_boundary_id") or "unknown")
         rule_id = str(row.get("rule_id") or "").strip() or f"arch-dataflow.{sink_boundary}"
-        dynamic_rules.setdefault(
-            rule_id,
-            (
-                f"Taint dataflow path from entrypoint to {sink_boundary}",
-                "warning",
-                ("security", "dataflow"),
-            ),
-        )
+        rule_boundaries.setdefault(rule_id, set()).add(sink_boundary)
         entry_id = str(row.get("entry_id") or "")
         src_fq = str(row.get("source_fqname") or entry_id)
         sink_fq = str(row.get("sink_fqname") or sink_boundary)
         sarif_fp = str(row.get("sarif_fingerprint") or "").strip()
+        sink_file = row.get("sink_file")
+        if sink_file:
+            file_path, line = sink_file, row.get("sink_line")
+        else:
+            file_path, line = row.get("source_file"), row.get("source_line")
         results.append(
             _make_result(
                 rule_id=rule_id,
                 level="warning",
                 message=f"Taint flow from {src_fq} to {sink_fq} ({sink_boundary})",
-                file_path=row.get("sink_file") or row.get("source_file"),
-                line=row.get("sink_line") or row.get("source_line"),
+                file_path=file_path,
+                line=line,
                 fingerprint_key=f"{entry_id}|{sink_boundary}|{row.get('id') or ''}",
                 extra_fingerprints={"archIndexerDataflowFingerprint": sarif_fp}
                 if sarif_fp
@@ -424,6 +430,17 @@ def dataflow_rows_to_sarif(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 code_flows=_build_dataflow_code_flows(row, _parse_path_steps(row)),
             )
         )
+    dynamic_rules: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    for rid, boundaries in rule_boundaries.items():
+        sorted_b = sorted(boundaries)
+        if len(sorted_b) == 1:
+            desc = f"Taint dataflow path from entrypoint to {sorted_b[0]}"
+        else:
+            desc = (
+                "Taint dataflow path from entrypoint to sink boundaries "
+                f"({', '.join(sorted_b)})"
+            )
+        dynamic_rules[rid] = (desc, "warning", ("security", "dataflow"))
     return _build_sarif_document(results, dynamic_rules=dynamic_rules)
 
 

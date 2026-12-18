@@ -343,12 +343,15 @@ def test_dataflow_sarif_emits_code_flows_from_path_json(
     assert len(flow_locs) == 3
     uris = [loc["location"]["physicalLocation"]["artifactLocation"]["uri"] for loc in flow_locs]
     lines = [loc["location"]["physicalLocation"]["region"]["startLine"] for loc in flow_locs]
-    assert uris == ["host/repo/src/routes.py", "src/src/service.py", "src/db/repo.py"]
+    assert uris == ["host/repo/src/routes.py", "src/service.py", "src/db/repo.py"]
     assert lines == [1, 18, 42]
     assert "startColumn" not in flow_locs[0]["location"]["physicalLocation"]["region"]
     assert flow_locs[1]["location"]["physicalLocation"]["region"]["startColumn"] == 5
 
     assert normalize_sarif_uri("../../etc/passwd") == "etc/passwd"
+    assert normalize_sarif_uri("src/../src/service.py") == "src/service.py"
+    assert normalize_sarif_uri("/host/repo/../src/routes.py") == "host/src/routes.py"
+    assert normalize_sarif_uri("a/b/../..") == "."
     assert normalize_sarif_uri("") == "."
     assert dataflow_rows_to_sarif([])["runs"][0]["results"] == []
 
@@ -427,3 +430,46 @@ def test_sarif_output_is_byte_deterministic() -> None:
         },
     ]
     assert format_dataflow_sarif(df_rows) == format_dataflow_sarif(list(reversed(df_rows)))
+
+
+def test_dataflow_sarif_shared_rule_id_and_sink_line_pairing() -> None:
+    shared_rule_rows = [
+        {
+            "id": "1",
+            "rule_id": "joern.reachableByFlows",
+            "entry_id": "ep:1",
+            "sink_boundary_id": "ds:redis",
+            "source_file": "src/routes.py",
+            "source_line": 25,
+            "sink_file": "src/cache.py",
+            "sink_line": 0,
+        },
+        {
+            "id": "2",
+            "rule_id": "joern.reachableByFlows",
+            "entry_id": "ep:2",
+            "sink_boundary_id": "ds:postgres",
+            "source_file": "src/routes.py",
+            "source_line": 30,
+            "sink_file": "",
+            "sink_line": 0,
+        },
+    ]
+    doc_fwd = dataflow_rows_to_sarif(shared_rule_rows)
+    doc_rev = dataflow_rows_to_sarif(list(reversed(shared_rule_rows)))
+    assert doc_fwd == doc_rev
+
+    rules = doc_fwd["runs"][0]["tool"]["driver"]["rules"]
+    assert len(rules) == 1
+    assert rules[0]["shortDescription"]["text"] == (
+        "Taint dataflow path from entrypoint to sink boundaries (ds:postgres, ds:redis)"
+    )
+
+    by_entry = {r["properties"]["entry_id"]: r for r in doc_fwd["runs"][0]["results"]}
+    ep1_loc = by_entry["ep:1"]["locations"][0]["physicalLocation"]
+    assert ep1_loc["artifactLocation"]["uri"] == "src/cache.py"
+    assert ep1_loc["region"]["startLine"] == 1
+
+    ep2_loc = by_entry["ep:2"]["locations"][0]["physicalLocation"]
+    assert ep2_loc["artifactLocation"]["uri"] == "src/routes.py"
+    assert ep2_loc["region"]["startLine"] == 30
