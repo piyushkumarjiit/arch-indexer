@@ -1,0 +1,315 @@
+{
+  "schema_version": "2.1",
+  "slug": "aspnetcore-realworld",
+  "repo": "gothinkster/aspnetcore-realworld-example-app",
+  "sha": "0b3599256ed4acbf839f10d5cc265f09f942135e",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "GET",
+      "path": "/api/articles",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.Get",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 15,
+      "auth_expected": false,
+      "note": "Prefixed with /api via ApiRoutePrefixConvention (Program.cs:53)"
+    },
+    {
+      "id": "RT-02",
+      "method": "GET",
+      "path": "/api/articles/feed",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.GetFeed",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 26,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-03",
+      "method": "GET",
+      "path": "/api/articles/{slug}",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.Get",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 40,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-04",
+      "method": "POST",
+      "path": "/api/articles",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.Create",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 45,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-05",
+      "method": "PUT",
+      "path": "/api/articles/{slug}",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.Edit",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 52,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-06",
+      "method": "DELETE",
+      "path": "/api/articles/{slug}",
+      "handler_symbol": "Conduit.Features.Articles.ArticlesController.Delete",
+      "file": "src/Conduit/Features/Articles/ArticlesController.cs",
+      "line": 60,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "POST",
+      "path": "/api/articles/{slug}/comments",
+      "handler_symbol": "Conduit.Features.Comments.CommentsController.Create",
+      "file": "src/Conduit/Features/Comments/CommentsController.cs",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "GET",
+      "path": "/api/articles/{slug}/comments",
+      "handler_symbol": "Conduit.Features.Comments.CommentsController.Get",
+      "file": "src/Conduit/Features/Comments/CommentsController.cs",
+      "line": 27,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-09",
+      "method": "DELETE",
+      "path": "/api/articles/{slug}/comments/{id}",
+      "handler_symbol": "Conduit.Features.Comments.CommentsController.Delete",
+      "file": "src/Conduit/Features/Comments/CommentsController.cs",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-10",
+      "method": "POST",
+      "path": "/api/articles/{slug}/favorite",
+      "handler_symbol": "Conduit.Features.Favorites.FavoritesController.FavoriteAdd",
+      "file": "src/Conduit/Features/Favorites/FavoritesController.cs",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-11",
+      "method": "DELETE",
+      "path": "/api/articles/{slug}/favorite",
+      "handler_symbol": "Conduit.Features.Favorites.FavoritesController.FavoriteDelete",
+      "file": "src/Conduit/Features/Favorites/FavoritesController.cs",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-12",
+      "method": "POST",
+      "path": "/api/profiles/{username}/follow",
+      "handler_symbol": "Conduit.Features.Followers.FollowersController.Follow",
+      "file": "src/Conduit/Features/Followers/FollowersController.cs",
+      "line": 16,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-13",
+      "method": "DELETE",
+      "path": "/api/profiles/{username}/follow",
+      "handler_symbol": "Conduit.Features.Followers.FollowersController.Unfollow",
+      "file": "src/Conduit/Features/Followers/FollowersController.cs",
+      "line": 23,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-14",
+      "method": "GET",
+      "path": "/api/profiles/{username}",
+      "handler_symbol": "Conduit.Features.Profiles.ProfilesController.Get",
+      "file": "src/Conduit/Features/Profiles/ProfilesController.cs",
+      "line": 12,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-15",
+      "method": "GET",
+      "path": "/api/tags",
+      "handler_symbol": "Conduit.Features.Tags.TagsController.Get",
+      "file": "src/Conduit/Features/Tags/TagsController.cs",
+      "line": 12,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-16",
+      "method": "GET",
+      "path": "/api/user",
+      "handler_symbol": "Conduit.Features.Users.UserController.GetCurrent",
+      "file": "src/Conduit/Features/Users/UserController.cs",
+      "line": 16,
+      "auth_expected": true,
+      "note": "Class-level [Authorize] at UserController.cs:12"
+    },
+    {
+      "id": "RT-17",
+      "method": "PUT",
+      "path": "/api/user",
+      "handler_symbol": "Conduit.Features.Users.UserController.UpdateUser",
+      "file": "src/Conduit/Features/Users/UserController.cs",
+      "line": 23,
+      "auth_expected": true,
+      "note": "Class-level [Authorize] at UserController.cs:12"
+    },
+    {
+      "id": "RT-18",
+      "method": "POST",
+      "path": "/api/users",
+      "handler_symbol": "Conduit.Features.Users.UsersController.Create",
+      "file": "src/Conduit/Features/Users/UsersController.cs",
+      "line": 13,
+      "auth_expected": false
+    },
+    {
+      "id": "RT-19",
+      "method": "POST",
+      "path": "/api/users/login",
+      "handler_symbol": "Conduit.Features.Users.UsersController.Login",
+      "file": "src/Conduit/Features/Users/UsersController.cs",
+      "line": 23,
+      "auth_expected": false
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/Conduit/ServicesExtensions.cs",
+      "line": 42,
+      "note": "Default EF Core provider via options.UseSqlite"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "sqlserver",
+      "boundary_kind": "sql",
+      "file": "src/Conduit/ServicesExtensions.cs",
+      "line": 56,
+      "note": "Optional EF Core SQL Server provider via options.UseSqlServer"
+    },
+    {
+      "id": "DS-03",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/Conduit/Infrastructure/ConduitContext.cs",
+      "line": 16,
+      "note": "EF Core DbContext for Articles, Comments, Persons, Tags, ArticleTags, ArticleFavorites, FollowedPeople"
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/Conduit/Infrastructure/DatabaseInitializer.cs",
+      "line": 22,
+      "note": "Raw ADO.NET check and EF Core MigrateAsync on startup"
+    }
+  ],
+  "external_sinks": [],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "Program",
+      "file": "src/Conduit/Program.cs",
+      "line": 12,
+      "note": "Top-level ASP.NET Core WebApplication host entrypoint"
+    },
+    {
+      "id": "EP-02",
+      "kind": "build_script",
+      "symbol": "Program",
+      "file": "build/Program.cs",
+      "line": 17,
+      "note": "Bullseye build/test/publish script (excluded from runtime entrypoint scoring)"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/users",
+      "reason": "Intentional public user registration endpoint (UsersController.cs:13)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_unprotected_route",
+      "method": "POST",
+      "path": "/api/users/login",
+      "reason": "Intentional public user login endpoint (UsersController.cs:23)"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:Conduit.Features.Articles",
+      "reason": "ArticlesController discovered by ASP.NET Core MVC; Create/Delete/Details/Edit/List handlers wired by Mediator source generator"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:Conduit.Infrastructure.Errors",
+      "reason": "ErrorHandlingMiddleware registered via app.UseMiddleware<ErrorHandlingMiddleware>() at Program.cs:76"
+    },
+    {
+      "id": "NC-05",
+      "kind": "not_dead_module",
+      "target": "mod:Conduit.Infrastructure.Security",
+      "reason": "PasswordHasher and JwtTokenGenerator registered in DI at ServicesExtensions.cs:86-87"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "Conduit.Infrastructure.DatabaseInitializer.InitializeAsync",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 1,
+      "note": "Program.cs:95 calls DatabaseInitializer.InitializeAsync(dbContext)"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "Conduit.ServicesExtensions.AddConduitDatabase",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 1,
+      "note": "Program.cs:14 calls builder.Services.AddConduitDatabase(builder.Configuration)"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "Conduit.ServicesExtensions.AddJwt",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 1,
+      "note": "Program.cs:69 calls builder.Services.AddJwt(builder.Configuration)"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "Conduit.Infrastructure.Security.PasswordHasher.Hash",
+      "expected_entrypoint_path": "/api/users",
+      "min_hops": 2,
+      "note": "UsersController.Create -> mediator.Send(Create.Command) -> Create.Handler.Handle:86 -> passwordHasher.Hash"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "Conduit.Infrastructure.Security.JwtTokenGenerator.CreateToken",
+      "expected_entrypoint_path": "/api/users/login",
+      "min_hops": 2,
+      "note": "UsersController.Login -> mediator.Send(Login.Command) -> Login.Handler.Handle:87 -> jwtTokenGenerator.CreateToken"
+    }
+  ]
+}

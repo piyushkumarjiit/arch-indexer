@@ -1,0 +1,257 @@
+{
+  "schema_version": "2.1",
+  "slug": "clean-architecture",
+  "repo": "jasontaylordev/CleanArchitecture",
+  "sha": "daf46a6d250f85cf27e0489229f05cd3ccdde891",
+  "authored_blind": true,
+  "exhaustive": {
+    "http_routes": true,
+    "entrypoints": true,
+    "data_stores": false,
+    "external_sinks": false
+  },
+  "key_changelog": [],
+  "http_routes": [
+    {
+      "id": "RT-01",
+      "method": "POST",
+      "path": "/api/TodoItems",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoItems.CreateTodoItem",
+      "file": "src/Web/Endpoints/TodoItems.cs",
+      "line": 23,
+      "auth_expected": true,
+      "note": "Group prefix /api/TodoItems via WebApplicationExtensions.MapEndpoints; RequireAuthorization at TodoItems.cs:13"
+    },
+    {
+      "id": "RT-02",
+      "method": "PUT",
+      "path": "/api/TodoItems/{id}",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoItems.UpdateTodoItem",
+      "file": "src/Web/Endpoints/TodoItems.cs",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-03",
+      "method": "PATCH",
+      "path": "/api/TodoItems/UpdateDetail/{id}",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoItems.UpdateTodoItemDetail",
+      "file": "src/Web/Endpoints/TodoItems.cs",
+      "line": 44,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-04",
+      "method": "DELETE",
+      "path": "/api/TodoItems/{id}",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoItems.DeleteTodoItem",
+      "file": "src/Web/Endpoints/TodoItems.cs",
+      "line": 55,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-05",
+      "method": "GET",
+      "path": "/api/TodoLists",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoLists.GetTodoLists",
+      "file": "src/Web/Endpoints/TodoLists.cs",
+      "line": 23,
+      "auth_expected": true,
+      "note": "Group prefix /api/TodoLists via WebApplicationExtensions.MapEndpoints; RequireAuthorization at TodoLists.cs:13"
+    },
+    {
+      "id": "RT-06",
+      "method": "POST",
+      "path": "/api/TodoLists",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoLists.CreateTodoList",
+      "file": "src/Web/Endpoints/TodoLists.cs",
+      "line": 32,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-07",
+      "method": "PUT",
+      "path": "/api/TodoLists/{id}",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoLists.UpdateTodoList",
+      "file": "src/Web/Endpoints/TodoLists.cs",
+      "line": 41,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-08",
+      "method": "DELETE",
+      "path": "/api/TodoLists/{id}",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.TodoLists.DeleteTodoList",
+      "file": "src/Web/Endpoints/TodoLists.cs",
+      "line": 52,
+      "auth_expected": true
+    },
+    {
+      "id": "RT-09",
+      "method": "POST",
+      "path": "/api/Users/logout",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.Users.Logout",
+      "file": "src/Web/Endpoints/Users.cs",
+      "line": 19,
+      "auth_expected": true,
+      "note": "RequireAuthorization at Users.cs:14; Users.cs:12 also calls framework MapIdentityApi<ApplicationUser>()"
+    },
+    {
+      "id": "RT-10",
+      "method": "GET",
+      "path": "/api/WeatherForecasts",
+      "handler_symbol": "CleanArchitecture.Web.Endpoints.WeatherForecasts.GetWeatherForecasts",
+      "file": "src/Web/Endpoints/WeatherForecasts.cs",
+      "line": 17,
+      "auth_expected": true,
+      "note": "RequireAuthorization at WeatherForecasts.cs:10"
+    },
+    {
+      "id": "RT-11",
+      "method": "GET",
+      "path": "/health",
+      "handler_symbol": "",
+      "file": "src/ServiceDefaults/Extensions.cs",
+      "line": 108,
+      "auth_expected": false,
+      "note": "Aspire health check endpoint mapped by app.MapDefaultEndpoints() (Program.cs:44) in Development"
+    },
+    {
+      "id": "RT-12",
+      "method": "GET",
+      "path": "/alive",
+      "handler_symbol": "",
+      "file": "src/ServiceDefaults/Extensions.cs",
+      "line": 111,
+      "auth_expected": false,
+      "note": "Aspire liveness endpoint mapped by app.MapDefaultEndpoints() (Program.cs:44) in Development"
+    },
+    {
+      "id": "RT-13",
+      "method": "ANY",
+      "path": "/",
+      "handler_symbol": "",
+      "file": "src/Web/Program.cs",
+      "line": 41,
+      "auth_expected": false,
+      "note": "Guarded by #if (UseApiOnly) (default false in template); redirects to /scalar"
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "DS-01",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/Infrastructure/DependencyInjection.cs",
+      "line": 33,
+      "note": "Default EF Core SQLite provider (#else branch)"
+    },
+    {
+      "id": "DS-02",
+      "canonical": "postgres",
+      "boundary_kind": "sql",
+      "file": "src/Infrastructure/DependencyInjection.cs",
+      "line": 29,
+      "note": "Optional EF Core PostgreSQL provider (#elif UsePostgreSQL)"
+    },
+    {
+      "id": "DS-03",
+      "canonical": "sqlserver",
+      "boundary_kind": "sql",
+      "file": "src/Infrastructure/DependencyInjection.cs",
+      "line": 31,
+      "note": "Optional EF Core SQL Server provider (#elif UseSqlServer)"
+    },
+    {
+      "id": "DS-04",
+      "canonical": "sqlite",
+      "boundary_kind": "sql",
+      "file": "src/Infrastructure/Data/ApplicationDbContext.cs",
+      "line": 10,
+      "note": "EF Core IdentityDbContext<ApplicationUser> with TodoLists and TodoItems DbSets"
+    }
+  ],
+  "external_sinks": [],
+  "entrypoints": [
+    {
+      "id": "EP-01",
+      "kind": "main",
+      "symbol": "Program",
+      "file": "src/Web/Program.cs",
+      "line": 4,
+      "note": "Top-level ASP.NET Core WebApplication host entrypoint"
+    },
+    {
+      "id": "EP-02",
+      "kind": "main",
+      "symbol": "Program",
+      "file": "src/AppHost/Program.cs",
+      "line": 3,
+      "note": "Top-level .NET Aspire DistributedApplication host entrypoint"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01",
+      "kind": "not_dead_module",
+      "target": "mod:CleanArchitecture.Web.Endpoints",
+      "reason": "IEndpointGroup implementations discovered via reflection in WebApplicationExtensions.MapEndpoints (Program.cs:45)"
+    },
+    {
+      "id": "NC-02",
+      "kind": "not_dead_module",
+      "target": "mod:CleanArchitecture.Application.Common.Behaviours",
+      "reason": "MediatR pipeline behaviours registered via DI in Application/DependencyInjection.cs"
+    },
+    {
+      "id": "NC-03",
+      "kind": "not_dead_module",
+      "target": "mod:CleanArchitecture.Infrastructure.Data.Interceptors",
+      "reason": "AuditableEntityInterceptor and DispatchDomainEventsInterceptor registered as ISaveChangesInterceptor in Infrastructure/DependencyInjection.cs:20-21"
+    },
+    {
+      "id": "NC-04",
+      "kind": "not_dead_module",
+      "target": "mod:CleanArchitecture.Infrastructure.Identity",
+      "reason": "IdentityService and ApplicationUser registered in Infrastructure/DependencyInjection.cs:58-82"
+    }
+  ],
+  "adjudicated": [],
+  "reach_queries": [
+    {
+      "id": "RC-01",
+      "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.InitialiseAsync",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 2,
+      "note": "src/Web/Program.cs:19 -> InitialiserExtensions.InitialiseDatabaseAsync -> ApplicationDbContextInitialiser.InitialiseAsync"
+    },
+    {
+      "id": "RC-02",
+      "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.TrySeedAsync",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 3,
+      "note": "src/Web/Program.cs:19 -> InitialiseDatabaseAsync -> SeedAsync -> TrySeedAsync"
+    },
+    {
+      "id": "RC-03",
+      "target_symbol": "Microsoft.Extensions.DependencyInjection.DependencyInjection.AddInfrastructureServices",
+      "expected_entrypoint_path": "Program",
+      "min_hops": 1,
+      "note": "src/Web/Program.cs:11 calls builder.AddInfrastructureServices()"
+    },
+    {
+      "id": "RC-04",
+      "target_symbol": "CleanArchitecture.Application.TodoItems.Commands.CreateTodoItem.CreateTodoItemCommandHandler.Handle",
+      "expected_entrypoint_path": "/api/TodoItems",
+      "min_hops": 1,
+      "note": "TodoItems.CreateTodoItem:25 -> sender.Send(CreateTodoItemCommand) -> CreateTodoItemCommandHandler.Handle"
+    },
+    {
+      "id": "RC-05",
+      "target_symbol": "CleanArchitecture.Application.TodoLists.Queries.GetTodos.GetTodosQueryHandler.Handle",
+      "expected_entrypoint_path": "/api/TodoLists",
+      "min_hops": 1,
+      "note": "TodoLists.GetTodoLists:25 -> sender.Send(GetTodosQuery) -> GetTodosQueryHandler.Handle"
+    }
+  ]
+}
