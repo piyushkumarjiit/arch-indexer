@@ -202,9 +202,7 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
         s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")
     )
     artifact_paths = [
-        line.strip()
-        for line in str(artifact_step["with"]["path"]).splitlines()
-        if line.strip()
+        line.strip() for line in str(artifact_step["with"]["path"]).splitlines() if line.strip()
     ]
     assert "${{ runner.temp }}/pr-check-report.v1.json" in artifact_paths
     assert "${{ runner.temp }}/pr-check.sarif" in artifact_paths
