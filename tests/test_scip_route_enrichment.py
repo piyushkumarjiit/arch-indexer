@@ -638,14 +638,10 @@ def test_scip_router_mount_respects_column_span_exact_name_and_router_scope(tmp_
         'app.use("/api", r)\n'
     )
     (repo / "core.py").write_text(
-        "router = APIRouter()\n"
-        '@router.get("/status")\n'
-        "def status(): pass\n"
+        'router = APIRouter()\n@router.get("/status")\ndef status(): pass\n'
     )
     (repo / "users.py").write_text(
-        "router = APIRouter()\n"
-        '@router.get("/list")\n'
-        "def list_users(): pass\n"
+        'router = APIRouter()\n@router.get("/list")\ndef list_users(): pass\n'
     )
     (repo / "routers.py").write_text(
         "admin_router = APIRouter()\n"
@@ -656,9 +652,7 @@ def test_scip_router_mount_respects_column_span_exact_name_and_router_scope(tmp_
         "def health(): pass\n"
     )
     (repo / "other.py").write_text(
-        "service_registry = object()\n"
-        '@other.get("/ping")\n'
-        "def ping(): pass\n"
+        'service_registry = object()\n@other.get("/ping")\ndef ping(): pass\n'
     )
 
     symbols = [
