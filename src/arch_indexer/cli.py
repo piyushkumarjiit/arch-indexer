@@ -60,6 +60,7 @@ from arch_indexer.runtime.join import (
     write_runtime_overlay,
 )
 from arch_indexer.runtime.otlp import load_otlp_json, load_otlp_proto
+from arch_indexer.sarif_export import format_dataflow_sarif, format_pr_check_sarif
 from arch_indexer.serve import (
     DEFAULT_POLL_INTERVAL_S,
     DEFAULT_SERVE_HOST,
@@ -130,6 +131,9 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
             )
         json_text = json.dumps(report, indent=2)
         md_text = format_pr_check_markdown(report)
+        sarif_text = (
+            format_pr_check_sarif(report) if (args.sarif_out or args.format == "sarif") else None
+        )
 
         if args.json_out:
             out_p = Path(args.json_out)
@@ -139,6 +143,10 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
             out_p = Path(args.md_out)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(md_text + "\n", encoding="utf-8")
+        if args.sarif_out and sarif_text is not None:
+            out_p = Path(args.sarif_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(sarif_text, encoding="utf-8")
     except Exception as e:
         sys.stderr.write(f"Error running pr-check: {e}\n")
         return EXIT_ERROR
@@ -149,6 +157,8 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
         print(md_text)
         print()
         print(json_text)
+    elif args.format == "sarif":
+        sys.stdout.write(sarif_text or "")
     else:
         print(md_text)
 
@@ -786,7 +796,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Additional forbidden dependency rule ('<source> -> <target>', repeatable)",
     )
     arch_parser.add_argument(
-        "--format", choices=["json", "text"], default="text", help="Output format"
+        "--format", choices=["json", "text", "sarif"], default="text", help="Output format"
     )
     arch_parser.add_argument(
         "--fail-on",
@@ -863,12 +873,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pr_p.add_argument(
         "--format",
-        choices=["json", "markdown", "both"],
+        choices=["json", "markdown", "both", "sarif"],
         default="markdown",
         help="Stdout output format (default: markdown)",
     )
     pr_p.add_argument("--json-out", default=None, help="Write pr-check-report.v1.json to path")
     pr_p.add_argument("--md-out", default=None, help="Write PR comment Markdown to path")
+    pr_p.add_argument("--sarif-out", default=None, help="Write SARIF 2.1.0 report to path")
     pr_p.add_argument(
         "--fail-on",
         choices=["none", "high", "medium", "all"],
@@ -1173,6 +1184,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=None,
         help="JVM max heap in MB for Joern",
+    )
+    df_parser.add_argument(
+        "--format",
+        choices=["text", "json", "sarif"],
+        default="text",
+        help="Stdout output format (default: text)",
+    )
+    df_parser.add_argument(
+        "--sarif-out",
+        default=None,
+        help="Write SARIF 2.1.0 report to path",
     )
 
     # 11. agent-guide
@@ -1680,10 +1702,31 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 interfile=not args.no_interfile,
                 jvm_max_heap_mb=args.jvm_max_heap_mb,
             )
-            print(
-                f"Dataflow ({res['tool']} {res['tool_version']}): "
-                f"{res['edge_count']} edge(s) written to {res['json_path']}"
+            sarif_text = (
+                format_dataflow_sarif(res.get("rows", ()))
+                if (args.sarif_out or args.format == "sarif")
+                else None
             )
+            if args.sarif_out and sarif_text is not None:
+                out_p = Path(args.sarif_out)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(sarif_text, encoding="utf-8")
+            if args.format == "sarif":
+                sys.stdout.write(sarif_text or "")
+            elif args.format == "json":
+                summary = {
+                    "tool": res["tool"],
+                    "tool_version": res["tool_version"],
+                    "edge_count": res["edge_count"],
+                    "json_path": str(res["json_path"]),
+                    "js_path": str(res["js_path"]),
+                }
+                print(json.dumps(summary, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"Dataflow ({res['tool']} {res['tool_version']}): "
+                    f"{res['edge_count']} edge(s) written to {res['json_path']}"
+                )
             return EXIT_OK
         except DataflowToolMissingError as e:
             sys.stderr.write(f"Missing dataflow engine: {e}\n")

@@ -27,6 +27,7 @@ from arch_indexer.core.rule_engine import (
     parse_forbid_rule,
 )
 from arch_indexer.core.source_scope import is_tool_config_file
+from arch_indexer.sarif_export import format_arch_report_sarif
 
 CODE_DEPENDENCY_CYCLE: str = "DEPENDENCY_CYCLE"
 CODE_DEAD_MODULE: str = "DEAD_MODULE"
@@ -1317,6 +1318,8 @@ def run_check_arch(
 
     if output_format == "json":
         stdout.write(json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n")
+    elif output_format == "sarif":
+        stdout.write(format_arch_report_sarif(report))
     else:
         stdout.write(format_arch_report_text(report))
 
