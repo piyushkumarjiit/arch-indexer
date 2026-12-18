@@ -19,7 +19,6 @@ _ROUTE_KINDS = frozenset({"http", "http_route", "websocket", "graphql", "rpc"})
 _INHERIT_KINDS = frozenset({"implements", "extends", "overrides"})
 _SEP_CHARS = (".", "#", "::")
 
-_PLACEHOLDER_RE = re.compile(r"(?:\$\{|\{|<)([A-Za-z_][A-Za-z0-9_.]*)(?:\}|>)?")
 _CONST_ASSIGN_RE = re.compile(
     r"""^\s*(?:export\s+)?(?:(?:public|private|protected|static|final|readonly|const|let|var|val)\s+)*"""
     r"""(?:[A-Za-z_][A-Za-z0-9_<>\[\]]*\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*"""
@@ -227,7 +226,6 @@ def _propagate_inherited_routes(
             )
         )
 
-    added: list[dict[str, Any]] = []
     for ep in list(result):
         base_fq = ep.get("symbol_fqname") or ""
         if not base_fq:
@@ -288,10 +286,56 @@ def _propagate_inherited_routes(
             }
             if impl_sym.get("start_col") is not None:
                 new_ep["col"] = impl_sym["start_col"]
-            by_sym_and_route[route_key] = len(result) + len(added)
-            added.append(new_ep)
+            by_sym_and_route[route_key] = len(result)
+            result.append(new_ep)
 
-    return result + added
+    return result
+
+
+def _registration_line_range(src_lines: list[str], ep_line: int) -> tuple[int, int]:
+    """Return inclusive 1-based (start_line, ep_line) for an entrypoint's own registration lines."""
+    if not src_lines or ep_line < 1:
+        return (ep_line, ep_line)
+    start = ep_line
+    min_line = max(1, ep_line - 6)
+    pending_depth = 0
+    for ln in range(ep_line - 1, min_line - 1, -1):
+        if ln > len(src_lines):
+            continue
+        stripped = src_lines[ln - 1].strip()
+        if not stripped:
+            break
+        if pending_depth == 0 and stripped.startswith(("@", "#[", "[")):
+            start = ln
+            continue
+        if stripped.startswith(("#", "//")) and not stripped.startswith("#["):
+            continue
+        opens = stripped.count("(") + stripped.count("[")
+        closes = stripped.count(")") + stripped.count("]")
+        pending_depth += closes - opens
+        if pending_depth < 0:
+            break
+        if pending_depth == 0:
+            if stripped.startswith(("@", "#[", "[")):
+                start = ln
+                continue
+            break
+    return (start, ep_line)
+
+
+def _matches_router_symbol(tsym: dict[str, Any], router_leaf: str) -> bool:
+    """Return True when target symbol name or delimited fqname suffix matches router_leaf."""
+    if not router_leaf:
+        return False
+    if tsym.get("name") == router_leaf:
+        return True
+    fq = str(tsym.get("fqname") or "")
+    return fq == router_leaf or any(
+        fq.endswith(f"{sep}{router_leaf}")
+        or fq.endswith(f"{sep}{router_leaf}()")
+        or fq.endswith(f"{sep}{router_leaf}().")
+        for sep in _SEP_CHARS
+    )
 
 
 def _resolve_constant_paths(
@@ -319,15 +363,19 @@ def _resolve_constant_paths(
         fp = ep.get("file_path", "")
         ep_line = int(ep.get("line") or 0)
         file_refs = refs_by_file.get(fp, ())
-        if not file_refs or not route:
+        if not file_refs or not route or ep_line < 1:
             out.append(ep)
             continue
 
-        # Collect constant values referenced on or just above the handler/decorator line.
+        if fp not in file_cache:
+            file_cache[fp] = _safe_read_lines(unit_root, fp)
+        src_lines = file_cache[fp]
+        reg_start, reg_end = _registration_line_range(src_lines, ep_line)
+
         resolved_consts: dict[str, str] = {}
         for ref in file_refs:
             rline = int(ref.get("line") or 0)
-            if not (max(1, ep_line - 6) <= rline <= ep_line + 1):
+            if not (reg_start <= rline <= reg_end):
                 continue
             target_fq = ref.get("symbol_fqname") or ""
             target_sym = sym_by_fq.get(target_fq)
@@ -346,7 +394,6 @@ def _resolve_constant_paths(
             continue
 
         new_route = route
-        # 1) Replace explicit placeholders like {API_PREFIX}, ${API_PREFIX}, or bare API_PREFIX.
         for cname, cval in resolved_consts.items():
             for pat in (f"${{{cname}}}", f"{{{cname}}}", f"<{cname}>"):
                 if pat in new_route:
@@ -354,15 +401,13 @@ def _resolve_constant_paths(
             if new_route == cname or new_route.endswith(f".{cname}"):
                 new_route = cval
 
-        # 2) If route is still unchanged and decorator line concatenates/interpolates the constant
-        #    before the route literal (e.g. API_PREFIX + "/users" or f"{API_PREFIX}/users").
-        if new_route == route and route.startswith("/"):
-            if fp not in file_cache:
-                file_cache[fp] = _safe_read_lines(unit_root, fp)
-            src_lines = file_cache[fp]
-            window = "\n".join(src_lines[max(0, ep_line - 6) : min(len(src_lines), ep_line + 1)])
+        if new_route == route and route.startswith("/") and src_lines:
+            window = "\n".join(src_lines[max(0, reg_start - 1) : min(len(src_lines), reg_end)])
             for cname, cval in resolved_consts.items():
-                if re.search(rf"\b{re.escape(cname)}\b\s*(?:\+|\}})", window):
+                if re.search(
+                    rf"\b{re.escape(cname)}\b\s*(?:\+|\}})\s*['\"`]?{re.escape(route)}",
+                    window,
+                ):
                     new_route = _join_prefix(cval, new_route)
                     break
 
@@ -396,8 +441,10 @@ def _propagate_router_mounts(
             refs_by_file_line.setdefault((fp, ln), []).append(ref)
             candidate_files.add(fp)
 
-    # Map target_file_path -> list of (mount_file_path, prefix)
-    mounts_for_target: dict[str, list[tuple[str, str]]] = {}
+    # Map (target_file_path, router_name) -> list of (mount_file_path, mount_receiver, prefix)
+    mounts_by_target: dict[tuple[str, str], list[tuple[str, str | None, str]]] = {}
+    mounted_routers_in_file: dict[str, list[str]] = {}
+    func_ranges: dict[tuple[str, str], tuple[int, int]] = {}
     for fp in sorted(candidate_files):
         if fp not in file_cache:
             file_cache[fp] = _safe_read_lines(unit_root, fp)
@@ -413,40 +460,72 @@ def _propagate_router_mounts(
             if not line_refs:
                 continue
 
-            mount_match: tuple[str, str] | None = None
+            mount_match: tuple[str, str, int, int, str | None] | None = None
             for regex in (_PY_MOUNT_RE, _TS_MOUNT_RE, _GO_MOUNT_RE):
                 m = regex.search(line_text)
                 if m:
                     if regex is _PY_MOUNT_RE:
-                        mount_match = (m.group(3), m.group(1).strip())
+                        prefix_val = m.group(3)
+                        router_group = 1
                     else:
-                        mount_match = (m.group(2), m.group(3).strip())
+                        prefix_val = m.group(2)
+                        router_group = 3
+                    raw_router = m.group(router_group)
+                    leading_ws = len(raw_router) - len(raw_router.lstrip())
+                    expr_start = m.start(router_group) + leading_ws
+                    expr_text = raw_router.strip()
+                    expr_end = expr_start + len(expr_text)
+                    recv_match = re.search(
+                        r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\.?\s*$",
+                        line_text[: m.start()],
+                    )
+                    parent_recv = recv_match.group(1) if recv_match else None
+                    mount_match = (prefix_val, expr_text, expr_start, expr_end, parent_recv)
                     break
             if not mount_match:
                 continue
 
-            prefix, router_expr = mount_match
+            prefix, router_expr, expr_start, expr_end, parent_recv = mount_match
             router_leaf = router_expr.split(".")[-1].rstrip("()")
             for ref in line_refs:
+                rcol = ref.get("col")
+                if rcol is not None and not (expr_start <= int(rcol) < expr_end):
+                    continue
                 tsym = sym_by_fq.get(ref.get("symbol_fqname") or "")
                 if not tsym or not tsym.get("file_path"):
                     continue
                 if tsym["file_path"] == fp:
                     continue
-                if tsym.get("name") == router_leaf or router_leaf in str(tsym.get("fqname", "")):
-                    mounts_for_target.setdefault(tsym["file_path"], []).append((fp, prefix))
+                if _matches_router_symbol(tsym, router_leaf):
+                    target_fp = tsym["file_path"]
+                    target_name = str(tsym.get("name") or router_leaf)
+                    key = (target_fp, target_name)
+                    mounts_by_target.setdefault(key, []).append((fp, parent_recv, prefix))
+                    if target_name not in mounted_routers_in_file.setdefault(target_fp, []):
+                        mounted_routers_in_file[target_fp].append(target_name)
+                    if (
+                        tsym.get("kind") == "function"
+                        and tsym.get("start_line")
+                        and tsym.get("end_line")
+                    ):
+                        func_ranges[key] = (int(tsym["start_line"]), int(tsym["end_line"]))
                     break
 
-    if not mounts_for_target:
+    if not mounts_by_target:
         return entrypoints
 
-    def _effective_prefixes(target_fp: str, seen: set[str]) -> list[str]:
-        if target_fp in seen or target_fp not in mounts_for_target:
+    def _effective_prefixes(
+        target_fp: str, target_router: str, seen: set[tuple[str, str]]
+    ) -> list[str]:
+        key = (target_fp, target_router)
+        if key in seen or key not in mounts_by_target:
             return []
-        seen.add(target_fp)
+        seen.add(key)
         prefixes: list[str] = []
-        for parent_fp, prefix in mounts_for_target[target_fp]:
-            parent_prefixes = _effective_prefixes(parent_fp, seen)
+        for parent_fp, parent_recv, prefix in mounts_by_target[key]:
+            parent_prefixes: list[str] = []
+            if parent_recv is not None and (parent_fp, parent_recv) in mounts_by_target:
+                parent_prefixes = _effective_prefixes(parent_fp, parent_recv, seen)
             if parent_prefixes:
                 for pp in parent_prefixes:
                     prefixes.append(_join_prefix(pp, prefix))
@@ -459,13 +538,38 @@ def _propagate_router_mounts(
         fp = ep.get("file_path", "")
         route = ep.get("route_or_trigger", "")
         kind = ep.get("kind", "")
-        if fp in mounts_for_target and (kind in _ROUTE_KINDS or route.startswith("/")):
-            prefixes = _effective_prefixes(fp, set())
-            if prefixes:
-                updated = dict(ep)
-                updated["route_or_trigger"] = _join_prefix(prefixes[0], route)
-                out.append(updated)
-                continue
+        router_names = mounted_routers_in_file.get(fp)
+        if router_names and (kind in _ROUTE_KINDS or route.startswith("/")):
+            if fp not in file_cache:
+                file_cache[fp] = _safe_read_lines(unit_root, fp)
+            src_lines = file_cache[fp]
+            ep_line = int(ep.get("line") or 0)
+            reg_start, reg_end = _registration_line_range(src_lines, ep_line)
+            reg_text = (
+                "\n".join(src_lines[max(0, reg_start - 1) : min(len(src_lines), reg_end)])
+                if src_lines and ep_line >= 1
+                else ""
+            )
+
+            matched_router: str | None = None
+            for rname in router_names:
+                if reg_text and re.search(rf"\b{re.escape(rname)}\s*\.", reg_text):
+                    matched_router = rname
+                    break
+                frange = func_ranges.get((fp, rname))
+                if frange and frange[0] <= ep_line <= frange[1]:
+                    matched_router = rname
+                    break
+            if matched_router is None and not reg_text and len(router_names) == 1:
+                matched_router = router_names[0]
+
+            if matched_router is not None:
+                prefixes = _effective_prefixes(fp, matched_router, set())
+                if prefixes:
+                    updated = dict(ep)
+                    updated["route_or_trigger"] = _join_prefix(prefixes[0], route)
+                    out.append(updated)
+                    continue
         out.append(ep)
     return out
 

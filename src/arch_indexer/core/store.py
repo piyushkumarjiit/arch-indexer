@@ -1202,9 +1202,11 @@ class IndexStore:
         return purged
 
     def purge_rule_entrypoints(self) -> int:
-        """Delete previously evaluated rule-derived entrypoints (``rule_id IS NOT NULL``)."""
+        """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows)."""
         with self.conn:
-            cursor = self.conn.execute("DELETE FROM entrypoints WHERE rule_id IS NOT NULL")
+            cursor = self.conn.execute(
+                "DELETE FROM entrypoints WHERE rule_id IS NOT NULL AND rule_id NOT LIKE 'scip:%'"
+            )
         return int(cursor.rowcount or 0)
 
     def get_summary(

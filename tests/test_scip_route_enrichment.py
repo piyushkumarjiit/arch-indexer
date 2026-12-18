@@ -375,3 +375,426 @@ def test_scip_enrichment_preserves_tier2_parity_and_determinism(tmp_path: Path) 
     )
     assert json.dumps(out1, sort_keys=True) == json.dumps(tier2_eps, sort_keys=True)
     assert json.dumps(out2, sort_keys=True) == json.dumps(tier2_eps, sort_keys=True)
+
+
+def test_scip_inherited_route_survives_rule_purge_and_openapi_index(tmp_path: Path) -> None:
+    """SCIP entrypoints survive purge_rule_entrypoints and register as plugin HTTP routes."""
+    from arch_indexer.core.spec_openapi import OpenAPIRouteSource
+    from arch_indexer.core.store import IndexStore
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "openapi.yaml").write_text(
+        "openapi: '3.0.0'\n"
+        "info:\n"
+        "  title: Users\n"
+        "  version: '1.0'\n"
+        "paths:\n"
+        "  /users/{id}:\n"
+        "    get:\n"
+        "      responses:\n"
+        "        '200':\n"
+        "          description: ok\n"
+    )
+    impl_file = repo / "UsersController.java"
+    impl_file.write_text("class UsersController {}\n")
+
+    db_path = tmp_path / "index.db"
+    store = IndexStore(db_path)
+    try:
+        store.insert_unit_data(
+            unit_id="java-unit",
+            files=[
+                {
+                    "path": "UsersController.java",
+                    "language": "java",
+                    "sha256": "deadbeef",
+                    "line_count": 1,
+                    "module": "com.acme",
+                    "tier": "tier1",
+                }
+            ],
+            symbols=[],
+            references=[],
+            entrypoints=[
+                {
+                    "kind": "http",
+                    "name": "getUser",
+                    "method": "GET",
+                    "route_or_trigger": "/users/{id}",
+                    "file_path": "UsersController.java",
+                    "line": 3,
+                    "symbol_fqname": "com.acme.UsersController.getUser",
+                    "auth_symbols_json": "[]",
+                    "confidence": "exact",
+                    "rule_id": "scip:inherited_route",
+                },
+                {
+                    "kind": "http",
+                    "name": "ruleEp",
+                    "method": "GET",
+                    "route_or_trigger": "/rule-only",
+                    "file_path": "UsersController.java",
+                    "line": 4,
+                    "symbol_fqname": "com.acme.UsersController.ruleEp",
+                    "auth_symbols_json": "[]",
+                    "confidence": "heuristic",
+                    "rule_id": "builtin:custom-rule",
+                },
+            ],
+        )
+
+        purged = store.purge_rule_entrypoints()
+        assert purged == 1
+        remaining = store.get_entrypoint_records()
+        assert len(remaining) == 1
+        assert remaining[0]["rule_id"] == "scip:inherited_route"
+
+        unit = IndexUnit(
+            unit_id="java-unit",
+            name="acme",
+            language="java",
+            root_dir=repo,
+            files=[impl_file],
+        )
+        openapi_routes = OpenAPIRouteSource().extract_routes(repo, store.conn, [unit])
+        assert len(openapi_routes) == 1
+        assert openapi_routes[0]["route_or_trigger"] == "/users/{id}"
+    finally:
+        store.close()
+
+
+def test_scip_multiple_inherited_auth_guards_merge_without_index_error() -> None:
+    """Two base methods propagating the same route with distinct auth guards merge cleanly."""
+    symbols = [
+        {
+            "fqname": "com.acme.BaseA",
+            "name": "BaseA",
+            "kind": "interface",
+            "file_path": "BaseA.java",
+            "start_line": 1,
+        },
+        {
+            "fqname": "com.acme.BaseA.getUser",
+            "name": "getUser",
+            "kind": "method",
+            "parent_fqname": "com.acme.BaseA",
+            "file_path": "BaseA.java",
+            "start_line": 2,
+        },
+        {
+            "fqname": "com.acme.BaseB",
+            "name": "BaseB",
+            "kind": "interface",
+            "file_path": "BaseB.java",
+            "start_line": 1,
+        },
+        {
+            "fqname": "com.acme.BaseB.getUser",
+            "name": "getUser",
+            "kind": "method",
+            "parent_fqname": "com.acme.BaseB",
+            "file_path": "BaseB.java",
+            "start_line": 2,
+        },
+        {
+            "fqname": "com.acme.Impl",
+            "name": "Impl",
+            "kind": "class",
+            "file_path": "Impl.java",
+            "start_line": 1,
+        },
+        {
+            "fqname": "com.acme.Impl.getUser",
+            "name": "getUser",
+            "kind": "method",
+            "parent_fqname": "com.acme.Impl",
+            "file_path": "Impl.java",
+            "start_line": 3,
+        },
+    ]
+    relations = [
+        {"source_fqname": "com.acme.Impl", "target_fqname": "com.acme.BaseA", "kind": "implements"},
+        {"source_fqname": "com.acme.Impl", "target_fqname": "com.acme.BaseB", "kind": "implements"},
+    ]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "getUser",
+            "method": "GET",
+            "route_or_trigger": "/users/{id}",
+            "file_path": "BaseA.java",
+            "line": 2,
+            "symbol_fqname": "com.acme.BaseA.getUser",
+            "auth_symbols_json": json.dumps(["ROLE_A"]),
+        },
+        {
+            "kind": "http",
+            "name": "getUser",
+            "method": "GET",
+            "route_or_trigger": "/users/{id}",
+            "file_path": "BaseB.java",
+            "line": 2,
+            "symbol_fqname": "com.acme.BaseB.getUser",
+            "auth_symbols_json": json.dumps(["ROLE_B"]),
+        },
+    ]
+
+    enriched = enrich_scip_entrypoints(
+        entrypoints,
+        symbols=symbols,
+        references=[],
+        symbol_relations=relations,
+    )
+    impl_eps = [ep for ep in enriched if ep["symbol_fqname"] == "com.acme.Impl.getUser"]
+    assert len(impl_eps) == 1
+    assert json.loads(impl_eps[0]["auth_symbols_json"]) == ["ROLE_A", "ROLE_B"]
+
+
+def test_scip_constant_path_window_does_not_corrupt_neighbor_or_body_routes(tmp_path: Path) -> None:
+    """Neighboring decorator and handler body constants do not rewrite unrelated routes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "config.py").write_text('API_PREFIX = "/api/v2"\n')
+    (repo / "routes.py").write_text(
+        "from config import API_PREFIX\n"
+        "\n"
+        '@app.get(f"{API_PREFIX}/users")\n'
+        "def list_users():\n"
+        "    return []\n"
+        '@app.get("/health")\n'
+        "def health():\n"
+        '    return API_PREFIX + "/ok"\n'
+    )
+
+    symbols = [
+        {
+            "fqname": "config.API_PREFIX",
+            "name": "API_PREFIX",
+            "kind": "variable",
+            "file_path": "config.py",
+            "start_line": 1,
+            "end_line": 1,
+        }
+    ]
+    references = [
+        {
+            "file_path": "routes.py",
+            "line": 3,
+            "symbol_fqname": "config.API_PREFIX",
+            "ref_kind": "read",
+        },
+        {
+            "file_path": "routes.py",
+            "line": 8,
+            "symbol_fqname": "config.API_PREFIX",
+            "ref_kind": "read",
+        },
+    ]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "list_users",
+            "method": "GET",
+            "route_or_trigger": "{API_PREFIX}/users",
+            "file_path": "routes.py",
+            "line": 4,
+            "symbol_fqname": "routes.list_users",
+            "auth_symbols_json": "[]",
+        },
+        {
+            "kind": "http",
+            "name": "health",
+            "method": "GET",
+            "route_or_trigger": "/health",
+            "file_path": "routes.py",
+            "line": 7,
+            "symbol_fqname": "routes.health",
+            "auth_symbols_json": "[]",
+        },
+    ]
+
+    enriched = enrich_scip_entrypoints(
+        entrypoints,
+        symbols=symbols,
+        references=references,
+        symbol_relations=[],
+        unit_root=repo,
+    )
+    assert enriched[0]["route_or_trigger"] == "/api/v2/users"
+    assert enriched[1]["route_or_trigger"] == "/health"
+
+
+def test_scip_router_mount_respects_column_span_exact_name_and_router_scope(tmp_path: Path) -> None:
+    """Router mount prefixing matches argument span + exact symbol and scopes to mounted router."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text(
+        "from core import router\n"
+        "import users\n"
+        "from routers import admin_router\n"
+        'router.include_router(users.router, prefix="/users")\n'
+        'router.include_router(admin_router, prefix="/admin")\n'
+        'app.use("/api", r)\n'
+    )
+    (repo / "core.py").write_text(
+        "router = APIRouter()\n"
+        '@router.get("/status")\n'
+        "def status(): pass\n"
+    )
+    (repo / "users.py").write_text(
+        "router = APIRouter()\n"
+        '@router.get("/list")\n'
+        "def list_users(): pass\n"
+    )
+    (repo / "routers.py").write_text(
+        "admin_router = APIRouter()\n"
+        "public_router = APIRouter()\n"
+        '@admin_router.get("/stats")\n'
+        "def admin_stats(): pass\n"
+        '@public_router.get("/health")\n'
+        "def health(): pass\n"
+    )
+    (repo / "other.py").write_text(
+        "service_registry = object()\n"
+        '@other.get("/ping")\n'
+        "def ping(): pass\n"
+    )
+
+    symbols = [
+        {
+            "fqname": "core.router",
+            "name": "router",
+            "kind": "variable",
+            "file_path": "core.py",
+            "start_line": 1,
+            "end_line": 1,
+        },
+        {
+            "fqname": "users.router",
+            "name": "router",
+            "kind": "variable",
+            "file_path": "users.py",
+            "start_line": 1,
+            "end_line": 1,
+        },
+        {
+            "fqname": "routers.admin_router",
+            "name": "admin_router",
+            "kind": "variable",
+            "file_path": "routers.py",
+            "start_line": 1,
+            "end_line": 1,
+        },
+        {
+            "fqname": "other.service_registry",
+            "name": "service_registry",
+            "kind": "variable",
+            "file_path": "other.py",
+            "start_line": 1,
+            "end_line": 1,
+        },
+    ]
+    references = [
+        {
+            "file_path": "app.py",
+            "line": 4,
+            "col": 0,
+            "symbol_fqname": "core.router",
+            "ref_kind": "read",
+        },
+        {
+            "file_path": "app.py",
+            "line": 4,
+            "col": 28,
+            "symbol_fqname": "users.router",
+            "ref_kind": "read",
+        },
+        {
+            "file_path": "app.py",
+            "line": 5,
+            "col": 0,
+            "symbol_fqname": "core.router",
+            "ref_kind": "read",
+        },
+        {
+            "file_path": "app.py",
+            "line": 5,
+            "col": 22,
+            "symbol_fqname": "routers.admin_router",
+            "ref_kind": "read",
+        },
+        {
+            "file_path": "app.py",
+            "line": 6,
+            "col": 16,
+            "symbol_fqname": "other.service_registry",
+            "ref_kind": "read",
+        },
+    ]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "status",
+            "method": "GET",
+            "route_or_trigger": "/status",
+            "file_path": "core.py",
+            "line": 3,
+            "symbol_fqname": "core.status",
+            "auth_symbols_json": "[]",
+        },
+        {
+            "kind": "http",
+            "name": "list_users",
+            "method": "GET",
+            "route_or_trigger": "/list",
+            "file_path": "users.py",
+            "line": 3,
+            "symbol_fqname": "users.list_users",
+            "auth_symbols_json": "[]",
+        },
+        {
+            "kind": "http",
+            "name": "admin_stats",
+            "method": "GET",
+            "route_or_trigger": "/stats",
+            "file_path": "routers.py",
+            "line": 4,
+            "symbol_fqname": "routers.admin_stats",
+            "auth_symbols_json": "[]",
+        },
+        {
+            "kind": "http",
+            "name": "health",
+            "method": "GET",
+            "route_or_trigger": "/health",
+            "file_path": "routers.py",
+            "line": 6,
+            "symbol_fqname": "routers.health",
+            "auth_symbols_json": "[]",
+        },
+        {
+            "kind": "http",
+            "name": "ping",
+            "method": "GET",
+            "route_or_trigger": "/ping",
+            "file_path": "other.py",
+            "line": 3,
+            "symbol_fqname": "other.ping",
+            "auth_symbols_json": "[]",
+        },
+    ]
+
+    enriched = enrich_scip_entrypoints(
+        entrypoints,
+        symbols=symbols,
+        references=references,
+        symbol_relations=[],
+        unit_root=repo,
+    )
+    by_name = {ep["name"]: ep["route_or_trigger"] for ep in enriched}
+    assert by_name["status"] == "/status"
+    assert by_name["list_users"] == "/users/list"
+    assert by_name["admin_stats"] == "/admin/stats"
+    assert by_name["health"] == "/health"
+    assert by_name["ping"] == "/ping"
