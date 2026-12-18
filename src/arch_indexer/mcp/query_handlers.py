@@ -98,6 +98,27 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
     },
 }
 
+API_INVENTORY_SCHEMA: dict[str, Any] = {
+    "name": "api_inventory",
+    "description": (
+        "Return deterministic AppSec inventory of routes/entrypoints, auth guards, "
+        "reachable data stores, external sinks, and taint counts."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "kind": {"type": ["string", "array"]},
+            "unauthenticated_only": {"type": "boolean", "default": False},
+            "mutating_only": {"type": "boolean", "default": False},
+            "datastore": {"type": "string"},
+            "max_depth": {"type": "integer", "default": 6},
+            "limit": {"type": "integer", "default": DEFAULT_QUERY_LIMIT},
+            "include_tests": {"type": "boolean", "default": False},
+        },
+        "required": [],
+    },
+}
+
 
 def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
     from arch_indexer.mcp.handlers import McpToolError
@@ -322,3 +343,36 @@ def handle_arch_map(handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any])
         include_tests=include_tests,
         fmt=fmt,
     )
+
+
+def handle_api_inventory(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return deterministic AppSec route/auth/boundary inventory."""
+    from arch_indexer.inventory import build_inventory
+    from arch_indexer.mcp.handlers import _opt_bool, _opt_int
+
+    kind = _parse_kind_arg(arguments.get("kind"))
+    unauthenticated_only = _opt_bool(arguments, "unauthenticated_only", False)
+    mutating_only = _opt_bool(arguments, "mutating_only", False)
+    datastore = _opt_str(arguments, "datastore")
+    max_depth = _opt_int(arguments, "max_depth", 6, 0, 12)
+    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 500)
+    include_tests = _opt_bool(arguments, "include_tests", False)
+
+    store, _ = handlers.open_store()
+    graph = handlers.load_graph()
+    graph_index = handlers.get_graph_index()
+    payload = build_inventory(
+        store.conn,
+        graph,
+        kind=kind,
+        unauthenticated_only=unauthenticated_only,
+        mutating_only=mutating_only,
+        datastore=datastore,
+        max_depth=max_depth,
+        limit=limit,
+        include_tests=include_tests,
+        graph_index=graph_index,
+    )
+    return {"found": bool(payload["items"]), **payload}

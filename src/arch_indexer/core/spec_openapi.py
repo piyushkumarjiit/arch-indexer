@@ -420,6 +420,46 @@ def _find_line(text: str, spec_path: str, operation_id: str | None) -> int:
     return 1
 
 
+def _extract_security_schemes(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Collect OpenAPI 3.x securitySchemes and Swagger 2.x securityDefinitions."""
+    schemes: dict[str, dict[str, Any]] = {}
+    components = doc.get("components")
+    if isinstance(components, dict) and isinstance(components.get("securitySchemes"), dict):
+        for name, val in components["securitySchemes"].items():
+            if isinstance(name, str) and name.strip() and isinstance(val, dict):
+                schemes[name.strip()] = val
+    if isinstance(doc.get("securityDefinitions"), dict):
+        for name, val in doc["securityDefinitions"].items():
+            if isinstance(name, str) and name.strip() and isinstance(val, dict):
+                schemes.setdefault(name.strip(), val)
+    return schemes
+
+
+def _extract_operation_auth_symbols(
+    doc: dict[str, Any],
+    op: dict[str, Any],
+    schemes: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Resolve effective operation/top-level OpenAPI security into sorted auth symbols."""
+    raw_sec = op["security"] if "security" in op else doc.get("security")
+    if not isinstance(raw_sec, list) or not raw_sec:
+        return []
+    symbols: set[str] = set()
+    for req in raw_sec:
+        if not isinstance(req, dict):
+            continue
+        if len(req) == 0:
+            return []
+        for scheme_name in req:
+            if not isinstance(scheme_name, str) or not scheme_name.strip():
+                continue
+            name = scheme_name.strip()
+            if schemes and name not in schemes:
+                continue
+            symbols.add(name)
+    return sorted(symbols)
+
+
 class OpenAPIRouteSource:
     """Extract HTTP entrypoints from OpenAPI 3.x / Swagger 2.x specs."""
 
@@ -437,6 +477,7 @@ class OpenAPIRouteSource:
             spec_units, is_root = resolver.units_for_path(rel_path)
             allow_cross = (not spec_units) or is_root
             rel_pre = _relative_server_prefix(doc)
+            sec_schemes = _extract_security_schemes(doc)
             spec_routes: list[dict[str, Any]] = []
             activated = False
 
@@ -459,6 +500,7 @@ class OpenAPIRouteSource:
                     ):
                         activated = True
                     op_id = op.get("operationId") if isinstance(op.get("operationId"), str) else ""
+                    auth_syms = _extract_operation_auth_symbols(doc, op, sec_schemes)
                     spec_routes.append(
                         {
                             "kind": "http",
@@ -470,7 +512,7 @@ class OpenAPIRouteSource:
                             "col": 0,
                             "block_end_line": None,
                             "symbol_fqname": sym_fq,
-                            "auth_symbols_json": "[]",
+                            "auth_symbols_json": json.dumps(auth_syms),
                             "confidence": "exact" if sym_fq is not None else "heuristic",
                             "rule_id": "route_source:openapi",
                         }

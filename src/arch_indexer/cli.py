@@ -714,6 +714,62 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_map.add_argument("--cache-dir", default=None, help="Cache directory override")
     q_map.add_argument("--json", action="store_true", help="Emit JSON instead of compact text")
+
+    # query inventory
+    q_inv = query_sub.add_parser(
+        "inventory",
+        help="List deterministic AppSec route, auth, data-store, and sink inventory",
+    )
+    q_inv.add_argument(
+        "--kind",
+        default=None,
+        help="Comma-separated entrypoint kinds to include (e.g. http,job,event)",
+    )
+    q_inv.add_argument(
+        "--unauthenticated-only",
+        action="store_true",
+        default=False,
+        help="Only include unauthenticated entrypoints",
+    )
+    q_inv.add_argument(
+        "--mutating-only",
+        action="store_true",
+        default=False,
+        help="Only include mutating HTTP methods (POST, PUT, PATCH, DELETE)",
+    )
+    q_inv.add_argument(
+        "--datastore",
+        default=None,
+        help="Filter to entrypoints reaching a specific data-store boundary ID (ds:...)",
+    )
+    q_inv.add_argument(
+        "--max-depth",
+        type=_non_negative_int,
+        default=6,
+        help="Maximum forward call-graph depth for boundary reachability (default: 6)",
+    )
+    q_inv.add_argument(
+        "--format",
+        choices=["text", "json", "csv"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    q_inv.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=DEFAULT_QUERY_LIMIT,
+        help="Maximum inventory rows to return",
+    )
+    q_inv.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include entrypoints discovered in test files",
+    )
+    q_inv.add_argument(
+        "--docs-dir", default=DEFAULT_DOCS_DIR, help="Docs directory containing graph.json"
+    )
+    q_inv.add_argument("--cache-dir", default=None, help="Cache directory override")
     parser.query_actions = frozenset(query_sub.choices)
 
     # 4. plan
@@ -1581,6 +1637,50 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                         f"{d.get('unit_id')}\t{d.get('reason')}\t{d.get('framework')}\t"
                         f"{ev_map.get('file', '')}:{ev_map.get('line', '')}\n"
                     )
+            return EXIT_OK
+        if args.query_action == "inventory":
+            import sqlite3
+
+            from arch_indexer.graph import load_graph
+            from arch_indexer.inventory import (
+                build_inventory,
+                format_inventory_csv,
+                format_inventory_json,
+                format_inventory_text,
+            )
+            from arch_indexer.query import _resolve_repo_index
+
+            try:
+                resolved_root, db_path = _resolve_repo_index(args.repo, args.cache_dir)
+                store = IndexStore(db_path, read_only=True)
+            except (QueryError, OSError, sqlite3.DatabaseError) as e:
+                sys.stderr.write(f"Error: {e}\n")
+                return EXIT_ERROR
+            try:
+                graph_path = resolved_root / args.docs_dir / "graph.json"
+                graph_data = load_graph(graph_path) if graph_path.is_file() else {}
+                payload = build_inventory(
+                    store.conn,
+                    graph_data,
+                    kind=args.kind,
+                    unauthenticated_only=args.unauthenticated_only,
+                    mutating_only=args.mutating_only,
+                    datastore=args.datastore,
+                    max_depth=args.max_depth,
+                    limit=args.limit,
+                    include_tests=args.include_tests,
+                )
+            except (OSError, ValueError, sqlite3.DatabaseError) as e:
+                sys.stderr.write(f"Error: {e}\n")
+                return EXIT_ERROR
+            finally:
+                store.close()
+            if args.format == "json":
+                sys.stdout.write(format_inventory_json(payload))
+            elif args.format == "csv":
+                sys.stdout.write(format_inventory_csv(payload))
+            else:
+                sys.stdout.write(format_inventory_text(payload))
             return EXIT_OK
         try:
             return run_query(
