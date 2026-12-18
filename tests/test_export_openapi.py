@@ -514,3 +514,201 @@ def test_export_openapi_roundtrip_parseable_by_spec_openapi(tmp_path: Path) -> N
     discovered = discover_openapi_specs(repo)
     rel_paths = {rel for rel, _, _ in discovered}
     assert {"openapi.yaml", "openapi.json"} <= rel_paths
+
+
+def test_export_openapi_keeps_versioned_rest_and_proto_http_routes(
+    tmp_path: Path, capsys: Any
+) -> None:
+    repo = tmp_path / "proto-rest-repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    paths.index_db.parent.mkdir(parents=True, exist_ok=True)
+
+    store = IndexStore(paths.index_db)
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "src/api.py",
+                    "language": "python",
+                    "module": "api",
+                    "line_count": 30,
+                    "tier": "tier2",
+                    "sha256": "p1",
+                }
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "list_orders_v1",
+                    "file_path": "src/api.py",
+                    "line": 1,
+                    "method": "GET",
+                    "route_or_trigger": "/v1.0/orders",
+                    "symbol_fqname": None,
+                    "confidence": "high",
+                    "rule_id": "python:fastapi",
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "http",
+                    "name": "create_user_v2",
+                    "file_path": "src/api.py",
+                    "line": 5,
+                    "method": "POST",
+                    "route_or_trigger": "/v2.1/users",
+                    "symbol_fqname": None,
+                    "confidence": "high",
+                    "rule_id": "ts:express",
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "http",
+                    "name": "OrderService.GetOrder",
+                    "file_path": "src/api.py",
+                    "line": 10,
+                    "method": "GET",
+                    "route_or_trigger": "/v1/proto-orders/{id}",
+                    "symbol_fqname": None,
+                    "confidence": "heuristic",
+                    "rule_id": "route_source:proto",
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "http",
+                    "name": "OrderService.CreateOrder",
+                    "file_path": "src/api.py",
+                    "line": 15,
+                    "method": "POST",
+                    "route_or_trigger": "/acme.v1.OrderService/CreateOrder",
+                    "symbol_fqname": None,
+                    "confidence": "heuristic",
+                    "rule_id": "route_source:proto",
+                    "auth_symbols_json": "[]",
+                },
+            ]
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    rc = cli_main(
+        ["export", "openapi", str(repo), "--format", "json", "--cache-dir", str(cache_dir)]
+    )
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert "/v1.0/orders" in doc["paths"]
+    assert "/v2.1/users" in doc["paths"]
+    assert "/v1/proto-orders/{id}" in doc["paths"]
+    assert "/acme.v1.OrderService/CreateOrder" not in doc["paths"]
+
+    rc2 = cli_main(
+        [
+            "export",
+            "openapi",
+            str(repo),
+            "--format",
+            "json",
+            "--include-rpc",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc2 == 0
+    doc_with_rpc = json.loads(capsys.readouterr().out)
+    assert "/acme.v1.OrderService/CreateOrder" in doc_with_rpc["paths"]
+
+
+def test_export_openapi_normalizes_regex_brace_path_params(
+    tmp_path: Path, capsys: Any
+) -> None:
+    repo = tmp_path / "regex-param-repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    paths.index_db.parent.mkdir(parents=True, exist_ok=True)
+
+    store = IndexStore(paths.index_db)
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "src/routes.go",
+                    "language": "go",
+                    "module": "routes",
+                    "line_count": 20,
+                    "tier": "tier2",
+                    "sha256": "r1",
+                }
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "get_user",
+                    "file_path": "src/routes.go",
+                    "line": 1,
+                    "method": "GET",
+                    "route_or_trigger": "/users/{id:[0-9]+}",
+                    "symbol_fqname": None,
+                    "confidence": "high",
+                    "rule_id": "go:chi",
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "http",
+                    "name": "get_item",
+                    "file_path": "src/routes.go",
+                    "line": 5,
+                    "method": "GET",
+                    "route_or_trigger": "/items/{code:[A-Z]{2}-[0-9]{4}}",
+                    "symbol_fqname": None,
+                    "confidence": "high",
+                    "rule_id": "go:mux",
+                    "auth_symbols_json": "[]",
+                },
+                {
+                    "kind": "http",
+                    "name": "get_account",
+                    "file_path": "src/routes.go",
+                    "line": 10,
+                    "method": "GET",
+                    "route_or_trigger": "/accounts/{account_id:uuid}",
+                    "symbol_fqname": None,
+                    "confidence": "high",
+                    "rule_id": "python:fastapi",
+                    "auth_symbols_json": "[]",
+                },
+            ]
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    rc = cli_main(
+        ["export", "openapi", str(repo), "--format", "json", "--cache-dir", str(cache_dir)]
+    )
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out)
+    paths_obj = doc["paths"]
+
+    assert "/users/{id:[0-9]+}" not in paths_obj
+    assert "/items/{code:[A-Z]{2}-[0-9]{4}}" not in paths_obj
+    assert paths_obj["/users/{id}"]["get"]["parameters"] == [
+        {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}
+    ]
+    assert paths_obj["/items/{code}"]["get"]["parameters"] == [
+        {"name": "code", "in": "path", "required": True, "schema": {"type": "string"}}
+    ]
+    assert paths_obj["/accounts/{account_id}"]["get"]["parameters"] == [
+        {
+            "name": "account_id",
+            "in": "path",
+            "required": True,
+            "schema": {"type": "string", "format": "uuid"},
+        }
+    ]

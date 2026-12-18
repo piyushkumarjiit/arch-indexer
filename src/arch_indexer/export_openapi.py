@@ -19,12 +19,14 @@ _STANDARD_HTTP_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 )
 _EXPORTABLE_KINDS = frozenset({"http", "rpc", "grpc"})
-_CONNECT_RPC_RE = re.compile(r"^/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/[A-Za-z0-9_]+$")
+_CONNECT_RPC_RE = re.compile(
+    r"^/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*\.[A-Za-z_][A-Za-z0-9_]*/[A-Za-z0-9_]+$"
+)
 
 _PATH_PARAM_RE = re.compile(
     r"<(?P<angle_type>[A-Za-z_][A-Za-z0-9_]*):(?P<angle_tname>[A-Za-z_][A-Za-z0-9_]*)>"
     r"|<(?P<angle_name>[A-Za-z_][A-Za-z0-9_]*)>"
-    r"|\{(?P<brace_name>[A-Za-z_][A-Za-z0-9_]*):(?P<brace_type>[A-Za-z_][A-Za-z0-9_]*)\}"
+    r"|\{(?P<brace_name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?P<brace_type>(?:[^{}]|\{[^{}]*\})+)\}"
     r"|\{(?P<brace_plain>[A-Za-z_][A-Za-z0-9_]*)\}"
     r"|\[(?:\.\.\.)?(?P<bracket_name>[A-Za-z_][A-Za-z0-9_]*)\]"
     r"|(?<=/):(?P<colon_name>[A-Za-z_][A-Za-z0-9_]*)"
@@ -102,7 +104,7 @@ def _is_rpc_item(item: Mapping[str, Any]) -> bool:
     if _CONNECT_RPC_RE.match(route):
         return True
     rule_id = str(item.get("rule_id") or "").lower()
-    return any(tok in rule_id for tok in ("connect", "grpc", "proto"))
+    return any(tok in rule_id for tok in ("connect", "grpc"))
 
 
 def _slugify_auth_symbol(raw: str, used_slugs: set[str]) -> str:
