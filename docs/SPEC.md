@@ -274,7 +274,7 @@ When a Tier 1 run covers only part of a unit, files for which SCIP emitted no do
 
 Tier 1 SCIP ingest also runs deterministic, zero-LLM route enrichment (`src/arch_indexer/plugins/scip_routes.py`) over Tier-2-aligned entrypoints:
 - **Inherited interface/base-class routes & auth:** Propagates missing route entrypoints and `auth_symbols_json` guards from interface/superclass methods onto concrete implementing methods via `symbol_relations` (`implements`/`extends`/`overrides`) with `confidence="exact"` and `rule_id="scip:inherited_route"`, deduplicated against existing routes.
-- **Cross-file constant path resolution:** Resolves placeholder or prefix constants referenced on decorator/registration lines via SCIP `references` using static AST/literal reads from the defining file (no code execution).
+- **Cross-file constant path resolution:** Resolves placeholder or prefix constants referenced on decorator/registration lines via SCIP `references` using static AST/literal reads from the defining file (no code execution); the literal-assignment fallback uses backtracking-safe matching and skips source lines longer than 4096 characters, so adversarial lines cannot stall indexing.
 - **Cross-file router variable mounting:** Propagates parent mount prefixes from `include_router(..., prefix=...)` (Python), `app.use(prefix, router)` (TS/Express), and `r.Mount(prefix, router)` (Go) onto routes owned by the target module/symbol resolved by SCIP `references`, without duplicating already-prefixed routes.
 
 Enriched rows carry a `scip:`-prefixed `rule_id`; they survive entrypoint rule re-evaluation (which purges only rule-derived rows) and count as plugin-detected routes when OpenAPI spec operations are linked to handlers.

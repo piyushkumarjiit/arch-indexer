@@ -9,7 +9,11 @@ from pathlib import Path
 from arch_indexer import scip_pb2
 from arch_indexer.plugins.base import IndexingTier, IndexResult, IndexUnit
 from arch_indexer.plugins.scip import ingest_scip
-from arch_indexer.plugins.scip_routes import enrich_scip_entrypoints
+from arch_indexer.plugins.scip_routes import (
+    _CONST_ASSIGN_RE,
+    _read_static_string_constant,
+    enrich_scip_entrypoints,
+)
 
 
 def test_scip_propagates_inherited_interface_route_and_auth(tmp_path: Path) -> None:
@@ -792,3 +796,54 @@ def test_scip_router_mount_respects_column_span_exact_name_and_router_scope(tmp_
     assert by_name["admin_stats"] == "/admin/stats"
     assert by_name["health"] == "/health"
     assert by_name["ping"] == "/ping"
+
+
+def test_const_assign_re_rejects_pathological_lines_quickly() -> None:
+    """Pathological lines (repeated modifiers/identifiers or trailing spaces) must not backtrack."""
+    import time
+
+    adversarial_lines = [
+        "public " * 5000 + "FOO",
+        "foo " * 5000 + "bar",
+        "a = 'x'" + " " * 20000 + "!",
+    ]
+    for line in adversarial_lines:
+        start = time.perf_counter()
+        assert _CONST_ASSIGN_RE.match(line) is None
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.5, f"Regex took {elapsed:.3f}s on adversarial line"
+
+
+def test_const_assign_re_matches_existing_forms(tmp_path: Path) -> None:
+    """Existing constant assignment forms across languages still match."""
+    cases = [
+        ('API_PREFIX = "/api"', "API_PREFIX", "/api"),
+        ('API_PREFIX: str = "/api"', "API_PREFIX", "/api"),
+        ('export const API_PREFIX = "/api";', "API_PREFIX", "/api"),
+        ("export const API_PREFIX: string = '/v1'; // comment", "API_PREFIX", "/v1"),
+        ('public static final String PATH = "/users";', "PATH", "/users"),
+        ("private readonly path: string = `/items` # comment", "path", "/items"),
+        ('List<String> ROUTES = "/r"', "ROUTES", "/r"),
+        ('val PREFIX = "/k"', "PREFIX", "/k"),
+        ('const API_PREFIX: &str = "/rust";', "API_PREFIX", "/rust"),
+        ('const val = "/api"', "val", "/api"),
+        ('export const val = "/api";', "val", "/api"),
+        ('export = "/api"', "export", "/api"),
+        ('const val : string = "/api"', "val", "/api"),
+        ('val = "/api"', "val", "/api"),
+        ('public String = "/api"', "String", "/api"),
+    ]
+    for line, expected_name, expected_val in cases:
+        m = _CONST_ASSIGN_RE.match(line)
+        assert m is not None, f"Expected match for: {line}"
+        assert m.group(1) == expected_name
+        assert m.group(3) == expected_val
+
+    # Verify _read_static_string_constant skips oversized lines without hanging.
+    long_file = tmp_path / "Const.ts"
+    long_file.write_text("export const PREFIX = '/ok';\n" + ("public " * 2000) + "\n")
+    sym_ok = {"file_path": "Const.ts", "name": "PREFIX", "start_line": 1, "end_line": 1}
+    sym_long = {"file_path": "Const.ts", "name": "FOO", "start_line": 2, "end_line": 2}
+    cache: dict[str, list[str]] = {}
+    assert _read_static_string_constant(tmp_path, sym_ok, cache) == "/ok"
+    assert _read_static_string_constant(tmp_path, sym_long, cache) is None

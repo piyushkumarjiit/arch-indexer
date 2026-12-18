@@ -18,11 +18,13 @@ from typing import Any
 _ROUTE_KINDS = frozenset({"http", "http_route", "websocket", "graphql", "rpc"})
 _INHERIT_KINDS = frozenset({"implements", "extends", "overrides"})
 _SEP_CHARS = (".", "#", "::")
+_MAX_CONST_LINE_LEN = 4096
 
+# Possessive quantifiers and non-overlapping trailing semicolon/whitespace groups prevent ReDoS.
 _CONST_ASSIGN_RE = re.compile(
-    r"""^\s*(?:export\s+)?(?:(?:public|private|protected|static|final|readonly|const|let|var|val)\s+)*"""
-    r"""(?:[A-Za-z_][A-Za-z0-9_<>\[\]]*\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*"""
-    r"""(['"`])([^'"`]*)\2\s*;?\s*(?://.*|#.*)?$"""
+    r"""^\s*+(?:export\s++(?=[A-Za-z_]))?+(?:(?:public|private|protected|static|final|readonly|const|let|var|val)\s++(?=[A-Za-z_]))*+"""
+    r"""(?:[A-Za-z_][A-Za-z0-9_<>\[\]]*+\s++(?=[A-Za-z_]))?+([A-Za-z_][A-Za-z0-9_]*+)\s*+(?::[^=\n]++)?=\s*+"""
+    r"""(['"`])([^'"`]*+)\2\s*+(?:;\s*+)?(?:(?://|#).*)?$"""
 )
 _PY_MOUNT_RE = re.compile(
     r"""include_router\s*\(\s*([^,\)]+?)\s*,[^)]*?prefix\s*=\s*(['"])([^'"]+)\2"""
@@ -131,7 +133,10 @@ def _read_static_string_constant(
             pass
 
     for idx in range(max(0, start - 1), min(len(lines), end + 1)):
-        m = _CONST_ASSIGN_RE.match(lines[idx])
+        line = lines[idx]
+        if len(line) > _MAX_CONST_LINE_LEN or "=" not in line:
+            continue
+        m = _CONST_ASSIGN_RE.match(line)
         if m and m.group(1) == name:
             return m.group(3)
     return None
