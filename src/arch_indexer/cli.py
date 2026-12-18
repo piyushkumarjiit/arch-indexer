@@ -1373,6 +1373,63 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also run `arch-indexer index --offline` after writing configuration",
     )
 
+    # 14. export
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export deterministic architecture and API artifacts",
+    )
+    export_sub = _add_config_subparsers(
+        export_parser, config_parent, dest="export_action", required=True
+    )
+    export_openapi = export_sub.add_parser(
+        "openapi",
+        help="Export deterministic OpenAPI 3.1.0 specification from indexed routes",
+    )
+    export_openapi.add_argument("repo", help="Target repository path")
+    export_openapi.add_argument("--out", default=None, help="Output file path (default: stdout)")
+    export_openapi.add_argument(
+        "--format",
+        choices=["yaml", "json"],
+        default="yaml",
+        help="Output format (default: yaml)",
+    )
+    export_openapi.add_argument("--title", default=None, help="OpenAPI info.title override")
+    export_openapi.add_argument(
+        "--api-version",
+        default="0.1.0",
+        help="OpenAPI info.version (default: 0.1.0)",
+    )
+    export_openapi.add_argument(
+        "--server",
+        action="append",
+        default=None,
+        help="Server URL to include in OpenAPI servers (repeatable)",
+    )
+    export_openapi.add_argument(
+        "--include-internal",
+        action="store_true",
+        default=False,
+        help="Include internal health and metrics routes",
+    )
+    export_openapi.add_argument(
+        "--include-rpc",
+        action="store_true",
+        default=False,
+        help="Include ConnectRPC and gRPC routes",
+    )
+    export_openapi.add_argument(
+        "--max-depth",
+        type=_non_negative_int,
+        default=6,
+        help="Maximum forward call-graph depth for boundary reachability (default: 6)",
+    )
+    export_openapi.add_argument(
+        "--docs-dir",
+        default=DEFAULT_DOCS_DIR,
+        help="Docs directory containing graph.json",
+    )
+    export_openapi.add_argument("--cache-dir", default=None, help="Cache directory override")
+
     return parser
 
 
@@ -2051,6 +2108,47 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 sys.stderr.write(f"Error during indexing: {e}\n")
                 return EXIT_ERROR
             return EXIT_OK if rc in (EXIT_OK, EXIT_DELTA_DETECTED) else rc
+        return EXIT_OK
+
+    elif args.command == "export" and args.export_action == "openapi":
+        import sqlite3
+
+        from arch_indexer.export_openapi import build_openapi_spec, format_openapi
+        from arch_indexer.graph import load_graph
+        from arch_indexer.query import _resolve_repo_index
+
+        try:
+            resolved_root, db_path = _resolve_repo_index(args.repo, args.cache_dir)
+            store = IndexStore(db_path, read_only=True)
+        except (QueryError, OSError, sqlite3.DatabaseError) as e:
+            sys.stderr.write(f"Error: {e}\n")
+            return EXIT_ERROR
+        try:
+            graph_path = resolved_root / args.docs_dir / "graph.json"
+            graph_data = load_graph(graph_path) if graph_path.is_file() else {}
+            spec = build_openapi_spec(
+                store.conn,
+                graph_data,
+                repo_root=resolved_root,
+                title=args.title,
+                api_version=args.api_version,
+                servers=args.server,
+                include_internal=args.include_internal,
+                include_rpc=args.include_rpc,
+                max_depth=args.max_depth,
+            )
+            rendered = format_openapi(spec, args.format)
+            if args.out:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(rendered, encoding="utf-8")
+            else:
+                sys.stdout.write(rendered)
+        except (OSError, ValueError, sqlite3.DatabaseError) as e:
+            sys.stderr.write(f"Error: {e}\n")
+            return EXIT_ERROR
+        finally:
+            store.close()
         return EXIT_OK
 
     # All other commands are out of scope for this task and exit 1
