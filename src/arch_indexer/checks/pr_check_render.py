@@ -11,8 +11,10 @@ MAX_MARKDOWN_CHARS = 60_000
 MAX_IN_DIFF_ROWS = 20
 MAX_UNTOUCHED_ROWS = 10
 MAX_ENTRYPOINT_ROWS = 15
+MAX_COVERAGE_ROWS = 15
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+_COVERAGE_WARNING_REASONS = ("framework_detected_no_routes", "unsupported_framework")
 _STICKY_MARKER = "<!-- arch-indexer:pr-check:v1 -->"
 
 
@@ -132,6 +134,49 @@ def _format_blast_radius(blast: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _format_coverage_warnings(warnings: Sequence[Mapping[str, Any]]) -> list[str]:
+    if not warnings:
+        return []
+    lines = [
+        "<details>",
+        f"<summary>Coverage warnings ({len(warnings)})</summary>",
+        "",
+        "Route or entrypoint coverage may be incomplete for the following units:",
+        "",
+        "| Unit | Framework | Reason | Manifest |",
+        "|---|---|---|---|",
+    ]
+    for diag in warnings[:MAX_COVERAGE_ROWS]:
+        ev = diag.get("manifest_evidence")
+        ev_map = ev if isinstance(ev, Mapping) else {}
+        ev_file = str(ev_map.get("file", ""))
+        ev_line = int(ev_map.get("line") or 0)
+        manifest = (
+            f"`{_table_safe(ev_file)}:{ev_line}`"
+            if ev_file and ev_line > 0
+            else (_code(ev_file) if ev_file else "-")
+        )
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _code(diag.get("unit_id", "")),
+                    _cell(diag.get("framework", "")),
+                    _code(diag.get("reason", "")),
+                    manifest,
+                ]
+            )
+            + " |"
+        )
+    if len(warnings) > MAX_COVERAGE_ROWS:
+        lines.append(
+            f"\n*Showing {MAX_COVERAGE_ROWS} of {len(warnings)} coverage warnings. "
+            "See `pr-check-report.v1.json` artifact for full details.*"
+        )
+    lines.extend(["", "</details>"])
+    return lines
+
+
 def _enforce_char_cap(header_lines: list[str], body_text: str, footer: str) -> str:
     prefix = "\n".join(header_lines) + "\n"
     full = f"{prefix}{body_text}\n\n{footer}"
@@ -174,8 +219,15 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
 
     blast = report.get("blast_radius") or {}
     entrypoints = list(blast.get("impacted_entrypoints") or ())
+    coverage_warnings = [
+        d
+        for d in (report.get("coverage_diagnostics") or ())
+        if isinstance(d, Mapping) and str(d.get("reason", "")) in _COVERAGE_WARNING_REASONS
+    ]
 
-    if report.get("status") == "no_code_changes" or (not active and not entrypoints):
+    if report.get("status") == "no_code_changes" or (
+        not active and not entrypoints and not coverage_warnings
+    ):
         return (
             f"{_STICKY_MARKER}\n"
             f"{meta_line}\n"
@@ -245,6 +297,10 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
     br_lines = _format_blast_radius(blast)
     if br_lines:
         body_lines.extend(["", *br_lines])
+
+    cw_lines = _format_coverage_warnings(coverage_warnings)
+    if cw_lines:
+        body_lines.extend(["", *cw_lines])
 
     footer = (
         f"Zero-LLM static check (arch-indexer {tool_short}, {base_short}..{head_short}). "
