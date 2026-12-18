@@ -334,15 +334,15 @@ def build_arch_map(
 
     ranked_modules.sort(key=lambda m: (-m["score"], m["module_id"]))
 
-    repo_name = str(
-        graph_map.get("repo_name") or (repo_root.name if repo_root else "") or "repo"
-    )
+    repo_name = str(graph_map.get("repo_name") or (repo_root.name if repo_root else "") or "repo")
     commit = meta.get("created_at_commit") or str(graph_map.get("generated_at_commit") or "")
     truncated, included_modules, omitted_modules, omitted_entrypoints = False, 0, 0, 0
     if fmt == "json":
         included_mods: list[dict[str, Any]] = []
         base_map: dict[str, Any] = {
-            "repo": repo_name, "commit": commit[:12] if commit else "unknown", "focus": focus_norm,
+            "repo": repo_name,
+            "commit": commit[:12] if commit else "unknown",
+            "focus": focus_norm,
         }
         for idx, mod in enumerate(ranked_modules):
             cand = json.dumps({**base_map, "modules": [*included_mods, mod]}, separators=(",", ":"))
