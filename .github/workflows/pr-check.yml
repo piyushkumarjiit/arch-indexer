@@ -43,11 +43,6 @@ on:
         required: false
         type: string
         default: "3.12"
-      sarif_upload:
-        description: "Upload PR check SARIF report to GitHub Code Scanning (requires security-events: write in caller)"
-        required: false
-        type: boolean
-        default: false
 
 jobs:
   pr-check:
@@ -139,14 +134,6 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
-      - name: Upload SARIF to GitHub Code Scanning
-        if: ${{ inputs.sarif_upload && !cancelled() && steps.check.outcome != 'skipped' }}
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
-        with:
-          sarif_file: ${{ runner.temp }}/pr-check.sarif
-          category: arch-indexer-pr-check
-
       - name: Upsert sticky PR comment
         if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
         continue-on-error: true
@@ -185,9 +172,11 @@ jobs:
             }
 
       - name: Enforce PR check gate
-        if: ${{ steps.check.outcome == 'failure' && inputs.fail_on != 'none' }}
+        if: ${{ (steps.install.outcome == 'failure' || steps.check.outcome == 'failure') && inputs.fail_on != 'none' }}
         env:
           FAIL_ON: ${{ inputs.fail_on }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
         run: |
-          echo "arch-indexer pr-check failed with fail_on=$FAIL_ON" >&2
+          echo "arch-indexer pr-check gate failed (install=$INSTALL_OUTCOME, check=$CHECK_OUTCOME, fail_on=$FAIL_ON)" >&2
           exit 1

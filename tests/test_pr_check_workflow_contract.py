@@ -146,11 +146,10 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
 
     inputs = on_block["workflow_call"]["inputs"]
     assert inputs["fail_on"]["default"] == "none"
-    assert inputs["sarif_upload"]["type"] == "boolean"
-    assert inputs["sarif_upload"]["default"] is False
+    assert "sarif_upload" not in inputs
 
     permissions = workflow["jobs"]["pr-check"]["permissions"]
-    assert "security-events" not in permissions
+    assert permissions == {"contents": "read", "pull-requests": "write"}
 
     steps = workflow["jobs"]["pr-check"]["steps"]
     step_names = [step.get("name") for step in steps]
@@ -210,29 +209,9 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
     assert "${{ runner.temp }}/pr-check-report.v1.json" in artifact_paths
     assert "${{ runner.temp }}/pr-check.sarif" in artifact_paths
 
-    sarif_step = next(
-        s for s in steps if str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
+    assert not any(
+        str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@") for s in steps
     )
-    sarif_if = str(sarif_step.get("if", ""))
-    for sarif_upload, cancelled, outcome, expected in [
-        (True, False, "success", True),
-        (True, False, "failure", True),
-        (False, False, "success", False),
-        (True, True, "success", False),
-        (True, False, "skipped", False),
-    ]:
-        assert (
-            _eval_gha_if(
-                sarif_if,
-                {
-                    "inputs.sarif_upload": sarif_upload,
-                    "cancelled()": cancelled,
-                    "steps.check.outcome": outcome,
-                },
-            )
-            is expected
-        )
-    assert str(sarif_step["with"]["sarif_file"]).strip() == "${{ runner.temp }}/pr-check.sarif"
 
     comment_idx = step_names.index("Upsert sticky PR comment")
     enforce_idx = step_names.index("Enforce PR check gate")
@@ -240,18 +219,22 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
 
     enforce_step = steps[enforce_idx]
     enforce_if = str(enforce_step.get("if", ""))
-    for outcome, fail_on, expected in [
-        ("failure", "high", True),
-        ("failure", "medium", True),
-        ("failure", "none", False),
-        ("success", "high", False),
-        ("skipped", "high", False),
+    for install_outcome, check_outcome, fail_on, expected in [
+        ("success", "failure", "high", True),
+        ("success", "failure", "medium", True),
+        ("failure", "skipped", "high", True),
+        ("failure", "skipped", "all", True),
+        ("failure", "skipped", "none", False),
+        ("success", "failure", "none", False),
+        ("success", "success", "high", False),
+        ("success", "skipped", "high", False),
     ]:
         assert (
             _eval_gha_if(
                 enforce_if,
                 {
-                    "steps.check.outcome": outcome,
+                    "steps.install.outcome": install_outcome,
+                    "steps.check.outcome": check_outcome,
                     "inputs.fail_on": fail_on,
                 },
             )
@@ -260,10 +243,16 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
 
     enforce_proc = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(enforce_step["run"])],
-        env={"PATH": os.environ.get("PATH", ""), "FAIL_ON": "high"},
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "FAIL_ON": "high",
+            "INSTALL_OUTCOME": "failure",
+            "CHECK_OUTCOME": "skipped",
+        },
         capture_output=True,
         text=True,
         check=False,
     )
     assert enforce_proc.returncode == 1
     assert "fail_on=high" in enforce_proc.stderr
+    assert "install=failure" in enforce_proc.stderr
