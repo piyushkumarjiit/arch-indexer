@@ -12,6 +12,8 @@ import_prefixes = ["litestar", "litestar_security"]
 controller_bases = ["Controller", "SecureController", "PublicController"]
 class_path_attr = "path"
 function_decorators = true
+auth_decorators = ["login_required", "protected", "authorized", "requires_auth"]
+auth_kwargs = ["guards", "opt"]
 
 [pack.method_decorators]
 get = "GET"
@@ -48,6 +50,7 @@ exclude_dir_segments = ["tests_cfg"]
 builder_constructors = ["Routes::new", "Routes::empty"]
 prefix_methods = ["prefix"]
 mount_methods = ["nest"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 
 [pack.route_methods]
 add = "SPEC_ARG"
@@ -84,6 +87,7 @@ import_prefixes = ["hono"]
 builder_constructors = ["new Hono", "Hono"]
 prefix_methods = ["basePath"]
 mount_methods = ["route"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 
 [pack.route_methods]
 get = "GET"
@@ -120,6 +124,7 @@ builder_constructors = ["new Router", "new KoaRouter", "Router", "KoaRouter"]
 prefix_methods = ["prefix"]
 mutating_prefix = true
 mount_methods = ["use"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 
 [pack.route_methods]
 get = "GET"
@@ -269,6 +274,7 @@ import_prefixes = ["github.com/gofiber/fiber"]
 builder_constructors = ["fiber.New"]
 prefix_methods = ["Group"]
 mount_methods = ["Mount"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 
 [pack.route_methods]
 get = "GET"
@@ -303,6 +309,7 @@ manifest_packages = ["poem"]
 import_prefixes = ["poem"]
 builder_constructors = ["Route::new", "Route::default"]
 mount_methods = ["nest"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 
 [pack.route_methods]
 at = "SPEC_ARG"
@@ -329,3 +336,98 @@ negative = [
   'axum::Router::new().route("/items", get(list)) -> NONE',
   'poem::vec.at("/not-poem", get(x)) -> NONE',
 ]
+
+[[pack]]
+id = "builtin:routes.sanic"
+framework = "sanic"
+language = "python"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["sanic"]
+import_prefixes = ["sanic"]
+require_file_import = true
+builder_constructors = ["Sanic", "Blueprint"]
+mount_methods = ["blueprint"]
+auth_decorators = ["protected", "authorized", "login_required"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY", add_route = "ANY" }
+examples = { positive = ["""sanic::bp = Blueprint("users", url_prefix="/users")
+@bp.get("/<id:int>")
+async def get_user(req, id): pass
+app = Sanic("app")
+app.blueprint(bp) -> GET /users/<id:int>""", """sanic::app = Sanic("app")
+@app.route("/items", methods=["GET", "POST"])
+async def items(req): pass -> GET /items, POST /items"""], negative = ['sanic::other.get("/nope", handler) -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.quart"
+framework = "quart"
+language = "python"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["quart"]
+import_prefixes = ["quart"]
+require_file_import = true
+builder_constructors = ["Quart", "Blueprint"]
+mount_methods = ["register_blueprint"]
+mount_overrides_prefix = true
+auth_decorators = ["login_required", "auth_required", "roles_required", "protected", "authorized"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY" }
+examples = { positive = ["""quart::bp = Blueprint("api", __name__, url_prefix="/api")
+@bp.get("/health")
+async def health(): pass
+app = Quart(__name__)
+app.register_blueprint(bp, url_prefix="/v1") -> GET /v1/health""", """quart::app = Quart(__name__)
+@app.route("/users", methods=["GET", "POST"])
+async def users(): pass -> GET /users, POST /users"""], negative = ['quart::other.get("/nope", handler) -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.aiohttp"
+framework = "aiohttp"
+language = "python"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["aiohttp"]
+import_prefixes = ["aiohttp"]
+require_file_import = true
+builder_constructors = ["web.RouteTableDef", "RouteTableDef", "web.Application", "Application"]
+mount_methods = ["add_routes"]
+auth_decorators = ["login_required", "protected", "authorized"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", add_get = "GET", add_post = "POST", add_put = "PUT", add_patch = "PATCH", add_delete = "DELETE", add_head = "HEAD", add_options = "OPTIONS", add_route = "METHOD_ARG" }
+examples = { positive = ["""aiohttp::routes = web.RouteTableDef()
+@routes.get("/users")
+async def list_users(req): pass
+app = web.Application()
+app.add_routes(routes) -> GET /users""", """aiohttp::app = web.Application()
+app.router.add_post("/items", create_item) -> POST /items"""], negative = ['aiohttp::client.get("/not-aiohttp", handler) -> NONE'] }
+
+[[pack]]
+id = "builtin:routes.elysia"
+framework = "elysia"
+language = "typescript"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["elysia"]
+import_prefixes = ["elysia"]
+require_file_import = true
+builder_constructors = ["new Elysia", "Elysia"]
+prefix_methods = ["group"]
+mount_methods = ["use"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", all = "ANY", route = "METHOD_ARG" }
+examples = { positive = ["elysia::new Elysia({ prefix: '/api' }).get('/users', listUsers) -> GET /api/users", "elysia::new Elysia().group('/v1', (app) => app.post('/items', createItem)) -> POST /v1/items"], negative = ["elysia::express().get('/users', handler) -> NONE", "elysia::helper.get('/nope', handler) -> NONE"] }
+
+[[pack]]
+id = "builtin:routes.restify"
+framework = "restify"
+language = "typescript"
+primitive = "fluent_builder"
+kind = "http"
+manifest_packages = ["restify"]
+import_prefixes = ["restify"]
+require_file_import = true
+builder_constructors = ["restify.createServer", "createServer"]
+auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", del = "DELETE", head = "HEAD", opts = "OPTIONS" }
+examples = { positive = ["restify::restify.createServer().get('/users', listUsers).del('/users/:id', deleteUser) -> GET /users, DELETE /users/:id"], negative = ["restify::express().get('/users', handler) -> NONE", "restify::helper.get('/nope', handler) -> NONE"] }

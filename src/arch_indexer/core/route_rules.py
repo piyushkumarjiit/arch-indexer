@@ -40,7 +40,8 @@ _MANIFEST_NAMES = (
 _EXAMPLE_RE = re.compile(
     r"^(?P<fw>[a-z0-9_+-]+)::(?:(?P<cls>[A-Za-z_][A-Za-z0-9_]*)"
     r"\((?P<base>[A-Za-z_][A-Za-z0-9_.]*)\)(?:\[path=(?P<cpath>'[^']*'|\"[^\"]*\")\])?::)?"
-    r"(?P<target>.+?)\s*->\s*(?P<expected>.+)$"
+    r"(?P<target>.+?)\s*->\s*(?P<expected>.+)$",
+    re.DOTALL,
 )
 
 
@@ -66,12 +67,16 @@ class RoutePack:
     prefix_methods: tuple[str, ...] = ()
     mutating_prefix: bool = False
     mount_methods: tuple[str, ...] = ()
+    mount_overrides_prefix: bool = False
     route_methods: Mapping[str, str] = field(default_factory=dict)
     handler_wrappers: Mapping[str, str] = field(default_factory=dict)
     class_names: tuple[str, ...] = ()
     class_attrs: tuple[str, ...] = ()
     listener_calls: tuple[Mapping[str, Any], ...] = ()
     trait_impls: tuple[Mapping[str, Any], ...] = ()
+    auth_decorators: tuple[str, ...] = ()
+    auth_kwargs: tuple[str, ...] = ()
+    auth_middleware_patterns: tuple[str, ...] = ()
 
 
 def _norm_method_map(raw: Any) -> dict[str, str]:
@@ -150,12 +155,26 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 prefix_methods=tuple(str(m).strip() for m in entry.get("prefix_methods", ())),
                 mutating_prefix=bool(entry.get("mutating_prefix", False)),
                 mount_methods=tuple(str(m).strip() for m in entry.get("mount_methods", ())),
+                mount_overrides_prefix=bool(entry.get("mount_overrides_prefix", False)),
                 route_methods=route_methods,
                 handler_wrappers=handler_wrappers,
                 class_names=class_names,
                 class_attrs=class_attrs,
                 listener_calls=listener_calls,
                 trait_impls=trait_impls,
+                auth_decorators=tuple(
+                    str(d).strip().lower()
+                    for d in entry.get("auth_decorators", ())
+                    if str(d).strip()
+                ),
+                auth_kwargs=tuple(
+                    str(k).strip().lower() for k in entry.get("auth_kwargs", ()) if str(k).strip()
+                ),
+                auth_middleware_patterns=tuple(
+                    str(p).strip().lower()
+                    for p in entry.get("auth_middleware_patterns", ())
+                    if str(p).strip()
+                ),
             )
         )
     return tuple(packs)
@@ -628,6 +647,148 @@ def _decode_decorators(raw_json: str | None) -> list[str]:
     return [str(d) for d in decs] if isinstance(decs, list) else []
 
 
+_AUTH_DICT_TOKENS = (
+    "auth",
+    "guard",
+    "role",
+    "perm",
+    "scope",
+    "login",
+    "protect",
+    "jwt",
+    "bearer",
+    "token",
+    "session",
+    "rbac",
+    "acl",
+    "verify",
+)
+
+
+_AUTH_DICT_NEGATION_TOKENS = (
+    "exclude",
+    "skip",
+    "no_",
+    "disable",
+    "bypass",
+    "allow_anonymous",
+    "public",
+)
+
+
+def _ast_auth_values(node: ast.AST, kw_name: str) -> list[str]:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, ast.Call):
+        return _ast_auth_values(node.func, kw_name)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        out: list[str] = []
+        for elt in node.elts:
+            out.extend(_ast_auth_values(elt, kw_name))
+        return out
+    if isinstance(node, ast.Dict):
+        out = []
+        for k, v in zip(node.keys, node.values, strict=False):
+            if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+                continue
+            if isinstance(v, ast.Constant) and v.value in (False, None):
+                continue
+            kl = k.value.lower()
+            if any(neg in kl for neg in _AUTH_DICT_NEGATION_TOKENS):
+                continue
+            if kw_name != "opt" or any(tok in kl for tok in _AUTH_DICT_TOKENS):
+                out.append(f"{kw_name}:{k.value}")
+        return out
+    return []
+
+
+def _extract_decorator_auth(
+    decs: Sequence[str],
+    auth_decorators: tuple[str, ...],
+    auth_kwargs: tuple[str, ...],
+) -> list[str]:
+    if not auth_decorators and not auth_kwargs:
+        return []
+    dec_set = set(auth_decorators)
+    kw_set = set(auth_kwargs)
+    found: list[str] = []
+    for dec_str in decs:
+        expr_src = dec_str.strip().lstrip("@").strip()
+        if not expr_src:
+            continue
+        try:
+            tree = ast.parse(expr_src, mode="eval")
+        except SyntaxError:
+            continue
+        body = tree.body
+        call_node = body if isinstance(body, ast.Call) else None
+        func = body.func if call_node is not None else body
+        short = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr
+            if isinstance(func, ast.Attribute)
+            else ""
+        )
+        if short and short.lower() in dec_set:
+            found.append(short)
+        if call_node is not None and kw_set:
+            for kw in call_node.keywords:
+                if kw.arg and kw.arg.lower() in kw_set:
+                    found.extend(_ast_auth_values(kw.value, kw.arg.lower()))
+    return list(dict.fromkeys(found))
+
+
+def _extract_class_auth_map(
+    controllers: Mapping[str, str],
+    pack: RoutePack,
+    repo_root: Path,
+    conn: sqlite3.Connection,
+) -> dict[str, list[str]]:
+    if not controllers or (not pack.auth_decorators and not pack.auth_kwargs):
+        return {}
+    kw_set = set(pack.auth_kwargs)
+    out: dict[str, list[str]] = {}
+    for fq, fp, sl, el, dec_raw in conn.execute(
+        "SELECT s.fqname, s.file_path, s.start_line, s.end_line, s.decorators_json "
+        "FROM symbols s JOIN files f ON f.path = s.file_path "
+        "WHERE s.kind = 'class' AND f.language = ?",
+        (pack.language,),
+    ):
+        fq_s = str(fq)
+        if fq_s not in controllers:
+            continue
+        syms = _extract_decorator_auth(
+            _decode_decorators(dec_raw), pack.auth_decorators, pack.auth_kwargs
+        )
+        if kw_set and (repo_root / str(fp)).is_file():
+            try:
+                lines = (
+                    (repo_root / str(fp)).read_text(encoding="utf-8", errors="replace").splitlines()
+                )
+                mod = ast.parse(textwrap.dedent("\n".join(lines[max(0, int(sl) - 1) : int(el)])))
+                cls_node = next((n for n in mod.body if isinstance(n, ast.ClassDef)), None)
+            except (OSError, SyntaxError):
+                cls_node = None
+            if cls_node is not None:
+                for stmt in cls_node.body:
+                    targets = (
+                        stmt.targets
+                        if isinstance(stmt, ast.Assign)
+                        else [stmt.target]
+                        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None
+                        else ()
+                    )
+                    for t in targets:
+                        if isinstance(t, ast.Name) and t.id.lower() in kw_set:
+                            syms.extend(_ast_auth_values(stmt.value, t.id.lower()))
+        if syms:
+            out[fq_s] = list(dict.fromkeys(syms))
+    return out
+
+
 def _extract_controller_decorator_pack(
     pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
@@ -635,6 +796,7 @@ def _extract_controller_decorator_pack(
     imported_files = _files_importing_pack(pack, conn) if pack.function_decorators else set()
     if not controllers and not imported_files:
         return []
+    class_auth = _extract_class_auth_map(controllers, pack, repo_root, conn)
 
     routes: list[dict[str, Any]] = []
     for fq, name, kind, fp, sl, el, sc, dec_raw in conn.execute(
@@ -648,6 +810,7 @@ def _extract_controller_decorator_pack(
         fp_s = str(fp)
         if is_test_path(fp_s) or is_vendor_path(fp_s):
             continue
+        owner = ""
         if kind == "method":
             owner = str(fq).rsplit(".", 1)[0] if "." in str(fq) else ""
             if owner not in controllers:
@@ -657,10 +820,18 @@ def _extract_controller_decorator_pack(
             prefix = ""
         else:
             continue
-        for dec in _decode_decorators(dec_raw):
-            for method, sub_path in _parse_decorator_routes(
+        decs = _decode_decorators(dec_raw)
+        base_auth = list(class_auth.get(owner, ()))
+        base_auth.extend(_extract_decorator_auth(decs, pack.auth_decorators, ()))
+        for dec in decs:
+            parsed = _parse_decorator_routes(
                 dec, pack.method_decorators, pack.import_prefixes, allow_bare=True
-            ):
+            )
+            if not parsed:
+                continue
+            dec_auth = _extract_decorator_auth([dec], (), pack.auth_kwargs)
+            auth_json = json.dumps(list(dict.fromkeys([*base_auth, *dec_auth])))
+            for method, sub_path in parsed:
                 routes.append(
                     {
                         "kind": pack.kind,
@@ -672,7 +843,7 @@ def _extract_controller_decorator_pack(
                         "col": int(sc or 0),
                         "block_end_line": int(el),
                         "symbol_fqname": str(fq),
-                        "auth_symbols_json": "[]",
+                        "auth_symbols_json": auth_json,
                         "confidence": "exact",
                         "rule_id": pack.id,
                     }
@@ -705,13 +876,115 @@ def _ts_str(node: Node | None, src: bytes) -> str | None:
     return None
 
 
+_CALL_NODE_TYPES = ("new_expression", "call_expression", "call")
+_MEMBER_NODE_TYPES = (
+    "field_expression",
+    "member_expression",
+    "selector_expression",
+    "attribute",
+)
+_MIDDLEWARE_METHODS = frozenset(
+    {"use", "layer", "with", "around", "middleware", "onbeforehandle", "derive"}
+)
+_WRAPPING_MIDDLEWARE_METHODS = frozenset({"layer", "with"})
+
+
+def _is_wildcard_path(path: str) -> bool:
+    return path.strip() in ("*", "/*", "/**")
+
+
+def _strip_route_prefix(route_path: str, prefix: str) -> str:
+    p = _join_route_path("", prefix)
+    rp = _join_route_path("", route_path)
+    if p == "/":
+        return rp
+    if rp == p:
+        return "/"
+    if rp.startswith(p + "/"):
+        return rp[len(p) :]
+    return rp
+
+
+def _split_handler_and_mw(route_args: list[Node]) -> tuple[Node | None, list[Node]]:
+    args = (
+        route_args[:-1] if len(route_args) >= 2 and route_args[-1].type == "object" else route_args
+    )
+    if not args:
+        return None, []
+    return args[-1], args[:-1]
+
+
+def _member_parts(fn: Node, src: bytes) -> tuple[Node | None, str | None]:
+    recv = (
+        fn.child_by_field_name("value")
+        or fn.child_by_field_name("object")
+        or fn.child_by_field_name("operand")
+    )
+    prop = (
+        fn.child_by_field_name("field")
+        or fn.child_by_field_name("property")
+        or fn.child_by_field_name("attribute")
+    )
+    return recv, (_ts_text(prop, src) if prop is not None else None)
+
+
+def _extract_kwarg_node(args: Sequence[Node], names: tuple[str, ...], src: bytes) -> Node | None:
+    for arg in args:
+        if arg.type != "keyword_argument":
+            continue
+        k = arg.child_by_field_name("name")
+        if k is not None and _ts_text(k, src) in names:
+            return arg.child_by_field_name("value")
+    return None
+
+
+def _extract_auth_middleware(
+    nodes: Sequence[Node], patterns: tuple[str, ...], src: bytes
+) -> list[str]:
+    if not patterns or not nodes:
+        return []
+    found: list[str] = []
+
+    def _visit(node: Node) -> None:
+        if node.type in ("call_expression", "call", "new_expression"):
+            fn = node.child_by_field_name("function") or node.child_by_field_name("constructor")
+            before = len(found)
+            if fn is not None:
+                _visit(fn)
+            if len(found) == before:
+                for arg in _ts_args(node):
+                    _visit(arg)
+            return
+        if node.type in (
+            "identifier",
+            "scoped_identifier",
+            "member_expression",
+            "selector_expression",
+            "field_expression",
+            "attribute",
+        ):
+            raw = _ts_text(node, src).strip()
+            low = raw.lower()
+            if any(pat in low for pat in patterns):
+                found.append(raw)
+        elif node.type in ("array", "array_expression", "list", "tuple"):
+            for child in node.named_children:
+                _visit(child)
+
+    for n in nodes:
+        if n.type == "keyword_argument":
+            continue
+        _visit(n)
+    return list(dict.fromkeys(found))
+
+
 def _ts_str_or_list(node: Node | None, src: bytes) -> list[str]:
     if node is None:
         return []
     single = _ts_str(node, src)
     if single is not None:
         return [single]
-    if node.type in ("array", "array_expression"):
+    if node.type in ("array", "array_expression", "list", "tuple", "set"):
         out: list[str] = []
         for child in node.named_children:
             val = _ts_str(child, src)
@@ -741,25 +1014,20 @@ def _unwrap_fluent_chain(
     """Unwrap ``a.b(...).c(...)`` into ``(root_node, [(call, method, args), ...])``."""
     steps: list[tuple[Node, str, list[Node]]] = []
     cur = node
-    while cur.type == "call_expression":
+    while cur.type in ("call_expression", "call"):
         fn = cur.child_by_field_name("function")
-        if fn is None or fn.type not in (
-            "field_expression",
-            "member_expression",
-            "selector_expression",
-        ):
+        if fn is None or fn.type not in _MEMBER_NODE_TYPES:
             break
         if constructors and _matches_ctor(_ts_text(fn, src), constructors):
             break
-        recv = (
-            fn.child_by_field_name("value")
-            or fn.child_by_field_name("object")
-            or fn.child_by_field_name("operand")
-        )
-        prop = fn.child_by_field_name("field") or fn.child_by_field_name("property")
-        if recv is None or prop is None:
+        recv, prop_name = _member_parts(fn, src)
+        if recv is None or prop_name is None:
             break
-        steps.append((cur, _ts_text(prop, src), _ts_args(cur)))
+        if recv.type in _MEMBER_NODE_TYPES:
+            r_recv, r_prop = _member_parts(recv, src)
+            if r_recv is not None and r_prop == "router":
+                recv = r_recv
+        steps.append((cur, prop_name, _ts_args(cur)))
         cur = recv
     steps.reverse()
     return cur, steps
@@ -770,30 +1038,35 @@ def _matches_ctor(name: str, constructors: tuple[str, ...]) -> bool:
 
 
 def _mounted_routes_receiver(arg: Node, src: bytes) -> Node | None:
-    if arg.type != "call_expression" or _ts_args(arg):
+    if arg.type not in ("call_expression", "call") or _ts_args(arg):
         return None
     fn_n = arg.child_by_field_name("function")
-    if fn_n is None or fn_n.type not in ("field_expression", "member_expression"):
+    if fn_n is None or fn_n.type not in _MEMBER_NODE_TYPES:
         return None
-    prop_n = fn_n.child_by_field_name("field") or fn_n.child_by_field_name("property")
-    if prop_n is None or _ts_text(prop_n, src) != "routes":
+    recv, prop_name = _member_parts(fn_n, src)
+    if prop_name != "routes":
         return None
-    return fn_n.child_by_field_name("value") or fn_n.child_by_field_name("object")
+    return recv
 
 
 def _extract_ctor_prefix(root: Node, src: bytes) -> str:
     for arg in _ts_args(root):
-        if arg.type != "object":
-            continue
-        for child in arg.named_children:
-            if child.type != "pair":
-                continue
-            key_n = child.child_by_field_name("key")
-            val_n = child.child_by_field_name("value")
-            if key_n is not None and _ts_text(key_n, src).strip("'\"") == "prefix":
-                p = _ts_str(val_n, src)
+        if arg.type == "keyword_argument":
+            k = arg.child_by_field_name("name")
+            if k is not None and _ts_text(k, src) in ("prefix", "url_prefix"):
+                p = _ts_str(arg.child_by_field_name("value"), src)
                 if p is not None:
                     return p
+        elif arg.type == "object":
+            for child in arg.named_children:
+                if child.type != "pair":
+                    continue
+                key_n = child.child_by_field_name("key")
+                val_n = child.child_by_field_name("value")
+                if key_n is not None and _ts_text(key_n, src).strip("'\"") == "prefix":
+                    p = _ts_str(val_n, src)
+                    if p is not None:
+                        return p
     return ""
 
 
@@ -806,7 +1079,7 @@ def _builder_root_prefix(
         ctor = root.child_by_field_name("constructor")
         if ctor is not None and _matches_ctor("new " + _ts_text(ctor, src), constructors):
             return _extract_ctor_prefix(root, src)
-    elif root.type == "call_expression":
+    elif root.type in ("call_expression", "call"):
         fn = root.child_by_field_name("function")
         if fn is not None and _matches_ctor(_ts_text(fn, src), constructors):
             return _extract_ctor_prefix(root, src)
@@ -816,13 +1089,14 @@ def _builder_root_prefix(
 def _resolve_handler_symbol(
     handler_node: Node | None, file_symbols: Mapping[str, str], src: bytes
 ) -> tuple[str | None, str | None]:
-    if handler_node is None:
+    if handler_node is None or handler_node.type == "keyword_argument":
         return None, None
     if handler_node.type in (
         "identifier",
         "scoped_identifier",
         "member_expression",
         "selector_expression",
+        "attribute",
     ):
         raw = _ts_text(handler_node, src).strip()
         short = raw.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
@@ -836,24 +1110,30 @@ def _extract_spec_routes(
     handler_wrappers: Mapping[str, str],
     file_symbols: Mapping[str, str],
     src: bytes,
-) -> list[tuple[str, str | None, str | None, Node]]:
-    """Extract ``[(METHOD, h_name, h_fq, node)]`` from a chained MethodRouter expression."""
+    auth_patterns: tuple[str, ...] = (),
+) -> list[tuple[str, str | None, str | None, Node, list[str]]]:
+    """Extract ``[(METHOD, h_name, h_fq, node, auth_syms)]`` from a chained MethodRouter."""
     root, steps = _unwrap_fluent_chain(spec_node, src)
     calls: list[tuple[Node, str, list[Node]]] = []
-    if root.type == "call_expression":
+    if root.type in ("call_expression", "call"):
         fn = root.child_by_field_name("function")
         if fn is not None:
             calls.append((root, _ts_text(fn, src), _ts_args(root)))
     calls.extend(steps)
-    out: list[tuple[str, str | None, str | None, Node]] = []
+    spec_auth: list[str] = []
+    pending: list[tuple[str, str | None, str | None, Node]] = []
     for call_node, mname, args in calls:
         short = mname.rsplit("::", 1)[-1].rsplit(".", 1)[-1].lower()
+        if short in _MIDDLEWARE_METHODS:
+            spec_auth.extend(_extract_auth_middleware(args, auth_patterns, src))
+            continue
         method = handler_wrappers.get(short)
         if not method:
             continue
         h_name, h_fq = _resolve_handler_symbol(args[0] if args else None, file_symbols, src)
-        out.append((method, h_name, h_fq, call_node))
-    return out
+        pending.append((method, h_name, h_fq, call_node))
+    dedup_auth = list(dict.fromkeys(spec_auth))
+    return [(m, hn, hfq, cn, dedup_auth) for m, hn, hfq, cn in pending]
 
 
 def _extract_fluent_routes_from_bytes(
@@ -872,12 +1152,19 @@ def _extract_fluent_routes_from_bytes(
 
     builder_vars: dict[str, str] = {}
     var_routes: dict[str, list[dict[str, Any]]] = {}
+    var_auth: dict[str, list[str]] = {}
     top_routes: list[dict[str, Any]] = []
     mounted_vars: set[str] = set()
 
     def _make_route(
-        method: str, full_path: str, h_name: str | None, h_fq: str | None, node: Node
+        method: str,
+        full_path: str,
+        h_name: str | None,
+        h_fq: str | None,
+        node: Node,
+        auth_syms: Sequence[str] = (),
     ) -> dict[str, Any]:
+        dedup = list(dict.fromkeys(s for s in auth_syms if s))
         return {
             "kind": pack.kind,
             "name": h_name or f"{method} {full_path}",
@@ -888,17 +1175,52 @@ def _extract_fluent_routes_from_bytes(
             "col": node.start_point[1],
             "block_end_line": node.end_point[0] + 1,
             "symbol_fqname": h_fq,
-            "auth_symbols_json": "[]",
+            "auth_symbols_json": json.dumps(dedup),
             "confidence": "exact",
             "rule_id": pack.id,
         }
+
+    def _merge_route_auth(route: dict[str, Any], extra_auth: Sequence[str]) -> None:
+        if not extra_auth:
+            return
+        try:
+            cur = json.loads(route.get("auth_symbols_json") or "[]")
+        except json.JSONDecodeError:
+            cur = []
+        merged = list(dict.fromkeys([*extra_auth, *cur]))
+        route["auth_symbols_json"] = json.dumps(merged)
+
+    def _run_group_cb(cb: Node, group_prefix: str, cur_auth: list[str]) -> list[dict[str, Any]]:
+        params_n = cb.child_by_field_name("parameters") or cb.child_by_field_name("parameter")
+        pname: str | None = None
+        if params_n is not None and params_n.type == "identifier":
+            pname = _ts_text(params_n, source_bytes)
+        elif params_n is not None:
+            for ch in params_n.named_children:
+                pat = ch.child_by_field_name("pattern") if ch.type != "identifier" else ch
+                if pat is not None and pat.type == "identifier":
+                    pname = _ts_text(pat, source_bytes)
+                    break
+        body_n = cb.child_by_field_name("body")
+        if not pname or body_n is None:
+            return []
+        saved = (builder_vars.get(pname), var_routes.get(pname), var_auth.get(pname))
+        builder_vars[pname], var_routes[pname], var_auth[pname] = group_prefix, [], list(cur_auth)
+        _walk(body_n)
+        out_cb = var_routes.pop(pname, [])
+        for d, val in zip((builder_vars, var_routes, var_auth), saved, strict=True):
+            if val is not None:
+                d[pname] = val
+            else:
+                d.pop(pname, None)
+        return out_cb
 
     def _eval_expr(
         expr: Node,
         target_var: str | None = None,
         out_dest: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, str]:
-        if expr.type in ("new_expression", "call_expression"):
+        if expr.type in _CALL_NODE_TYPES:
             root, steps = _unwrap_fluent_chain(expr, source_bytes, pack.builder_constructors)
         else:
             return False, ""
@@ -909,57 +1231,131 @@ def _extract_fluent_routes_from_bytes(
             return False, ""
 
         cur_prefix = base_prefix
+        rname = _ts_text(root, source_bytes) if root.type == "identifier" else None
+        cur_auth: list[str] = list(var_auth.get(rname, ())) if rname else []
+        root_auth: list[str] = list(cur_auth)
+        saw_prefix_step = False
         if out_dest is not None:
             dest = out_dest
         elif target_var:
-            if not (root.type == "identifier" and _ts_text(root, source_bytes) == target_var):
+            if rname != target_var:
                 if target_var in var_routes and target_var not in mounted_vars:
                     top_routes.extend(var_routes[target_var])
                 var_routes[target_var] = []
+                var_auth[target_var] = list(cur_auth)
                 mounted_vars.discard(target_var)
             dest = var_routes.setdefault(target_var, [])
         else:
             dest = top_routes
-            if root.type == "identifier":
-                rname = _ts_text(root, source_bytes)
-                if rname in builder_vars:
-                    dest = var_routes.setdefault(rname, [])
+            if rname and rname in builder_vars:
+                dest = var_routes.setdefault(rname, [])
+        dest_start = len(dest)
 
         for call_node, mname, args in steps:
             if mname in pack.prefix_methods:
                 p = _ts_str(args[0] if args else None, source_bytes)
-                if p is not None:
+                if (
+                    p is not None
+                    and len(args) >= 2
+                    and args[1].type in ("arrow_function", "function_expression", "function")
+                ):
+                    dest.extend(_run_group_cb(args[1], _join_route_path(cur_prefix, p), cur_auth))
+                elif p is not None:
                     cur_prefix = _join_route_path(cur_prefix, p)
+                    saw_prefix_step = True
             elif mname in pack.mount_methods and args:
                 mp = _ts_str(args[0], source_bytes)
+                kw_p: str | None = None
                 if mp is not None:
                     mount_base = _join_route_path(cur_prefix, mp)
                     mount_args = args[1:]
                 else:
-                    mount_base = cur_prefix
+                    kw_p = _ts_str(
+                        _extract_kwarg_node(args, ("url_prefix", "prefix"), source_bytes),
+                        source_bytes,
+                    )
+                    mount_base = (
+                        _join_route_path(cur_prefix, kw_p) if kw_p is not None else cur_prefix
+                    )
                     mount_args = args
-                sub_routes: list[dict[str, Any]] = []
+                scoped_mount = (mp is not None and not _is_wildcard_path(mp)) or (
+                    kw_p is not None and not _is_wildcard_path(kw_p)
+                )
+                override_sub_prefix = pack.mount_overrides_prefix and (
+                    mp is not None or kw_p is not None
+                )
+                sub_routes: list[tuple[dict[str, Any], str]] = []
+                mount_auth: list[str] = []
                 for arg in mount_args:
+                    if arg.type == "keyword_argument":
+                        continue
                     if arg.type == "identifier":
                         sub_var = _ts_text(arg, source_bytes)
                         if sub_var in var_routes or sub_var in builder_vars:
                             mounted_vars.add(sub_var)
-                            sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
-                    elif arg.type in ("new_expression", "call_expression"):
+                            sub_pref = builder_vars.get(sub_var, "")
+                            sub_routes.extend(
+                                (dict(r), sub_pref) for r in var_routes.get(sub_var, ())
+                            )
+                            continue
+                    elif arg.type in _CALL_NODE_TYPES:
                         routes_recv = _mounted_routes_receiver(arg, source_bytes)
                         if routes_recv is not None:
                             if routes_recv.type == "identifier":
                                 sub_var = _ts_text(routes_recv, source_bytes)
                                 if sub_var in var_routes or sub_var in builder_vars:
                                     mounted_vars.add(sub_var)
-                                    sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
+                                    sub_pref = builder_vars.get(sub_var, "")
+                                    sub_routes.extend(
+                                        (dict(r), sub_pref) for r in var_routes.get(sub_var, ())
+                                    )
                             else:
-                                _eval_expr(routes_recv, out_dest=sub_routes)
-                        else:
-                            _eval_expr(arg, out_dest=sub_routes)
-                for r in sub_routes:
-                    r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
+                                inline_routes: list[dict[str, Any]] = []
+                                _, sub_pref = _eval_expr(routes_recv, out_dest=inline_routes)
+                                sub_routes.extend((r, sub_pref) for r in inline_routes)
+                            continue
+                        inline_routes = []
+                        matched_sub, sub_pref = _eval_expr(arg, out_dest=inline_routes)
+                        if matched_sub:
+                            sub_routes.extend((r, sub_pref) for r in inline_routes)
+                            continue
+                    mount_auth.extend(
+                        _extract_auth_middleware([arg], pack.auth_middleware_patterns, source_bytes)
+                    )
+                if mount_auth and not scoped_mount:
+                    cur_auth.extend(mount_auth)
+                    if not saw_prefix_step:
+                        root_auth.extend(mount_auth)
+                for r, sub_pref in sub_routes:
+                    rel_path = (
+                        _strip_route_prefix(r["route_or_trigger"], sub_pref)
+                        if override_sub_prefix and sub_pref
+                        else r["route_or_trigger"]
+                    )
+                    r["route_or_trigger"] = _join_route_path(mount_base, rel_path)
+                    _merge_route_auth(r, [*cur_auth, *mount_auth])
                     dest.append(r)
+            elif mname.lower() in _MIDDLEWARE_METHODS:
+                first_str = _ts_str(args[0], source_bytes) if args else None
+                if first_str is not None and not _is_wildcard_path(first_str):
+                    continue
+                mw_args = args[1:] if first_str is not None else args
+                mw_auth = _extract_auth_middleware(
+                    mw_args, pack.auth_middleware_patterns, source_bytes
+                )
+                if not mw_auth:
+                    continue
+                cur_auth.extend(mw_auth)
+                if not saw_prefix_step:
+                    root_auth.extend(mw_auth)
+                if mname.lower() in _WRAPPING_MIDDLEWARE_METHODS:
+                    retro_start = (
+                        0
+                        if out_dest is None and dest is not top_routes and not saw_prefix_step
+                        else dest_start
+                    )
+                    for r in dest[retro_start:]:
+                        _merge_route_auth(r, mw_auth)
             elif mname.lower() in pack.route_methods:
                 spec = pack.route_methods[mname.lower()]
                 if spec == "SPEC_ARG" and len(args) >= 2:
@@ -967,30 +1363,65 @@ def _extract_fluent_routes_from_bytes(
                     if sub_p is None:
                         continue
                     full_p = _join_route_path(cur_prefix, sub_p)
-                    for meth, hn, hfq, wnode in _extract_spec_routes(
-                        args[1], pack.handler_wrappers, file_symbols, source_bytes
+                    for meth, hn, hfq, wnode, spec_auth in _extract_spec_routes(
+                        args[1],
+                        pack.handler_wrappers,
+                        file_symbols,
+                        source_bytes,
+                        pack.auth_middleware_patterns,
                     ):
-                        dest.append(_make_route(meth, full_p, hn, hfq, wnode))
+                        dest.append(
+                            _make_route(meth, full_p, hn, hfq, wnode, [*cur_auth, *spec_auth])
+                        )
                 elif spec == "METHOD_ARG" and len(args) >= 2:
                     methods = [m.upper() for m in _ts_str_or_list(args[0], source_bytes) if m]
                     sub_p = _ts_str(args[1], source_bytes)
                     if sub_p is None or not methods:
                         continue
                     full_p = _join_route_path(cur_prefix, sub_p)
-                    hn, hfq = _resolve_handler_symbol(
-                        args[-1] if len(args) >= 3 else None, file_symbols, source_bytes
+                    pos_args = [a for a in args[2:] if a.type != "keyword_argument"]
+                    handler_node, mw_nodes = _split_handler_and_mw(pos_args)
+                    mw_auth = _extract_auth_middleware(
+                        mw_nodes, pack.auth_middleware_patterns, source_bytes
                     )
+                    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, source_bytes)
                     for meth in methods:
-                        dest.append(_make_route(meth, full_p, hn, hfq, call_node))
+                        dest.append(
+                            _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
+                        )
                 elif args:
-                    sub_p = _ts_str(args[0], source_bytes)
+                    pos_args = [a for a in args if a.type != "keyword_argument"]
+                    sub_p = _ts_str(pos_args[0] if pos_args else None, source_bytes)
+                    handler_node, mw_nodes = _split_handler_and_mw(pos_args[1:])
+                    if sub_p is None and len(pos_args) >= 2:
+                        alt_p = _ts_str(pos_args[1], source_bytes)
+                        if alt_p is not None:
+                            sub_p = alt_p
+                            handler_node = pos_args[0]
+                            mw_nodes = pos_args[2:]
                     if sub_p is None:
                         continue
                     full_p = _join_route_path(cur_prefix, sub_p)
-                    hn, hfq = _resolve_handler_symbol(
-                        args[-1] if len(args) >= 2 else None, file_symbols, source_bytes
+                    mw_auth = _extract_auth_middleware(
+                        mw_nodes, pack.auth_middleware_patterns, source_bytes
                     )
-                    dest.append(_make_route(spec, full_p, hn, hfq, call_node))
+                    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, source_bytes)
+                    methods_kw = _extract_kwarg_node(args, ("methods",), source_bytes)
+                    methods_list = (
+                        [m.upper() for m in _ts_str_or_list(methods_kw, source_bytes) if m]
+                        if spec == "ANY" and methods_kw is not None
+                        else [spec]
+                    ) or [spec]
+                    for meth in methods_list:
+                        dest.append(
+                            _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
+                        )
+        if out_dest is None:
+            if target_var:
+                if cur_auth:
+                    var_auth[target_var] = list(dict.fromkeys(cur_auth))
+            elif rname and rname in builder_vars and root_auth:
+                var_auth[rname] = list(dict.fromkeys(root_auth))
         if (
             pack.mutating_prefix
             and target_var is None
@@ -1000,13 +1431,70 @@ def _extract_fluent_routes_from_bytes(
             and root.type == "identifier"
             and steps
             and all(mname in pack.prefix_methods for _, mname, _ in steps)
+            and rname
+            and rname in builder_vars
         ):
-            rname = _ts_text(root, source_bytes)
-            if rname in builder_vars:
-                builder_vars[rname] = cur_prefix
+            builder_vars[rname] = cur_prefix
         return True, cur_prefix
 
+    def _walk_py_decorated(node: Node) -> None:
+        defn = node.child_by_field_name("definition")
+        if defn is None or defn.type != "function_definition":
+            return
+        fn_name_n = defn.child_by_field_name("name")
+        hn = _ts_text(fn_name_n, source_bytes) if fn_name_n is not None else None
+        hfq = file_symbols.get(hn) if hn else None
+        decs = [c for c in node.named_children if c.type == "decorator"]
+        dec_texts = [_ts_text(d, source_bytes) for d in decs]
+        base_auth = _extract_decorator_auth(dec_texts, pack.auth_decorators, ())
+        for d in decs:
+            d_expr = d.named_children[0] if d.named_children else None
+            if d_expr is None or d_expr.type != "call":
+                continue
+            fn_n = d_expr.child_by_field_name("function")
+            if fn_n is None or fn_n.type != "attribute":
+                continue
+            recv, mname = _member_parts(fn_n, source_bytes)
+            if recv is None or recv.type != "identifier" or mname is None:
+                continue
+            rname = _ts_text(recv, source_bytes)
+            if rname not in builder_vars or mname.lower() not in pack.route_methods:
+                continue
+            spec = pack.route_methods[mname.lower()]
+            args = _ts_args(d_expr)
+            pos_args = [a for a in args if a.type != "keyword_argument"]
+            sub_p = _ts_str(
+                _extract_kwarg_node(args, ("path", "rule"), source_bytes)
+                or (pos_args[0] if pos_args else None),
+                source_bytes,
+            )
+            if sub_p is None:
+                continue
+            methods_kw = _extract_kwarg_node(args, ("methods",), source_bytes)
+            methods_list = (
+                [m.upper() for m in _ts_str_or_list(methods_kw, source_bytes) if m]
+                if spec == "ANY" and methods_kw is not None
+                else [spec]
+            ) or [spec]
+            dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
+            full_p = _join_route_path(builder_vars[rname], sub_p)
+            dest = var_routes.setdefault(rname, [])
+            for meth in methods_list:
+                dest.append(
+                    _make_route(
+                        meth,
+                        full_p,
+                        hn,
+                        hfq,
+                        defn,
+                        [*var_auth.get(rname, ()), *base_auth, *dec_auth],
+                    )
+                )
+
     def _walk(node: Node) -> None:
+        if node.type == "decorated_definition" and pack.language == "python":
+            _walk_py_decorated(node)
+            return
         if node.type in ("variable_declarator", "let_declaration", "var_spec"):
             name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
             val_n = node.child_by_field_name("value")
@@ -1018,7 +1506,12 @@ def _extract_fluent_routes_from_bytes(
                 if matched:
                     builder_vars[vname] = pref
                     return
-        if node.type in ("assignment_expression", "assignment_statement", "short_var_declaration"):
+        if node.type in (
+            "assignment_expression",
+            "assignment_statement",
+            "short_var_declaration",
+            "assignment",
+        ):
             left_n = node.child_by_field_name("left")
             right_n = node.child_by_field_name("right")
             if left_n is not None and left_n.type == "expression_list":
@@ -1031,7 +1524,7 @@ def _extract_fluent_routes_from_bytes(
                 if matched:
                     builder_vars[vname] = pref
                     return
-        if node.type == "call_expression":
+        if node.type in ("call_expression", "call"):
             matched, _ = _eval_expr(node)
             if matched:
                 return
