@@ -622,9 +622,7 @@ def test_export_openapi_keeps_versioned_rest_and_proto_http_routes(
     assert "/acme.v1.OrderService/CreateOrder" in doc_with_rpc["paths"]
 
 
-def test_export_openapi_normalizes_regex_brace_path_params(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_export_openapi_normalizes_regex_brace_path_params(tmp_path: Path, capsys: Any) -> None:
     repo = tmp_path / "regex-param-repo"
     repo.mkdir()
     cache_dir = tmp_path / "cache"
