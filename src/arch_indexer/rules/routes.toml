@@ -485,5 +485,5 @@ import_prefixes = ["github.com/julienschmidt/httprouter"]
 require_file_import = true
 builder_constructors = ["httprouter.New"]
 auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
-route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", handle = "METHOD_ARG", handler = "METHOD_ARG" }
+route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", handle = "METHOD_ARG", handler = "METHOD_ARG", handlerfunc = "METHOD_ARG" }
 examples = { positive = ['httprouter::r := httprouter.New(); r.GET("/users/:id", getUser); r.Handle("POST", "/items", createItem) -> GET /users/:id, POST /items'], negative = ['httprouter::gin.Default().GET("/users", getUser) -> NONE'] }

@@ -354,6 +354,18 @@ def _root_attr_name(node: ast.AST) -> str | None:
     return cur.id if isinstance(cur, ast.Name) else None
 
 
+def _dotted_attr_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name):
+        return None
+    parts.append(cur.id)
+    return ".".join(reversed(parts))
+
+
 _HTTP_METHOD_NAMES = frozenset(
     {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
 )
@@ -549,8 +561,8 @@ def _parse_decorator_routes(
             return []
         dec_name = func.id.lower()
     elif isinstance(func, ast.Attribute):
-        root = _root_attr_name(func.value)
-        if root not in import_prefixes:
+        dotted = _dotted_attr_name(func.value)
+        if not dotted or not _matches_prefix(dotted, import_prefixes):
             return []
         dec_name = func.attr.lower()
     else:
@@ -1038,14 +1050,26 @@ def _collect_rust_mount_prefixes(
                         pref = _ts_str(args[0], src)
                         if pref is not None and args[1].type == "macro_invocation":
                             m_node = args[1].child_by_field_name("macro")
-                            if m_node is not None and _ts_text(m_node, src) == "routes":
+                            if (
+                                m_node is not None
+                                and _ts_text(m_node, src).strip().rsplit("::", 1)[-1] == "routes"
+                            ):
                                 for ch in args[1].named_children:
                                     if ch.type == "token_tree":
-                                        for tok in ch.named_children:
-                                            if tok.type in ("identifier", "scoped_identifier"):
-                                                raw = _ts_text(tok, src).strip().replace("::", ".")
-                                                if raw:
-                                                    mounts.setdefault(raw, []).append(pref)
+                                        inner = _ts_text(ch, src)[1:-1]
+                                        inner = re.sub(r"//[^\n]*|/\*.*?\*/", "", inner, flags=re.S)
+                                        for item in inner.split(","):
+                                            raw = re.sub(r"\s*::\s*", "::", item.strip()).lstrip(
+                                                ":"
+                                            )
+                                            raw = raw.replace("::", ".")
+                                            while raw.startswith(("crate.", "self.", "super.")):
+                                                raw = raw.split(".", 1)[1]
+                                            if raw and re.fullmatch(
+                                                r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+                                                raw,
+                                            ):
+                                                mounts.setdefault(raw, []).append(pref)
         for ch in node.named_children:
             _walk_mounts(ch, src)
 

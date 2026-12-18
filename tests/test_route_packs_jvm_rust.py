@@ -62,6 +62,11 @@ public class UserController {
     public String createItem() {
         return "ok";
     }
+
+    @io.micronaut.http.annotation.Delete("/items/{id}")
+    public String deleteItem(String id) {
+        return id;
+    }
 }
 """,
     )
@@ -93,7 +98,8 @@ public class SpringController {
 
     assert ("GET", "/users/{id}") in by_route
     assert ("POST", "/users/items") in by_route
-    assert len(by_route) == 2
+    assert ("DELETE", "/users/items/{id}") in by_route
+    assert len(by_route) == 3
 
     assert json.loads(by_route[("GET", "/users/{id}")]["auth_symbols_json"]) == ["Secured"]
     assert json.loads(by_route[("POST", "/users/items")]["auth_symbols_json"]) == [
@@ -136,8 +142,34 @@ fn standalone() -> &'static str {
     "ok"
 }
 
+#[rocket::delete("/items/<id>")]
+fn delete_item(id: u64) -> String {
+    id.to_string()
+}
+
+mod users {
+    use rocket::get;
+
+    #[get("/list")]
+    pub fn list() -> &'static str {
+        "users"
+    }
+}
+
+mod items {
+    use rocket::get;
+
+    #[get("/list")]
+    pub fn list() -> &'static str {
+        "items"
+    }
+}
+
 fn rocket() {
-    rocket::build().mount("/api", routes![get_user, create_item, patch_item]);
+    rocket::build()
+        .mount("/api", routes![get_user, create_item, patch_item, delete_item])
+        .mount("/users", rocket::routes![users::list])
+        .mount("/items", routes![items::list]);
 }
 """,
     )
@@ -161,15 +193,29 @@ fn axum_app() -> Router {
     rocket_eps = [e for e in eps if e.get("rule_id") == "builtin:routes.rocket"]
     by_route = {(e["method"], e["route_or_trigger"]): e for e in rocket_eps}
 
-    assert {
+    assert set(by_route) == {
         ("GET", "/api/users/<id>"),
         ("POST", "/api/items"),
         ("PATCH", "/api/items/<id>"),
-    } <= set(by_route)
-    all_routes = {(e["method"], e["route_or_trigger"]) for e in eps}
-    assert ("GET", "/standalone") in all_routes
+        ("DELETE", "/api/items/<id>"),
+        ("GET", "/standalone"),
+        ("GET", "/users/list"),
+        ("GET", "/items/list"),
+    }
+    main_http_routes = {
+        (e["method"], e["route_or_trigger"])
+        for e in eps
+        if e["kind"] == "http" and e["file_path"] == "src/main.rs"
+    }
+    assert main_http_routes == set(by_route)
     assert by_route[("GET", "/api/users/<id>")]["symbol_fqname"].endswith(".get_user")
+    assert by_route[("GET", "/users/list")]["symbol_fqname"].endswith(".users.list")
+    assert by_route[("GET", "/items/list")]["symbol_fqname"].endswith(".items.list")
     assert all("/actix-only" not in e["route_or_trigger"] for e in rocket_eps)
+    assert any(
+        e["method"] == "GET" and e["route_or_trigger"] == "/actix-only" and e["rule_id"] is None
+        for e in eps
+    )
 
     diags = {d["framework"]: d for d in graph.get("coverage_diagnostics", [])}
     assert "rocket" not in diags  # routes extracted, so no no-routes/unsupported diagnostic
@@ -222,6 +268,7 @@ func main() {
     router.GET("/users/:id", getUser)
     router.Handle("POST", "/orders", createOrder)
     router.Handler("DELETE", "/orders/:id", http.HandlerFunc(stdHandler))
+    router.HandlerFunc("PUT", "/orders/:id", stdHandler)
 }
 """,
     )
@@ -245,9 +292,11 @@ func main() {
         ("GET", "/users/:id"),
         ("POST", "/orders"),
         ("DELETE", "/orders/:id"),
+        ("PUT", "/orders/:id"),
     }
     assert hr_eps[("GET", "/users/:id")]["symbol_fqname"].endswith(".getUser")
     assert hr_eps[("POST", "/orders")]["symbol_fqname"].endswith(".createOrder")
+    assert hr_eps[("PUT", "/orders/:id")]["symbol_fqname"].endswith(".stdHandler")
 
 
 def test_framework_detect_marks_new_packs_supported(tmp_path: Path) -> None:

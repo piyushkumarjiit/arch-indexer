@@ -335,6 +335,7 @@ class _RustRouteCollector:
         self._src: bytes = b""
         self._rel: str = ""
         self._imp: dict[str, str] = {}
+        self._file_crates: set[str] = set()
         self._locals: dict[str, tuple[list[_RawRoute], list[tuple[str, str]]]] = {}
         self._mounted_locals: set[str] = set()
 
@@ -365,12 +366,32 @@ class _RustRouteCollector:
                 return short, cand
         return short, cands[0] if cands else f"{mod}.{short}"
 
+    def _actix_attr_name(self, raw_attr: str) -> str | None:
+        cleaned = raw_attr.strip().lstrip(":")
+        if "::" in cleaned:
+            head, attr_name = cleaned.rsplit("::", 1)
+            root = head.split("::", 1)[0]
+            resolved_root = self._imp.get(root, root)
+            if resolved_root == "actix_web" or resolved_root.startswith("actix_web."):
+                return attr_name
+            return None
+        resolved = self._imp.get(cleaned)
+        if resolved is not None:
+            if resolved == "actix_web" or resolved.startswith("actix_web."):
+                return cleaned
+            return None
+        if "rocket" in self._file_crates and "actix_web" not in self._file_crates:
+            return None
+        return cleaned
+
     def _collect_actix_attrs(self, fn_node: Node, fn_name: str, fn_fq: str) -> None:
         for attr_item in _preceding_attributes(fn_node):
             attr = next((c for c in attr_item.named_children if c.type == "attribute"), None)
             if attr is None or not attr.named_children:
                 continue
-            attr_name = _node_text(attr.named_children[0], self._src).rsplit("::", 1)[-1]
+            attr_name = self._actix_attr_name(_node_text(attr.named_children[0], self._src))
+            if not attr_name:
+                continue
             args_node = attr.child_by_field_name("arguments")
             if args_node is None:
                 continue
@@ -624,9 +645,16 @@ class _RustRouteCollector:
             self.mounted_router_fns.update(tfq for tfq, _ in fn_mounts if tfq != fn_fq)
 
     def collect_file(
-        self, container: Node, mod: str, rel_path: str, source_bytes: bytes, imports: dict[str, str]
+        self,
+        container: Node,
+        mod: str,
+        rel_path: str,
+        source_bytes: bytes,
+        imports: dict[str, str],
+        file_crates: set[str] | None = None,
     ) -> None:
         self._src, self._rel, self._imp = source_bytes, rel_path, imports
+        self._file_crates = file_crates or set()
         self._collect_container(container, mod)
 
     def _collect_container(self, container: Node, mod: str) -> None:
@@ -1183,6 +1211,7 @@ class RustPlugin(LanguagePlugin):
             tree = self._parser.parse(source_bytes)
             module_name = _module_for_rust_file(rel_path, unit_dir_rel, crate_name)
             explicit_imports: dict[str, str] = {}
+            ref_start = len(unresolved_refs)
             self._collect_container_imports(
                 tree.root_node,
                 module_name,
@@ -1195,6 +1224,11 @@ class RustPlugin(LanguagePlugin):
                 unresolved_refs,
                 reexports,
             )
+            file_crates = {
+                str(r["raw_symbol"])
+                for r in unresolved_refs[ref_start:]
+                if r.get("ref_kind") == "import"
+            }
 
             file_facts = extract_facts(
                 "rust",
@@ -1247,7 +1281,12 @@ class RustPlugin(LanguagePlugin):
             )
             if include_tests or not is_test_path(rel_path):
                 route_collector.collect_file(
-                    tree.root_node, module_name, rel_path, source_bytes, explicit_imports
+                    tree.root_node,
+                    module_name,
+                    rel_path,
+                    source_bytes,
+                    explicit_imports,
+                    file_crates,
                 )
 
         relations = relations_from_inherits_facts(facts) + reexports
