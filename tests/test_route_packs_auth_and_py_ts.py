@@ -192,8 +192,15 @@ bp = Blueprint("api", __name__, url_prefix="/api")
 async def quart_health():
     return {}
 
+bp_keep = Blueprint("keep", __name__, url_prefix="/keep")
+
+@bp_keep.get("/status")
+async def quart_status():
+    return {}
+
 app = Quart(__name__)
 app.register_blueprint(bp, url_prefix="/quart")
+app.register_blueprint(bp_keep)
 """,
     )
     _write(
@@ -230,8 +237,10 @@ other.get("/not-a-route", lambda: None)
     assert ("GET", "/sanic/users/<uid:int>") in routes
     assert routes[("GET", "/sanic/users/<uid:int>")]["rule_id"] == "builtin:routes.sanic"
     assert ("POST", "/sanic/items") in routes
-    assert ("GET", "/quart/api/health") in routes
-    assert routes[("GET", "/quart/api/health")]["rule_id"] == "builtin:routes.quart"
+    assert ("GET", "/quart/health") in routes
+    assert ("GET", "/quart/api/health") not in routes
+    assert routes[("GET", "/quart/health")]["rule_id"] == "builtin:routes.quart"
+    assert ("GET", "/keep/status") in routes
     assert ("GET", "/aio/users") in routes
     assert ("POST", "/aio/items") in routes
     assert routes[("POST", "/aio/items")]["rule_id"] == "builtin:routes.aiohttp"

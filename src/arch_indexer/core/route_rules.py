@@ -67,6 +67,7 @@ class RoutePack:
     prefix_methods: tuple[str, ...] = ()
     mutating_prefix: bool = False
     mount_methods: tuple[str, ...] = ()
+    mount_overrides_prefix: bool = False
     route_methods: Mapping[str, str] = field(default_factory=dict)
     handler_wrappers: Mapping[str, str] = field(default_factory=dict)
     class_names: tuple[str, ...] = ()
@@ -154,6 +155,7 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                 prefix_methods=tuple(str(m).strip() for m in entry.get("prefix_methods", ())),
                 mutating_prefix=bool(entry.get("mutating_prefix", False)),
                 mount_methods=tuple(str(m).strip() for m in entry.get("mount_methods", ())),
+                mount_overrides_prefix=bool(entry.get("mount_overrides_prefix", False)),
                 route_methods=route_methods,
                 handler_wrappers=handler_wrappers,
                 class_names=class_names,
@@ -891,6 +893,18 @@ def _is_wildcard_path(path: str) -> bool:
     return path.strip() in ("*", "/*", "/**")
 
 
+def _strip_route_prefix(route_path: str, prefix: str) -> str:
+    p = _join_route_path("", prefix)
+    rp = _join_route_path("", route_path)
+    if p == "/":
+        return rp
+    if rp == p:
+        return "/"
+    if rp.startswith(p + "/"):
+        return rp[len(p) :]
+    return rp
+
+
 def _split_handler_and_mw(route_args: list[Node]) -> tuple[Node | None, list[Node]]:
     args = (
         route_args[:-1]
@@ -1269,7 +1283,10 @@ def _extract_fluent_routes_from_bytes(
                 scoped_mount = (mp is not None and not _is_wildcard_path(mp)) or (
                     kw_p is not None and not _is_wildcard_path(kw_p)
                 )
-                sub_routes: list[dict[str, Any]] = []
+                override_sub_prefix = pack.mount_overrides_prefix and (
+                    mp is not None or kw_p is not None
+                )
+                sub_routes: list[tuple[dict[str, Any], str]] = []
                 mount_auth: list[str] = []
                 for arg in mount_args:
                     if arg.type == "keyword_argument":
@@ -1278,7 +1295,10 @@ def _extract_fluent_routes_from_bytes(
                         sub_var = _ts_text(arg, source_bytes)
                         if sub_var in var_routes or sub_var in builder_vars:
                             mounted_vars.add(sub_var)
-                            sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
+                            sub_pref = builder_vars.get(sub_var, "")
+                            sub_routes.extend(
+                                (dict(r), sub_pref) for r in var_routes.get(sub_var, ())
+                            )
                             continue
                     elif arg.type in _CALL_NODE_TYPES:
                         routes_recv = _mounted_routes_receiver(arg, source_bytes)
@@ -1287,11 +1307,19 @@ def _extract_fluent_routes_from_bytes(
                                 sub_var = _ts_text(routes_recv, source_bytes)
                                 if sub_var in var_routes or sub_var in builder_vars:
                                     mounted_vars.add(sub_var)
-                                    sub_routes.extend(dict(r) for r in var_routes.get(sub_var, ()))
+                                    sub_pref = builder_vars.get(sub_var, "")
+                                    sub_routes.extend(
+                                        (dict(r), sub_pref) for r in var_routes.get(sub_var, ())
+                                    )
                             else:
-                                _eval_expr(routes_recv, out_dest=sub_routes)
+                                inline_routes: list[dict[str, Any]] = []
+                                _, sub_pref = _eval_expr(routes_recv, out_dest=inline_routes)
+                                sub_routes.extend((r, sub_pref) for r in inline_routes)
                             continue
-                        if _eval_expr(arg, out_dest=sub_routes)[0]:
+                        inline_routes = []
+                        matched_sub, sub_pref = _eval_expr(arg, out_dest=inline_routes)
+                        if matched_sub:
+                            sub_routes.extend((r, sub_pref) for r in inline_routes)
                             continue
                     mount_auth.extend(
                         _extract_auth_middleware([arg], pack.auth_middleware_patterns, source_bytes)
@@ -1300,8 +1328,13 @@ def _extract_fluent_routes_from_bytes(
                     cur_auth.extend(mount_auth)
                     if not saw_prefix_step:
                         root_auth.extend(mount_auth)
-                for r in sub_routes:
-                    r["route_or_trigger"] = _join_route_path(mount_base, r["route_or_trigger"])
+                for r, sub_pref in sub_routes:
+                    rel_path = (
+                        _strip_route_prefix(r["route_or_trigger"], sub_pref)
+                        if override_sub_prefix and sub_pref
+                        else r["route_or_trigger"]
+                    )
+                    r["route_or_trigger"] = _join_route_path(mount_base, rel_path)
                     _merge_route_auth(r, [*cur_auth, *mount_auth])
                     dest.append(r)
             elif mname.lower() in _MIDDLEWARE_METHODS:

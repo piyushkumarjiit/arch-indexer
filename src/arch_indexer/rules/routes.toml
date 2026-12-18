@@ -370,13 +370,14 @@ import_prefixes = ["quart"]
 require_file_import = true
 builder_constructors = ["Quart", "Blueprint"]
 mount_methods = ["register_blueprint"]
+mount_overrides_prefix = true
 auth_decorators = ["login_required", "auth_required", "roles_required", "protected", "authorized"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY" }
 examples = { positive = ["""quart::bp = Blueprint("api", __name__, url_prefix="/api")
 @bp.get("/health")
 async def health(): pass
 app = Quart(__name__)
-app.register_blueprint(bp, url_prefix="/v1") -> GET /v1/api/health""", """quart::app = Quart(__name__)
+app.register_blueprint(bp, url_prefix="/v1") -> GET /v1/health""", """quart::app = Quart(__name__)
 @app.route("/users", methods=["GET", "POST"])
 async def users(): pass -> GET /users, POST /users"""], negative = ['quart::other.get("/nope", handler) -> NONE'] }
 
