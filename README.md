@@ -46,6 +46,7 @@ arch-indexer query [<repo>] reach <symbol> [--max-depth 12] [--max-chains 20] [-
 arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
 arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 arch-indexer query [<repo>] arch-map [--max-tokens 2000] [--focus <prefix>] [--include-tests] [--docs-dir docs] [--json]
+arch-indexer query [<repo>] inventory [--kind <k>] [--unauthenticated-only] [--mutating-only] [--datastore <id>] [--max-depth 6] [--format text|json|csv] [--limit 200] [--include-tests]
 
 # Deterministic coding-agent cheat sheet (same body as skills/arch-indexer-coding/SKILL.md)
 arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
@@ -104,7 +105,7 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 ### MCP Server Setup
 
-`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, and `arch_map`.
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, and `api_inventory`.
 
 Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to run `index --offline`.
 

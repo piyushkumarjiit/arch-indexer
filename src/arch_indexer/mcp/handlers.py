@@ -33,12 +33,14 @@ from arch_indexer.mcp.audit_handlers import (
 )
 from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
 from arch_indexer.mcp.query_handlers import (
+    API_INVENTORY_SCHEMA,
     ARCH_MAP_SCHEMA,
     COVERAGE_SCHEMA,
     ENTRYPOINTS_SCHEMA,
     FILE_SYMBOLS_SCHEMA,
     MODULE_SUMMARY_SCHEMA,
     UNITS_SCHEMA,
+    handle_api_inventory,
     handle_arch_map,
     handle_coverage,
     handle_entrypoints,
@@ -183,6 +185,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     MODULE_SUMMARY_SCHEMA,
     UNITS_SCHEMA,
     COVERAGE_SCHEMA,
+    API_INVENTORY_SCHEMA,
     ARCH_MAP_SCHEMA,
 ]
 
@@ -223,6 +226,7 @@ class ReadOnlyMcpHandlers:
             "units": lambda args: handle_units(self, args),
             "coverage": lambda args: handle_coverage(self, args),
             "arch_map": lambda args: handle_arch_map(self, args),
+            "api_inventory": lambda args: handle_api_inventory(self, args),
         }
 
     def close(self) -> None:

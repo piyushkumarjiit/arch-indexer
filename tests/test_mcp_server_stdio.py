@@ -218,6 +218,7 @@ def test_stdio_initialize_tools_list_and_calls(tmp_path: Path) -> None:
         "units",
         "coverage",
         "arch_map",
+        "api_inventory",
     ]
 
     reach_res = responses[3]["result"]
