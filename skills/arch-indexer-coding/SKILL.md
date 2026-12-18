@@ -13,6 +13,7 @@ Use `arch-indexer query` (`<repo>` is optional inside an indexed repo; add `--js
 - Bounded forward trace: `arch-indexer query flow-trace <id> --depth 6`
 - Symbols in a file: `arch-indexer query file-symbols <rel-path>`
 - Module overview: `arch-indexer query module-summary <module>`
+- Architecture map: `arch-indexer query arch-map`
 
 ## Symbol forms
 - `Owner.method`, `Owner#method`, `Owner::method`, `Owner.method(Type)`, `path/File.java:LINE`
@@ -29,4 +30,5 @@ Use `arch-indexer query` (`<repo>` is optional inside an indexed repo; add `--js
 
 ## MCP & audit
 - Local read-only stdio MCP server: `arch-indexer mcp --repo <path>`
+- Wire MCP configs: `arch-indexer init <repo>`
 - Advisory AI-code audit: `arch-indexer check-arch <repo> --ai-audit`
