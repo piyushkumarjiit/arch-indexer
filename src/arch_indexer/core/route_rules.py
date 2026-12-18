@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import importlib.resources
 import json
 import posixpath
@@ -28,7 +29,9 @@ from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 from arch_indexer.synthetic import module_symbol_fqname, shared_module_names
 
-_SUPPORTED_PRIMITIVES = frozenset({"controller_decorator", "fluent_builder", "event_listener"})
+_SUPPORTED_PRIMITIVES = frozenset(
+    {"controller_decorator", "fluent_builder", "event_listener", "file_router"}
+)
 _MANIFEST_NAMES = (
     "pyproject.toml",
     "requirements.txt",
@@ -81,6 +84,13 @@ class RoutePack:
     auth_decorators: tuple[str, ...] = ()
     auth_kwargs: tuple[str, ...] = ()
     auth_middleware_patterns: tuple[str, ...] = ()
+    route_root_dirs: tuple[str, ...] = ()
+    file_pattern: str = ""
+    export_methods: Mapping[str, str] = field(default_factory=dict)
+    param_syntax: str = ""
+    filename_method_suffix: bool = False
+    object_router: bool = False
+    route_prefix: str = ""
 
 
 def _norm_method_map(raw: Any) -> dict[str, str]:
@@ -130,6 +140,18 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
             and not (class_names and class_attrs)
         ):
             raise ValueError(f"Event listener pack {pack_id} has no match rules")
+        route_root_dirs = tuple(
+            str(d).strip() for d in entry.get("route_root_dirs", ()) if str(d).strip()
+        )
+        export_methods = {
+            str(k).strip(): str(v).strip().upper()
+            for k, v in (entry.get("export_methods") or {}).items()
+            if str(k).strip()
+        }
+        if primitive == "file_router" and (not route_root_dirs or not export_methods):
+            raise ValueError(
+                f"File router pack {pack_id} must define route_root_dirs and export_methods"
+            )
         ex_raw = entry.get("examples") or {}
         examples = {
             "positive": tuple(str(x) for x in ex_raw.get("positive", ())),
@@ -184,6 +206,13 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                     for p in entry.get("auth_middleware_patterns", ())
                     if str(p).strip()
                 ),
+                route_root_dirs=route_root_dirs,
+                file_pattern=str(entry.get("file_pattern") or "").strip(),
+                export_methods=export_methods,
+                param_syntax=str(entry.get("param_syntax") or "").strip().lower(),
+                filename_method_suffix=bool(entry.get("filename_method_suffix", False)),
+                object_router=bool(entry.get("object_router", False)),
+                route_prefix=str(entry.get("route_prefix") or "").strip(),
             )
         )
     return tuple(packs)
@@ -194,8 +223,14 @@ def generate_coverage_matrix(packs: Sequence[RoutePack] | None = None) -> list[d
     resolved = load_builtin_route_packs() if packs is None else packs
     rows = []
     for p in sorted(resolved, key=lambda x: (x.language, x.framework, x.id)):
-        decs = sorted(p.method_decorators.keys() or p.route_methods.keys())
-        raw_methods = set(p.method_decorators.values()) | set(p.route_methods.values())
+        decs = sorted(
+            p.method_decorators.keys() or p.route_methods.keys() or p.export_methods.keys()
+        )
+        raw_methods = (
+            set(p.method_decorators.values())
+            | set(p.route_methods.values())
+            | set(p.export_methods.values())
+        )
         if p.handler_wrappers:
             raw_methods |= set(p.handler_wrappers.values())
         methods = sorted(m for m in raw_methods if m not in ("ANY", "SPEC_ARG", "METHOD_ARG"))
@@ -1479,6 +1514,10 @@ def _extract_fluent_routes_from_bytes(
     if ts_lang is None:
         return []
     tree = Parser(ts_lang).parse(source_bytes)
+    if pack.object_router:
+        return _extract_object_router_routes(
+            pack, tree.root_node, source_bytes, file_path, file_symbols
+        )
 
     builder_vars: dict[str, str] = {}
     var_routes: dict[str, list[dict[str, Any]]] = {}
@@ -1869,6 +1908,109 @@ def _extract_fluent_routes_from_bytes(
     return out
 
 
+def _extract_object_router_routes(
+    pack: RoutePack,
+    root_node: Node,
+    source_bytes: bytes,
+    file_path: str,
+    file_symbols: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Extract routes from object-literal procedure routers (e.g. tRPC ``router({...})``)."""
+    routes: list[dict[str, Any]] = []
+    visited_objs: set[tuple[int, int]] = set()
+
+    def _collect_auth(node: Node) -> list[str]:
+        if not pack.auth_middleware_patterns:
+            return []
+        found: list[str] = []
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur.type == "identifier":
+                txt = _ts_text(cur, source_bytes)
+                low = txt.lower()
+                if any(pat in low for pat in pack.auth_middleware_patterns):
+                    found.append(txt)
+            elif cur.type in ("call_expression", "member_expression", "arguments"):
+                stack.extend(reversed(cur.named_children))
+        return list(dict.fromkeys(found))
+
+    def _walk_router_obj(obj_node: Node, proc_prefix: str) -> None:
+        key_span = (obj_node.start_byte, obj_node.end_byte)
+        if key_span in visited_objs:
+            return
+        visited_objs.add(key_span)
+        for ch in obj_node.named_children:
+            if ch.type != "pair":
+                continue
+            k_node = ch.child_by_field_name("key")
+            v_node = ch.child_by_field_name("value")
+            if k_node is None or v_node is None:
+                continue
+            key = _ts_text(k_node, source_bytes).strip("'\"")
+            if not key:
+                continue
+            proc_name = f"{proc_prefix}.{key}" if proc_prefix else key
+            if v_node.type == "call_expression":
+                fn_node = v_node.child_by_field_name("function")
+                fn_txt = _ts_text(fn_node, source_bytes) if fn_node is not None else ""
+                v_args = _ts_args(v_node)
+                if (
+                    _matches_ctor(fn_txt, pack.builder_constructors)
+                    and v_args
+                    and v_args[0].type == "object"
+                ):
+                    _walk_router_obj(v_args[0], proc_name)
+                    continue
+                _, steps = _unwrap_fluent_chain(v_node, source_bytes)
+                for _, step_m, step_args in steps:
+                    http_m = pack.route_methods.get(step_m.lower())
+                    if not http_m:
+                        continue
+                    h_name: str | None = proc_name
+                    h_fq: str | None = file_symbols.get(proc_name)
+                    if step_args and step_args[0].type == "identifier":
+                        arg_name = _ts_text(step_args[0], source_bytes)
+                        h_fq = file_symbols.get(arg_name, h_fq)
+                    auth_syms = _collect_auth(v_node)
+                    route_path = _join_route_path(pack.route_prefix, proc_name)
+                    routes.append(
+                        {
+                            "kind": pack.kind,
+                            "name": h_name,
+                            "method": http_m,
+                            "route_or_trigger": route_path,
+                            "file_path": file_path,
+                            "line": ch.start_point[0] + 1,
+                            "col": ch.start_point[1],
+                            "block_end_line": ch.end_point[0] + 1,
+                            "symbol_fqname": h_fq,
+                            "auth_symbols_json": json.dumps(auth_syms),
+                            "confidence": "exact",
+                            "rule_id": pack.id,
+                        }
+                    )
+                    break
+
+    def _walk(node: Node) -> None:
+        if node.type == "call_expression":
+            fn_node = node.child_by_field_name("function")
+            fn_txt = _ts_text(fn_node, source_bytes) if fn_node is not None else ""
+            args = _ts_args(node)
+            if (
+                _matches_ctor(fn_txt, pack.builder_constructors)
+                and args
+                and args[0].type == "object"
+            ):
+                _walk_router_obj(args[0], "")
+                return
+        for ch in node.named_children:
+            _walk(ch)
+
+    _walk(root_node)
+    return routes
+
+
 def _extract_fluent_builder_pack(
     pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
@@ -1944,6 +2086,13 @@ def evaluate_route_example(
             continue
         if pack.primitive == "event_listener":
             actual.extend(_evaluate_event_example(pack, target))
+            continue
+        if pack.primitive == "file_router":
+            rel_path, _, code = target.partition("|")
+            for r in _extract_file_router_from_bytes(
+                pack, code.encode("utf-8"), rel_path.strip(), {}
+            ):
+                actual.append((r["method"], r["route_or_trigger"]))
             continue
         if pack.primitive == "fluent_builder":
             for r in _extract_fluent_routes_from_bytes(
@@ -2483,6 +2632,216 @@ def _extract_event_listener_pack(
     return routes
 
 
+_HTTP_SUFFIX_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
+_BRACE_RE = re.compile(r"\{([^}]+)\}")
+
+
+def _expand_brace_glob(pattern: str) -> list[str]:
+    m = _BRACE_RE.search(pattern)
+    if not m:
+        return [pattern]
+    opts = [o.strip() for o in m.group(1).split(",") if o.strip()]
+    prefix, suffix = pattern[: m.start()], pattern[m.end() :]
+    return [f"{prefix}{opt}{suffix}" for opt in opts]
+
+
+def _normalize_route_segment(seg: str, param_syntax: str) -> str | None:
+    if param_syntax == "dollar":
+        if seg.startswith("_"):
+            return None
+        if seg == "$":
+            return "*splat"
+        if seg.startswith("($") and seg.endswith(")"):
+            return f"{{{seg[2:-1]}}}"
+        if seg.startswith("$") and len(seg) > 1:
+            return f"{{{seg[1:]}}}"
+        return seg
+    if seg.startswith("(") and seg.endswith(")"):
+        return None
+    if seg.startswith("[[...") and seg.endswith("]]"):
+        return f"*{seg[5:-2]}"
+    if seg.startswith("[...") and seg.endswith("]"):
+        return f"*{seg[4:-1]}"
+    if seg.startswith("[") and seg.endswith("]"):
+        inner = seg[1:-1].split("=", 1)[0]
+        return f"{{{inner}}}"
+    return seg
+
+
+def _file_path_to_route(pack: RoutePack, file_path: str) -> tuple[str, str | None] | None:
+    fp = file_path.replace("\\", "/").lstrip("./")
+    rel: str | None = None
+    mount_prefix = "/"
+    for raw_root in pack.route_root_dirs:
+        root_dir, _, prefix_part = raw_root.partition("=")
+        root_dir = root_dir.strip("/")
+        if not root_dir:
+            continue
+        if fp.startswith(root_dir + "/"):
+            rel = fp[len(root_dir) + 1 :]
+        elif f"/{root_dir}/" in fp:
+            rel = fp.split(f"/{root_dir}/", 1)[1]
+        else:
+            continue
+        mount_prefix = prefix_part.strip() or "/"
+        break
+    if rel is None:
+        return None
+    if pack.file_pattern:
+        pats = _expand_brace_glob(pack.file_pattern)
+        fname = PurePosixPath(rel).name
+        if not any(fnmatch.fnmatchcase(fname, p) for p in pats):
+            return None
+
+    stem = rel.rsplit(".", 1)[0] if "." in PurePosixPath(rel).name else rel
+    file_method: str | None = None
+    if pack.filename_method_suffix and "." in PurePosixPath(stem).name:
+        base_stem, maybe_m = stem.rsplit(".", 1)
+        if maybe_m.lower() in _HTTP_SUFFIX_METHODS:
+            file_method = maybe_m.upper()
+            stem = base_stem
+
+    if stem == "+server" or stem.endswith("/+server"):
+        stem = stem[: -len("+server")].rstrip("/")
+
+    raw_segs = stem.split("/") if stem else []
+    if pack.param_syntax == "dollar":
+        expanded: list[str] = []
+        for s in raw_segs:
+            expanded.extend(s.split("."))
+        raw_segs = expanded
+
+    norm_segs: list[str] = []
+    for idx, seg in enumerate(raw_segs):
+        if not seg:
+            continue
+        if idx == len(raw_segs) - 1 and seg in ("index", "_index"):
+            continue
+        norm = _normalize_route_segment(seg, pack.param_syntax)
+        if norm is not None:
+            norm_segs.append(norm)
+    return _join_route_path(mount_prefix, "/".join(norm_segs)), file_method
+
+
+def _extract_file_router_exports(
+    pack: RoutePack, source_bytes: bytes, file_path: str
+) -> list[tuple[str, str, Node]]:
+    lang_key = pack.language
+    if lang_key == "typescript" and file_path.lower().endswith((".tsx", ".jsx")):
+        lang_key = "tsx"
+    ts_lang = _get_language(lang_key)
+    if ts_lang is None:
+        return []
+    tree = Parser(ts_lang).parse(source_bytes)
+    found: list[tuple[str, str, Node]] = []
+    for stmt in tree.root_node.named_children:
+        if stmt.type != "export_statement":
+            continue
+        stmt_txt = _ts_text(stmt, source_bytes)
+        if stmt_txt.lstrip().startswith("export default"):
+            if "default" in pack.export_methods:
+                found.append(("default", pack.export_methods["default"], stmt))
+                continue
+            for exp_k, exp_m in pack.export_methods.items():
+                if exp_k in stmt_txt:
+                    found.append((exp_k, exp_m, stmt))
+                    break
+            continue
+        decl = stmt.child_by_field_name("declaration")
+        if decl is not None:
+            if decl.type in ("function_declaration", "generator_function_declaration"):
+                n_node = decl.child_by_field_name("name")
+                name = _ts_text(n_node, source_bytes) if n_node else ""
+                if name in pack.export_methods:
+                    found.append((name, pack.export_methods[name], decl))
+            elif decl.type in ("lexical_declaration", "variable_declaration"):
+                for ch in decl.named_children:
+                    if ch.type == "variable_declarator":
+                        n_node = ch.child_by_field_name("name")
+                        name = _ts_text(n_node, source_bytes) if n_node else ""
+                        if name in pack.export_methods:
+                            found.append((name, pack.export_methods[name], ch))
+            continue
+        for ch in stmt.named_children:
+            if ch.type == "export_clause":
+                for spec in ch.named_children:
+                    if spec.type != "export_specifier":
+                        continue
+                    alias = spec.child_by_field_name("alias") or spec.child_by_field_name("name")
+                    name = _ts_text(alias, source_bytes) if alias else ""
+                    if name in pack.export_methods:
+                        found.append((name, pack.export_methods[name], spec))
+    return found
+
+
+def _extract_file_router_from_bytes(
+    pack: RoutePack,
+    source_bytes: bytes,
+    file_path: str,
+    file_symbols: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    resolved = _file_path_to_route(pack, file_path)
+    if resolved is None:
+        return []
+    route_path, file_method = resolved
+    routes: list[dict[str, Any]] = []
+    for exp_name, exp_method, node in _extract_file_router_exports(pack, source_bytes, file_path):
+        method = file_method if (file_method and exp_method == "ANY") else exp_method
+        h_fq = file_symbols.get(exp_name)
+        routes.append(
+            {
+                "kind": pack.kind,
+                "name": exp_name,
+                "method": method,
+                "route_or_trigger": route_path,
+                "file_path": file_path,
+                "line": node.start_point[0] + 1,
+                "col": node.start_point[1],
+                "block_end_line": node.end_point[0] + 1,
+                "symbol_fqname": h_fq,
+                "auth_symbols_json": "[]",
+                "confidence": "exact",
+                "rule_id": pack.id,
+            }
+        )
+    return routes
+
+
+def _extract_file_router_pack(
+    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    file_symbols: dict[str, dict[str, str]] = {}
+    for fq, name, fp in conn.execute(
+        "SELECT s.fqname, s.name, s.file_path FROM symbols s "
+        "JOIN files f ON f.path = s.file_path "
+        "WHERE s.kind IN ('function', 'method', 'variable', 'constant') AND f.language = ?",
+        (pack.language,),
+    ):
+        file_symbols.setdefault(str(fp), {})[str(name)] = str(fq)
+
+    routes: list[dict[str, Any]] = []
+    for (fp,) in conn.execute(
+        "SELECT path FROM files WHERE language = ? ORDER BY path",
+        (pack.language,),
+    ):
+        fp_s = str(fp)
+        if _is_excluded_path(fp_s, pack.exclude_dir_segments):
+            continue
+        if _file_path_to_route(pack, fp_s) is None:
+            continue
+        full_path = repo_root / fp_s
+        if not full_path.is_file():
+            continue
+        try:
+            source_bytes = full_path.read_bytes()
+        except OSError:
+            continue
+        routes.extend(
+            _extract_file_router_from_bytes(pack, source_bytes, fp_s, file_symbols.get(fp_s, {}))
+        )
+    return routes
+
+
 class DeclarativeRouteSource:
     """Post-merge RouteSource evaluating declarative framework packs from ``routes.toml``."""
 
@@ -2502,4 +2861,6 @@ class DeclarativeRouteSource:
                 routes.extend(_extract_fluent_builder_pack(pack, repo_root, conn))
             elif pack.primitive == "event_listener":
                 routes.extend(_extract_event_listener_pack(pack, repo_root, conn))
+            elif pack.primitive == "file_router":
+                routes.extend(_extract_file_router_pack(pack, repo_root, conn))
         return routes
