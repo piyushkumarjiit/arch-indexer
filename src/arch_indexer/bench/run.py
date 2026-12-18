@@ -33,6 +33,7 @@ _EDIT_SNIPPETS: dict[str, str] = {
     ".go": "\nfunc _archBenchNoop() int {\n\treturn 0\n}\n",
     ".rs": "\n#[allow(dead_code)]\nfn _arch_bench_noop() -> i32 {\n    0\n}\n",
     ".java": "\nclass _ArchBenchNoop {}\n",
+    ".cs": "\nclass _ArchBenchNoop {}\n",
 }
 
 
@@ -587,7 +588,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--corpus", type=Path, default=Path("benchmarks/corpus.toml"))
     parser.add_argument("--scratch", type=Path, default=Path("/tmp/arch-indexer-bench"))
     parser.add_argument("--out", type=Path, default=Path("benchmarks/results/latest.json"))
-    parser.add_argument("--track", choices=["core", "rust", "holdout", "all"], default=None)
+    parser.add_argument(
+        "--track", choices=["core", "rust", "csharp", "holdout", "all"], default=None
+    )
     parser.add_argument("--repos", default=None, help="Comma-separated repo slugs")
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON to compare")
     parser.add_argument("--timeout-sec", type=int, default=300)

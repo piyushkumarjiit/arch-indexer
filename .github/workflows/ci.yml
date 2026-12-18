@@ -220,3 +220,19 @@ jobs:
         with:
           name: benchmark-nightly-rust
           path: benchmarks/results/nightly-rust.json
+
+      - name: Run csharp benchmark suite
+        if: success() || failure()
+        run: |
+          args=(--corpus benchmarks/corpus.toml --track csharp --scratch /tmp/arch-indexer-bench-csharp --out benchmarks/results/nightly-csharp.json)
+          if [ -f benchmarks/baselines/csharp.json ]; then
+            args+=(--compare benchmarks/baselines/csharp.json)
+          fi
+          python -m arch_indexer.bench.run "${args[@]}"
+
+      - name: Upload nightly csharp benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-nightly-csharp
+          path: benchmarks/results/nightly-csharp.json
