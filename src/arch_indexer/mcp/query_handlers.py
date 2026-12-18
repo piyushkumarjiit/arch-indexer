@@ -93,15 +93,16 @@ def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
     return stripped or None
 
 
-def _parse_kind_arg(raw: Any) -> str | list[str] | None:
+def _parse_kind_arg(raw: Any) -> list[str] | None:
     from arch_indexer.mcp.handlers import McpToolError
 
     if raw is None:
         return None
     if isinstance(raw, str):
-        if not raw.strip():
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if not parts:
             raise McpToolError("argument 'kind' must not be empty")
-        return raw
+        return parts
     if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
         parts = [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
         if len(parts) != len(raw) or not parts:

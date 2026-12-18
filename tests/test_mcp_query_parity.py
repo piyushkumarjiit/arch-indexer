@@ -250,8 +250,29 @@ def test_entrypoints_filters_and_auth(tmp_path: Path) -> None:
 
         with_tests = handlers.dispatch("entrypoints", {"include_tests": True})
         assert with_tests["total"] == 4
+
+        comma_filtered = handlers.dispatch("entrypoints", {"kind": "http, job"})
+        assert comma_filtered["total"] == 3
+
+        for bad_kind in ("", "   ", ",", " , "):
+            with pytest.raises(McpToolError, match="kind"):
+                handlers.dispatch("entrypoints", {"kind": bad_kind})
     finally:
         handlers.close()
+
+    stdio_err = _stdio_roundtrip(
+        repo,
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "entrypoints", "arguments": {"kind": " , "}},
+            }
+        ],
+        cache_dir=cache_dir,
+    )
+    assert stdio_err[0]["error"]["code"] == -32602
 
 
 def test_file_symbols_found_and_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
