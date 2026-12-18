@@ -401,4 +401,5 @@ def run_dataflow(
         "edge_count": len(rows),
         "json_path": json_path,
         "js_path": js_path,
+        "rows": rows,
     }
