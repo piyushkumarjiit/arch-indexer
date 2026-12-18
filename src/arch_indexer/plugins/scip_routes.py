@@ -396,12 +396,8 @@ def _resolve_constant_paths(
                     new_route = _join_prefix(cval, new_route)
                     break
 
-        if new_route != route:
-            updated = dict(ep)
-            updated["route_or_trigger"] = _normalize_path(new_route)
-            out.append(updated)
-        else:
-            out.append(ep)
+        changed = new_route != route
+        out.append({**ep, "route_or_trigger": _normalize_path(new_route)} if changed else ep)
     return out
 
 
@@ -501,14 +497,8 @@ def _propagate_router_mounts(
         seen.add(key)
         prefixes: list[str] = []
         for parent_fp, parent_recv, prefix in mounts_by_target[key]:
-            parent_prefixes: list[str] = []
-            if parent_recv is not None and (parent_fp, parent_recv) in mounts_by_target:
-                parent_prefixes = _effective_prefixes(parent_fp, parent_recv, seen)
-            if parent_prefixes:
-                for pp in parent_prefixes:
-                    prefixes.append(_join_prefix(pp, prefix))
-            else:
-                prefixes.append(prefix)
+            parents = _effective_prefixes(parent_fp, parent_recv, seen) if parent_recv else []
+            prefixes.extend([_join_prefix(pp, prefix) for pp in parents] or [prefix])
         return prefixes
 
     out: list[dict[str, Any]] = []
