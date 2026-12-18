@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from arch_indexer.blast_radius import compute_blast_radius
 from arch_indexer.checks.arch import ArchCheckReport, check_arch
 from arch_indexer.core.config import RepoCachePaths
@@ -31,7 +33,9 @@ from arch_indexer.storage.state import RepoSnapshot, compute_delta, symbol_key
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _ORIGIN_SLUG_RE = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
-_CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".go", ".rs")
+_CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".go", ".rs", ".cs")
+_PROJECT_IDL_SUFFIXES = (".csproj", ".sln", ".proto")
+_MAX_OPENAPI_PROBE_BYTES = 2_000_000
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -124,6 +128,29 @@ def _parse_changed_lines(repo: Path, base_sha: str, head_sha: str) -> dict[str, 
     return changed_lines
 
 
+def _is_openapi_spec_file(rel: str, full: Path) -> bool:
+    """Return True if ``full`` is a YAML or JSON OpenAPI 3.x / Swagger 2.x spec."""
+    if not rel.lower().endswith((".yaml", ".yml", ".json")) or not full.is_file():
+        return False
+    try:
+        if full.stat().st_size > _MAX_OPENAPI_PROBE_BYTES:
+            return False
+        text = full.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if "openapi" not in text and "swagger" not in text:
+        return False
+    try:
+        doc = json.loads(text) if rel.lower().endswith(".json") else yaml.safe_load(text)
+    except (json.JSONDecodeError, yaml.YAMLError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    oas = str(doc.get("openapi") or "")
+    swg = str(doc.get("swagger") or "")
+    return oas.startswith("3.") or swg.startswith("2.")
+
+
 def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
     norm_docs = docs_dir.strip("/")
     overview_rel = f"{norm_docs}/arch/overview.json" if norm_docs else "arch/overview.json"
@@ -132,6 +159,7 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
     base = os.path.basename(rel)
     if (
         rel.endswith(_CODE_SUFFIXES)
+        or rel.lower().endswith(_PROJECT_IDL_SUFFIXES)
         or base
         in (
             "pyproject.toml",
@@ -141,6 +169,8 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
             "go.mod",
             "Cargo.toml",
             "Cargo.lock",
+            "Directory.Build.props",
+            "Directory.Packages.props",
             *GRADLE_BUILD_FILES,
         )
         or fnmatch.fnmatch(base, "requirements*.txt")
@@ -148,6 +178,8 @@ def _is_code_or_config_file(rel: str, repo: Path, docs_dir: str) -> bool:
     ):
         return True
     full = repo / rel
+    if _is_openapi_spec_file(rel, full):
+        return True
     return is_infra_file(rel, full_path=full if full.is_file() else None)
 
 
@@ -547,6 +579,7 @@ def run_pr_check(
                 "passed": True,
             },
             "limitations": [],
+            "coverage_diagnostics": [],
         }
 
     with tempfile.TemporaryDirectory(prefix="arch-pr-check-") as tmp:
@@ -687,6 +720,13 @@ def run_pr_check(
         pr_opts.ignore_finding_ids,
     )
 
+    raw_diags = head_graph.get("coverage_diagnostics")
+    coverage_diagnostics = [
+        dict(d)
+        for d in (raw_diags if isinstance(raw_diags, (list, tuple)) else ())
+        if isinstance(d, Mapping)
+    ]
+
     active_in_diff = [f for f in findings if not f["suppressed"] and f["in_diff"]]
     return {
         **base_payload,
@@ -721,4 +761,5 @@ def run_pr_check(
             "passed": _evaluate_passed(findings, fail_on),
         },
         "limitations": list((head_report.ai_audit or {}).get("limitations", ())),
+        "coverage_diagnostics": coverage_diagnostics,
     }
