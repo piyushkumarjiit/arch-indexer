@@ -170,7 +170,10 @@ def _read_git_blob_text(repo: Path, rev: str, rel: str, max_bytes: int) -> str |
 def _is_openapi_spec_file(
     rel: str, full: Path, *, repo: Path | None = None, base_sha: str | None = None
 ) -> bool:
-    """Return True if ``full`` (or ``base_sha:rel``) is a YAML or JSON OpenAPI 3.x / Swagger 2.x spec."""
+    """Return True if ``full`` (or ``base_sha:rel``) is an OpenAPI 3.x / Swagger 2.x spec.
+
+    Both YAML and JSON specs are recognised.
+    """
     if not rel.lower().endswith((".yaml", ".yml", ".json")):
         return False
     if full.is_file():
@@ -584,7 +587,9 @@ def run_pr_check(
         "head_sha": head_sha,
         "index_tier": "tier2-offline" if offline else "tier1-auto",
     }
-    if not any(_is_code_or_config_file(p, repo, docs_dir, base_sha=base_sha) for p in changed_files):
+    if not any(
+        _is_code_or_config_file(p, repo, docs_dir, base_sha=base_sha) for p in changed_files
+    ):
         return {
             **base_payload,
             "status": "no_code_changes",
