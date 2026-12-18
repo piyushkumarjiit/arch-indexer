@@ -142,6 +142,11 @@ RECIPE_TABLE: tuple[Recipe, ...] = (
         command="arch-indexer query module-summary <module>",
         requires_query="module-summary",
     ),
+    Recipe(
+        label="Architecture map",
+        command="arch-indexer query arch-map",
+        requires_query="arch-map",
+    ),
 )
 
 
@@ -309,11 +314,14 @@ def render_agent_guide_body(parser: argparse.ArgumentParser | None = None) -> st
     )
 
     has_mcp = caps.supports_command("mcp")
+    has_init = caps.supports_command("init")
     has_ai_audit = caps.supports_command("check-arch", ("--ai-audit",))
-    if has_mcp or has_ai_audit:
+    if has_mcp or has_init or has_ai_audit:
         lines.extend(["", "## MCP & audit"])
         if has_mcp:
             lines.append("- Local read-only stdio MCP server: `arch-indexer mcp --repo <path>`")
+        if has_init:
+            lines.append("- Wire MCP configs: `arch-indexer init <repo>`")
         if has_ai_audit:
             lines.append("- Advisory AI-code audit: `arch-indexer check-arch <repo> --ai-audit`")
 

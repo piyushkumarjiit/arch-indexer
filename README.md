@@ -53,6 +53,10 @@ arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 # Optional local, read-only stdio MCP server over index.db and graph.json (no network listener)
 arch-indexer mcp [--repo <path>] [--docs-dir docs] [--cache-dir <dir>]
 
+# Auto-configure local MCP (Claude Code, Cursor, VS Code, Codex) and optional AGENTS.md/CLAUDE.md
+arch-indexer init [<repo>] [--tools claude,cursor,vscode,codex] [--command arch-indexer] \
+  [--agents-md] [--claude-md] [--dry-run] [--check] [--index]
+
 # Opt-in deep dataflow over indexed entrypoints (offline; install an engine with toolchain ensure --with)
 arch-indexer dataflow /path/to/repo [--engine opengrep|joern] [--entry <id>]... [--max-entries 50] \
   [--timeout-sec 600] [--no-interfile] [--jvm-max-heap-mb N] [--format text|json|sarif] \
@@ -101,6 +105,8 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 ### MCP Server Setup
 
 `arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, and `arch_map`.
+
+Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to run `index --offline`.
 
 - **Claude Code** (`claude mcp add` or `.mcp.json` at repo root):
 

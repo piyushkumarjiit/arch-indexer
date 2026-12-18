@@ -43,6 +43,7 @@ from arch_indexer.describe import (
     run_describe_plan,
 )
 from arch_indexer.indexer import run_index
+from arch_indexer.init_cmd import format_init_summary, run_init
 from arch_indexer.mcp import serve_stdio
 from arch_indexer.planner import run_plan
 from arch_indexer.query import (
@@ -1253,6 +1254,69 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target docs directory containing graph.json",
     )
 
+    # 13. init
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Configure local MCP and optional agent instruction files for a repository",
+    )
+    init_parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help="Target repository path (default: current directory)",
+    )
+    init_parser.add_argument(
+        "--tools",
+        default=None,
+        help="Comma-separated tools: claude,cursor,vscode,codex (default: auto-detect)",
+    )
+    init_parser.add_argument(
+        "--command",
+        dest="mcp_command",
+        default="arch-indexer",
+        help="MCP server command to invoke (default: arch-indexer)",
+    )
+    init_parser.add_argument(
+        "--docs-dir",
+        default=DEFAULT_DOCS_DIR,
+        help="Docs directory forwarded to MCP when non-default",
+    )
+    init_parser.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Cache directory forwarded to MCP when set",
+    )
+    init_parser.add_argument(
+        "--agents-md",
+        action="store_true",
+        default=False,
+        help="Insert or update managed arch-indexer instructions block in AGENTS.md",
+    )
+    init_parser.add_argument(
+        "--claude-md",
+        action="store_true",
+        default=False,
+        help="Insert or update managed arch-indexer instructions block in CLAUDE.md",
+    )
+    init_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Print planned changes without writing files",
+    )
+    init_parser.add_argument(
+        "--check",
+        action="store_true",
+        default=False,
+        help="Exit 0 if configured identically, 3 if missing or drifted, without writing files",
+    )
+    init_parser.add_argument(
+        "--index",
+        action="store_true",
+        default=False,
+        help="Also run `arch-indexer index --offline` after writing configuration",
+    )
+
     return parser
 
 
@@ -1854,6 +1918,40 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         except Exception as e:
             sys.stderr.write(f"Error running MCP stdio server: {e}\n")
             return EXIT_ERROR
+
+    elif args.command == "init":
+        try:
+            result = run_init(
+                args.repo,
+                tools=args.tools,
+                command=args.mcp_command,
+                docs_dir=args.docs_dir,
+                cache_dir=args.cache_dir,
+                agents_md=args.agents_md,
+                claude_md=args.claude_md,
+                dry_run=args.dry_run,
+                check=args.check,
+            )
+        except Exception as e:
+            sys.stderr.write(f"Error initializing MCP configuration: {e}\n")
+            return EXIT_ERROR
+
+        sys.stdout.write(format_init_summary(result, dry_run=args.dry_run, check=args.check))
+        if args.check:
+            return EXIT_VALIDATION_FAILED if result.has_drift else EXIT_OK
+        if args.index and not args.dry_run:
+            try:
+                rc = run_index(
+                    args.repo,
+                    offline=True,
+                    docs_dir=args.docs_dir,
+                    cache_dir=args.cache_dir,
+                )
+            except (OSError, RuntimeError, ValueError) as e:
+                sys.stderr.write(f"Error during indexing: {e}\n")
+                return EXIT_ERROR
+            return EXIT_OK if rc in (EXIT_OK, EXIT_DELTA_DETECTED) else rc
+        return EXIT_OK
 
     # All other commands are out of scope for this task and exit 1
     sys.stderr.write(f"Command '{args.command}' is not implemented yet\n")
