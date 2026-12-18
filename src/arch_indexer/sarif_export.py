@@ -436,10 +436,7 @@ def dataflow_rows_to_sarif(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if len(sorted_b) == 1:
             desc = f"Taint dataflow path from entrypoint to {sorted_b[0]}"
         else:
-            desc = (
-                "Taint dataflow path from entrypoint to sink boundaries "
-                f"({', '.join(sorted_b)})"
-            )
+            desc = f"Taint dataflow path from entrypoint to sink boundaries ({', '.join(sorted_b)})"
         dynamic_rules[rid] = (desc, "warning", ("security", "dataflow"))
     return _build_sarif_document(results, dynamic_rules=dynamic_rules)
 
