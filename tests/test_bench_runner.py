@@ -51,13 +51,15 @@ def _create_bare_repo(tmp_path: Path) -> tuple[Path, str]:
 
 def test_manifest_validation() -> None:
     entries = load_corpus(REPO_ROOT / "benchmarks" / "corpus.toml")
-    assert len(entries) == 19
+    assert len(entries) == 32
     tracks = {e.track for e in entries}
-    assert tracks == {"core", "rust", "csharp", "holdout"}
+    assert tracks == {"core", "rust", "csharp", "core_v2", "holdout_v2", "holdout_csharp"}
     assert sum(1 for e in entries if e.track == "core") == 10
     assert sum(1 for e in entries if e.track == "rust") == 2
     assert sum(1 for e in entries if e.track == "csharp") == 2
-    assert sum(1 for e in entries if e.track == "holdout") == 5
+    assert sum(1 for e in entries if e.track == "core_v2") == 5
+    assert sum(1 for e in entries if e.track == "holdout_v2") == 10
+    assert sum(1 for e in entries if e.track == "holdout_csharp") == 3
     for entry in entries:
         assert len(entry.sha) == 40
         assert entry.size_class in {"small", "medium", "large"}

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.bench.compare import compare_runs
-from arch_indexer.bench.fetch import CorpusEntry, fetch_repo, load_corpus
+from arch_indexer.bench.fetch import VALID_TRACKS, CorpusEntry, fetch_repo, load_corpus
 from arch_indexer.bench.reach_bench import benchmark_reach
 from arch_indexer.bench.score import score_repo, verify_key_sha256
 from arch_indexer.core.config import RepoCachePaths
@@ -588,9 +588,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--corpus", type=Path, default=Path("benchmarks/corpus.toml"))
     parser.add_argument("--scratch", type=Path, default=Path("/tmp/arch-indexer-bench"))
     parser.add_argument("--out", type=Path, default=Path("benchmarks/results/latest.json"))
-    parser.add_argument(
-        "--track", choices=["core", "rust", "csharp", "holdout", "all"], default=None
-    )
+    parser.add_argument("--track", choices=[*sorted(VALID_TRACKS), "all"], default=None)
     parser.add_argument("--repos", default=None, help="Comma-separated repo slugs")
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON to compare")
     parser.add_argument("--timeout-sec", type=int, default=300)
