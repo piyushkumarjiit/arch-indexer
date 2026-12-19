@@ -148,7 +148,7 @@ key_sha256 = "f83e687ac6349660a84745094a7af61954e647cd2a9c53d1bc10d78223d55843"
 slug = "litestar-fullstack"
 repo = "litestar-org/litestar-fullstack"
 sha = "da67c098bf482cfe4c30afa74f7f465432d15c53"
-track = "holdout"
+track = "core_v2"
 size_class = "medium"
 languages = ["python", "typescript"]
 framework_versions = { litestar = "2.x", sqlalchemy = "2.x", react = "18+" }
@@ -160,7 +160,7 @@ key_sha256 = "9c660d7f4b4710605b1e3a5cc7462af8c3fd323bde507402fb50fd5ed50f6cf2"
 slug = "uptime-kuma"
 repo = "louislam/uptime-kuma"
 sha = "d8e08ffb17a8ce7bfffaf362e303fb4f60be2048"
-track = "holdout"
+track = "core_v2"
 size_class = "large"
 languages = ["javascript", "typescript"]
 framework_versions = { express = "4.x", socket_io = "4.x", vue = "3.x" }
@@ -172,7 +172,7 @@ key_sha256 = "d594505a3e30f631254cbbff00e3f38a11183e80b4cb5476e18232f3115e6860"
 slug = "memos"
 repo = "usememos/memos"
 sha = "a8689b759acd4518bc74044b66a682223a49d539"
-track = "holdout"
+track = "core_v2"
 size_class = "large"
 languages = ["go", "typescript"]
 framework_versions = { echo = "4.x", grpc = "1.x", react = "18+" }
@@ -184,7 +184,7 @@ key_sha256 = "39bcd2e88621660547b981896fa240a88899575619d9212e50646c8f3217a1ba"
 slug = "spring-petclinic-rest"
 repo = "spring-petclinic/spring-petclinic-rest"
 sha = "476026ae8bc519b197bc70d55f936b3c6449972d"
-track = "holdout"
+track = "core_v2"
 size_class = "medium"
 languages = ["java"]
 framework_versions = { spring_boot = "3.x", maven = "3.x" }
@@ -196,7 +196,7 @@ key_sha256 = "ab5c592bb0fe175c1776202fe8306e06f9d174a624b3a9668ed56200f77fc4a3"
 slug = "loco"
 repo = "loco-rs/loco"
 sha = "40833bf130248100e069ba17a26f7381ed08ac24"
-track = "holdout"
+track = "core_v2"
 size_class = "large"
 languages = ["rust"]
 framework_versions = { loco = "0.x", axum = "0.7+", sea_orm = "1.x" }
@@ -227,3 +227,146 @@ framework_versions = { aspnetcore = "10.x", efcore = "10.x", mediatr = "15.x", a
 license = "MIT"
 key_path = "benchmarks/keys/clean-architecture.json"
 key_sha256 = "10e6a50f60cfbe9936707f990eb53e7471f08b48d03630e114e1a2ac347ca9af"
+
+[[repos]]
+slug = "archivebox"
+repo = "ArchiveBox/ArchiveBox"
+sha = "9a899192e49098c379c86a08c3d67c2b1948ca4a"
+track = "holdout_v2"
+size_class = "large"
+languages = ["python"]
+framework_versions = {}
+license = "MIT"
+key_sha256 = "e55776d05e99e9d6388d246bf04b2f861b44b726a0ddb293299228f367ca2dc3"
+
+[[repos]]
+slug = "beszel"
+repo = "henrygd/beszel"
+sha = "dbf85ecf6852199603a880093d2155d703b5c11d"
+track = "holdout_v2"
+size_class = "medium"
+languages = ["go"]
+framework_versions = {}
+license = "MIT"
+key_sha256 = "2d1fcf372d26489fa5eedfc72a7fba10a3ec364c1a860f83b365575968fe90fb"
+
+[[repos]]
+slug = "convertx"
+repo = "C4illin/ConvertX"
+sha = "d931f77df7dd7f17c71e85797382996fc9dda2e2"
+track = "holdout_v2"
+size_class = "small"
+languages = ["typescript"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "4e4648323bde76fd56ddd985ba04dfc8ac7449edf833e6540751c4e93364f570"
+
+[[repos]]
+slug = "glance"
+repo = "glanceapp/glance"
+sha = "15191dab615f29371f298e1c6bcf51e8c9395e76"
+track = "holdout_v2"
+size_class = "medium"
+languages = ["go"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "ba2f30c2eaa7e27ac3e68cd4a71093c2fbb923c5b71c79ac0269df1a9de902d4"
+
+[[repos]]
+slug = "grimmory"
+repo = "grimmory-tools/grimmory"
+sha = "c251ff181eec7f880f4cd90fab063cca1d182d14"
+track = "holdout_v2"
+size_class = "large"
+languages = ["java"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "17635cffd8b049441db97c61fbc9f9d97fb8ba4e5d2470b1d2cfd74bca05fb9b"
+
+[[repos]]
+slug = "kanzo"
+repo = "emanuele-em/kanzo"
+sha = "70d3655b318546c89adc2fb067a7a5d35c716192"
+track = "holdout_v2"
+size_class = "medium"
+languages = ["rust"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "f35bf48529015d13b7ded2e5ddc8860c9ecf12db60ad476c397c8d3e22e5e062"
+
+[[repos]]
+slug = "maxun"
+repo = "getmaxun/maxun"
+sha = "c20573d94c0c2aaca551941d2ade4d9bcd9f8b86"
+track = "holdout_v2"
+size_class = "small"
+languages = ["typescript"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "880a0831eb8e8ac61eb5c91f901fa67e4ff861fa168fdb1e8256ef180f9e12ce"
+
+[[repos]]
+slug = "metube"
+repo = "alexta69/metube"
+sha = "209badf54d2837df6ed31775b9e68efca5c57ca6"
+track = "holdout_v2"
+size_class = "small"
+languages = ["python"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "963ae22a9c3d0f919979250634c3775dbdd49172fd6b636585d7917f0d1867ca"
+
+[[repos]]
+slug = "respan-gateway"
+repo = "respanai/respan-gateway"
+sha = "a908249a1dae4dc85f03aa5a5501f449ec40b190"
+track = "holdout_v2"
+size_class = "medium"
+languages = ["rust"]
+framework_versions = {}
+license = "Apache-2.0"
+key_sha256 = "7eb441704d670c672c53212bb59197dcfcc47040f51ace5377ed7f992e229fb5"
+
+[[repos]]
+slug = "telegram-files"
+repo = "jarvis2f/telegram-files"
+sha = "aad4c2d4d1b40bcfcf3fa9b20614d7e2df6e2731"
+track = "holdout_v2"
+size_class = "large"
+languages = ["java"]
+framework_versions = {}
+license = "MIT"
+key_sha256 = "99ed51dd8f102030c48f839e8f36a5ee3a45dd7e30b6e9d631eb7d44b78a5030"
+
+[[repos]]
+slug = "gaseous-server"
+repo = "gaseous-project/gaseous-server"
+sha = "0d16034fa96678821d140b41740d24eba510a74a"
+track = "holdout_csharp"
+size_class = "large"
+languages = ["csharp"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "db369a4985932e044f5e031bf60e5f2341f33db0c90325e426a85c65a0b693f4"
+
+[[repos]]
+slug = "openbudgeteer"
+repo = "TheAxelander/OpenBudgeteer"
+sha = "48eba0855d637f75364007f4e7912708b700e4d2"
+track = "holdout_csharp"
+size_class = "small"
+languages = ["csharp"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "c911579ed77acf3a4292b06270a610257bdad38bd165ac18130854d9b8775963"
+
+[[repos]]
+slug = "sockseek"
+repo = "fiso64/sockseek"
+sha = "6c4cc637272f876f6bedaf34b7d0829438a7b8e0"
+track = "holdout_csharp"
+size_class = "medium"
+languages = ["csharp"]
+framework_versions = {}
+license = "AGPL-3.0"
+key_sha256 = "cdb2043e524c7859a93f667564e95c80c6686a66d48aef262ba9cfcdfa678d66"
