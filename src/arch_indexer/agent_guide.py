@@ -147,6 +147,11 @@ RECIPE_TABLE: tuple[Recipe, ...] = (
         command="arch-indexer query arch-map",
         requires_query="arch-map",
     ),
+    Recipe(
+        label="Unit tiers & fallbacks",
+        command="arch-indexer query units",
+        requires_query="units",
+    ),
 )
 
 
