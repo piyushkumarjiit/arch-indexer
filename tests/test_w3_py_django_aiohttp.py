@@ -592,3 +592,118 @@ admin.site.register(Order, OrderAdmin)
     assert ("ANY", "/admin/billing/order/export/") in http
     assert ("ANY", "/admin/billing/order/summary/") in http
     assert ("ANY", "/admin/myproj/order/export/") not in http
+
+
+def test_package_root_imported_drf_router_ninja_subclass_and_urlresolver(
+    tmp_path: Path,
+) -> None:
+    """Imported DRF router, NinjaAPI subclass, and URLResolver resolve under package root."""
+    pkg = tmp_path / "myproj"
+    billing = pkg / "billing"
+    api = pkg / "api"
+    for d in (pkg, billing, api):
+        d.mkdir()
+        (d / "__init__.py").write_text("", encoding="utf-8")
+
+    (billing / "views.py").write_text(
+        """\
+from rest_framework.viewsets import ReadOnlyModelViewSet
+
+
+class LedgerViewSet(ReadOnlyModelViewSet):
+    pass
+""",
+        encoding="utf-8",
+    )
+    (billing / "routers.py").write_text(
+        """\
+from rest_framework.routers import DefaultRouter
+from myproj.billing.views import LedgerViewSet
+
+router = DefaultRouter()
+router.register("ledgers", LedgerViewSet, basename="ledger")
+""",
+        encoding="utf-8",
+    )
+    (billing / "urls.py").write_text(
+        """\
+from django.urls import path, include
+from myproj.billing.routers import router
+
+urlpatterns = [
+    path("drf/", include(router.urls)),
+]
+""",
+        encoding="utf-8",
+    )
+
+    (api / "base.py").write_text(
+        """\
+from django.urls.resolvers import URLResolver
+from ninja import NinjaAPI
+
+
+class BaseNinjaAPI(NinjaAPI):
+    pass
+
+
+class BaseURLResolver(URLResolver):
+    pass
+""",
+        encoding="utf-8",
+    )
+    (api / "app.py").write_text(
+        """\
+from myproj.api.base import BaseNinjaAPI
+
+
+class CustomNinjaAPI(BaseNinjaAPI):
+    pass
+
+
+api = CustomNinjaAPI()
+
+
+@api.get("/ping")
+def ping(request):
+    return {}
+""",
+        encoding="utf-8",
+    )
+    (api / "v1_urls.py").write_text(
+        """\
+from myproj.api.app import api
+
+urlpatterns = api.urls[0]
+""",
+        encoding="utf-8",
+    )
+    (api / "resolvers.py").write_text(
+        """\
+from myproj.api.base import BaseURLResolver
+
+
+class APIURLResolver(BaseURLResolver):
+    pass
+""",
+        encoding="utf-8",
+    )
+    (api / "urls.py").write_text(
+        """\
+from django.urls.resolvers import RoutePattern
+from myproj.api.resolvers import APIURLResolver
+
+urlpatterns = [
+    APIURLResolver(RoutePattern("v1/"), "myproj.api.v1_urls"),
+]
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(tmp_path.rglob("*.py")), unit_name="myproj")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/drf/ledgers/") in http
+    assert ("GET", "/drf/ledgers/{pk}/") in http
+    assert ("GET", "/v1/ping") in http
+    assert ("ANY", "/v1/") not in http

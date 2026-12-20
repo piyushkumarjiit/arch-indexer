@@ -2184,9 +2184,11 @@ class _Resolver:
                     return cand
         return target
 
-    def resolve_django_symbol(self, module: str, text: str) -> _Target | None:
+    def resolve_django_symbol(self, module: str, text: str, depth: int = 0) -> _Target | None:
         """Resolve ``text`` in ``module``, falling back to package-root stripped Django modules."""
-        target = self.resolve(module, text)
+        if depth > MAX_RESOLVE_DEPTH:
+            return None
+        target = self.resolve(module, text, depth)
         if target is not None and target[0] == "internal":
             return target
         mod_facts = self.facts(module)
@@ -2207,7 +2209,7 @@ class _Resolver:
 
     def resolve_mount_target(self, module: str, receiver: str) -> _Target | None:
         """Resolve ``receiver`` to a mount-graph target, including helper-mounted parameters."""
-        target = self.resolve(module, receiver)
+        target = self.resolve_django_symbol(module, receiver)
         if target is not None:
             return target
         if "." not in receiver:
@@ -2236,13 +2238,15 @@ class _Resolver:
         if cls_facts is None:
             return False
         for base in cls_facts.classes.get(target[2], ()):
-            if self.is_url_resolver_class(self.resolve(target[1], base), seen | {key}):
+            if self.is_url_resolver_class(
+                self.resolve_django_symbol(target[1], base), seen | {key}
+            ):
                 return True
         return False
 
     def factory_kind(self, module: str, callee: str, depth: int = 0) -> str | None:
         """Kind of the object a factory call creates, or ``None`` when unresolved."""
-        target = self.resolve(module, callee, depth + 1)
+        target = self.resolve_django_symbol(module, callee, depth + 1)
         if target is None:
             return None
         if target[0] == "external":
@@ -2260,7 +2264,7 @@ class _Resolver:
             if cls_facts is None:
                 continue
             for base in cls_facts.classes.get(cls_k, ()):
-                bt = self.resolve(mod_k, base, depth + 1)
+                bt = self.resolve_django_symbol(mod_k, base, depth + 1)
                 if bt is not None and bt[0] == "external":
                     fk = FRAMEWORK_FACTORIES.get(bt[1])
                     if fk == "ninja":
@@ -2304,7 +2308,7 @@ class _Resolver:
         callee = facts.scoped_calls.get(receiver)
         if scoped and callee is not None and receiver not in facts.variables:
             return self.factory_kind(module, callee, depth)
-        target = self.resolve(module, receiver, depth)
+        target = self.resolve_django_symbol(module, receiver, depth)
         return None if target is None else self.target_kind(target, depth)
 
     def record_mount(
@@ -2705,7 +2709,7 @@ def _extract_django_pattern_call(
     if fn_node is None:
         return None
     fn_text = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
-    target = resolver.resolve(module_name, fn_text)
+    target = resolver.resolve_django_symbol(module_name, fn_text)
     if target is None:
         return None
     if target[0] == "external" and target[1] in _DJANGO_PATH_TARGETS:
@@ -2794,7 +2798,7 @@ def _django_include_arg(
     if fn_node is None:
         return None
     fn_text = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
-    target = resolver.resolve(module_name, fn_text)
+    target = resolver.resolve_django_symbol(module_name, fn_text)
     if target is not None and target[0] == "external" and target[1] in _DJANGO_INCLUDE_TARGETS:
         arg = _get_call_kwarg(node, source_bytes, ("arg",))
         return arg if arg is not None else _nth_positional_arg(node, 0)
@@ -2836,7 +2840,7 @@ def _resolve_django_include_targets(
         txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
         if curr.type == "attribute" and txt.endswith(".urls"):
             recv_txt = txt[: -len(".urls")]
-            recv_t = resolver.resolve(module_name, recv_txt)
+            recv_t = resolver.resolve_django_symbol(module_name, recv_txt)
             if recv_t is not None and recv_t[0] == "internal":
                 rk = resolver.target_kind(recv_t)
                 if rk in ("drf_router", "ninja"):
@@ -3004,7 +3008,7 @@ def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
     for var_name, api_var in facts.ninja_url_links:
         if var_name != "urlpatterns" and var_name not in facts.django_pattern_nodes:
             continue
-        api_target = resolver.resolve(module_name, api_var)
+        api_target = resolver.resolve_django_symbol(module_name, api_var)
         if api_target is not None and api_target[0] == "internal":
             resolver.record_mount(
                 ("internal", module_name, var_name), api_target, "django_include", "", []
