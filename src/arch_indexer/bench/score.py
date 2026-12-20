@@ -458,9 +458,16 @@ def score_repo(
     ex = key_data.get("exhaustive") or {}
     audit_scores, unadj = _score_audit(key_data, audit_payload)
     changelog = key_data.get("key_changelog", [])
+    http_scores = _score_http_routes(key_data.get("http_routes", []), eroutes)
+    diags = graph.get("coverage_diagnostics") or []
+    silent_miss = (
+        (http_scores["tp"] + http_scores["fn"]) > 0
+        and http_scores["recall"] < 0.50
+        and len(diags) == 0
+    )
     return {
         "scores": {
-            "http_routes": _score_http_routes(key_data.get("http_routes", []), eroutes),
+            "http_routes": http_scores,
             "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
             "data_stores": _score_boundaries(
                 key_data.get("data_stores", []),
@@ -481,4 +488,5 @@ def score_repo(
         ),
         "unadjudicated_count": unadj,
         "key_changelog_count": len(changelog) if isinstance(changelog, list) else 0,
+        "silent_miss": silent_miss,
     }
