@@ -401,6 +401,7 @@ def test_csharp_allow_anonymous_not_flagged_unprotected(tmp_path: Path, capsys) 
         "var app = builder.Build();\n"
         'var api = app.MapGroup("/api/v1.1").RequireAuthorization();\n'
         'api.MapPost("/public-webhook-alt", () => "ok").AllowAnonymous();\n'
+        'api.MapPost("/admin-action", () => "ok");\n'
         "app.Run();\n",
         encoding="utf-8",
     )
