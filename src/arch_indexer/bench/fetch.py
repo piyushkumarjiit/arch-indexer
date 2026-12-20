@@ -11,7 +11,18 @@ from pathlib import Path
 from typing import Any
 
 VALID_TRACKS = frozenset(
-    {"core", "rust", "csharp", "holdout", "core_v2", "holdout_v2", "holdout_csharp"}
+    {
+        "core",
+        "rust",
+        "csharp",
+        "holdout",
+        "core_v2",
+        "holdout_v2",
+        "holdout_csharp",
+        "holdout_v3a",
+        "holdout_v3b",
+        "holdout_v3_wild",
+    }
 )
 VALID_SIZES = frozenset({"small", "medium", "large"})
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -31,6 +42,7 @@ class CorpusEntry:
     license: str
     key_path: str
     key_sha256: str
+    role: str = ""
 
 
 def _validate_entry(raw: dict[str, Any], idx: int) -> CorpusEntry:
@@ -63,6 +75,7 @@ def _validate_entry(raw: dict[str, Any], idx: int) -> CorpusEntry:
         license=lic,
         key_path=str(raw.get("key_path", "")).strip(),
         key_sha256=str(raw.get("key_sha256", "")).strip(),
+        role=str(raw.get("role", "")).strip(),
     )
 
 

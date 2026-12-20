@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from arch_indexer.bench.reach_bench import benchmark_reach
 from arch_indexer.bench.score import score_repo, verify_key_sha256
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.source_scope import is_test_path, is_tool_config_file
+from arch_indexer.core.store import IndexStore
 from arch_indexer.core.toolchain import get_repo_files
 
 _EDIT_SNIPPETS: dict[str, str] = {
@@ -212,13 +214,14 @@ def _run_index(
     timeout_sec: int,
     *,
     force_full: bool = False,
+    offline: bool = True,
     rss_file: Path | None = None,
 ) -> tuple[int, float, float | None, bool, str]:
     cmd = [
         *prefix,
         "index",
         str(repo_dir),
-        "--offline",
+        *(["--offline"] if offline else []),
         "--unit-timeout-sec",
         "120",
         "--cache-dir",
@@ -243,6 +246,8 @@ def _run_single_edit_check(
     rel_path: str,
     kind: str,
     timeout_sec: int,
+    *,
+    offline: bool = True,
 ) -> dict[str, Any]:
     target = inc_repo / rel_path
     if kind == "return_type":
@@ -252,7 +257,9 @@ def _run_single_edit_check(
         with target.open("a", encoding="utf-8") as fh:
             fh.write(_EDIT_SNIPPETS[target.suffix])
 
-    rc, _, _, timed_out, _ = _run_index(prefix, inc_repo, inc_cache, inc_docs, timeout_sec)
+    rc, _, _, timed_out, _ = _run_index(
+        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, offline=offline
+    )
     if timed_out or rc not in (0, 2):
         return {
             "file": rel_path,
@@ -264,7 +271,7 @@ def _run_single_edit_check(
         shutil.rmtree(full_repo)
     shutil.copytree(inc_repo, full_repo, symlinks=True)
     rc, _, _, timed_out, _ = _run_index(
-        prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True
+        prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True, offline=offline
     )
     if timed_out or rc not in (0, 2):
         return {
@@ -294,6 +301,7 @@ def _check_edit_equivalence(
     *,
     edit_sample: int = 1,
     edit_seed: int = 0,
+    offline: bool = True,
 ) -> dict[str, Any]:
     base_dir = scratch_dir / "edit-check"
     inc_repo = base_dir / "inc" / entry.slug
@@ -311,7 +319,7 @@ def _check_edit_equivalence(
     full_docs = _clean_dir(base_dir / "docs-full" / entry.slug)
 
     rc, _, _, timed_out, _ = _run_index(
-        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, force_full=True
+        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, force_full=True, offline=offline
     )
     if timed_out or rc not in (0, 2):
         return {"passed": False, "reason": f"initial edit-check index failed (rc={rc})"}
@@ -334,6 +342,7 @@ def _check_edit_equivalence(
             str(target.relative_to(inc_repo)),
             "append",
             timeout_sec,
+            offline=offline,
         )
         return {"passed": res["passed"], "edited_file": res["file"], "reason": res["reason"]}
 
@@ -381,6 +390,7 @@ def _check_edit_equivalence(
             rel_path,
             kind,
             timeout_sec,
+            offline=offline,
         )
         sample_results.append(res)
 
@@ -396,6 +406,34 @@ def _check_edit_equivalence(
     }
 
 
+def _resolve_keys_dir_entry(entry: CorpusEntry, keys_dir: Path) -> CorpusEntry:
+    """Resolve and SHA-verify ``entry.key_path`` from ``keys_dir``."""
+    direct = keys_dir / entry.track / f"{entry.slug}.json"
+    if direct.is_file():
+        key_file = direct
+    else:
+        matches = sorted(p for p in keys_dir.rglob(f"{entry.slug}.json") if p.is_file())
+        if not matches:
+            raise FileNotFoundError(f"Missing key for {entry.slug!r} under {keys_dir}")
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous key for {entry.slug!r} under {keys_dir}: {matches}")
+        key_file = matches[0]
+    verify_key_sha256(key_file, entry.key_sha256)
+    return replace(entry, key_path=str(key_file))
+
+
+def _read_unit_tiers(db_path: Path) -> dict[str, int]:
+    """Count indexed units by tier from ``index.db``."""
+    if not db_path.exists():
+        return {}
+    counts: dict[str, int] = {}
+    with IndexStore(db_path) as store:
+        for rec in store.get_unit_records():
+            tier_name = str(rec.get("tier") or "unknown")
+            counts[tier_name] = counts.get(tier_name, 0) + 1
+    return counts
+
+
 def benchmark_repo(
     entry: CorpusEntry,
     scratch_dir: Path,
@@ -405,16 +443,25 @@ def benchmark_repo(
     repo_root: Path | None = None,
     edit_sample: int = 1,
     edit_seed: int = 0,
+    tier1: bool = False,
 ) -> dict[str, Any]:
-    """Run the full deterministic Tier-2 benchmark pipeline for a single repo."""
+    """Run the full deterministic benchmark pipeline for a single repo."""
     prefix = cmd_prefix or [sys.executable, "-m", "arch_indexer.cli"]
+    offline = not tier1
     repo_dir, _ = fetch_repo(entry, scratch_dir)
     cache_dir = _clean_dir(scratch_dir / "cache" / entry.slug)
     docs_dir = _clean_dir(scratch_dir / "docs" / entry.slug)
     rss_file = scratch_dir / "rss" / f"{entry.slug}.txt"
 
     rc, wall, rss, timed_out, err = _run_index(
-        prefix, repo_dir, cache_dir, docs_dir, timeout_sec, force_full=True, rss_file=rss_file
+        prefix,
+        repo_dir,
+        cache_dir,
+        docs_dir,
+        timeout_sec,
+        force_full=True,
+        offline=offline,
+        rss_file=rss_file,
     )
     cold_base = {"exit_code": rc, "wall_time_sec": wall, "peak_rss_mb": rss}
     if timed_out or rc not in (0, 2):
@@ -435,7 +482,9 @@ def benchmark_repo(
         "edges": len(graph.get("edges", [])),
     }
 
-    rc2, _, _, timed_out2, _ = _run_index(prefix, repo_dir, cache_dir, docs_dir, timeout_sec)
+    rc2, _, _, timed_out2, _ = _run_index(
+        prefix, repo_dir, cache_dir, docs_dir, timeout_sec, offline=offline
+    )
     delta_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_delta_json
     delta_counts = json.loads(delta_path.read_text(encoding="utf-8")).get("counts", {})
     noop_ok = (
@@ -453,6 +502,7 @@ def benchmark_repo(
         timeout_sec,
         edit_sample=edit_sample,
         edit_seed=edit_seed,
+        offline=offline,
     )
 
     audit_cmd = [
@@ -489,6 +539,7 @@ def benchmark_repo(
     if a_to or a_rc != 0:
         failures.append(f"check-arch failed (rc={a_rc})")
 
+    db_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_db
     result: dict[str, Any] = {
         "slug": entry.slug,
         "track": entry.track,
@@ -498,6 +549,7 @@ def benchmark_repo(
         "incremental_noop": {"passed": noop_ok, "counts": delta_counts},
         "edit_equivalence": edit_eq,
         "ai_audit": audit_info,
+        "unit_tiers": _read_unit_tiers(db_path),
     }
 
     if entry.key_path:
@@ -507,7 +559,6 @@ def benchmark_repo(
         )
         if entry.key_sha256 or key_file.exists():
             key_data = verify_key_sha256(key_file, entry.key_sha256)
-            db_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_db
             result.update(
                 score_repo(key_data, graph=graph, db_path=db_path, audit_payload=audit_payload)
             )
@@ -533,9 +584,13 @@ def run_benchmark(
     cmd_prefix: list[str] | None = None,
     edit_sample: int = 1,
     edit_seed: int = 0,
+    keys_dir: Path | None = None,
+    tier1: bool = False,
 ) -> dict[str, Any]:
     """Execute benchmark over selected corpus entries and write schema v2.1 JSON."""
     entries = load_corpus(corpus_path, track=track, repos=repos)
+    if keys_dir is not None:
+        entries = [_resolve_keys_dir_entry(e, keys_dir) for e in entries]
     resolved_corpus = corpus_path.resolve()
     repo_root = (
         resolved_corpus.parent.parent if resolved_corpus.parent.name == "benchmarks" else Path.cwd()
@@ -551,6 +606,7 @@ def run_benchmark(
                 repo_root=repo_root,
                 edit_sample=edit_sample,
                 edit_seed=edit_seed,
+                tier1=tier1,
             )
         except Exception as exc:
             results[e.slug] = {
@@ -563,7 +619,7 @@ def run_benchmark(
     key_changelog_total = sum(int(r.get("key_changelog_count", 0)) for r in results.values())
     payload: dict[str, Any] = {
         "schema_version": "2.1",
-        "tier": "2-only",
+        "tier": "1-with-2-fallback" if tier1 else "2-only",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "host": {
             "nproc": os.cpu_count() or 1,
@@ -604,6 +660,17 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="RNG seed for --edit-sample file selection (default: 0)",
     )
+    parser.add_argument(
+        "--keys-dir",
+        type=Path,
+        default=None,
+        help="Directory containing blind key JSON files (<dir>/<track>/<slug>.json)",
+    )
+    parser.add_argument(
+        "--tier1",
+        action="store_true",
+        help="Allow Tier-1 SCIP indexing (omit --offline) with Tier-2 fallback",
+    )
     args = parser.parse_args(argv)
 
     repo_list = [r.strip() for r in args.repos.split(",") if r.strip()] if args.repos else None
@@ -616,6 +683,8 @@ def main(argv: list[str] | None = None) -> int:
         timeout_sec=args.timeout_sec,
         edit_sample=args.edit_sample,
         edit_seed=args.edit_seed,
+        keys_dir=args.keys_dir,
+        tier1=args.tier1,
     )
     if args.compare:
         baseline = json.loads(args.compare.read_text(encoding="utf-8"))
