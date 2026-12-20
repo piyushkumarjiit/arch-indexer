@@ -1061,3 +1061,49 @@ def test_unrelated_import_with_same_simple_name_does_not_match_store_type(tmp_pa
     got = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
     assert ("src.ui.app.initRedux", "ds:sqlite", "src/ui/app.ts", 5) not in got
     assert ("src.api.handler.initDb", "ds:sqlite", "src/api/handler.ts", 5) in got
+
+
+def test_rust_std_fs_calls_emit_filesystem_edges_end_to_end(tmp_path: Path) -> None:
+    """Rust ``std::fs`` calls reach the ``builtin:cargo.std.fs`` rule in a real index.
+
+    Oracle: ``std::fs`` is Rust's stdlib filesystem module (doc.rust-lang.org/std/fs), so
+    both the fully qualified ``std::fs::write`` and ``use std::fs; fs::read_to_string``
+    forms touch the filesystem. ``std::env::var`` is not filesystem I/O and must stay
+    unattributed, so a plugin that let every ``std`` call through would be rejected.
+    """
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "fsapp"\nversion = "0.1.0"\n\n[dependencies]\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "use std::fs;\n\n"
+        "pub fn save_qualified(body: &str) {\n"
+        '    std::fs::write("out.txt", body).unwrap();\n'
+        "}\n\n"
+        "pub fn load_imported() -> String {\n"
+        '    fs::read_to_string("in.txt").unwrap()\n'
+        "}\n\n"
+        "pub fn read_env() -> String {\n"
+        '    std::env::var("HOME").unwrap_or_default()\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    fs_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:filesystem"
+    }
+    assert any(s.endswith("save_qualified") for s in fs_sources), fs_sources
+    assert any(s.endswith("load_imported") for s in fs_sources), fs_sources
+    assert not any(s.endswith("read_env") for s in fs_sources), fs_sources
+    assert not any(
+        str(e.get("source", "")).endswith("read_env")
+        and str(e.get("target", "")).startswith(("ds:", "ext:"))
+        for e in graph.get("edges", [])
+    )
