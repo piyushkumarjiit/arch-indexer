@@ -813,6 +813,25 @@ class CSharpPlugin(LanguagePlugin):
                 )
             )
 
+        infra_artifacts: list[dict[str, Any]] = []
+        for ep in entrypoints:
+            if ep.pop("allow_anonymous", 0):
+                infra_artifacts.append(
+                    {
+                        "kind": "allow_anonymous_route",
+                        "file_path": ep["file_path"],
+                        "line": ep["line"],
+                        "summary_json": json.dumps(
+                            {
+                                "method": ep.get("method") or "",
+                                "route": ep.get("route_or_trigger") or "",
+                                "symbol_fqname": ep.get("symbol_fqname") or "",
+                            },
+                            sort_keys=True,
+                        ),
+                    }
+                )
+
         return IndexResult(
             unit_id=unit.unit_id,
             tier=IndexingTier.TIER2,
@@ -825,7 +844,7 @@ class CSharpPlugin(LanguagePlugin):
             symbols=symbol_records,
             references=references,
             entrypoints=entrypoints,
-            infra_artifacts=[],
+            infra_artifacts=infra_artifacts,
             facts=facts,
             symbol_relations=relations,
         )
@@ -1342,13 +1361,19 @@ def _extract_controller_entrypoints(
             class_versions = list(meta["api_versions"])
             break
 
-    if not class_meta.get(type_fq, {}).get("allow_anon"):
+    class_allow_anon = False
+    if class_meta.get(type_fq, {}).get("allow_anon"):
+        class_allow_anon = True
+    else:
         for anc in reversed(ancestors):
             meta = class_meta.get(anc, {})
             if meta.get("allow_anon"):
                 auth_chain.clear()
+                class_allow_anon = True
             else:
                 auth_chain.extend(meta.get("auth", ()))
+                if meta.get("auth"):
+                    class_allow_anon = False
 
     ctrl_token = tname[:-10] if tname.endswith("Controller") and len(tname) > 10 else tname
     for member, m_attrs in method_nodes:
@@ -1365,12 +1390,11 @@ def _extract_controller_entrypoints(
 
         if any(a["name"] == "AllowAnonymous" for a in m_attrs):
             auth_symbols: list[str] = []
+            allow_anon = True
         else:
-            auth_symbols = list(
-                dict.fromkeys(
-                    [*auth_chain, *(a["raw"] for a in m_attrs if a["name"] == "Authorize")]
-                )
-            )
+            method_auth = [a["raw"] for a in m_attrs if a["name"] == "Authorize"]
+            auth_symbols = list(dict.fromkeys([*auth_chain, *method_auth]))
+            allow_anon = class_allow_anon and not method_auth
 
         verbs_and_templates: list[tuple[str, str]] = []
         route_templates: list[str] = []
@@ -1443,6 +1467,7 @@ def _extract_controller_entrypoints(
                             "col": m_col,
                             "symbol_fqname": m_fq,
                             "auth_symbols_json": auth_json,
+                            "allow_anonymous": 1 if allow_anon else 0,
                         }
                     )
 
@@ -1573,6 +1598,7 @@ def _extract_minimal_api_entrypoints(
         auth_json = json.dumps(final_auth)
         for ep in pending_routes:
             ep["auth_symbols_json"] = auth_json
+            ep["allow_anonymous"] = 1 if allow_anon else 0
         if (
             not pending_routes
             and base_recv is not None

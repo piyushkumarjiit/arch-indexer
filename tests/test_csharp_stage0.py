@@ -322,3 +322,111 @@ def test_csharp_api_version_backslash_literal_and_ef_attr_brackets(tmp_path: Pat
     dead_paths = {m["path"] for m in report.get("dead_modules", [])}
     assert "src/Global.Migrations" not in dead_paths
     assert "src/Comma.Migrations" in dead_paths
+
+
+def test_csharp_allow_anonymous_not_flagged_unprotected(tmp_path: Path, capsys) -> None:
+    (tmp_path / "App.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Web">\n'
+        "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AccountController.cs").write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Asp.Versioning;\n\n"
+        "namespace App.Controllers;\n\n"
+        "[ApiController]\n"
+        '[Route("api/v{version:apiVersion}/[controller]")]\n'
+        '[ApiVersion("1.1")]\n'
+        "[Authorize]\n"
+        "public class AccountController : ControllerBase\n"
+        "{\n"
+        "    [HttpPost]\n"
+        "    [AllowAnonymous]\n"
+        '    [Route("Login2FA")]\n'
+        "    public IActionResult Login2FA() => Ok();\n\n"
+        "    [HttpPost]\n"
+        "    [AllowAnonymous]\n"
+        '    [Route("LoginRecoveryCode")]\n'
+        "    public IActionResult LoginRecoveryCode() => Ok();\n\n"
+        "    [HttpPost]\n"
+        '    [Route("ChangePassword")]\n'
+        "    public IActionResult ChangePassword() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "FirstSetupController.cs").write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Asp.Versioning;\n\n"
+        "namespace App.Controllers;\n\n"
+        "[ApiController]\n"
+        '[Route("api/v{version:apiVersion}/[controller]")]\n'
+        '[ApiVersion("1.1")]\n'
+        "[Authorize]\n"
+        "public class FirstSetupController : ControllerBase\n"
+        "{\n"
+        "    [HttpPost]\n"
+        "    [AllowAnonymous]\n"
+        '    [Route("0")]\n'
+        "    public IActionResult CreateAdmin() => Ok();\n\n"
+        "    [HttpPost]\n"
+        '    [Route("Reset")]\n'
+        "    public IActionResult Reset() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "MixedController.cs").write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n\n"
+        "namespace App.Controllers;\n\n"
+        "[ApiController]\n"
+        '[Route("api/[controller]")]\n'
+        "public class MixedController : ControllerBase\n"
+        "{\n"
+        "    [HttpPost]\n"
+        "    [Authorize]\n"
+        '    [Route("Protected")]\n'
+        "    public IActionResult Protected() => Ok();\n\n"
+        "    [HttpPost]\n"
+        '    [Route("ForgotAuth")]\n'
+        "    public IActionResult ForgotAuth() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Program.cs").write_text(
+        "using Microsoft.AspNetCore.Builder;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "var app = builder.Build();\n"
+        'var api = app.MapGroup("/api/v1.1").RequireAuthorization();\n'
+        'api.MapPost("/public-webhook-alt", () => "ok").AllowAnonymous();\n'
+        'api.MapPost("/admin-action", () => "ok");\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    capsys.readouterr()
+    assert main(
+        [
+            "check-arch",
+            str(tmp_path),
+            "--ai-audit",
+            "--format",
+            "json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    ) in (0, 2, 3)
+    report = json.loads(capsys.readouterr().out)
+    unprotected = {
+        (r["method"], r["route"])
+        for r in (report.get("ai_audit") or {}).get("unprotected_mutating_routes", [])
+    }
+    assert ("POST", "/api/v1.1/Account/Login2FA") not in unprotected
+    assert ("POST", "/api/v1.1/Account/LoginRecoveryCode") not in unprotected
+    assert ("POST", "/api/v1.1/FirstSetup/0") not in unprotected
+    assert ("POST", "/api/v1.1/public-webhook-alt") not in unprotected
+    assert ("POST", "/api/Mixed/ForgotAuth") in unprotected
