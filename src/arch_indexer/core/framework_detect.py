@@ -138,7 +138,7 @@ _BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
         "plugin",
         "http",
         True,
-        ("spring-boot-starter-web", "spring-webmvc", "spring-web"),
+        ("spring-boot-starter-web", "spring-boot-starter-webmvc", "spring-webmvc", "spring-web"),
         "maven",
     ),
     BuiltinFrameworkSpec(
@@ -223,7 +223,8 @@ _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
         "github.com/revel/revel=revel github.com/kataras/iris=iris "
         "github.com/julienschmidt/httprouter=httprouter github.com/valyala/fasthttp=fasthttp "
         "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen "
-        "github.com/pocketbase/pocketbase=pocketbase"
+        "github.com/pocketbase/pocketbase=pocketbase "
+        "ganigeorgiev.com/pocketbase/pocketbase=pocketbase"
     ),
     "maven": (
         "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
@@ -238,6 +239,11 @@ _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
 def builtin_framework_specs() -> tuple[BuiltinFrameworkSpec, ...]:
     """Return plugin-native and IDL-backed framework specs."""
     return _BUILTIN_FRAMEWORK_SPECS
+
+
+_IDL_FRAMEWORKS: frozenset[str] = frozenset(
+    spec.framework for spec in _BUILTIN_FRAMEWORK_SPECS if spec.source_kind == "idl"
+)
 
 
 _PEP503_RE = re.compile(r"[-_.]+")
@@ -637,6 +643,25 @@ def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[
 
 
 _LOW_ROUTE_COVERAGE_MIN_FILES = 4
+_LOW_ROUTE_CALL_MAX_EXTRACTED = 10
+_ROUTE_CALL_HINT_RE = re.compile(
+    r"(?:^\s*@\s*\w+\.(?:get|post|put|patch|delete|head|options|route)\s*\("
+    r"|\.(?:add_get|add_post|add_put|add_patch|add_delete|add_head|add_options|add_route)\s*\()",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _has_in_file_under_extraction(repo_root: Path, route_files: set[str], route_count: int) -> bool:
+    """Return True when a small-route unit has >= 4 route-call hints and < 25% extracted."""
+    if route_count <= 0 or route_count > _LOW_ROUTE_CALL_MAX_EXTRACTED or not route_files:
+        return False
+    call_count = 0
+    for rel in sorted(route_files):
+        text = _read_text(repo_root / rel, max_bytes=1 << 20)
+        if text is None:
+            continue
+        call_count += len(_ROUTE_CALL_HINT_RE.findall(text))
+    return call_count >= _LOW_ROUTE_COVERAGE_MIN_FILES and route_count * 4 < call_count
 
 
 def _strict_route_keyword_files(unit_files: list[str]) -> list[str]:
@@ -694,17 +719,23 @@ def detect_framework_coverage(
 
     http_routes_by_unit: dict[str, int] = {}
     http_route_files_by_unit: dict[str, set[str]] = {}
+    http_all_route_files_by_unit: dict[str, set[str]] = {}
     for ep in entrypoint_rows:
         if str(ep.get("kind") or "").lower() != "http":
             continue
-        ep_file = str(ep.get("file_path") or "")
+        orig_file = str(ep.get("file_path") or "")
+        ep_file = orig_file
         uid = file_to_unit.get(ep_file)
+        resolved_via_symbol = False
         if not uid and (sym := str(ep.get("symbol_fqname") or "")):
             ep_file = symbol_to_file.get(sym, "")
             uid = file_to_unit.get(ep_file)
+            resolved_via_symbol = bool(uid)
         if uid:
             http_routes_by_unit[uid] = http_routes_by_unit.get(uid, 0) + 1
-            http_route_files_by_unit.setdefault(uid, set()).add(ep_file)
+            http_all_route_files_by_unit.setdefault(uid, set()).add(ep_file)
+            if not (resolved_via_symbol and orig_file):
+                http_route_files_by_unit.setdefault(uid, set()).add(ep_file)
 
     manifest_hits, manifest_dirs = _scan_manifests(repo_root)
     if not manifest_hits:
@@ -738,19 +769,37 @@ def detect_framework_coverage(
 
     diagnostics: list[dict[str, Any]] = []
     for uid, closest in unit_closest_hits.items():
-        has_routes = http_routes_by_unit.get(uid, 0) > 0
+        route_count = http_routes_by_unit.get(uid, 0)
+        has_routes = route_count > 0
         strict_files = _strict_route_keyword_files(unit_files[uid])
-        route_files = http_route_files_by_unit.get(uid, set())
-        covered_strict = sum(1 for f in strict_files if f in route_files)
-        # Emit low_route_coverage when >= 4 strict keyword files and < 25% emit routes.
-        is_low_coverage = len(
-            strict_files
-        ) >= _LOW_ROUTE_COVERAGE_MIN_FILES and covered_strict * 4 < len(strict_files)
+        direct_route_files = http_route_files_by_unit.get(uid, set())
+        all_route_files = http_all_route_files_by_unit.get(uid, set())
+
+        def _is_low_coverage(
+            route_files: set[str],
+            strict_files: list[str] = strict_files,
+            route_count: int = route_count,
+        ) -> bool:
+            covered_strict = sum(1 for f in strict_files if f in route_files)
+            # Emit low_route_coverage when >= 4 strict keyword files and < 25% emit routes,
+            # or when a single/few-file router extracts < 25% of its route-registration calls.
+            return (
+                len(strict_files) >= _LOW_ROUTE_COVERAGE_MIN_FILES
+                and covered_strict * 4 < len(strict_files)
+            ) or _has_in_file_under_extraction(repo_root, route_files, route_count)
+
+        low_direct = _is_low_coverage(direct_route_files)
+        low_all = (
+            low_direct
+            if all_route_files == direct_route_files
+            else _is_low_coverage(all_route_files)
+        )
         seen_fw: set[str] = set()
         candidates = _candidate_route_files(unit_files[uid])
         for hit in sorted(closest, key=lambda h: (h.framework, h.file, h.line)):
             if hit.framework in seen_fw:
                 continue
+            is_low_coverage = low_all if hit.framework in _IDL_FRAMEWORKS else low_direct
             if not hit.supported:
                 reason = "unsupported_framework"
             elif is_low_coverage:

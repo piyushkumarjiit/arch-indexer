@@ -277,12 +277,19 @@ def _arg_nodes(args_node: Node | None) -> list[Node]:
     return [c for c in args_node.named_children if c.type != "comment"]
 
 
+def _strip_go_exact_suffix(path: str) -> str:
+    """Strip Go 1.22 ServeMux trailing ``/{$}`` exact-match suffix."""
+    if path.endswith("/{$}"):
+        return "/" if len(path) == 4 else path[:-4]
+    return path
+
+
 def _split_http_pattern(pattern: str) -> tuple[str | None, str]:
     """Parse Go 1.22+ ``'METHOD /path'`` patterns, falling back to ``(None, pattern)``."""
     m = _HTTP_METHOD_PREFIX_RE.match(pattern.strip())
     if m:
-        return m.group(1), m.group(2).strip()
-    return None, pattern
+        return m.group(1), _strip_go_exact_suffix(m.group(2).strip())
+    return None, _strip_go_exact_suffix(pattern)
 
 
 def _first_result_type(result_node: Node | None, source_bytes: bytes) -> str:
