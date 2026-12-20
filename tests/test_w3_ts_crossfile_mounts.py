@@ -157,3 +157,90 @@ def test_express_string_const_prefixes_and_cjs_exports(tmp_path: Path) -> None:
         ("GET", "/api/v1/users"),
         ("GET", "/health"),
     }
+
+
+def test_express_readdir_self_mount_and_join_variants(tmp_path: Path) -> None:
+    (tmp_path / "src" / "api").mkdir(parents=True)
+    (tmp_path / "src" / "api" / "users.ts").write_text(
+        "import { Router } from 'express';\n"
+        "const router = Router();\n"
+        "router.get('/users', (req, res) => res.json([]));\n"
+        "export default router;\n"
+    )
+    (tmp_path / "src" / "api" / "index.ts").write_text(
+        "import { Router } from 'express';\n"
+        "import { readdirSync } from 'fs';\n"
+        "const apiRouter = Router();\n"
+        "readdirSync(__dirname).forEach((f) => {\n"
+        "  const mod = require(f);\n"
+        "  const router = mod.default || mod;\n"
+        "  apiRouter.use(router);\n"
+        "});\n"
+        "export default apiRouter;\n"
+    )
+    (tmp_path / "src" / "v2").mkdir(parents=True)
+    (tmp_path / "src" / "v2" / "ping.ts").write_text(
+        "import { Router } from 'express';\n"
+        "const router = Router();\n"
+        "router.get('/ping', (req, res) => res.send('pong'));\n"
+        "export default router;\n"
+    )
+    (tmp_path / "src" / "server.ts").write_text(
+        "import express from 'express';\n"
+        "import path from 'path';\n"
+        "import { readdirSync } from 'fs';\n"
+        "import apiRouter from './api';\n"
+        "const app = express();\n"
+        "app.use('/api', apiRouter);\n"
+        "readdirSync(path.join(__dirname, '/v2')).forEach((f) => {\n"
+        "  const mod = require(path.join(__dirname, '/v2', f));\n"
+        "  const router = mod.default || mod;\n"
+        "  app.use('/v2', router);\n"
+        "});\n"
+    )
+    routes = _index_ts(tmp_path)
+    by_key = {(r["method"], r["route_or_trigger"]) for r in routes}
+    assert by_key == {
+        ("GET", "/api/users"),
+        ("GET", "/v2/ping"),
+    }
+
+
+def test_express_const_prefix_partial_unit_and_barrel(tmp_path: Path) -> None:
+    (tmp_path / "constants.ts").write_text("export const BASE_PREFIX = '/api';\n")
+    (tmp_path / "barrel.ts").write_text(
+        "export { BASE_PREFIX as API_PREFIX } from './constants';\n"
+    )
+    app_file = tmp_path / "app.ts"
+    app_file.write_text(
+        "import express from 'express';\n"
+        "import { API_PREFIX } from './barrel';\n"
+        "const app = express();\n"
+        "const router = express.Router();\n"
+        "router.get('/items', (req, res) => res.json([]));\n"
+        "app.use(API_PREFIX, router);\n"
+    )
+    unit = IndexUnit(
+        unit_id="ts:partial",
+        name="partial",
+        language="typescript",
+        root_dir=tmp_path,
+        files=[app_file],
+    )
+    symbol_context = {
+        "fqnames": {"typescript": set()},
+        "names": {"typescript": {}},
+        "files": {"constants.ts", "barrel.ts", "app.ts"},
+    }
+    res = TypeScriptPlugin().index_unit_tier2(unit, symbol_context)
+    routes = [ep for ep in res.entrypoints if ep["kind"] == "http"]
+    assert {(r["method"], r["route_or_trigger"]) for r in routes} == {("GET", "/api/items")}
+
+
+def test_koa_default_chained_router_not_emitted_as_express(tmp_path: Path) -> None:
+    (tmp_path / "koa_routes.ts").write_text(
+        "import Router from '@koa/router';\n"
+        "export default Router().get('/users', (ctx) => { ctx.body = []; });\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes == []

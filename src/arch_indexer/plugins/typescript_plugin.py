@@ -2893,10 +2893,12 @@ def _express_call_info(
 
 
 def _resolve_dir_expr(dir_node: Node | None, curr_dir: str, source_bytes: bytes) -> str | None:
-    """Resolve ``path.join(__dirname, 'api')`` or ``'./api'`` relative to ``curr_dir``."""
+    """Resolve ``path.join(__dirname, 'api')``, ``__dirname``, or ``'./api'``."""
     dir_node = _unwrap_ts_value(dir_node)
     if dir_node is None:
         return None
+    if _get_node_text(dir_node, source_bytes).strip() == "__dirname":
+        return _normalize_rel_dir(curr_dir)
     lit = _string_value(dir_node, source_bytes)
     if lit is not None:
         return _normalize_rel_dir(posixpath.join(curr_dir, lit))
@@ -2914,7 +2916,7 @@ def _resolve_dir_expr(dir_node: Node | None, curr_dir: str, source_bytes: bytes)
                     s = _string_value(a, source_bytes)
                     if s is None:
                         return None
-                    parts.append(s)
+                    parts.append(s.lstrip("/") if parts else s)
             if parts:
                 return _normalize_rel_dir(posixpath.join(*parts))
     return None
@@ -4095,6 +4097,29 @@ class TypeScriptPlugin(LanguagePlugin):
             rel_path: _collect_module_const_strings(tree.root_node, source_bytes)
             for rel_path, _mod, source_bytes, tree in parsed_files
         }
+
+        def _get_exported_consts(target_rel: str) -> dict[str, str]:
+            cached = exported_consts_by_file.get(target_rel)
+            if cached is not None:
+                return cached
+            exported_consts_by_file[target_rel] = {}
+            if (
+                not target_rel.endswith(TS_EXTENSIONS)
+                or is_excluded_by_scope(target_rel, scope_options)
+                or is_minified_or_bundled_js(target_rel)
+            ):
+                return exported_consts_by_file[target_rel]
+            try:
+                target_bytes = (repo_root / target_rel).read_bytes()
+            except OSError:
+                return exported_consts_by_file[target_rel]
+            if is_minified_or_bundled_js(target_rel, target_bytes):
+                return exported_consts_by_file[target_rel]
+            target_tree = self._get_parser_for_path(target_rel).parse(target_bytes)
+            exported_consts_by_file[target_rel] = _collect_module_const_strings(
+                target_tree.root_node, target_bytes
+            )
+            return exported_consts_by_file[target_rel]
         nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
@@ -4124,7 +4149,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
                 barrel_target_resolver=_barrel_target_resolver,
-                exported_consts_by_file=exported_consts_by_file,
+                exported_consts_resolver=_get_exported_consts,
                 ts_resolver=ts_resolver,
                 cjs_defaults=cjs_defaults,
                 express_mounts=express_mounts,
@@ -4182,7 +4207,7 @@ class TypeScriptPlugin(LanguagePlugin):
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
         barrel_target_resolver: Callable[[str, str | None], tuple[str, str | None]] | None = None,
-        exported_consts_by_file: dict[str, dict[str, str]] | None = None,
+        exported_consts_resolver: Callable[[str], dict[str, str]] | None = None,
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
@@ -4209,7 +4234,7 @@ class TypeScriptPlugin(LanguagePlugin):
         is_koa_only = bool(_KOA_MODULE_MARKER.search(source_bytes) and not has_express_module)
         scan_fastify = not is_test and b"astify" in source_bytes
         imported_consts: dict[str, str] = {}
-        if exported_consts_by_file and (scan_fastify or not is_test):
+        if exported_consts_resolver is not None and (scan_fastify or not is_test):
             for child in root.children:
                 if child.type == "import_statement":
                     s_node = child.child_by_field_name("source")
@@ -4217,17 +4242,24 @@ class TypeScriptPlugin(LanguagePlugin):
                         continue
                     imp_p = _get_node_text(s_node, source_bytes).strip("'\"`")
                     ok, r_path, _ = _resolve_ts_import(imp_p, curr_dir, known_files, ts_resolver)
-                    if ok and r_path in exported_consts_by_file:
-                        file_c = exported_consts_by_file[r_path]
-                        sp_nodes, _ = _import_specifiers(child, source_bytes)
-                        for sp in sp_nodes:
-                            if sp.type == "import_specifier":
-                                nn = sp.child_by_field_name("name")
-                                an = sp.child_by_field_name("alias")
-                                sn = _get_node_text(nn or sp, source_bytes)
-                                ln = _get_node_text(an, source_bytes) if an else sn
-                                if sn in file_c:
-                                    imported_consts[ln] = file_c[sn]
+                    if not ok:
+                        continue
+                    sp_nodes, _ = _import_specifiers(child, source_bytes)
+                    for sp in sp_nodes:
+                        if sp.type == "import_specifier":
+                            nn = sp.child_by_field_name("name")
+                            an = sp.child_by_field_name("alias")
+                            sn = _get_node_text(nn or sp, source_bytes)
+                            ln = _get_node_text(an, source_bytes) if an else sn
+                            target_rel, target_sym = (
+                                barrel_target_resolver(r_path, sn)
+                                if barrel_target_resolver is not None
+                                else (r_path, sn)
+                            )
+                            resolved_sym = target_sym or sn
+                            file_c = exported_consts_resolver(target_rel)
+                            if resolved_sym in file_c:
+                                imported_consts[ln] = file_c[resolved_sym]
         module_consts = (
             _collect_module_const_strings(root, source_bytes, initial_consts=imported_consts)
             if (scan_fastify or not is_test)
@@ -4725,11 +4757,13 @@ class TypeScriptPlugin(LanguagePlugin):
                     )
                     if express_info is not None and (
                         express_info[0] in express_receivers
-                        or express_info[0] == "__default__"
                         or (
                             not is_hono_only
                             and not is_koa_only
-                            and _is_express_receiver(express_info[0], express_receivers)
+                            and (
+                                express_info[0] == "__default__"
+                                or _is_express_receiver(express_info[0], express_receivers)
+                            )
                         )
                     ):
                         express_recv, http_method, route_call_path = express_info
@@ -4820,16 +4854,8 @@ class TypeScriptPlugin(LanguagePlugin):
                                             for kf in sorted(known_files):
                                                 if (
                                                     posixpath.dirname(kf) == readdir_dir
-                                                    and kf.endswith(
-                                                        (
-                                                            ".ts",
-                                                            ".tsx",
-                                                            ".js",
-                                                            ".jsx",
-                                                            ".mjs",
-                                                            ".cjs",
-                                                        )
-                                                    )
+                                                    and kf != rel_path
+                                                    and kf.endswith(TS_EXTENSIONS)
                                                     and not is_test_path(kf)
                                                 ):
                                                     express_mounts.append(
