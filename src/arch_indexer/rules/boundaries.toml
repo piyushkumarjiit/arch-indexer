@@ -3180,18 +3180,7 @@ label = "Filesystem storage"
 ecosystems = ["cargo"]
 match = { package = "std.fs", anchor = "root" }
 confidence = "exact"
-examples = { positive = ["std.fs.read_to_string", "std.fs.OpenOptions.new"], negative = ["my_std_fs_helper", "my_std.fs.read_to_string"] }
-
-[[rule]]
-id = "builtin:cargo.std.fs.colon"
-kind = "data_store"
-boundary_kind = "filesystem"
-canonical = "filesystem"
-label = "Filesystem storage"
-ecosystems = ["cargo"]
-match = { token = "std::fs" }
-confidence = "exact"
-examples = { positive = ["std::fs::write"], negative = ["my_std_fs_helper"] }
+examples = { positive = ["std.fs.read_to_string", "std.fs.OpenOptions.new", "std::fs::write"], negative = ["my_std_fs_helper", "my_std.fs.read_to_string"] }
 
 [[rule]]
 id = "builtin:cargo.tokio.fs"

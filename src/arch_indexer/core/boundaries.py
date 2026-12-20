@@ -52,7 +52,7 @@ _NODE_FS_CALLS = frozenset(
     }
 )
 _PATHLIB_IO_METHODS = frozenset(
-    {"read_text", "read_bytes", "write_text", "write_bytes", "open", "unlink", "mkdir", "rmdir"}
+    {"read_text", "read_bytes", "write_text", "write_bytes", "unlink", "mkdir", "rmdir"}
 )
 _JS_TS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 _enclosing_symbol = resolve_enclosing_symbol
@@ -138,6 +138,7 @@ def _record_boundary_evidence(
             "canonical": canonical,
             "label": label,
             "evidence": set(),
+            "call_evidence": set(),
             "rule_ids": set(),
         },
     )
@@ -483,6 +484,7 @@ def _collect_boundaries(
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
+        boundaries[target_id].setdefault("call_evidence", set()).add(f"{file_path}:{line}")
         if is_override:
             seen_call_arg_sites.add((file_path, int(line)))
 
@@ -564,6 +566,7 @@ def _collect_boundaries(
         if _is_suppressed_call_edge(callee, kind, rule_id, request_rules):
             continue
         _record_boundary_evidence(boundaries, classified, file_path, line)
+        boundaries[target_id].setdefault("call_evidence", set()).add(f"{file_path}:{line}")
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
             candidates.append(
@@ -959,6 +962,7 @@ def _repository_stores(
     skipped_files: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
+    direct_evidence = _snapshot_direct_store_evidence(boundaries)
     classify = _graph_token_classifier(rules, classifier)
     # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
@@ -1084,6 +1088,7 @@ def _repository_stores(
             symbols_by_file,
             ref_rows,
             boundaries=boundaries,
+            direct_evidence=direct_evidence,
         )
 
     # Collect methods declared directly on repository types and inherited repository calls.
@@ -1229,6 +1234,7 @@ def _repository_stores(
             symbols_by_file,
             ref_rows,
             boundaries=boundaries,
+            direct_evidence=direct_evidence,
             exclude_types=set(repo_stores),
         )
     )
@@ -1243,7 +1249,6 @@ _STORE_VAR_EXACT = frozenset(
         "sqlite",
         "pool",
         "conn",
-        "client",
         "repo",
         "storage",
         "kv",
@@ -1251,11 +1256,64 @@ _STORE_VAR_EXACT = frozenset(
     }
 )
 _STORE_VAR_SUFFIXES = ("_db", "db", "_store", "store", "_pool", "pool")
+_STORE_TYPE_SUFFIXES = (
+    "store",
+    "db",
+    "database",
+    "repo",
+    "repository",
+    "dao",
+    "storage",
+    "sqlite",
+    "pool",
+    "cache",
+    "kv",
+)
 
 
 def _is_store_var_name(name: str) -> bool:
     low = name.lower()
     return low in _STORE_VAR_EXACT or low.endswith(_STORE_VAR_SUFFIXES)
+
+
+def _is_store_type_name(name: str) -> bool:
+    low = name.lower()
+    return low.endswith(_STORE_TYPE_SUFFIXES)
+
+
+def _file_lang_group(file_path: str) -> str:
+    low = file_path.lower()
+    if low.endswith(".py"):
+        return "py"
+    if low.endswith(_JS_TS_SUFFIXES):
+        return "js"
+    if low.endswith(".rs"):
+        return "rs"
+    if low.endswith(".go"):
+        return "go"
+    if low.endswith((".java", ".kt", ".scala")):
+        return "jvm"
+    if low.endswith(".cs"):
+        return "cs"
+    return Path(low).suffix
+
+
+def _parent_dir(file_path: str) -> str:
+    return file_path.rsplit("/", 1)[0] if "/" in file_path else ""
+
+
+def _snapshot_direct_store_evidence(
+    boundaries: dict[str, dict[str, Any]],
+) -> dict[str, set[str]]:
+    snapshot: dict[str, set[str]] = {}
+    for target_id, rec in boundaries.items():
+        if rec.get("boundary") != "datastore" or target_id == "ds:sql-schema":
+            continue
+        if "call_evidence" in rec:
+            snapshot[target_id] = set(rec.get("call_evidence") or ())
+        else:
+            snapshot[target_id] = set(rec.get("evidence") or ())
+    return snapshot
 
 
 def _in_repo_store_wrappers(
@@ -1265,17 +1323,34 @@ def _in_repo_store_wrappers(
     ref_rows: list[dict[str, Any]],
     *,
     boundaries: dict[str, dict[str, Any]],
+    direct_evidence: dict[str, set[str]] | None = None,
     exclude_types: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Propagate in-repo datastore wrappers (classes/structs/singletons) to their call sites."""
     if not boundaries:
         return []
 
-    # Map (file_path, line) and file_path from direct datastore evidence.
+    evidence_by_target = (
+        direct_evidence
+        if direct_evidence is not None
+        else _snapshot_direct_store_evidence(boundaries)
+    )
+    call_sites = {
+        (row["file_path"], int(row["line"])) for row in ref_rows if row.get("ref_kind") == "call"
+    }
+    non_call_sites = {
+        (row["file_path"], int(row["line"]))
+        for row in ref_rows
+        if row.get("ref_kind") in ("type", "import")
+    } - call_sites
+
     stores_by_file: dict[str, list[tuple[str, str, str, str, str]]] = {}
     stores_by_symbol: dict[str, list[tuple[str, str, str, str, str]]] = {}
     for target_id, rec in boundaries.items():
         if rec.get("boundary") != "datastore" or target_id == "ds:sql-schema":
+            continue
+        ev_items = evidence_by_target.get(target_id)
+        if not ev_items:
             continue
         rule_ids = sorted(rec.get("rule_ids") or ())
         rule_id = rule_ids[0] if rule_ids else "builtin:inferred"
@@ -1286,14 +1361,17 @@ def _in_repo_store_wrappers(
             rec["label"],
             rule_id,
         )
-        for ev in rec.get("evidence") or ():
+        for ev in ev_items:
             fp, _, line_s = str(ev).rpartition(":")
             if not fp or not line_s.isdigit():
+                continue
+            line_num = int(line_s)
+            if (fp, line_num) in non_call_sites:
                 continue
             stores_by_file.setdefault(fp, [])
             if classified not in stores_by_file[fp]:
                 stores_by_file[fp].append(classified)
-            sym = _enclosing_symbol(symbols_by_file, fp, int(line_s))
+            sym = _enclosing_symbol(symbols_by_file, fp, line_num)
             if sym is not None:
                 stores_by_symbol.setdefault(sym["fqname"], [])
                 if classified not in stores_by_symbol[sym["fqname"]]:
@@ -1302,15 +1380,18 @@ def _in_repo_store_wrappers(
     if not stores_by_file:
         return []
 
-    # Identify in-repo store wrapper classes/structs and singleton variables.
     excluded = exclude_types or set()
     store_types: dict[str, list[tuple[str, str, str, str, str]]] = {}
-    store_type_by_name: dict[str, str] = {}
+    store_types_by_lang_name: dict[tuple[str, str], list[str]] = {}
+    all_type_counts: dict[tuple[str, str], int] = {}
     for sym in symbol_rows:
         if sym["kind"] not in ("class", "struct", "interface"):
             continue
+        lang = _file_lang_group(sym["file_path"])
+        key = (lang, sym["name"])
+        all_type_counts[key] = all_type_counts.get(key, 0) + 1
         fq = sym["fqname"]
-        if fq in excluded:
+        if fq in excluded or not _is_store_type_name(sym["name"]):
             continue
         matched: list[tuple[str, str, str, str, str]] = list(stores_by_symbol.get(fq, ()))
         prefix = fq + "."
@@ -1321,10 +1402,8 @@ def _in_repo_store_wrappers(
                         matched.append(item)
         if matched:
             store_types[fq] = matched
-            store_type_by_name.setdefault(sym["name"], fq)
+            store_types_by_lang_name.setdefault(key, []).append(fq)
 
-    # Map module dotted prefix -> file_path for files with direct datastore hits,
-    # so module-exported singletons (e.g. `export default db` in TS) not in symbol_rows resolve.
     mod_to_store_file: dict[str, str] = {}
     for fp in stores_by_file:
         stem = fp.rsplit(".", 1)[0]
@@ -1346,13 +1425,12 @@ def _in_repo_store_wrappers(
     if not store_types and not store_vars and not mod_to_store_file:
         return []
 
-    # Track per-file imported simple names so unqualified constructor calls (e.g. Python
-    # relative imports like `from state_store import AtomicJsonStore`) can be resolved.
-    imported_names_by_file: dict[str, set[str]] = {}
+    imported_by_file: dict[str, dict[str, list[str]]] = {}
     for row in ref_rows:
         if row.get("ref_kind") == "import":
             fq = row["symbol_fqname"]
-            imported_names_by_file.setdefault(row["file_path"], set()).add(fq.rsplit(".", 1)[-1])
+            simple = fq.rsplit(".", 1)[-1]
+            imported_by_file.setdefault(row["file_path"], {}).setdefault(simple, []).append(fq)
 
     candidates: list[dict[str, Any]] = []
     for row in ref_rows:
@@ -1368,7 +1446,7 @@ def _in_repo_store_wrappers(
             if owner in store_vars and store_vars[owner][0] != fp:
                 matched_stores = store_vars[owner][1]
             elif owner in store_types and symbols_by_fqname[owner]["file_path"] != fp:
-                matched_stores = store_types[owner]
+                matched_stores = stores_by_symbol.get(target_fq) or store_types[owner]
             elif "." in owner:
                 mod_prefix, _, var_name = owner.rpartition(".")
                 mod_file = mod_to_store_file.get(mod_prefix)
@@ -1376,13 +1454,27 @@ def _in_repo_store_wrappers(
                     matched_stores = stores_by_file[mod_file]
         elif target_fq in store_types and symbols_by_fqname[target_fq]["file_path"] != fp:
             matched_stores = store_types[target_fq]
-        elif target_fq in store_type_by_name and (
-            target_fq in imported_names_by_file.get(fp, ())
-            or row.get("ref_role") == RefRole.CONSTRUCTOR_CALL
-        ):
-            type_fq = store_type_by_name[target_fq]
-            if symbols_by_fqname[type_fq]["file_path"] != fp:
-                matched_stores = store_types[type_fq]
+        else:
+            lang = _file_lang_group(fp)
+            imported_fqs = imported_by_file.get(fp, {}).get(target_fq, ())
+            resolved_type: str | None = None
+            if imported_fqs:
+                for imp_fq in imported_fqs:
+                    if imp_fq in store_types:
+                        resolved_type = imp_fq
+                        break
+                if resolved_type is None:
+                    same_lang = store_types_by_lang_name.get((lang, target_fq), ())
+                    if len(same_lang) == 1 and all_type_counts.get((lang, target_fq), 0) == 1:
+                        resolved_type = same_lang[0]
+            elif row.get("ref_role") == RefRole.CONSTRUCTOR_CALL:
+                same_lang = store_types_by_lang_name.get((lang, target_fq), ())
+                if len(same_lang) == 1 and all_type_counts.get((lang, target_fq), 0) == 1:
+                    cand_fq = same_lang[0]
+                    if _parent_dir(symbols_by_fqname[cand_fq]["file_path"]) == _parent_dir(fp):
+                        resolved_type = cand_fq
+            if resolved_type is not None and symbols_by_fqname[resolved_type]["file_path"] != fp:
+                matched_stores = store_types[resolved_type]
 
         if not matched_stores:
             continue

@@ -463,9 +463,16 @@ def test_stdlib_fs_classify_as_applies_when_root_already_external_and_preserves_
             "ref_role": "method_call",
         },
         {
-            "symbol_fqname": "shelve.open",
+            "symbol_fqname": "os.unlink",
             "file_path": "app/cfg.py",
             "line": 15,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "dialog.open",
+            "file_path": "app/cfg.py",
+            "line": 18,
             "ref_kind": "call",
             "ref_role": "method_call",
         },
@@ -526,4 +533,352 @@ def test_stdlib_fs_classify_as_applies_when_root_already_external_and_preserves_
     assert ("app.main.upload_cookies", "ds:filesystem", "app/main.py", 8) in sources
     assert ("app.cfg.save_cfg", "ds:filesystem", "app/cfg.py", 9) in sources
     assert ("app.cfg.save_cfg", "ds:filesystem", "app/cfg.py", 15) in sources
-    assert "builtin:python.shelve" in boundaries["ds:filesystem"]["rule_ids"]
+    assert ("app.cfg.save_cfg", "ds:filesystem", "app/cfg.py", 18) not in sources
+    assert "builtin:python.os.unlink" in boundaries["ds:filesystem"]["rule_ids"]
+
+
+def test_in_repo_store_wrappers_precision_bounds(tmp_path: Path) -> None:
+    symbol_rows = [
+        # Non-store service class with one datastore method and one pure method
+        {
+            "fqname": "app.order.OrderService",
+            "name": "OrderService",
+            "kind": "class",
+            "file_path": "app/order.py",
+            "start_line": 1,
+            "end_line": 30,
+        },
+        {
+            "fqname": "app.order.OrderService.save",
+            "name": "save",
+            "kind": "method",
+            "file_path": "app/order.py",
+            "start_line": 5,
+            "end_line": 12,
+        },
+        {
+            "fqname": "app.order.OrderService.calculate_tax",
+            "name": "calculate_tax",
+            "kind": "method",
+            "file_path": "app/order.py",
+            "start_line": 15,
+            "end_line": 22,
+        },
+        {
+            "fqname": "app.api.checkout",
+            "name": "checkout",
+            "kind": "function",
+            "file_path": "app/api.py",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        # Multi-store wrapper class: read_sqlite touches sqlite, dump touches filesystem
+        {
+            "fqname": "app.dual_store.DualStore",
+            "name": "DualStore",
+            "kind": "class",
+            "file_path": "app/dual_store.py",
+            "start_line": 1,
+            "end_line": 30,
+        },
+        {
+            "fqname": "app.dual_store.DualStore.read_sqlite",
+            "name": "read_sqlite",
+            "kind": "method",
+            "file_path": "app/dual_store.py",
+            "start_line": 5,
+            "end_line": 12,
+        },
+        {
+            "fqname": "app.dual_store.DualStore.dump",
+            "name": "dump",
+            "kind": "method",
+            "file_path": "app/dual_store.py",
+            "start_line": 15,
+            "end_line": 22,
+        },
+        # Store struct in Rust vs unrelated UI Store constructor in TS
+        {
+            "fqname": "kanzo.store.Store",
+            "name": "Store",
+            "kind": "struct",
+            "file_path": "src/store.rs",
+            "start_line": 1,
+            "end_line": 30,
+        },
+        {
+            "fqname": "kanzo.store.Store.open",
+            "name": "open",
+            "kind": "method",
+            "file_path": "src/store.rs",
+            "start_line": 10,
+            "end_line": 20,
+        },
+        {
+            "fqname": "web.ui.App",
+            "name": "App",
+            "kind": "function",
+            "file_path": "web/ui/App.tsx",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        # Python store in app/ vs unimported constructor call in other_pkg/
+        {
+            "fqname": "app.state_store.StateStore",
+            "name": "StateStore",
+            "kind": "class",
+            "file_path": "app/state_store.py",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        {
+            "fqname": "app.state_store.StateStore.load",
+            "name": "load",
+            "kind": "method",
+            "file_path": "app/state_store.py",
+            "start_line": 5,
+            "end_line": 15,
+        },
+        {
+            "fqname": "other_pkg.view.render",
+            "name": "render",
+            "kind": "function",
+            "file_path": "other_pkg/view.py",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        # Generic `client` variable in a file with datastore call evidence
+        {
+            "fqname": "app.state_store.client",
+            "name": "client",
+            "kind": "variable",
+            "file_path": "app/state_store.py",
+            "start_line": 22,
+            "end_line": 22,
+        },
+    ]
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file: dict[str, list[dict[str, object]]] = {}
+    for sym in symbol_rows:
+        symbols_by_file.setdefault(str(sym["file_path"]), []).append(sym)
+
+    boundaries = {
+        "ds:sqlite": {
+            "boundary": "datastore",
+            "kind": "sql",
+            "canonical": "sqlite",
+            "label": "SQLite",
+            "evidence": {"app/order.py:8", "app/dual_store.py:8", "src/store.rs:12"},
+            "call_evidence": {"app/order.py:8", "app/dual_store.py:8", "src/store.rs:12"},
+            "rule_ids": {"builtin:cargo.rusqlite"},
+        },
+        "ds:filesystem": {
+            "boundary": "datastore",
+            "kind": "filesystem",
+            "canonical": "filesystem",
+            "label": "Filesystem storage",
+            "evidence": {"app/dual_store.py:18", "app/state_store.py:8"},
+            "call_evidence": {"app/dual_store.py:18", "app/state_store.py:8"},
+            "rule_ids": {"builtin:python.open"},
+        },
+    }
+    ref_rows = [
+        {
+            "symbol_fqname": "app.order.OrderService.calculate_tax",
+            "file_path": "app/api.py",
+            "line": 5,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "app.dual_store.DualStore.read_sqlite",
+            "file_path": "app/api.py",
+            "line": 8,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "app.state_store.client.get",
+            "file_path": "app/api.py",
+            "line": 10,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "Store",
+            "file_path": "web/ui/App.tsx",
+            "line": 6,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "constructor_call",
+        },
+        {
+            "symbol_fqname": "StateStore",
+            "file_path": "other_pkg/view.py",
+            "line": 6,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "constructor_call",
+        },
+    ]
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        [],
+        ref_rows,
+        [],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={},
+        boundaries=boundaries,
+    )
+    got = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
+    assert ("app.api.checkout", "ds:sqlite", "app/api.py", 5) not in got
+    assert ("app.api.checkout", "ds:sqlite", "app/api.py", 8) in got
+    assert ("app.api.checkout", "ds:filesystem", "app/api.py", 8) not in got
+    assert ("app.api.checkout", "ds:filesystem", "app/api.py", 10) not in got
+    assert ("web.ui.App", "ds:sqlite", "web/ui/App.tsx", 6) not in got
+    assert ("other_pkg.view.render", "ds:filesystem", "other_pkg/view.py", 6) not in got
+
+
+def test_import_only_and_repo_caller_evidence_do_not_propagate(tmp_path: Path) -> None:
+    symbol_rows = [
+        # File that only imports bun:sqlite (no call) and defines `db`
+        {
+            "fqname": "src.types.db",
+            "name": "db",
+            "kind": "variable",
+            "file_path": "src/types.ts",
+            "start_line": 5,
+            "end_line": 5,
+        },
+        {
+            "fqname": "src.pages.view",
+            "name": "view",
+            "kind": "function",
+            "file_path": "src/pages.ts",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        # Java repo + service wrapper named UserStore calling UserRepo
+        {
+            "fqname": "com.acme.UserRepo",
+            "name": "UserRepo",
+            "kind": "interface",
+            "file_path": "src/UserRepo.java",
+            "start_line": 1,
+            "end_line": 10,
+        },
+        {
+            "fqname": "com.acme.UserRepo.findAll",
+            "name": "findAll",
+            "kind": "method",
+            "file_path": "src/UserRepo.java",
+            "start_line": 3,
+            "end_line": 3,
+        },
+        {
+            "fqname": "com.acme.UserStore",
+            "name": "UserStore",
+            "kind": "class",
+            "file_path": "src/UserStore.java",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        {
+            "fqname": "com.acme.UserStore.listUsers",
+            "name": "listUsers",
+            "kind": "method",
+            "file_path": "src/UserStore.java",
+            "start_line": 5,
+            "end_line": 12,
+        },
+        {
+            "fqname": "com.acme.UserController.index",
+            "name": "index",
+            "kind": "method",
+            "file_path": "src/UserController.java",
+            "start_line": 1,
+            "end_line": 15,
+        },
+    ]
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file: dict[str, list[dict[str, object]]] = {}
+    for sym in symbol_rows:
+        symbols_by_file.setdefault(str(sym["file_path"]), []).append(sym)
+
+    ref_rows = [
+        {
+            "symbol_fqname": "src.types.db.query",
+            "file_path": "src/pages.ts",
+            "line": 10,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "com.acme.UserRepo.findAll",
+            "file_path": "src/UserStore.java",
+            "line": 8,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "com.acme.UserStore.listUsers",
+            "file_path": "src/UserController.java",
+            "line": 6,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+    ]
+    unresolved_rows = [
+        {
+            "raw_symbol": "bun:sqlite",
+            "file_path": "src/types.ts",
+            "line": 1,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+    ]
+    boundaries, _ = _collect_boundaries(
+        ref_rows,
+        unresolved_rows,
+        symbols_by_file,
+        symbols_by_fqname,
+        eco_by_file={"src/types.ts": "npm", "src/pages.ts": "npm"},
+    )
+    symbol_relations = [
+        {
+            "source_fqname": "com.acme.UserRepo",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+            "kind": "extends",
+        },
+    ]
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        symbol_relations,
+        ref_rows,
+        [],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={
+            "src/types.ts": "npm",
+            "src/pages.ts": "npm",
+            "src/UserRepo.java": "maven",
+            "src/UserStore.java": "maven",
+            "src/UserController.java": "maven",
+        },
+        boundaries=boundaries,
+    )
+    got = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
+    assert ("src.pages.view", "ds:sqlite", "src/pages.ts", 10) not in got
+    assert ("com.acme.UserStore.listUsers", "ds:jpa", "src/UserStore.java", 8) in got
+    assert ("com.acme.UserController.index", "ds:jpa", "src/UserController.java", 6) not in got
