@@ -61,6 +61,7 @@ _HTTP_ATTR_MAP = {
     "HttpOptions": "OPTIONS",
 }
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
+_API_VERSION_TOKEN_RE = re.compile(r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}", re.IGNORECASE)
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
 _MINIMAL_MAP_VERBS = {
     "MapGet": "GET",
@@ -1179,10 +1180,18 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
     attrs = _parse_attr_list(tnode, src)
     routes = [_attr_arg(a, "template") for a in attrs if a["name"] == "Route"]
     area = next((_attr_arg(a, "areaname") for a in attrs if a["name"] == "Area"), "")
+    api_versions = list(
+        dict.fromkeys(
+            v for a in attrs if a["name"] == "ApiVersion" and (v := _attr_arg(a, "version"))
+        )
+    )
+    api_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in attrs)
     return {
         "abstract": "abstract" in mods,
         "routes": [r for r in routes if r is not None],
         "area": area,
+        "api_versions": api_versions,
+        "api_version_neutral": api_version_neutral,
         "auth": [a["raw"] for a in attrs if a["name"] == "Authorize"],
         "allow_anon": any(a["name"] == "AllowAnonymous" for a in attrs),
         "is_ctrl_attr": any(a["name"] in ("ApiController", "Controller") for a in attrs),
@@ -1201,6 +1210,8 @@ def _merge_class_meta(
     prev["abstract"] = prev["abstract"] or meta["abstract"]
     prev["routes"] = list(dict.fromkeys([*prev["routes"], *meta["routes"]]))
     prev["area"] = prev["area"] or meta["area"]
+    prev["api_versions"] = list(dict.fromkeys([*prev["api_versions"], *meta["api_versions"]]))
+    prev["api_version_neutral"] = prev["api_version_neutral"] or meta["api_version_neutral"]
     prev["auth"] = list(dict.fromkeys([*prev["auth"], *meta["auth"]]))
     prev["allow_anon"] = prev["allow_anon"] or meta["allow_anon"]
     prev["is_ctrl_attr"] = prev["is_ctrl_attr"] or meta["is_ctrl_attr"]
@@ -1321,6 +1332,16 @@ def _extract_controller_entrypoints(
     if not class_routes:
         class_routes = [""]
 
+    class_versions: list[str] = []
+    for anc in ancestors:
+        meta = class_meta.get(anc, {})
+        if meta.get("api_version_neutral"):
+            class_versions = []
+            break
+        if meta.get("api_versions"):
+            class_versions = list(meta["api_versions"])
+            break
+
     if not class_meta.get(type_fq, {}).get("allow_anon"):
         for anc in reversed(ancestors):
             meta = class_meta.get(anc, {})
@@ -1380,6 +1401,21 @@ def _extract_controller_entrypoints(
         if not verbs_and_templates:
             continue
 
+        m_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in m_attrs)
+        mapped_versions = list(
+            dict.fromkeys(
+                v
+                for a in m_attrs
+                if a["name"] == "MapToApiVersion" and (v := _attr_arg(a, "version"))
+            )
+        )
+        if m_version_neutral:
+            method_versions: list[str] = []
+        elif mapped_versions:
+            method_versions = mapped_versions
+        else:
+            method_versions = class_versions
+
         m_line = member.start_point[0] + 1
         m_col = cols.col(member.start_point[0], member.start_point[1])
         m_fq = f"{type_fq}.{mname}"
@@ -1388,19 +1424,26 @@ def _extract_controller_entrypoints(
             target_prefixes = [""] if m_tmpl.startswith(("~/", "/")) else class_routes
             for c_tmpl in target_prefixes:
                 route = _combine_aspnet_route(c_tmpl, m_tmpl, ctrl_token, action_token, area)
-                entrypoints.append(
-                    {
-                        "kind": "http",
-                        "name": mname,
-                        "method": http_method,
-                        "route_or_trigger": route,
-                        "file_path": rel_path,
-                        "line": m_line,
-                        "col": m_col,
-                        "symbol_fqname": m_fq,
-                        "auth_symbols_json": auth_json,
-                    }
-                )
+                if method_versions and _API_VERSION_TOKEN_RE.search(route):
+                    expanded_routes = [
+                        _API_VERSION_TOKEN_RE.sub(ver, route) for ver in method_versions
+                    ]
+                else:
+                    expanded_routes = [route]
+                for final_route in expanded_routes:
+                    entrypoints.append(
+                        {
+                            "kind": "http",
+                            "name": mname,
+                            "method": http_method,
+                            "route_or_trigger": final_route,
+                            "file_path": rel_path,
+                            "line": m_line,
+                            "col": m_col,
+                            "symbol_fqname": m_fq,
+                            "auth_symbols_json": auth_json,
+                        }
+                    )
 
 
 def _extract_minimal_api_entrypoints(
