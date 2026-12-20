@@ -14,6 +14,7 @@ Use `arch-indexer query` (`<repo>` is optional inside an indexed repo; add `--js
 - Symbols in a file: `arch-indexer query file-symbols <rel-path>`
 - Module overview: `arch-indexer query module-summary <module>`
 - Architecture map: `arch-indexer query arch-map`
+- Unit tiers & fallbacks: `arch-indexer query units`
 
 ## Symbol forms
 - `Owner.method`, `Owner#method`, `Owner::method`, `Owner.method(Type)`, `path/File.java:LINE`

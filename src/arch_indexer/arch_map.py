@@ -90,6 +90,20 @@ def _read_meta(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(r["key"]): str(r["value"] or "") for r in rows}
 
 
+def _load_degraded_units(conn: sqlite3.Connection) -> list[dict[str, str]]:
+    if not _has_table(conn, "units"):
+        return []
+    rows = conn.execute(
+        "SELECT unit_id, fallback_reason FROM units "
+        "WHERE fallback_reason IS NOT NULL AND TRIM(fallback_reason) != '' "
+        "ORDER BY unit_id"
+    ).fetchall()
+    return [
+        {"unit_id": str(r["unit_id"]), "fallback_reason": str(r["fallback_reason"]).strip()}
+        for r in rows
+    ]
+
+
 def _compute_symbol_degrees(conn: sqlite3.Connection) -> dict[str, int]:
     degrees: dict[str, int] = {}
     if not _has_table(conn, "call_edges"):
@@ -113,6 +127,7 @@ def _build_header(
     scip_files: int,
     treesitter_files: int,
     coverage_warnings: list[dict[str, Any]],
+    degraded_units: list[dict[str, str]],
     focus: str | None,
 ) -> list[str]:
     commit_short = commit[:12] if commit else "unknown"
@@ -124,6 +139,10 @@ def _build_header(
         lines.append(f"# focus={focus}")
     if stale_warn:
         lines.append(f"! stale: {stale_warn}")
+    if degraded_units:
+        sample = ", ".join(f"{u['unit_id']}({u['fallback_reason']})" for u in degraded_units[:3])
+        extra = f" (+{len(degraded_units) - 3} more)" if len(degraded_units) > 3 else ""
+        lines.append(f"! degraded_units={len(degraded_units)}: {sample}{extra}")
     if coverage_warnings:
         sample = ", ".join(
             f"{w.get('unit_id', '?')}:{w.get('reason', '?')}({w.get('framework', '?')})"
@@ -183,6 +202,7 @@ def build_arch_map(
     graph_map = graph or {}
     mod_to_part = _build_part_map(overview)
     coverage_warnings = _load_coverage_warnings(graph_map)
+    degraded_units = _load_degraded_units(conn)
     stale_warn = staleness_warning(conn, repo_root)
 
     file_rows = conn.execute("SELECT path, module, tier FROM files ORDER BY path").fetchall()
@@ -364,6 +384,7 @@ def build_arch_map(
             scip_files=scip_files,
             treesitter_files=treesitter_files,
             coverage_warnings=coverage_warnings,
+            degraded_units=degraded_units,
             focus=focus_norm,
         )
         if not ranked_modules:
