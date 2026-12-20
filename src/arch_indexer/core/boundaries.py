@@ -724,7 +724,7 @@ def _declaration_headers_by_name(src_text: str) -> dict[str, str]:
         next_start = matches[i + 1].start() if i + 1 < len(matches) else len(src_text)
         brace_idx = src_text.find("{", m.end(), next_start)
         header_end = brace_idx if brace_idx != -1 else next_start
-        grouped.setdefault(m.group(1), []).append(src_text[m.end():header_end])
+        grouped.setdefault(m.group(1), []).append(src_text[m.end() : header_end])
     return {name: "\n".join(parts) for name, parts in grouped.items()}
 
 
