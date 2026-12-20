@@ -465,6 +465,29 @@ def _is_public_allowlisted_route(route: str) -> bool:
     )
 
 
+def _load_allow_anonymous_routes(conn: sqlite3.Connection | None) -> set[tuple[str, str, str]]:
+    """Return ``{(file_path, method, route)}`` for routes explicitly marked allow-anonymous."""
+    if conn is None or not _has_table(conn, "infra_artifacts"):
+        return set()
+    rows = conn.execute(
+        "SELECT file_path, summary_json FROM infra_artifacts WHERE kind = 'allow_anonymous_route'"
+    ).fetchall()
+    out: set[tuple[str, str, str]] = set()
+    for fp, raw_json in rows:
+        if not fp or not isinstance(raw_json, str):
+            continue
+        try:
+            summary = json.loads(raw_json)
+        except ValueError:
+            continue
+        if isinstance(summary, dict):
+            method = _norm_method(summary.get("method"))
+            route = str(summary.get("route") or "")
+            if route:
+                out.add((str(fp), method, route))
+    return out
+
+
 def _collect_unprotected_mutating_routes(
     conn: sqlite3.Connection | None,
     has_ep_table: bool,
@@ -479,6 +502,7 @@ def _collect_unprotected_mutating_routes(
             continue
         by_file.setdefault(fp, []).append(ep)
 
+    allow_anon_routes = _load_allow_anonymous_routes(conn)
     findings: list[dict[str, Any]] = []
     for fp, eps in by_file.items():
         protected_count = sum(1 for ep in eps if _parse_auth_symbols(ep.get("auth_symbols_json")))
@@ -491,6 +515,8 @@ def _collect_unprotected_mutating_routes(
             if method not in _MUTATING_METHODS:
                 continue
             route = str(ep.get("route_or_trigger") or "")
+            if (fp, method, route) in allow_anon_routes:
+                continue
             if _is_public_allowlisted_route(route):
                 continue
             findings.append(

@@ -17,7 +17,11 @@ from arch_indexer.blast_radius import (
     _collect_graph_impact,
     _GraphIndex,
 )
-from arch_indexer.checks.ai_audit import _MUTATING_METHODS, _is_public_allowlisted_route
+from arch_indexer.checks.ai_audit import (
+    _MUTATING_METHODS,
+    _is_public_allowlisted_route,
+    _load_allow_anonymous_routes,
+)
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.dataflow.sarif import _entrypoint_id_for_row
@@ -144,6 +148,7 @@ def build_inventory(
     file_modules = _load_file_modules(conn)
     sym_files = _load_symbol_files(conn)
     taint_counts = _load_dataflow_counts(conn)
+    allow_anon_routes = _load_allow_anonymous_routes(conn)
 
     used_ids: set[str] = set()
     matched: list[dict[str, Any]] = []
@@ -168,7 +173,10 @@ def build_inventory(
         authenticated = bool(auth_symbols)
         is_mutating = ep_kind == "http" and method in _MUTATING_METHODS
         unprotected_mutating = (
-            is_mutating and not authenticated and not _is_public_allowlisted_route(route_or_trigger)
+            is_mutating
+            and not authenticated
+            and (file_path, method, route_or_trigger) not in allow_anon_routes
+            and not _is_public_allowlisted_route(route_or_trigger)
         )
 
         if unauthenticated_only and authenticated:
