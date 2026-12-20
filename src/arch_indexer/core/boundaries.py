@@ -712,10 +712,20 @@ def _repo_declares_vector_entity(header: str, vector_entities: set[str]) -> bool
     return False
 
 
-def _declaration_header(src_text: str, sym_name: str) -> str:
-    """Return the text after ``class``/``interface <sym_name>`` up to the body brace."""
-    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
-    return "\n".join(m.group(1) for m in decl_re.finditer(src_text))
+_MAX_BOUNDARY_SCAN_BYTES = 2 * 1024 * 1024
+_DECL_HEADER_RE = re.compile(r"\b(?:class|interface)\s+(\w+)\b")
+
+
+def _declaration_headers_by_name(src_text: str) -> dict[str, str]:
+    """Map each declared class/interface name to its joined header text in one pass."""
+    matches = list(_DECL_HEADER_RE.finditer(src_text))
+    grouped: dict[str, list[str]] = {}
+    for i, m in enumerate(matches):
+        next_start = matches[i + 1].start() if i + 1 < len(matches) else len(src_text)
+        brace_idx = src_text.find("{", m.end(), next_start)
+        header_end = brace_idx if brace_idx != -1 else next_start
+        grouped.setdefault(m.group(1), []).append(src_text[m.end() : header_end])
+    return {name: "\n".join(parts) for name, parts in grouped.items()}
 
 
 _IDENT_CHARS_RE = re.compile(r"[A-Za-z0-9_$]+")
@@ -875,17 +885,37 @@ def _repository_stores(
     classifier: BoundaryRuleIndex | None = None,
     eco_by_file: dict[str, str | None],
     boundaries: dict[str, dict[str, Any]],
+    skipped_files: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
     classify = _graph_token_classifier(rules, classifier)
     # Map pgvector columns from SQL migrations to detect pgvector JPA entities.
     vector_tables: set[str] = set()
     seen_sql_files: set[str] = set()
+    seen_skipped: set[str] = set()
     lines_cache: dict[str, list[str]] = {}
 
     def read_text(rel_path: str) -> str | None:
+        path = repo / rel_path
         try:
-            return (repo / rel_path).read_text(encoding="utf-8", errors="replace")
+            file_size = path.stat().st_size
+        except OSError:
+            return None
+        if file_size > _MAX_BOUNDARY_SCAN_BYTES:
+            if skipped_files is not None and rel_path not in seen_skipped:
+                seen_skipped.add(rel_path)
+                skipped_files.append(
+                    {
+                        "reason": "file_scan_skipped",
+                        "file": rel_path,
+                        "size_bytes": file_size,
+                        "limit_bytes": _MAX_BOUNDARY_SCAN_BYTES,
+                        "phase": "repository_stores",
+                    }
+                )
+            return None
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
 
@@ -924,8 +954,11 @@ def _repository_stores(
         has_vector_column = _JPA_VECTOR_COL_RE.search(text) is not None
         tmatch = _JPA_TABLE_NAME_RE.search(text)
         table_name = tmatch.group(1).lower() if tmatch else None
+        headers_by_name = _declaration_headers_by_name(text)
         for sym in entity_syms:
-            repo_headers[sym["fqname"]] = _declaration_header(text, sym["name"])
+            header = headers_by_name.get(sym["name"])
+            if header:
+                repo_headers[sym["fqname"]] = header
             if has_vector_column or (table_name is not None and table_name in vector_tables):
                 vector_entities.add(sym["name"])
                 vector_entities.add(sym["fqname"])

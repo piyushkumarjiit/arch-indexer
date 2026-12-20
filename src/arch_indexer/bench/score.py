@@ -24,6 +24,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -459,11 +460,16 @@ def score_repo(
     audit_scores, unadj = _score_audit(key_data, audit_payload)
     changelog = key_data.get("key_changelog", [])
     http_scores = _score_http_routes(key_data.get("http_routes", []), eroutes)
-    diags = graph.get("coverage_diagnostics") or []
+    raw_diags = graph.get("coverage_diagnostics")
+    http_diags = [
+        d
+        for d in (raw_diags if isinstance(raw_diags, (list, tuple)) else ())
+        if isinstance(d, Mapping) and d.get("reason") != "file_scan_skipped"
+    ]
     silent_miss = (
         (http_scores["tp"] + http_scores["fn"]) > 0
         and http_scores["recall"] < 0.50
-        and len(diags) == 0
+        and len(http_diags) == 0
     )
     return {
         "scores": {

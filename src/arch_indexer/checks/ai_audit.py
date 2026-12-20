@@ -643,9 +643,21 @@ def _evaluate_audit(
         if isinstance(d, Mapping)
     ]
     for diag in coverage_diagnostics:
+        fw = diag.get("framework")
+        if fw:
+            detail = str(fw)
+        else:
+            kind = str(diag.get("phase") or "unknown")
+            file_path = str(diag.get("file") or "")
+            size_bytes = diag.get("size_bytes")
+            if file_path and size_bytes is not None:
+                detail = f"{kind}: {file_path}, {size_bytes} bytes"
+            elif file_path:
+                detail = f"{kind}: {file_path}"
+            else:
+                detail = kind
         limitations.append(
-            f"{diag.get('unit_id', 'repo')}: {diag.get('reason', 'unknown')} "
-            f"({diag.get('framework', 'unknown')})"
+            f"{diag.get('unit_id', 'repo')}: {diag.get('reason', 'unknown')} ({detail})"
         )
     return {
         "include_infra": include_infra,

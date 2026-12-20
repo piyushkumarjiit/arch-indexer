@@ -2189,6 +2189,7 @@ def build_graph(
         call_arg_overrides=call_arg_overrides,
     )
 
+    boundary_scan_skipped: list[dict[str, Any]] = []
     repo_candidates = _repository_stores(
         symbol_rows,
         symbols_by_fqname,
@@ -2201,6 +2202,7 @@ def build_graph(
         classifier=boundary_classifier,
         eco_by_file=eco_by_file,
         boundaries=boundaries,
+        skipped_files=boundary_scan_skipped,
     )
     boundary_candidates.extend(repo_candidates)
     boundary_candidates.extend(
@@ -2865,6 +2867,23 @@ def build_graph(
     coverage_diagnostics = detect_framework_coverage(
         repo, file_rows, entrypoint_rows, symbol_rows=symbol_rows
     )
+    for skipped in boundary_scan_skipped:
+        file_path = str(skipped.get("file") or "")
+        unit_id = (
+            (file_info.get(file_path, {}).get("unit_id") if file_path else None)
+            or module_by_file.get(file_path)
+            or "repo"
+        )
+        coverage_diagnostics.append(
+            {
+                "unit_id": unit_id,
+                "reason": "file_scan_skipped",
+                "file": file_path,
+                "size_bytes": int(skipped.get("size_bytes") or 0),
+                "limit_bytes": int(skipped.get("limit_bytes") or 0),
+                "phase": str(skipped.get("phase") or "repository_stores"),
+            }
+        )
 
     return {
         "schema_version": SCHEMA_VERSION,

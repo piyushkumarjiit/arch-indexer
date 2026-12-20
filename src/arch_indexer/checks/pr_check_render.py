@@ -156,17 +156,26 @@ def _format_coverage_warnings(warnings: Sequence[Mapping[str, Any]]) -> list[str
         ev_map = ev if isinstance(ev, Mapping) else {}
         ev_file = str(ev_map.get("file", ""))
         ev_line = int(ev_map.get("line") or 0)
-        manifest = (
-            f"`{_table_safe(ev_file)}:{ev_line}`"
-            if ev_file and ev_line > 0
-            else (_code(ev_file) if ev_file else "-")
-        )
+        if ev_file and ev_line > 0:
+            manifest = f"`{_table_safe(ev_file)}:{ev_line}`"
+        elif ev_file:
+            manifest = _code(ev_file)
+        else:
+            skip_file = str(diag.get("file") or "")
+            size_bytes = diag.get("size_bytes")
+            if skip_file and size_bytes is not None:
+                manifest = f"{_code(skip_file)} ({_cell(size_bytes)} bytes)"
+            elif skip_file:
+                manifest = _code(skip_file)
+            else:
+                manifest = "-"
+        fw_or_kind = diag.get("framework") or diag.get("phase") or ""
         lines.append(
             "| "
             + " | ".join(
                 [
                     _code(diag.get("unit_id", "")),
-                    _cell(diag.get("framework", "")),
+                    _cell(fw_or_kind),
                     _code(diag.get("reason", "")),
                     manifest,
                 ]
