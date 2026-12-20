@@ -33,6 +33,9 @@ from arch_indexer.plugins.base import (
 
 _RUST_LANGUAGE = Language(tsrust.language())
 _STD_CRATES = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+# Stdlib modules that are boundaries (``builtin:cargo.std.fs``), so their calls are
+# emitted as unresolved refs even though ``std`` is never an external crate.
+_STD_BOUNDARY_MODULES = ("std.fs",)
 _SQLX_BACKENDS = ("postgres", "mysql", "sqlite")
 _SQLX_BACKEND_PREFIXES = ("pg", "postgres", "mysql", "sqlite")
 _HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "any"})
@@ -160,7 +163,9 @@ def _external_call_ref(
     it classifies as that database.
     """
     head, _, rest = sym.partition(".")
-    if head not in external_crates:
+    if head not in external_crates and not any(
+        sym == mod or sym.startswith(f"{mod}.") for mod in _STD_BOUNDARY_MODULES
+    ):
         return None
     ref: dict[str, Any] = {
         "file_path": rel_path,
