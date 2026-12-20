@@ -43,6 +43,7 @@ from arch_indexer.describe import (
     run_describe_check,
     run_describe_plan,
 )
+from arch_indexer.docs_runner import run_docs_generate
 from arch_indexer.indexer import run_index
 from arch_indexer.init_cmd import format_init_summary, run_init
 from arch_indexer.mcp import serve_stdio
@@ -1463,6 +1464,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_openapi.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # 15. docs
+    docs_parser = subparsers.add_parser("docs", help="One-step documentation generation")
+    docs_sub = _add_config_subparsers(docs_parser, config_parent, dest="docs_action", required=True)
+    docs_gen = docs_sub.add_parser(
+        "generate", help="Index, describe, plan, write, assemble, and gate-repair docs"
+    )
+    docs_gen.add_argument("repo", help="Target repository path")
+    docs_gen.add_argument("--docs-dir", default=DEFAULT_DOCS_DIR, help="Docs output directory")
+    docs_gen.add_argument("--cache-dir", default=None, help="Cache directory override")
+    docs_gen.add_argument(
+        "--provider",
+        choices=["openai", "gemini", "anthropic"],
+        default=None,
+        help="LLM provider override",
+    )
+    docs_gen.add_argument("--model", default=None, help="LLM model override")
+    docs_gen.add_argument("--base-url", default=None, help="LLM endpoint base URL override")
+    docs_gen.add_argument(
+        "--offline", action="store_true", default=False, help="Run indexing offline"
+    )
+    docs_gen.add_argument(
+        "--max-workers", type=_positive_int, default=4, help="Parallel LLM worker count"
+    )
+    docs_gen.add_argument(
+        "--max-retries",
+        type=_non_negative_int,
+        default=2,
+        help="Max repair retries per packet (default: 2)",
+    )
+
     return parser
 
 
@@ -2181,6 +2212,23 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 return EXIT_ERROR
             return EXIT_OK if rc in (EXIT_OK, EXIT_DELTA_DETECTED) else rc
         return EXIT_OK
+
+    elif args.command == "docs" and args.docs_action == "generate":
+        try:
+            return run_docs_generate(
+                args.repo,
+                docs_dir=args.docs_dir,
+                cache_dir=args.cache_dir,
+                provider=args.provider,
+                model=args.model,
+                base_url=args.base_url,
+                offline=args.offline,
+                max_workers=args.max_workers,
+                max_retries=args.max_retries,
+            )
+        except Exception as e:
+            sys.stderr.write(f"Error generating documentation: {e}\n")
+            return EXIT_ERROR
 
     elif args.command == "export" and args.export_action == "openapi":
         import sqlite3
