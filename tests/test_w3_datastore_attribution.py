@@ -64,8 +64,42 @@ def test_stdlib_filesystem_and_sqlite_rules() -> None:
         "filesystem",
         "Filesystem storage",
     )
+    assert classify_token("os.Remove", ecosystem="go") == (
+        "datastore",
+        "filesystem",
+        "filesystem",
+        "Filesystem storage",
+    )
+    assert classify_token("os.RemoveAll", ecosystem="go") == (
+        "datastore",
+        "filesystem",
+        "filesystem",
+        "Filesystem storage",
+    )
+    assert classify_token("Bun.file", ecosystem="npm") == (
+        "datastore",
+        "filesystem",
+        "filesystem",
+        "Filesystem storage",
+    )
+    assert classify_token("Bun.Archive.write", ecosystem="npm") == (
+        "datastore",
+        "filesystem",
+        "filesystem",
+        "Filesystem storage",
+    )
     assert classify_token("os.LookupEnv", ecosystem="go") is None
     assert classify_token("os.Getenv", ecosystem="pypi") is None
+    assert classify_token("todos.remove", ecosystem="pypi") is None
+    assert classify_token("infos.replace", ecosystem="pypi") is None
+    assert classify_token("repos.Create", ecosystem="go") is None
+    assert classify_token("repos.Remove", ecosystem="go") is None
+    assert classify_token("acme/net/http.Dir", ecosystem="go") is None
+    assert classify_token("my_std.fs.read_to_string", ecosystem="cargo") is None
+    assert classify_token("my_tokio.fs.read_to_string", ecosystem="cargo") is None
+    assert classify_token("bun", ecosystem="npm") is None
+    assert classify_token("Bun.serve", ecosystem="npm") is None
+    assert classify_token("Bun.password.hash", ecosystem="npm") is None
 
 
 def test_collect_boundaries_stdlib_fs_globals_and_imports() -> None:
@@ -333,3 +367,163 @@ def test_in_repo_store_wrappers_and_singletons(tmp_path: Path) -> None:
         "app/subscriptions.py",
         4,
     ) in got
+
+
+def test_bun_non_fs_apis_do_not_record_filesystem_evidence() -> None:
+    symbols_by_file = {
+        "src/server.ts": [
+            {
+                "fqname": "src.server.start",
+                "kind": "function",
+                "start_line": 1,
+                "end_line": 20,
+            },
+        ],
+    }
+    ref_rows = [
+        {
+            "symbol_fqname": "Bun.serve",
+            "file_path": "src/server.ts",
+            "line": 5,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "Bun.password.hash",
+            "file_path": "src/server.ts",
+            "line": 8,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+    ]
+    unresolved_rows = [
+        {
+            "raw_symbol": "bun",
+            "file_path": "src/server.ts",
+            "line": 1,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+    ]
+    boundaries, candidates = _collect_boundaries(
+        ref_rows,
+        unresolved_rows,
+        symbols_by_file,
+        {},
+        eco_by_file={"src/server.ts": "npm"},
+    )
+    assert "ds:filesystem" not in boundaries
+    assert candidates == []
+
+
+def test_stdlib_fs_classify_as_applies_when_root_already_external_and_preserves_specific_rules() -> (
+    None
+):
+    symbols_by_file = {
+        "src/deleteJob.ts": [
+            {
+                "fqname": "src.deleteJob.removeJob",
+                "kind": "function",
+                "start_line": 1,
+                "end_line": 20,
+            },
+        ],
+        "app/main.py": [
+            {
+                "fqname": "app.main.upload_cookies",
+                "kind": "function",
+                "start_line": 1,
+                "end_line": 20,
+            },
+        ],
+        "app/cfg.py": [
+            {"fqname": "app.cfg.save_cfg", "kind": "function", "start_line": 1, "end_line": 25},
+        ],
+    }
+    ref_rows = [
+        {
+            "symbol_fqname": "rmSync",
+            "file_path": "src/deleteJob.ts",
+            "line": 12,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "open",
+            "file_path": "app/main.py",
+            "line": 8,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "p.write_text",
+            "file_path": "app/cfg.py",
+            "line": 9,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "symbol_fqname": "shelve.open",
+            "file_path": "app/cfg.py",
+            "line": 15,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+    ]
+    unresolved_rows = [
+        {
+            "raw_symbol": "node:fs",
+            "file_path": "src/deleteJob.ts",
+            "line": 1,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+        {
+            "raw_symbol": "pathlib.Path",
+            "file_path": "app/cfg.py",
+            "line": 1,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+        {
+            "raw_symbol": "rmSync",
+            "file_path": "src/other.ts",
+            "line": 1,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "raw_symbol": "open",
+            "file_path": "app/other.py",
+            "line": 1,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+        {
+            "raw_symbol": "p.other",
+            "file_path": "app/other.py",
+            "line": 2,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+    ]
+    eco_by_file = {
+        "src/deleteJob.ts": "npm",
+        "src/other.ts": "npm",
+        "app/main.py": "pypi",
+        "app/cfg.py": "pypi",
+        "app/other.py": "pypi",
+    }
+    boundaries, candidates = _collect_boundaries(
+        ref_rows,
+        unresolved_rows,
+        symbols_by_file,
+        {},
+        eco_by_file=eco_by_file,
+    )
+    sources = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
+    assert ("src.deleteJob.removeJob", "ds:filesystem", "src/deleteJob.ts", 12) in sources
+    assert ("app.main.upload_cookies", "ds:filesystem", "app/main.py", 8) in sources
+    assert ("app.cfg.save_cfg", "ds:filesystem", "app/cfg.py", 9) in sources
+    assert ("app.cfg.save_cfg", "ds:filesystem", "app/cfg.py", 15) in sources
+    assert "builtin:python.shelve" in boundaries["ds:filesystem"]["rule_ids"]

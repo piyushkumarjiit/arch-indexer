@@ -513,7 +513,7 @@ def _collect_boundaries(
         ref_kind = row.get("ref_kind")
         classify_as: str | None = None
         should_consider = _external_root(fqname) in external_roots
-        if not should_consider and ref_kind == "call":
+        if ref_kind == "call":
             if _is_js_ts_file(fp, ecos) and (
                 fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES
             ):
@@ -532,6 +532,8 @@ def _collect_boundaries(
             ):
                 should_consider = True
                 classify_as = "python.pathlib.io"
+        if classify_as is not None and classify(fqname, ecos.get(fp)) is not None:
+            classify_as = None
         if should_consider:
             consider(
                 fqname,
