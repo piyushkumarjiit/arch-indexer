@@ -523,3 +523,49 @@ def test_arch_map_compact_formats_file_scan_skipped_and_preserves_framework(
         "java:api:file_scan_skipped(repository_stores:api/TdApi.java)"
     ) in map_text
     assert "(?)" not in map_text
+
+
+def test_bench_score_silent_miss_ignores_file_scan_skipped(tmp_path: Path) -> None:
+    from arch_indexer.bench.score import score_repo
+    from arch_indexer.core.store import IndexStore
+
+    db_path = tmp_path / "index.db"
+    IndexStore(db_path).close()
+
+    key_data = {
+        "http_routes": [
+            {"id": "RT-0", "method": "GET", "path": "/api/items", "handler_symbol": "listItems"},
+            {"id": "RT-1", "method": "POST", "path": "/api/items", "handler_symbol": "createItem"},
+        ]
+    }
+    skip_diag = {
+        "unit_id": "java:api",
+        "reason": "file_scan_skipped",
+        "file": "api/TdApi.java",
+        "size_bytes": 4878298,
+        "limit_bytes": 2097152,
+        "phase": "repository_stores",
+    }
+    res_skip_only = score_repo(
+        key_data,
+        graph={"files": [], "nodes": [], "edges": [], "coverage_diagnostics": [skip_diag]},
+        db_path=db_path,
+    )
+    assert res_skip_only["silent_miss"] is True
+
+    fw_diag = {
+        "unit_id": "java:api",
+        "reason": "unsupported_framework",
+        "framework": "vertx-web",
+    }
+    res_with_fw = score_repo(
+        key_data,
+        graph={
+            "files": [],
+            "nodes": [],
+            "edges": [],
+            "coverage_diagnostics": [skip_diag, fw_diag],
+        },
+        db_path=db_path,
+    )
+    assert res_with_fw["silent_miss"] is False
