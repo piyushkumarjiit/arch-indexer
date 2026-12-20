@@ -4120,6 +4120,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 target_tree.root_node, target_bytes
             )
             return exported_consts_by_file[target_rel]
+
         nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
