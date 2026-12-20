@@ -271,6 +271,65 @@ def test_keys_dir_recursive_fallback_layout(tmp_path: Path) -> None:
     assert repo_res["silent_miss"] is True
 
 
+def test_keys_dir_relative_path_from_different_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare, sha = _create_bare_repo(tmp_path)
+    corpus_dir = tmp_path / "project" / "benchmarks"
+    corpus_dir.mkdir(parents=True)
+    corpus = corpus_dir / "corpus.toml"
+
+    caller_cwd = tmp_path / "caller_cwd"
+    caller_cwd.mkdir()
+    key_data = {
+        "http_routes": [
+            {"id": "RT-1", "method": "GET", "path": "/api/items", "handler_symbol": "list_items"},
+        ],
+        "entrypoints": [],
+    }
+    expected_sha = _write_key_file(
+        caller_cwd / "rel_keys" / "holdout_v2" / "mini-py.json", key_data
+    )
+    _write_single_entry_corpus(
+        corpus,
+        slug="mini-py",
+        repo=bare,
+        sha=sha,
+        track="holdout_v2",
+        key_sha256=expected_sha,
+    )
+    out_json = tmp_path / "out.json"
+    recorded_cmds: list[list[str]] = []
+    fake_cmd = _make_fake_timed_cmd(recorded_cmds, [("u-py", "python", "tree-sitter", 1)])
+
+    monkeypatch.chdir(caller_cwd)
+    with (
+        patch("arch_indexer.bench.run.run_timed_cmd", side_effect=fake_cmd),
+        patch("arch_indexer.bench.run._check_edit_equivalence", return_value={"passed": True}),
+    ):
+        rc = run_main(
+            [
+                "--corpus",
+                str(corpus),
+                "--keys-dir",
+                "rel_keys",
+                "--scratch",
+                str(tmp_path / "scratch"),
+                "--out",
+                str(out_json),
+                "--timeout-sec",
+                "60",
+            ]
+        )
+
+    assert rc == 0
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    repo_res = payload["repos"]["mini-py"]
+    assert repo_res["status"] == "PASS"
+    assert repo_res["scores"]["http_routes"]["fn"] == 1
+    assert repo_res["silent_miss"] is True
+
+
 def test_keys_dir_missing_key_raises_error(tmp_path: Path) -> None:
     bare, sha = _create_bare_repo(tmp_path)
     keys_dir = tmp_path / "keys"

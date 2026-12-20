@@ -408,16 +408,18 @@ def _check_edit_equivalence(
 
 def _resolve_keys_dir_entry(entry: CorpusEntry, keys_dir: Path) -> CorpusEntry:
     """Resolve and SHA-verify ``entry.key_path`` from ``keys_dir``."""
-    direct = keys_dir / entry.track / f"{entry.slug}.json"
+    resolved_dir = keys_dir.resolve()
+    direct = resolved_dir / entry.track / f"{entry.slug}.json"
     if direct.is_file():
         key_file = direct
     else:
-        matches = sorted(p for p in keys_dir.rglob(f"{entry.slug}.json") if p.is_file())
+        matches = sorted(p for p in resolved_dir.rglob(f"{entry.slug}.json") if p.is_file())
         if not matches:
-            raise FileNotFoundError(f"Missing key for {entry.slug!r} under {keys_dir}")
+            raise FileNotFoundError(f"Missing key for {entry.slug!r} under {resolved_dir}")
         if len(matches) > 1:
-            raise ValueError(f"Ambiguous key for {entry.slug!r} under {keys_dir}: {matches}")
+            raise ValueError(f"Ambiguous key for {entry.slug!r} under {resolved_dir}: {matches}")
         key_file = matches[0]
+    key_file = key_file.resolve()
     verify_key_sha256(key_file, entry.key_sha256)
     return replace(entry, key_path=str(key_file))
 
