@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import socket
 import stat
 import urllib.request
@@ -176,6 +177,15 @@ def test_doctor_cli_text_reports_missing_tools_and_fix_commands(
     assert "node_modules" in lower
     assert "install" in lower or "toolchain ensure" in lower
 
+    tier1_section = out.split("Tier 1 Indexer Tools:", 1)[1].split("\n\n", 1)[0]
+    assert "scip-typescript" in tier1_section
+    assert "opengrep" not in tier1_section
+    assert "joern" not in tier1_section
+    assert "Optional Dataflow Engines:" in out
+    optional_section = out.split("Optional Dataflow Engines:", 1)[1].split("\n\n", 1)[0]
+    assert "opengrep" in optional_section and "NOT INSTALLED" in optional_section
+    assert "joern" in optional_section and "NOT INSTALLED" in optional_section
+
 
 def test_doctor_checks_python_venv_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -299,6 +309,37 @@ def test_doctor_checks_maven_and_gradle_readiness(
     assert grd_dep["ready"] is False
     grd_fix = _assert_one_line_cmd(grd_dep.get("fix"))
     assert any(tok in grd_fix.lower() for tok in ("gradle", "gradlew", "toolchain", "prime"))
+
+
+def test_doctor_arch_indexer_fix_commands_parse_with_cli_and_quote_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "my java repo"
+    (repo / "src" / "main" / "java").mkdir(parents=True)
+    (repo / "pom.xml").write_text(
+        "<project><modelVersion>4.0.0</modelVersion></project>\n", encoding="utf-8"
+    )
+    (repo / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+    (repo / "src" / "main" / "java" / "App.java").write_text(
+        "public class App {}\n", encoding="utf-8"
+    )
+
+    cache_dir, _ = _pin_clean_env(monkeypatch, tmp_path)
+
+    rc = main(["doctor", str(repo), "--cache-dir", str(cache_dir), "--format", "json"])
+    out = capsys.readouterr().out
+    assert rc == EXIT_OK
+
+    payload = json.loads(out)
+    arch_cmds = [c for c in payload["fix_commands"] if c.startswith("arch-indexer ")]
+    assert len(arch_cmds) >= 2
+
+    parser = build_parser()
+    for cmd in arch_cmds:
+        tokens = shlex.split(cmd)
+        assert tokens[0] == "arch-indexer"
+        parsed = parser.parse_args(tokens[1:])
+        assert Path(parsed.repo) == repo.resolve()
 
 
 def test_doctor_controlled_path_detects_present_runtime(

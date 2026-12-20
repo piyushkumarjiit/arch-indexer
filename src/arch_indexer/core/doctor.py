@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.core.toolchain import ToolchainStatusReport, get_toolchain_status
+from arch_indexer.core.toolchain import (
+    OPTIONAL_DATAFLOW_TOOLS,
+    ToolchainStatusReport,
+    get_toolchain_status,
+)
 
 _LANG_TO_TOOL: dict[str, str] = {
     "python": "scip-python",
@@ -142,7 +147,7 @@ def _check_java_build(
                     "name": "maven_deps",
                     "ready": False,
                     "message": "Maven runtime/wrapper or ~/.m2/repository cache missing",
-                    "fix": f"arch-indexer toolchain prime {repo}",
+                    "fix": f"arch-indexer toolchain prime --repo {shlex.quote(str(repo))}",
                 }
             )
 
@@ -173,7 +178,7 @@ def _check_java_build(
                     "name": "gradle_deps",
                     "ready": False,
                     "message": "Gradle runtime/wrapper or ~/.gradle cache missing",
-                    "fix": f"arch-indexer toolchain prime {repo}",
+                    "fix": f"arch-indexer toolchain prime --repo {shlex.quote(str(repo))}",
                 }
             )
 
@@ -199,7 +204,7 @@ def _collect_fix_commands(
         and not report.tools[_LANG_TO_TOOL[lang]].installed
     ]
     if missing_tools:
-        _add(f"arch-indexer toolchain ensure --repo {report.repo_path}")
+        _add(f"arch-indexer toolchain ensure --repo {shlex.quote(str(report.repo_path))}")
 
     for dep in dependencies:
         if not dep.get("ready"):
@@ -271,9 +276,22 @@ def format_doctor_report(report: dict[str, Any]) -> str:
 
     lines.append("")
     lines.append("Tier 1 Indexer Tools:")
-    for name, ts in report.get("tools", {}).items():
+    tools = report.get("tools", {})
+    for name, ts in tools.items():
+        if name in OPTIONAL_DATAFLOW_TOOLS:
+            continue
         state = "INSTALLED" if ts.get("installed") else "MISSING"
         lines.append(f"  - {name:16}: {state}")
+
+    optional_tools = [
+        (name, tools[name]) for name in sorted(OPTIONAL_DATAFLOW_TOOLS) if name in tools
+    ]
+    if optional_tools:
+        lines.append("")
+        lines.append("Optional Dataflow Engines:")
+        for name, ts in optional_tools:
+            state = "INSTALLED" if ts.get("installed") else "NOT INSTALLED"
+            lines.append(f"  - {name:16}: {state}")
 
     deps = report.get("dependencies", [])
     if deps:
