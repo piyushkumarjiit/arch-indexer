@@ -17,7 +17,8 @@ Querying, graphing, PR checks, assembly, and validation run offline; `toolchain 
 ```bash
 pip install -e .   # add "[dev]" for pytest, pytest-xdist and ruff; add "[browser]" for the Playwright Chromium test
 
-# Toolchain management
+# Toolchain management & diagnostics
+arch-indexer doctor [<repo>] [--cache-dir <dir>] [--format text|json]
 arch-indexer toolchain status --repo /path/to/repo
 arch-indexer toolchain ensure --repo /path/to/repo   # install missing pinned indexers (also run automatically by index without --offline)
 arch-indexer toolchain ensure --with opengrep        # install an optional deep dataflow engine (repeatable; --repo optional)
@@ -53,9 +54,10 @@ arch-indexer agent-guide [--repo <path>] [--cache-dir <dir>]
 # Optional local, read-only stdio MCP server over index.db and graph.json (no network listener)
 arch-indexer mcp [--repo <path>] [--docs-dir docs] [--cache-dir <dir>]
 
-# Auto-configure local MCP (Claude Code, Cursor, VS Code, Codex) and optional AGENTS.md/CLAUDE.md
+# Auto-configure local MCP (Claude Code, Cursor, VS Code, Codex) and optional AGENTS.md/CLAUDE.md.
+# With --index, toolchain ensure downloads missing SCIP indexers by default; pass --offline to skip downloads.
 arch-indexer init [<repo>] [--tools claude,cursor,vscode,codex] [--command arch-indexer] \
-  [--agents-md] [--claude-md] [--dry-run] [--check] [--index]
+  [--agents-md] [--claude-md] [--dry-run] [--check] [--index] [--offline]
 
 # Opt-in deep dataflow over indexed entrypoints (offline; install an engine with toolchain ensure --with)
 arch-indexer dataflow /path/to/repo [--engine opengrep|joern] [--entry <id>]... [--max-entries 50] \
@@ -106,7 +108,7 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 `arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, and `api_inventory`.
 
-Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to run `index --offline`.
+Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to download missing SCIP indexers and run `index` (pass `--offline` to skip downloads and run `index --offline`).
 
 - **Claude Code** (`claude mcp add` or `.mcp.json` at repo root):
 
