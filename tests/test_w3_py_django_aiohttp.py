@@ -345,3 +345,250 @@ register_extra(app)
     assert ("DELETE", "/item/{id}") in http
     assert ("GET", "/sub/ping") in http
     assert ("GET", "/health") in http
+
+
+def test_aiohttp_route_method_view_and_subapp_helper_prefix(tmp_path: Path) -> None:
+    """@routes.route preserves method, @routes.view handles fn/class, helper gets subapp prefix."""
+    app_dir = tmp_path / "srv"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+    (app_dir / "helpers.py").write_text(
+        """\
+from aiohttp import web
+
+
+def register_sub_routes(sub_app: web.Application) -> None:
+    sub_app.router.add_get("/health", sub_health)
+
+
+async def sub_health(request):
+    return web.Response(text="ok")
+""",
+        encoding="utf-8",
+    )
+    (app_dir / "main.py").write_text(
+        """\
+from aiohttp import web
+from srv.helpers import register_sub_routes
+
+app = web.Application()
+routes = web.RouteTableDef()
+
+
+@routes.route("POST", "/items")
+async def create_item(request):
+    return web.Response(text="created")
+
+
+@routes.route("*", "/wildcard")
+async def wildcard(request):
+    return web.Response(text="any")
+
+
+@routes.view("/fn-view")
+async def fn_view(request):
+    return web.Response(text="fn")
+
+
+@routes.view("/cls-view")
+class ClsView(web.View):
+    async def get(self):
+        return web.Response(text="get")
+
+    async def patch(self):
+        return web.Response(text="patch")
+
+
+app.add_routes(routes)
+
+sub = web.Application()
+app.add_subapp("/sub", sub)
+register_sub_routes(sub)
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(app_dir.glob("*.py")))
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("POST", "/items") in http
+    assert ("GET", "/items") not in http
+    assert ("ANY", "/wildcard") in http
+    assert ("GET", "/wildcard") not in http
+    assert ("ANY", "/fn-view") in http
+    assert ("VIEW", "/fn-view") not in http
+    assert ("GET", "/cls-view") in http
+    assert ("PATCH", "/cls-view") in http
+    assert ("GET", "/sub/health") in http
+    assert ("GET", "/health") not in http
+
+
+def test_cross_module_ninja_helper_and_urlresolver_identifier_no_spurious_root(
+    tmp_path: Path,
+) -> None:
+    """Cross-module NinjaAPI helper gets parent prefixes; URLResolver identifier emits no leaf."""
+    pkg = tmp_path / "myproj"
+    api = pkg / "api"
+    for d in (pkg, api):
+        d.mkdir()
+        (d / "__init__.py").write_text("", encoding="utf-8")
+
+    (api / "a_register.py").write_text(
+        """\
+from ninja import NinjaAPI
+
+
+def register_urls(api_obj: NinjaAPI) -> NinjaAPI:
+    api_obj.add_router("/auth/", "myproj.api.v1_auth.router")
+    return api_obj
+""",
+        encoding="utf-8",
+    )
+    (api / "v1_auth.py").write_text(
+        """\
+from ninja import Router
+
+router = Router()
+
+
+@router.post("/token")
+def get_token(request):
+    return {}
+""",
+        encoding="utf-8",
+    )
+    (api / "v1_api.py").write_text(
+        """\
+from ninja import NinjaAPI
+from myproj.api.a_register import register_urls
+
+api = NinjaAPI()
+register_urls(api)
+urlpatterns = api.urls[0]
+""",
+        encoding="utf-8",
+    )
+    (api / "urls.py").write_text(
+        """\
+from django.urls import path
+from django.urls.resolvers import RoutePattern, URLResolver
+from myproj.api import v1_api
+
+
+def ping(request):
+    return None
+
+
+sub_patterns = [path("ping/", ping)]
+
+urlpatterns = [
+    URLResolver(RoutePattern("v1/"), v1_api.urlpatterns),
+    URLResolver(RoutePattern("v2/"), sub_patterns),
+]
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(tmp_path.rglob("*.py")), unit_name="myproj")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("POST", "/v1/auth/token") in http
+    assert ("ANY", "/v2/ping/") in http
+    assert ("ANY", "/v1/") not in http
+    assert ("ANY", "/v2/") not in http
+
+
+def test_non_aiohttp_router_add_not_emitted(tmp_path: Path) -> None:
+    """Unrelated classes or Starlette calling *.router.add_* do not emit aiohttp entrypoints."""
+    app_dir = tmp_path / "other"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+    (app_dir / "custom.py").write_text(
+        """\
+class CustomApp:
+    def setup(self):
+        self.router.add_get("/fake", self.handle)
+        self.router.add_route("POST", "/fake-post", self.handle)
+
+    def handle(self, req):
+        return None
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(app_dir.glob("*.py")))
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+    assert http == set()
+
+
+def test_drf_router_package_root_and_django_modeladmin_get_urls(tmp_path: Path) -> None:
+    """DRF ViewSet resolves under package root; module-level ModelAdmin.get_urls uses app label."""
+    pkg = tmp_path / "myproj"
+    billing = pkg / "billing"
+    for d in (pkg, billing):
+        d.mkdir()
+        (d / "__init__.py").write_text("", encoding="utf-8")
+
+    (billing / "views.py").write_text(
+        """\
+from rest_framework.viewsets import ModelViewSet
+
+
+class InvoiceViewSet(ModelViewSet):
+    pass
+""",
+        encoding="utf-8",
+    )
+    (billing / "urls.py").write_text(
+        """\
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
+from myproj.billing.views import InvoiceViewSet
+
+router = DefaultRouter()
+router.register("invoices", InvoiceViewSet, basename="invoice")
+
+urlpatterns = [
+    path("drf/", include(router.urls)),
+]
+""",
+        encoding="utf-8",
+    )
+    (billing / "admin.py").write_text(
+        """\
+from django.contrib import admin
+from django.urls import path
+
+
+class Order:
+    pass
+
+
+class OrderAdmin(admin.ModelAdmin):
+    def get_urls(self):
+        urls = super().get_urls()
+        urls.append(path("export/", self.admin_site.admin_view(self.export_view)))
+        urls.extend([path("summary/", self.summary_view)])
+        return urls
+
+    def export_view(self, request):
+        return None
+
+    def summary_view(self, request):
+        return None
+
+
+admin.site.register(Order, OrderAdmin)
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(tmp_path.rglob("*.py")), unit_name="myproj")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/drf/invoices/") in http
+    assert ("POST", "/drf/invoices/") in http
+    assert ("GET", "/drf/invoices/{pk}/") in http
+    assert ("ANY", "/admin/billing/order/export/") in http
+    assert ("ANY", "/admin/billing/order/summary/") in http
+    assert ("ANY", "/admin/myproj/order/export/") not in http

@@ -1512,10 +1512,12 @@ def _gather_module_facts(
             if fn_node is not None and fn_node.type == "attribute":
                 obj_node = fn_node.child_by_field_name("object")
                 attr_node = fn_node.child_by_field_name("attribute")
-                if obj_node is not None and obj_node.type == "identifier" and attr_node is not None:
+                if obj_node is not None and attr_node is not None:
                     attr_txt = _get_node_text(attr_node, source_bytes)
-                    if attr_txt in ("append", "extend", "insert") and _has_django_url_imports(
-                        facts.bindings
+                    if (
+                        obj_node.type == "identifier"
+                        and attr_txt in ("append", "extend", "insert")
+                        and _has_django_url_imports(facts.bindings)
                     ):
                         arg = _nth_positional_arg(node, 1 if attr_txt == "insert" else 0)
                         if arg is not None:
@@ -1531,7 +1533,11 @@ def _gather_module_facts(
                             node, source_bytes, ("viewset",)
                         ) or _nth_positional_arg(node, 1)
                         prefix_str = _extract_string_literal(prefix_node, source_bytes)
-                        if prefix_str is not None and vs_node is not None:
+                        if (
+                            obj_node.type == "identifier"
+                            and prefix_str is not None
+                            and vs_node is not None
+                        ):
                             facts.drf_registrations.append(
                                 (
                                     _get_node_text(obj_node, source_bytes),
@@ -1540,6 +1546,21 @@ def _gather_module_facts(
                                     node.start_point[0] + 1,
                                 )
                             )
+                        else:
+                            a0 = _nth_positional_arg(node, 0)
+                            a1 = _nth_positional_arg(node, 1)
+                            if (
+                                a0 is not None
+                                and a0.type in ("identifier", "attribute")
+                                and a1 is not None
+                                and a1.type in ("identifier", "attribute")
+                            ):
+                                facts.admin_registrations.append(
+                                    (
+                                        _get_node_text(a0, source_bytes).rsplit(".", 1)[-1],
+                                        re.sub(r"\s+", "", _get_node_text(a1, source_bytes)),
+                                    )
+                                )
         elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -1676,8 +1697,7 @@ def _gather_module_facts(
                                     gc = gst.pop()
                                     if gc.type == "call":
                                         gcalls.append(gc)
-                                    else:
-                                        gst.extend(reversed(gc.children))
+                                    gst.extend(reversed(gc.children))
                                 facts.admin_get_urls[cls_name] = gcalls
                         continue
                     member_def = member.child_by_field_name("definition")
@@ -2164,6 +2184,41 @@ class _Resolver:
                     return cand
         return target
 
+    def resolve_django_symbol(self, module: str, text: str) -> _Target | None:
+        """Resolve ``text`` in ``module``, falling back to package-root stripped Django modules."""
+        target = self.resolve(module, text)
+        if target is not None and target[0] == "internal":
+            return target
+        mod_facts = self.facts(module)
+        if mod_facts is None:
+            return target
+        fq = target[1] if target is not None and target[0] == "external" else ""
+        if not fq:
+            head, *rest = text.split(".", 1)
+            bound = mod_facts.bindings.get(head)
+            if bound:
+                fq = f"{bound}.{rest[0]}" if rest else bound
+        if "." in fq:
+            mod_part, sym_part = fq.rsplit(".", 1)
+            pkg_t = self.resolve_django_module(mod_part, mod_facts)
+            if pkg_t is not None and pkg_t[0] in ("module", "internal"):
+                return ("internal", pkg_t[1], sym_part)
+        return target
+
+    def resolve_mount_target(self, module: str, receiver: str) -> _Target | None:
+        """Resolve ``receiver`` to a mount-graph target, including helper-mounted parameters."""
+        target = self.resolve(module, receiver)
+        if target is not None:
+            return target
+        if "." not in receiver:
+            cand: _Target = ("internal", module, receiver)
+            if cand in self.mounts:
+                return cand
+            facts = self.facts(module)
+            if facts is not None and receiver in facts.first_params.values():
+                return cand
+        return None
+
     def is_url_resolver_class(
         self, target: _Target | None, seen: frozenset[tuple[str, str]] = frozenset()
     ) -> bool:
@@ -2341,7 +2396,7 @@ class _Resolver:
     def get_effective_route_paths_and_deps(
         self, module: str, receiver: str, route_path: str
     ) -> list[tuple[str, list[tuple[str, str, str]]]]:
-        target = self.resolve(module, receiver)
+        target = self.resolve_mount_target(module, receiver)
         if target is None or target[0] != "internal":
             return [(route_path, [])]
         return [
@@ -2789,6 +2844,12 @@ def _resolve_django_include_targets(
         if "." not in txt and txt in facts.django_pattern_nodes:
             return [("internal", module_name, txt)]
         target = resolver.resolve(module_name, txt)
+        if target is not None and target[0] == "external":
+            mod_t = resolver.resolve_django_module(target[1], facts)
+            if mod_t is not None and mod_t[0] in ("module", "internal"):
+                target = mod_t
+            else:
+                target = resolver.resolve_django_symbol(module_name, txt)
         if target is not None and target[0] == "module":
             return [("internal", target[1], "urlpatterns")]
         if target is not None and target[0] == "internal":
@@ -2831,7 +2892,7 @@ def _cbv_class_verbs(
             base_short = base.rsplit(".", 1)[-1]
             if base_short in _DJANGO_CBV_DEFAULT_VERBS:
                 found.update(_DJANGO_CBV_DEFAULT_VERBS[base_short])
-            base_target = resolver.resolve(cls_key[0], base)
+            base_target = resolver.resolve_django_symbol(cls_key[0], base)
             if base_target is not None and base_target[0] == "internal":
                 class_stack.append((base_target[1], base_target[2]))
     order = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
@@ -2888,29 +2949,12 @@ def _resolve_django_view(
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
     if as_view_target is None and txt.endswith(".urls"):
         return None
-    target = resolver.resolve(module_name, txt)
+    target = resolver.resolve_django_symbol(module_name, txt)
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
         if as_view_target is not None and short in _DJANGO_CBV_DEFAULT_VERBS:
             return short, target[1], auth_symbols, list(_DJANGO_CBV_DEFAULT_VERBS[short])
-    if target is None or target[0] == "external":
-        mod_facts = resolver.facts(module_name)
-        fq = target[1] if target is not None else ""
-        if not fq and mod_facts is not None:
-            head, *rest = txt.split(".", 1)
-            bound = mod_facts.bindings.get(head)
-            if bound:
-                fq = f"{bound}.{rest[0]}" if rest else bound
-        if mod_facts is not None and "." in fq:
-            mod_part, sym_part = fq.rsplit(".", 1)
-            pkg_t = resolver.resolve_django_module(mod_part, mod_facts)
-            if pkg_t is not None and pkg_t[0] in ("module", "internal"):
-                target = ("internal", pkg_t[1], sym_part)
-            else:
-                return None
-        else:
-            return None
-    if target[0] != "internal":
+    if target is None or target[0] != "internal":
         return None
     target_mod, target_name = target[1], target[2]
     target_facts = resolver.facts(target_mod)
@@ -2940,7 +2984,7 @@ def _resolve_django_view(
                 if base_short not in auth_symbols:
                     auth_symbols.append(base_short)
                 continue
-            base_target = resolver.resolve(cls_key[0], base)
+            base_target = resolver.resolve_django_symbol(cls_key[0], base)
             if base_target is not None and base_target[0] == "internal":
                 class_stack.append((base_target[1], base_target[2]))
     if as_view_actions:
@@ -3701,10 +3745,10 @@ class PythonPlugin(LanguagePlugin):
         """Build ``http`` entrypoints for every mount path of a resolved route decorator."""
         raw_route_path = "/"
         method_name = method_override or attr.upper()
+        recv_kind = resolver.receiver_kind(module_name, receiver) if call_node is not None else None
         if raw_path_override is not None:
             raw_route_path = raw_path_override
         elif call_node is not None:
-            recv_kind = resolver.receiver_kind(module_name, receiver)
             if recv_kind == "aiohttp_routes" and attr == "route":
                 m_node = _get_call_kwarg(
                     call_node, source_bytes, ("method",)
@@ -3713,6 +3757,8 @@ class PythonPlugin(LanguagePlugin):
                 if m_val:
                     cleaned = m_val.strip().upper()
                     method_name = "ANY" if cleaned == "*" else cleaned
+                elif method_override is None:
+                    method_name = "ANY"
                 path_node = _get_call_kwarg(
                     call_node, source_bytes, ("path",)
                 ) or _nth_positional_arg(call_node, 1)
@@ -3743,7 +3789,14 @@ class PythonPlugin(LanguagePlugin):
             if extracted_path is not None:
                 raw_route_path = extracted_path
 
-        if method_override is None and call_node is not None and attr in ("route", "api_route"):
+        if method_override is None and attr == "view":
+            method_name = "ANY"
+        elif (
+            method_override is None
+            and recv_kind != "aiohttp_routes"
+            and call_node is not None
+            and attr in ("route", "api_route")
+        ):
             # ``.route``/``.api_route`` declare methods=['GET', 'POST'] (or tuple/set form)
             methods_node = _get_call_kwarg(call_node, source_bytes, ("methods",))
             declared: list[str] = []
@@ -3757,7 +3810,11 @@ class PythonPlugin(LanguagePlugin):
                         if cleaned and cleaned.isalpha():
                             declared.append(cleaned.upper())
             method_name = ",".join(declared) or "GET"
-        elif method_override is None and attr in ("route", "api_route"):
+        elif (
+            method_override is None
+            and recv_kind != "aiohttp_routes"
+            and attr in ("route", "api_route")
+        ):
             method_name = "GET"
 
         route_variants = resolver.get_effective_route_paths_and_deps(
@@ -3856,17 +3913,19 @@ class PythonPlugin(LanguagePlugin):
         if not receiver:
             # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
             if record_mount:
-                fn_t = resolver.resolve(module_name, fn_text)
+                fn_t = resolver.resolve_django_symbol(module_name, fn_text)
                 if fn_t is not None and fn_t[0] == "internal":
                     fn_facts = resolver.facts(fn_t[1])
                     first_p = fn_facts.first_params.get(fn_t[2]) if fn_facts is not None else None
                     arg0 = _nth_positional_arg(call, 0)
                     if first_p and arg0 is not None and arg0.type in ("identifier", "attribute"):
-                        arg_t = resolver.resolve(module_name, _get_node_text(arg0, source_bytes))
+                        arg_txt = _get_node_text(arg0, source_bytes)
+                        arg_t = resolver.resolve_mount_target(module_name, arg_txt)
                         if (
                             arg_t is not None
                             and arg_t[0] == "internal"
-                            and resolver.target_kind(arg_t) in ("aiohttp_app", "ninja")
+                            and resolver.receiver_kind(module_name, arg_txt)
+                            in ("aiohttp_app", "ninja")
                             and arg_t != ("internal", fn_t[1], first_p)
                         ):
                             resolver.record_mount(
@@ -3910,7 +3969,9 @@ class PythonPlugin(LanguagePlugin):
             return
         target: _Target | None = None
         if arg.type in ("identifier", "attribute"):
-            target = resolver.resolve(module_name, _get_node_text(arg, source_bytes))
+            target = resolver.resolve_django_symbol(
+                module_name, _get_node_text(arg, source_bytes)
+            )
         elif attr == "add_router":
             mod_attr = _extract_string_literal(arg, source_bytes)
             if mod_attr and "." in mod_attr:
@@ -3920,13 +3981,6 @@ class PythonPlugin(LanguagePlugin):
                     mod_t = resolver.resolve_django_module(mod_part, mod_facts)
                     if mod_t is not None and mod_t[0] in ("module", "internal"):
                         target = ("internal", mod_t[1], var_part)
-        if target is not None and target[0] == "external" and "." in target[1]:
-            mod_part, var_part = target[1].rsplit(".", 1)
-            mod_facts = resolver.facts(module_name)
-            if mod_facts is not None:
-                mod_t = resolver.resolve_django_module(mod_part, mod_facts)
-                if mod_t is not None and mod_t[0] in ("module", "internal"):
-                    target = ("internal", mod_t[1], var_part)
         if target is None or target[0] != "internal":
             return
         t_kind = resolver.target_kind(target)
@@ -3944,7 +3998,7 @@ class PythonPlugin(LanguagePlugin):
                 }
             )
 
-        parent_target = resolver.resolve(module_name, receiver)
+        parent_target = resolver.resolve_mount_target(module_name, receiver)
         if parent_target is None and recv_kind == "ninja":
             mod_facts = resolver.facts(module_name)
             if mod_facts is not None:
@@ -4701,6 +4755,47 @@ class PythonPlugin(LanguagePlugin):
                                             raw_path_override=route_url,
                                         ):
                                             add_entrypoint(entry)
+                    if cls_name:
+                        cls_decorators = [
+                            _get_node_text(d, source_bytes).strip() for d in decorator_nodes
+                        ]
+                        cls_fqname = f"{scope}.{cls_name}" if scope else cls_name
+                        view_dep_refs: set[tuple[int, int, str]] = set()
+                        for dec_node in decorator_nodes:
+                            split = _split_decorator(dec_node, source_bytes)
+                            if split is None or split[1] != "view":
+                                continue
+                            receiver, attr, call_node = split
+                            if resolver.receiver_kind(module_name, receiver) != "aiohttp_routes":
+                                continue
+                            p_node = (
+                                _get_call_kwarg(call_node, source_bytes, ("path",))
+                                or _nth_positional_arg(call_node, 0)
+                                if call_node is not None
+                                else None
+                            )
+                            raw_p = resolver.resolve_route_path_expr(
+                                module_name, p_node, source_bytes
+                            )
+                            for verb in _cbv_class_verbs(module_name, cls_name, resolver):
+                                for entry in self._route_entrypoints(
+                                    class_node,
+                                    call_node,
+                                    receiver,
+                                    attr,
+                                    cls_decorators,
+                                    source_bytes,
+                                    rel_path,
+                                    module_name,
+                                    cls_name,
+                                    cls_fqname,
+                                    resolver,
+                                    references,
+                                    view_dep_refs,
+                                    method_override=verb,
+                                    raw_path_override=raw_p if raw_p is not None else "/",
+                                ):
+                                    add_entrypoint(entry)
 
                 if func_node:
                     name_node = func_node.child_by_field_name("name")
@@ -5014,7 +5109,9 @@ class PythonPlugin(LanguagePlugin):
                         if extracted is None:
                             continue
                         norm_route, view_node = extracted
-                        if _django_include_arg(view_node, module_name, source_bytes, resolver):
+                        if _django_include_arg(
+                            view_node, module_name, source_bytes, resolver
+                        ) or _django_include_arg(call_node, module_name, source_bytes, resolver):
                             continue
                         resolved_view = _resolve_django_view(
                             view_node, module_name, source_bytes, resolver
@@ -5050,7 +5147,7 @@ class PythonPlugin(LanguagePlugin):
                         continue
                     r_prefixes = resolver.get_effective_prefixes_and_deps(r_target)
                     vs_txt = re.sub(r"\s+", "", _get_node_text(vs_node, source_bytes))
-                    vs_t = resolver.resolve(module_name, vs_txt)
+                    vs_t = resolver.resolve_django_symbol(module_name, vs_txt)
                     if vs_t is None or vs_t[0] != "internal":
                         continue
                     vs_mod, vs_name = vs_t[1], vs_t[2]
@@ -5091,7 +5188,7 @@ class PythonPlugin(LanguagePlugin):
                                     list_verbs.append("GET")
                                 if "GET" not in detail_verbs:
                                     detail_verbs.append("GET")
-                            bt = resolver.resolve(ck[0], base)
+                            bt = resolver.resolve_django_symbol(ck[0], base)
                             if bt is not None and bt[0] == "internal":
                                 vs_stack.append((bt[1], bt[2]))
                     clean_reg = reg_prefix.strip("/")
@@ -5127,6 +5224,9 @@ class PythonPlugin(LanguagePlugin):
                             )
 
             # 3f. aiohttp imperative routes (app.router.add_* and routes.static)
+            has_aiohttp_import = mod_facts is not None and any(
+                b == "aiohttp" or b.startswith("aiohttp.") for b in mod_facts.bindings.values()
+            )
             aio_stack: list[Node] = [root]
             while aio_stack:
                 an = aio_stack.pop()
@@ -5143,7 +5243,15 @@ class PythonPlugin(LanguagePlugin):
                         if is_router_add or is_routes_static:
                             app_recv = arecv[: -len(".router")] if is_router_add else arecv
                             app_kind = resolver.receiver_kind(module_name, app_recv)
-                            if app_kind in ("aiohttp_app", "aiohttp_routes") or is_router_add:
+                            app_t = resolver.resolve_mount_target(module_name, app_recv)
+                            is_mounted = app_t is not None and app_t in resolver.mounts
+                            if (is_routes_static and app_kind == "aiohttp_routes") or (
+                                is_router_add
+                                and (
+                                    app_kind == "aiohttp_app"
+                                    or (app_kind is None and (is_mounted or has_aiohttp_import))
+                                )
+                            ):
                                 methods_list: list[str] = []
                                 p_node: Node | None = None
                                 h_node: Node | None = None
@@ -5202,8 +5310,6 @@ class PythonPlugin(LanguagePlugin):
                                     p_node is not None
                                     and _extract_string_literal(p_node, source_bytes) is not None
                                 )
-                                app_t = resolver.resolve(module_name, app_recv)
-                                is_mounted = app_t is not None and app_t in resolver.mounts
                                 if (
                                     is_router_add
                                     and aattr not in ("add_route", "add_view", "add_static")
@@ -5253,18 +5359,19 @@ class PythonPlugin(LanguagePlugin):
             # 3g. Django ModelAdmin.get_urls() registered via admin_site.register(Model, Admin)
             if mod_facts is not None and mod_facts.admin_registrations:
                 for model_name, admin_cls_txt in mod_facts.admin_registrations:
-                    at = resolver.resolve(module_name, admin_cls_txt)
-                    if at is not None and at[0] == "external" and "." in at[1]:
-                        mp, sp = at[1].rsplit(".", 1)
-                        pt = resolver.resolve_django_module(mp, mod_facts)
-                        if pt is not None and pt[0] in ("module", "internal"):
-                            at = ("internal", pt[1], sp)
+                    at = resolver.resolve_django_symbol(module_name, admin_cls_txt)
                     if at is None or at[0] != "internal":
                         continue
                     af = resolver.facts(at[1])
                     if af is None or at[2] not in af.admin_get_urls:
                         continue
-                    app_lbl = at[1].split(".")[0]
+                    mod_parts = at[1].split(".")
+                    if "admin" in mod_parts and mod_parts.index("admin") > 0:
+                        app_lbl = mod_parts[mod_parts.index("admin") - 1]
+                    elif len(mod_parts) >= 2:
+                        app_lbl = mod_parts[-2]
+                    else:
+                        app_lbl = mod_parts[0]
                     admin_prefix = f"/admin/{app_lbl}/{model_name.lower()}/"
                     for cnode in af.admin_get_urls[at[2]]:
                         ext = _extract_django_pattern_call(cnode, at[1], af.source_bytes, resolver)
