@@ -422,11 +422,32 @@ def _extract_literal_or_default_string(
     node: Node | None,
     const_values: dict[str, str],
     source_bytes: bytes,
+    _depth: int = 0,
 ) -> str | None:
     """Extract a literal string, local const string, or ``||``/``??`` fallback literal."""
+    if _depth > 32:
+        return None
     node = _unwrap_ts_value(node)
     if node is None:
         return None
+    if node.type == "template_string":
+        if any(c.type == "template_substitution" for c in node.children):
+            parts: list[str] = []
+            for c in node.children:
+                if c.type == "string_fragment":
+                    parts.append(_get_node_text(c, source_bytes))
+                elif c.type == "template_substitution":
+                    expr = c.named_children[0] if c.named_children else None
+                    sub = _extract_literal_or_default_string(
+                        expr, const_values, source_bytes, _depth + 1
+                    )
+                    if sub is None:
+                        return None
+                    parts.append(sub)
+                elif c.type != "`":
+                    return None
+            return "".join(parts)
+        return _string_value(node, source_bytes)
     val = _string_value(node, source_bytes)
     if val is not None:
         return val
@@ -434,10 +455,20 @@ def _extract_literal_or_default_string(
         return const_values.get(_get_node_text(node, source_bytes))
     if node.type == "binary_expression":
         op = node.child_by_field_name("operator")
-        if op is not None and _get_node_text(op, source_bytes) in ("||", "??"):
+        op_text = _get_node_text(op, source_bytes) if op is not None else ""
+        if op_text in ("||", "??"):
             return _extract_literal_or_default_string(
-                node.child_by_field_name("right"), const_values, source_bytes
+                node.child_by_field_name("right"), const_values, source_bytes, _depth + 1
             )
+        if op_text == "+":
+            left = _extract_literal_or_default_string(
+                node.child_by_field_name("left"), const_values, source_bytes, _depth + 1
+            )
+            right = _extract_literal_or_default_string(
+                node.child_by_field_name("right"), const_values, source_bytes, _depth + 1
+            )
+            if left is not None and right is not None:
+                return left + right
     return None
 
 
@@ -713,9 +744,13 @@ def _decorator_name_and_args(dec_node: Node, source_bytes: bytes) -> tuple[str, 
     return name, []
 
 
-def _collect_module_const_strings(root_node: Node, source_bytes: bytes) -> dict[str, str]:
+def _collect_module_const_strings(
+    root_node: Node,
+    source_bytes: bytes,
+    initial_consts: dict[str, str] | None = None,
+) -> dict[str, str]:
     """Collect module-scope ``const NAME = <string>`` bindings."""
-    const_values: dict[str, str] = {}
+    const_values: dict[str, str] = dict(initial_consts) if initial_consts else {}
     for child in root_node.children:
         decl = child
         if child.type == "export_statement":
@@ -1723,6 +1758,38 @@ def _resolve_ts_import(
 _BarrelReexports = tuple[dict[str, tuple[str, str, str]], list[tuple[str, str]]]
 
 
+def _cjs_export_ident_pairs(expr: Node, source_bytes: bytes) -> list[tuple[str, str]]:
+    """Return ``(exported_name, local_ident)`` pairs from CJS exports."""
+    if expr.type != "assignment_expression":
+        return []
+    lhs = expr.child_by_field_name("left")
+    rhs = _unwrap_ts_value(expr.child_by_field_name("right"))
+    lhs_text = _get_node_text(lhs, source_bytes).strip() if lhs is not None else ""
+    if rhs is None:
+        return []
+    pairs: list[tuple[str, str]] = []
+    if lhs_text == "module.exports":
+        if rhs.type == "identifier":
+            pairs.append(("default", _get_node_text(rhs, source_bytes)))
+        elif rhs.type == "object":
+            for prop in rhs.named_children:
+                if prop.type == "shorthand_property_identifier":
+                    k = _get_node_text(prop, source_bytes)
+                    pairs.append((k, k))
+                elif prop.type == "pair":
+                    kn = prop.child_by_field_name("key")
+                    vn = _unwrap_ts_value(prop.child_by_field_name("value"))
+                    if kn is not None and vn is not None and vn.type == "identifier":
+                        k = _get_node_text(kn, source_bytes).strip("'\"")
+                        if k:
+                            pairs.append((k, _get_node_text(vn, source_bytes)))
+    elif lhs_text.startswith("exports.") and rhs.type == "identifier":
+        exp_k = lhs_text.split(".", 1)[1].strip()
+        if exp_k:
+            pairs.append((exp_k, _get_node_text(rhs, source_bytes)))
+    return pairs
+
+
 def _collect_barrel_reexports(
     root: Node,
     source_bytes: bytes,
@@ -1730,16 +1797,82 @@ def _collect_barrel_reexports(
     known_files: set[str],
     ts_resolver: TsConfigResolver | None = None,
 ) -> _BarrelReexports:
-    """Collect relative or aliased named and star re-exports from ``export ... from`` statements."""
+    """Collect relative or aliased named, star, and import+export re-exports."""
     named: dict[str, tuple[str, str, str]] = {}
     stars: list[tuple[str, str]] = []
+    local_imports: dict[str, tuple[str, str, str]] = {}
     curr_dir = os.path.dirname(rel_path)
 
     for child in root.children:
+        if child.type == "import_statement":
+            source_node = child.child_by_field_name("source")
+            if source_node is None:
+                continue
+            imp_path = _get_node_text(source_node, source_bytes).strip("'\"`")
+            matched, target_rel, target_mod = _resolve_ts_import(
+                imp_path, curr_dir, known_files, ts_resolver
+            )
+            if not matched:
+                continue
+            spec_nodes, ns_alias = _import_specifiers(child, source_bytes)
+            for sp in spec_nodes:
+                if sp.type == "import_specifier":
+                    n_node = sp.child_by_field_name("name")
+                    a_node = sp.child_by_field_name("alias")
+                    sym = _get_node_text(n_node or sp, source_bytes)
+                    loc = _get_node_text(a_node, source_bytes) if a_node else sym
+                    if loc and sym:
+                        local_imports[loc] = (target_rel, target_mod, sym)
+                else:
+                    loc = _get_node_text(sp, source_bytes)
+                    if loc:
+                        local_imports[loc] = (target_rel, target_mod, "default")
+            if ns_alias:
+                local_imports[ns_alias] = (target_rel, target_mod, "")
+            continue
+
+        if child.type in ("lexical_declaration", "variable_declaration"):
+            for decl in child.children:
+                if decl.type != "variable_declarator":
+                    continue
+                req_info = _require_import_info(decl, source_bytes)
+                if req_info is None:
+                    continue
+                imp_path, bindings, _ = req_info
+                matched, target_rel, target_mod = _resolve_ts_import(
+                    imp_path, curr_dir, known_files, ts_resolver
+                )
+                if matched:
+                    for sym_name, local_name in bindings:
+                        local_imports[local_name] = (target_rel, target_mod, sym_name or "default")
+            continue
+
+        if child.type == "expression_statement" and child.named_children:
+            for exp_k, local_v in _cjs_export_ident_pairs(child.named_children[0], source_bytes):
+                if local_v in local_imports:
+                    named.setdefault(exp_k, local_imports[local_v])
+            continue
+
         if child.type != "export_statement":
             continue
         source_node = child.child_by_field_name("source")
         if source_node is None:
+            is_default = any(c.type == "default" for c in child.children)
+            for sc in child.children:
+                if sc.type == "export_clause":
+                    for sp in sc.children:
+                        if sp.type != "export_specifier":
+                            continue
+                        n_node = sp.child_by_field_name("name")
+                        a_node = sp.child_by_field_name("alias")
+                        orig_name = _get_node_text(n_node or sp, source_bytes)
+                        exp_name = _get_node_text(a_node, source_bytes) if a_node else orig_name
+                        if exp_name and orig_name in local_imports:
+                            named.setdefault(exp_name, local_imports[orig_name])
+                elif is_default and sc.type == "identifier":
+                    ident = _get_node_text(sc, source_bytes)
+                    if ident in local_imports:
+                        named.setdefault("default", local_imports[ident])
             continue
         reexport_path = _get_node_text(source_node, source_bytes).strip("'\"`")
         matched, target_rel, target_mod = _resolve_ts_import(
@@ -1772,6 +1905,32 @@ def _collect_barrel_reexports(
             stars.append((target_rel, target_mod))
 
     return named, stars
+
+
+def _resolve_barrel_target(
+    start_rel: str,
+    sym_name: str | None,
+    get_reexports: Callable[[str], _BarrelReexports],
+    *,
+    max_hops: int = 4,
+) -> tuple[str, str | None]:
+    """Follow barrel re-exports to the defining ``(file_path, symbol_name)``."""
+    curr_rel = start_rel
+    curr_sym = sym_name or "default"
+    visited: set[tuple[str, str]] = {(curr_rel, curr_sym)}
+    for _ in range(max_hops):
+        named, _ = get_reexports(curr_rel)
+        hit = named.get(curr_sym)
+        if hit is None:
+            break
+        t_rel, _t_mod, orig_sym = hit
+        next_sym = orig_sym or "default"
+        if (t_rel, next_sym) in visited:
+            break
+        visited.add((t_rel, next_sym))
+        curr_rel = t_rel
+        curr_sym = next_sym
+    return curr_rel, (None if curr_sym == "default" else curr_sym)
 
 
 def _resolve_barrel_symbol(
@@ -2605,20 +2764,200 @@ def _import_specifiers(node: Node, source_bytes: bytes) -> tuple[list[Node], str
     return specifiers, namespace_alias
 
 
+_EXPRESS_CHAIN_METHODS = frozenset(
+    {"get", "post", "put", "delete", "patch", "options", "all", "use"}
+)
+
+
+def _is_require_express(node: Node | None, source_bytes: bytes) -> bool:
+    """Return True if ``node`` is ``require('express')``."""
+    node = _unwrap_ts_value(node)
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or _get_node_text(fn, source_bytes).strip() != "require":
+        return False
+    args = _arg_nodes(node.child_by_field_name("arguments"))
+    return bool(args and _string_value(args[0], source_bytes) == "express")
+
+
+def _is_express_factory_call(node: Node | None, source_bytes: bytes) -> bool:
+    """Return True if ``node`` invokes ``express()`` or ``Router()``."""
+    node = _unwrap_ts_value(node)
+    if node is None or node.type != "call_expression":
+        return False
+    fn_node = node.child_by_field_name("function")
+    if fn_node is None:
+        return False
+    if _get_node_text(fn_node, source_bytes).strip() in EXPRESS_FACTORY_CALLEES:
+        return True
+    if _is_require_express(fn_node, source_bytes):
+        return True
+    if fn_node.type == "member_expression":
+        prop = fn_node.child_by_field_name("property")
+        obj = fn_node.child_by_field_name("object")
+        if (
+            prop is not None
+            and _get_node_text(prop, source_bytes) == "Router"
+            and _is_require_express(obj, source_bytes)
+        ):
+            return True
+    return False
+
+
 def _express_receiver_name(declarator: Node, source_bytes: bytes) -> str | None:
-    """Return the name bound to an ``express()`` or ``Router()`` result, if any."""
+    """Return the name bound to an ``express()`` or ``Router()`` (or chained) result."""
     name_node = declarator.child_by_field_name("name")
-    value = declarator.child_by_field_name("value")
+    value = _unwrap_ts_value(declarator.child_by_field_name("value"))
     if name_node is None or name_node.type != "identifier" or value is None:
         return None
-    if value.type != "call_expression":
+    cur: Node | None = value
+    while cur is not None and cur.type == "call_expression":
+        if _is_express_factory_call(cur, source_bytes):
+            return _get_node_text(name_node, source_bytes)
+        fn = cur.child_by_field_name("function")
+        if fn is None or fn.type != "member_expression":
+            break
+        prop = fn.child_by_field_name("property")
+        if prop is None or _get_node_text(prop, source_bytes) not in _EXPRESS_CHAIN_METHODS:
+            break
+        cur = _unwrap_ts_value(fn.child_by_field_name("object"))
+    return None
+
+
+def _express_factory_binding_name(call_node: Node, source_bytes: bytes) -> str:
+    """Return the variable name (or ``__default__``) receiving a chained ``Router()`` call."""
+    cur = call_node.parent
+    while cur is not None:
+        if cur.type == "variable_declarator":
+            name_node = cur.child_by_field_name("name")
+            if name_node is not None and name_node.type == "identifier":
+                return _get_node_text(name_node, source_bytes)
+            return "__default__"
+        if cur.type == "export_statement" and any(c.type == "default" for c in cur.children):
+            return "__default__"
+        if cur.type == "assignment_expression":
+            lhs = cur.child_by_field_name("left")
+            if lhs is not None and _get_node_text(lhs, source_bytes).strip() == "module.exports":
+                return "__default__"
+        if cur.type in ("program", "statement_block"):
+            break
+        cur = cur.parent
+    return "__default__"
+
+
+def _express_call_info(
+    call_node: Node,
+    fn_node: Node,
+    module_consts: dict[str, str],
+    source_bytes: bytes,
+) -> tuple[str, str, str | None] | None:
+    """Return ``(receiver_name, http_method, route_call_path)`` for an Express call or chain."""
+    if fn_node.type != "member_expression":
         return None
-    fn_node = value.child_by_field_name("function")
-    if fn_node is None:
+    prop = fn_node.child_by_field_name("property")
+    if prop is None:
         return None
-    if _get_node_text(fn_node, source_bytes).strip() not in EXPRESS_FACTORY_CALLEES:
+    method = _get_node_text(prop, source_bytes)
+    if method not in _EXPRESS_CHAIN_METHODS:
         return None
-    return _get_node_text(name_node, source_bytes)
+    route_call_path: str | None = None
+    obj = _unwrap_ts_value(fn_node.child_by_field_name("object"))
+    while obj is not None and obj.type == "call_expression":
+        if _is_express_factory_call(obj, source_bytes):
+            return (
+                _express_factory_binding_name(call_node, source_bytes),
+                method.upper(),
+                route_call_path,
+            )
+        obj_fn = obj.child_by_field_name("function")
+        if obj_fn is None or obj_fn.type != "member_expression":
+            return None
+        obj_prop = obj_fn.child_by_field_name("property")
+        obj_prop_name = _get_node_text(obj_prop, source_bytes) if obj_prop is not None else ""
+        if obj_prop_name == "route":
+            r_args = _arg_nodes(obj.child_by_field_name("arguments"))
+            if r_args:
+                route_call_path = _extract_literal_or_default_string(
+                    r_args[0], module_consts, source_bytes
+                )
+        elif obj_prop_name not in _EXPRESS_CHAIN_METHODS:
+            return None
+        obj = _unwrap_ts_value(obj_fn.child_by_field_name("object"))
+    if obj is None or obj.type not in ("identifier", "member_expression"):
+        return None
+    recv_text = _get_node_text(obj, source_bytes).strip()
+    if not recv_text or "(" in recv_text:
+        return None
+    return recv_text, method.upper(), route_call_path
+
+
+def _resolve_dir_expr(dir_node: Node | None, curr_dir: str, source_bytes: bytes) -> str | None:
+    """Resolve ``path.join(__dirname, 'api')`` or ``'./api'`` relative to ``curr_dir``."""
+    dir_node = _unwrap_ts_value(dir_node)
+    if dir_node is None:
+        return None
+    lit = _string_value(dir_node, source_bytes)
+    if lit is not None:
+        return _normalize_rel_dir(posixpath.join(curr_dir, lit))
+    if dir_node.type == "call_expression":
+        fn = dir_node.child_by_field_name("function")
+        fn_text = _get_node_text(fn, source_bytes).strip() if fn is not None else ""
+        if fn_text in ("path.join", "path.resolve", "join", "resolve"):
+            args = _arg_nodes(dir_node.child_by_field_name("arguments"))
+            parts: list[str] = []
+            for a in args:
+                a_text = _get_node_text(a, source_bytes).strip()
+                if a_text == "__dirname":
+                    parts.append(curr_dir)
+                else:
+                    s = _string_value(a, source_bytes)
+                    if s is None:
+                        return None
+                    parts.append(s)
+            if parts:
+                return _normalize_rel_dir(posixpath.join(*parts))
+    return None
+
+
+def _readdir_dir_from_call(node: Node | None, curr_dir: str, source_bytes: bytes) -> str | None:
+    """Return resolved directory if ``node`` is a ``readdirSync(dir)`` call."""
+    node = _unwrap_ts_value(node)
+    if node is None or node.type != "call_expression":
+        return None
+    r_fn = node.child_by_field_name("function")
+    if (
+        r_fn is None
+        or _get_node_text(r_fn, source_bytes).strip().rsplit(".", 1)[-1] != "readdirSync"
+    ):
+        return None
+    r_args = _arg_nodes(node.child_by_field_name("arguments"))
+    return _resolve_dir_expr(r_args[0], curr_dir, source_bytes) if r_args else None
+
+
+def _enclosing_readdir_mount_dir(call_node: Node, curr_dir: str, source_bytes: bytes) -> str | None:
+    """Return dir if ``call_node`` is inside ``readdirSync(dir).forEach`` or ``for..of``."""
+    cur = call_node.parent
+    while cur is not None:
+        if cur.type == "call_expression":
+            fn = cur.child_by_field_name("function")
+            prop = (
+                fn.child_by_field_name("property")
+                if fn is not None and fn.type == "member_expression"
+                else None
+            )
+            if prop is not None and _get_node_text(prop, source_bytes) == "forEach":
+                hit = _readdir_dir_from_call(
+                    fn.child_by_field_name("object"), curr_dir, source_bytes
+                )
+                if hit is not None:
+                    return hit
+        elif cur.type == "for_in_statement":
+            hit = _readdir_dir_from_call(cur.child_by_field_name("right"), curr_dir, source_bytes)
+            if hit is not None:
+                return hit
+        cur = cur.parent
+    return None
 
 
 def _is_express_receiver(receiver: str, tracked: set[str]) -> bool:
@@ -2741,6 +3080,7 @@ def _resolve_express_handler_ref(
 def _apply_express_mount_prefixes(
     entrypoints: list[dict[str, Any]],
     express_mounts: list[tuple[str, str, str, str, str, str | None]],
+    express_export_aliases: dict[tuple[str, str], str] | None = None,
 ) -> None:
     """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes.
 
@@ -2748,6 +3088,7 @@ def _apply_express_mount_prefixes(
     that name; a default/``require`` mount prefixes the file's receivers only when
     the file has exactly one distinct default mount.
     """
+    aliases = express_export_aliases or {}
     local_parent: dict[tuple[str, str], tuple[str, str]] = {}
     named_parent: dict[tuple[str, str], tuple[str, str, str]] = {}
     default_parents: dict[str, set[tuple[str, str, str]]] = {}
@@ -2757,7 +3098,8 @@ def _apply_express_mount_prefixes(
         elif binding is None:
             default_parents.setdefault(target, set()).add((parent_file, parent_recv, prefix))
         else:
-            named_parent.setdefault((target, binding), (parent_file, parent_recv, prefix))
+            resolved_binding = aliases.get((target, binding), binding)
+            named_parent.setdefault((target, resolved_binding), (parent_file, parent_recv, prefix))
     default_parent = {
         target: next(iter(parents))
         for target, parents in default_parents.items()
@@ -2793,6 +3135,33 @@ def _apply_express_mount_prefixes(
             if ep["name"] == ep["route_or_trigger"]:
                 ep["name"] = new_route
             ep["route_or_trigger"] = new_route
+
+
+def _collect_express_export_aliases(
+    root: Node,
+    rel_path: str,
+    express_receivers: set[str],
+    source_bytes: bytes,
+    out_aliases: dict[tuple[str, str], str],
+) -> None:
+    """Record ``(rel_path, exported_name) -> local_receiver`` for aliased Express exports."""
+    for child in root.children:
+        if child.type == "export_statement" and child.child_by_field_name("source") is None:
+            for sc in child.children:
+                if sc.type == "export_clause":
+                    for sp in sc.children:
+                        if sp.type != "export_specifier":
+                            continue
+                        nn = sp.child_by_field_name("name")
+                        an = sp.child_by_field_name("alias")
+                        orig = _get_node_text(nn or sp, source_bytes)
+                        exp = _get_node_text(an, source_bytes) if an else orig
+                        if exp and orig in express_receivers and exp != orig:
+                            out_aliases[(rel_path, exp)] = orig
+        elif child.type == "expression_statement" and child.named_children:
+            for k, v in _cjs_export_ident_pairs(child.named_children[0], source_bytes):
+                if v in express_receivers and k != v:
+                    out_aliases[(rel_path, k)] = v
 
 
 def _imported_local_names(node: Node, source_bytes: bytes) -> list[str]:
@@ -3719,11 +4088,19 @@ class TypeScriptPlugin(LanguagePlugin):
         def _barrel_resolver(r_path: str, m_key: str, s_name: str) -> str | None:
             return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
 
+        def _barrel_target_resolver(r_path: str, s_name: str | None) -> tuple[str, str | None]:
+            return _resolve_barrel_target(r_path, s_name, _get_reexports)
+
+        exported_consts_by_file: dict[str, dict[str, str]] = {
+            rel_path: _collect_module_const_strings(tree.root_node, source_bytes)
+            for rel_path, _mod, source_bytes, tree in parsed_files
+        }
         nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
         )
         express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
+        express_export_aliases: dict[tuple[str, str], str] = {}
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
@@ -3746,13 +4123,16 @@ class TypeScriptPlugin(LanguagePlugin):
                 singleton_classes=singleton_classes,
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
+                barrel_target_resolver=_barrel_target_resolver,
+                exported_consts_by_file=exported_consts_by_file,
                 ts_resolver=ts_resolver,
                 cjs_defaults=cjs_defaults,
                 express_mounts=express_mounts,
+                express_export_aliases=express_export_aliases,
                 callable_fqnames=callable_fqnames,
             )
 
-        _apply_express_mount_prefixes(entrypoints, express_mounts)
+        _apply_express_mount_prefixes(entrypoints, express_mounts, express_export_aliases)
 
         entrypoints.extend(
             _extract_package_json_bins(
@@ -3801,9 +4181,12 @@ class TypeScriptPlugin(LanguagePlugin):
         singleton_classes: dict[str, str] | None = None,
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
+        barrel_target_resolver: Callable[[str, str | None], tuple[str, str | None]] | None = None,
+        exported_consts_by_file: dict[str, dict[str, str]] | None = None,
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
+        express_export_aliases: dict[tuple[str, str], str] | None = None,
         callable_fqnames: set[str] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
@@ -3825,7 +4208,31 @@ class TypeScriptPlugin(LanguagePlugin):
         is_hono_only = bool(_HONO_MODULE_MARKER.search(source_bytes) and not has_express_module)
         is_koa_only = bool(_KOA_MODULE_MARKER.search(source_bytes) and not has_express_module)
         scan_fastify = not is_test and b"astify" in source_bytes
-        module_consts = _collect_module_const_strings(root, source_bytes) if scan_fastify else {}
+        imported_consts: dict[str, str] = {}
+        if exported_consts_by_file and (scan_fastify or not is_test):
+            for child in root.children:
+                if child.type == "import_statement":
+                    s_node = child.child_by_field_name("source")
+                    if s_node is None:
+                        continue
+                    imp_p = _get_node_text(s_node, source_bytes).strip("'\"`")
+                    ok, r_path, _ = _resolve_ts_import(imp_p, curr_dir, known_files, ts_resolver)
+                    if ok and r_path in exported_consts_by_file:
+                        file_c = exported_consts_by_file[r_path]
+                        sp_nodes, _ = _import_specifiers(child, source_bytes)
+                        for sp in sp_nodes:
+                            if sp.type == "import_specifier":
+                                nn = sp.child_by_field_name("name")
+                                an = sp.child_by_field_name("alias")
+                                sn = _get_node_text(nn or sp, source_bytes)
+                                ln = _get_node_text(an, source_bytes) if an else sn
+                                if sn in file_c:
+                                    imported_consts[ln] = file_c[sn]
+        module_consts = (
+            _collect_module_const_strings(root, source_bytes, initial_consts=imported_consts)
+            if (scan_fastify or not is_test)
+            else {}
+        )
         fastify_prefix = (
             _resolve_fastify_file_prefix(
                 rel_path, fastify_autoload, root, module_consts, source_bytes
@@ -3978,11 +4385,15 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
-                                import_file_targets[local_name] = (
-                                    _resolved_path,
+                                raw_target_sym = (
                                     sym_name
                                     if sp.type == "import_specifier" and sym_name != "default"
-                                    else None,
+                                    else None
+                                )
+                                import_file_targets[local_name] = (
+                                    barrel_target_resolver(_resolved_path, raw_target_sym)
+                                    if barrel_target_resolver is not None
+                                    else (_resolved_path, raw_target_sym)
                                 )
                             else:
                                 unresolved_refs.append(
@@ -4104,7 +4515,11 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                                 file_imports[local_name] = fq
-                                import_file_targets[local_name] = (_resolved_path, sym_name)
+                                import_file_targets[local_name] = (
+                                    barrel_target_resolver(_resolved_path, sym_name)
+                                    if barrel_target_resolver is not None
+                                    else (_resolved_path, sym_name)
+                                )
                             else:
                                 unresolved_refs.append(
                                     {
@@ -4301,44 +4716,50 @@ class TypeScriptPlugin(LanguagePlugin):
                         entrypoints.extend(fastify_eps)
 
                     # 3b. Express route entrypoint detection and sub-router mounting:
-                    # app.get('/path', ...), router.post('/path', ...), app.use('/prefix', router)
-                    express_match = EXPRESS_ROUTE_CALLEE.match(fn_text)
-                    if (
-                        fastify_eps is None
-                        and not is_test
-                        and express_match
-                        and args_node
-                        and (
-                            express_match.group(1) in express_receivers
-                            or (
-                                not is_hono_only
-                                and not is_koa_only
-                                and _is_express_receiver(express_match.group(1), express_receivers)
-                            )
+                    # app.get('/path', ...), router.post('/path', ...), app.use('/prefix', router),
+                    # Router().get(...), app.route('/path').get(...)
+                    express_info = (
+                        _express_call_info(node, fn_node, module_consts, source_bytes)
+                        if fastify_eps is None and not is_test and args_node is not None
+                        else None
+                    )
+                    if express_info is not None and (
+                        express_info[0] in express_receivers
+                        or express_info[0] == "__default__"
+                        or (
+                            not is_hono_only
+                            and not is_koa_only
+                            and _is_express_receiver(express_info[0], express_receivers)
                         )
                     ):
-                        express_recv = express_match.group(1)
-                        http_method = express_match.group(2).upper()
+                        express_recv, http_method, route_call_path = express_info
+                        if express_recv == "__default__":
+                            express_receivers.add(express_recv)
                         arg_nodes = _arg_nodes(args_node)
                         first_arg = arg_nodes[0] if arg_nodes else None
-                        route_path = None
-                        if first_arg is not None and first_arg.type in (
-                            "string",
-                            "template_string",
-                        ):
-                            route_path = _get_node_text(first_arg, source_bytes).strip("'\"`")
+                        route_path = (
+                            route_call_path
+                            if route_call_path is not None
+                            else _extract_literal_or_default_string(
+                                first_arg, module_consts, source_bytes
+                            )
+                        )
 
-                        if http_method == "USE":
+                        if http_method == "USE" and route_call_path is None:
+                            mount_prefix: str | None = None
+                            mount_target: Node | None = None
+                            if route_path is not None and len(arg_nodes) >= 2:
+                                mount_prefix = route_path
+                                mount_target = _unwrap_ts_value(arg_nodes[-1])
+                            elif route_path is None and len(arg_nodes) == 1:
+                                mount_prefix = "/"
+                                mount_target = _unwrap_ts_value(arg_nodes[0])
                             if (
-                                route_path is not None
-                                and len(arg_nodes) >= 2
+                                mount_prefix is not None
+                                and mount_target is not None
                                 and express_mounts is not None
                             ):
-                                mount_target = _unwrap_ts_value(arg_nodes[-1])
-                                if (
-                                    mount_target is not None
-                                    and mount_target.type == "call_expression"
-                                ):
+                                if mount_target.type == "call_expression":
                                     req_fn = mount_target.child_by_field_name("function")
                                     req_args = _arg_nodes(
                                         mount_target.child_by_field_name("arguments")
@@ -4362,20 +4783,20 @@ class TypeScriptPlugin(LanguagePlugin):
                                                 (
                                                     rel_path,
                                                     express_recv,
-                                                    route_path,
+                                                    mount_prefix,
                                                     "file",
                                                     m_resolved,
                                                     None,
                                                 )
                                             )
-                                elif mount_target is not None and mount_target.type == "identifier":
+                                elif mount_target.type == "identifier":
                                     target_name = _get_node_text(mount_target, source_bytes)
                                     if target_name in express_receivers:
                                         express_mounts.append(
                                             (
                                                 rel_path,
                                                 express_recv,
-                                                route_path,
+                                                mount_prefix,
                                                 "local",
                                                 target_name,
                                                 None,
@@ -4386,12 +4807,44 @@ class TypeScriptPlugin(LanguagePlugin):
                                             (
                                                 rel_path,
                                                 express_recv,
-                                                route_path,
+                                                mount_prefix,
                                                 "file",
                                                 *import_file_targets[target_name],
                                             )
                                         )
-                        elif route_path is not None and len(arg_nodes) >= 2:
+                                    else:
+                                        readdir_dir = _enclosing_readdir_mount_dir(
+                                            node, curr_dir, source_bytes
+                                        )
+                                        if readdir_dir is not None:
+                                            for kf in sorted(known_files):
+                                                if (
+                                                    posixpath.dirname(kf) == readdir_dir
+                                                    and kf.endswith(
+                                                        (
+                                                            ".ts",
+                                                            ".tsx",
+                                                            ".js",
+                                                            ".jsx",
+                                                            ".mjs",
+                                                            ".cjs",
+                                                        )
+                                                    )
+                                                    and not is_test_path(kf)
+                                                ):
+                                                    express_mounts.append(
+                                                        (
+                                                            rel_path,
+                                                            express_recv,
+                                                            mount_prefix,
+                                                            "file",
+                                                            kf,
+                                                            None,
+                                                        )
+                                                    )
+                        elif route_path is not None and (
+                            route_call_path is not None and arg_nodes or len(arg_nodes) >= 2
+                        ):
                             handler_name, handler_fqname, block_end_line = (
                                 _resolve_express_handler_ref(
                                     arg_nodes[-1],
@@ -4560,6 +5013,11 @@ class TypeScriptPlugin(LanguagePlugin):
                     record_ts_call(node, ctor_node)
 
             stack.extend(reversed(node.children))
+
+        if express_export_aliases is not None and express_receivers:
+            _collect_express_export_aliases(
+                root, rel_path, express_receivers, source_bytes, express_export_aliases
+            )
 
         if facts is not None:
             facts.extend(
