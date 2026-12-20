@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Performance and size-guard tests for ``arch_indexer.core.boundaries`` (S0-1)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+
+from arch_indexer.cli import main
+from arch_indexer.core.boundaries import _repository_stores
+
+
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+
+
+def _generate_large_java_file(class_count: int, pad_chars: int) -> str:
+    padding = " // " + ("x" * pad_chars)
+    parts = ["package org.example.generated;\n", "public final class BigHolder {\n"]
+    for i in range(class_count):
+        parts.append(
+            f"    public static class GeneratedType{i:04d} {{{padding}\n"
+            f"        public int field{i};\n"
+            "    }\n"
+        )
+    parts.append("}\n")
+    return "".join(parts)
+
+
+def test_large_java_file_over_guard_indexes_fast_and_emits_file_scan_skipped(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+
+    java_dir = repo / "src" / "main" / "java" / "org" / "example" / "generated"
+    java_dir.mkdir(parents=True)
+    java_file = java_dir / "BigHolder.java"
+    # 2,000 classes, ~2.5 MB (> 2 MiB guard).
+    content = _generate_large_java_file(class_count=2000, pad_chars=1150)
+    assert len(content.encode("utf-8")) > 2 * 1024 * 1024
+    java_file.write_text(content, encoding="utf-8")
+
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    cache = tmp_path / "cache"
+    t0 = time.monotonic()
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    elapsed = time.monotonic() - t0
+
+    assert rc in (0, 2)
+    assert elapsed < 10.0, f"indexing took {elapsed:.2f}s (expected <10s)"
+
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    diags = graph.get("coverage_diagnostics", [])
+    skipped = [d for d in diags if d.get("reason") == "file_scan_skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["file"] == "src/main/java/org/example/generated/BigHolder.java"
+    assert skipped[0]["size_bytes"] > 2 * 1024 * 1024
+    assert skipped[0]["limit_bytes"] == 2 * 1024 * 1024
+
+
+def test_repository_stores_linear_under_size_guard(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    # 2,000 classes under 2 MiB (~1.5 MB) to exercise the linear header scan directly.
+    content = _generate_large_java_file(class_count=2000, pad_chars=650)
+    content += (
+        '\n@Entity\n@Table(name = "item_vectors")\n'
+        "public class VectorItem {}\n"
+        "public interface VectorRepo extends JpaRepository<VectorItem, String> {}\n"
+    )
+    assert len(content.encode("utf-8")) < 2 * 1024 * 1024
+    (src_dir / "GeneratedBundle.java").write_text(content, encoding="utf-8")
+    (src_dir / "Service.java").write_text(
+        "public class Service { void run() {} }\n", encoding="utf-8"
+    )
+    (src_dir / "V1__init.sql").write_text(
+        "CREATE TABLE item_vectors (id uuid PRIMARY KEY, embedding vector(768) NOT NULL);\n",
+        encoding="utf-8",
+    )
+
+    symbol_rows = [
+        {
+            "fqname": f"org.example.generated.GeneratedType{i:04d}",
+            "name": f"GeneratedType{i:04d}",
+            "kind": "class",
+            "file_path": "src/GeneratedBundle.java",
+            "start_line": i + 3,
+            "end_line": i + 3,
+        }
+        for i in range(2000)
+    ]
+    symbol_rows.extend(
+        [
+            {
+                "fqname": "org.example.generated.VectorItem",
+                "name": "VectorItem",
+                "kind": "class",
+                "file_path": "src/GeneratedBundle.java",
+                "start_line": 2005,
+                "end_line": 2005,
+            },
+            {
+                "fqname": "org.example.generated.VectorRepo",
+                "name": "VectorRepo",
+                "kind": "interface",
+                "file_path": "src/GeneratedBundle.java",
+                "start_line": 2006,
+                "end_line": 2006,
+            },
+            {
+                "fqname": "org.example.Service.run",
+                "name": "run",
+                "kind": "method",
+                "file_path": "src/Service.java",
+                "start_line": 1,
+                "end_line": 1,
+            },
+        ]
+    )
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file = {
+        "src/GeneratedBundle.java": symbol_rows[:-1],
+        "src/Service.java": [symbol_rows[-1]],
+    }
+    symbol_relations = [
+        {
+            "kind": "extends",
+            "source_fqname": "org.example.generated.VectorRepo",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+        }
+    ]
+    ref_rows = [
+        {
+            "symbol_fqname": "org.example.generated.VectorRepo.findById",
+            "file_path": "src/Service.java",
+            "line": 1,
+            "col": 0,
+            "ref_kind": "call",
+        }
+    ]
+    infra_rows = [{"kind": "sql_migration", "file_path": "src/V1__init.sql"}]
+    boundaries: dict[str, dict[str, object]] = {}
+    skipped_files: list[dict[str, object]] = []
+
+    t0 = time.monotonic()
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        symbol_relations,
+        ref_rows,
+        infra_rows,
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={"src/GeneratedBundle.java": "maven", "src/Service.java": "maven"},
+        boundaries=boundaries,
+        skipped_files=skipped_files,
+    )
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 2.0, f"_repository_stores took {elapsed:.2f}s (expected <2s)"
+    assert skipped_files == []
+    assert "ds:jpa" in boundaries
+    assert "ds:pgvector" in boundaries
+    assert {c["target"] for c in candidates} == {"ds:jpa", "ds:pgvector"}
+
+
+def test_repository_stores_skips_file_over_2mib_and_records_once(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    big_file = src_dir / "HugeEntity.java"
+    big_file.write_text("public class HugeEntity {}\n" + ("// pad\n" * 350_000), encoding="utf-8")
+    file_size = big_file.stat().st_size
+    assert file_size > 2 * 1024 * 1024
+
+    sym = {
+        "fqname": "org.example.HugeEntity",
+        "name": "HugeEntity",
+        "kind": "class",
+        "file_path": "src/HugeEntity.java",
+        "start_line": 1,
+        "end_line": 1,
+    }
+    boundaries: dict[str, dict[str, object]] = {}
+    skipped_files: list[dict[str, object]] = []
+    candidates = _repository_stores(
+        [sym],
+        {sym["fqname"]: sym},
+        {"src/HugeEntity.java": [sym]},
+        [],
+        [],
+        [{"kind": "sql_migration", "file_path": "src/HugeEntity.java"}],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={"src/HugeEntity.java": "maven"},
+        boundaries=boundaries,
+        skipped_files=skipped_files,
+    )
+    assert candidates == []
+    assert skipped_files == [
+        {
+            "reason": "file_scan_skipped",
+            "file": "src/HugeEntity.java",
+            "size_bytes": file_size,
+            "limit_bytes": 2 * 1024 * 1024,
+            "phase": "repository_stores",
+        }
+    ]
