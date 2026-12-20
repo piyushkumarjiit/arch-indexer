@@ -465,6 +465,7 @@ def _collect_boundaries(
 
         if not allow_edge:
             return
+        is_constructor_only = False
         if ref_role is not None and ref_role != RefRole.UNKNOWN:
             allowed_roles = (
                 (RefRole.METHOD_CALL, RefRole.CONSTRUCTOR_CALL)
@@ -472,7 +473,10 @@ def _collect_boundaries(
                 else (RefRole.METHOD_CALL,)
             )
             if ref_role not in allowed_roles:
-                return
+                if ref_role == RefRole.CONSTRUCTOR_CALL:
+                    is_constructor_only = True
+                else:
+                    return
         else:
             if ref_kind in ("type", "import"):
                 return
@@ -485,6 +489,8 @@ def _collect_boundaries(
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
         boundaries[target_id].setdefault("call_evidence", set()).add(f"{file_path}:{line}")
+        if is_constructor_only:
+            return
         if is_override:
             seen_call_arg_sites.add((file_path, int(line)))
 
@@ -1466,7 +1472,12 @@ def _in_repo_store_wrappers(
                 if resolved_type is None:
                     same_lang = store_types_by_lang_name.get((lang, target_fq), ())
                     if len(same_lang) == 1 and all_type_counts.get((lang, target_fq), 0) == 1:
-                        resolved_type = same_lang[0]
+                        cand_fq = same_lang[0]
+                        if any(
+                            "." in imp_fq and cand_fq.endswith(f".{imp_fq}")
+                            for imp_fq in imported_fqs
+                        ):
+                            resolved_type = cand_fq
             elif row.get("ref_role") == RefRole.CONSTRUCTOR_CALL:
                 same_lang = store_types_by_lang_name.get((lang, target_fq), ())
                 if len(same_lang) == 1 and all_type_counts.get((lang, target_fq), 0) == 1:

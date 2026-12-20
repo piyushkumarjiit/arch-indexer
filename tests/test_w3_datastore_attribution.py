@@ -882,3 +882,182 @@ def test_import_only_and_repo_caller_evidence_do_not_propagate(tmp_path: Path) -
     assert ("src.pages.view", "ds:sqlite", "src/pages.ts", 10) not in got
     assert ("com.acme.UserStore.listUsers", "ds:jpa", "src/UserStore.java", 8) in got
     assert ("com.acme.UserController.index", "ds:jpa", "src/UserController.java", 6) not in got
+
+
+def test_constructor_instantiated_singleton_propagates_end_to_end(tmp_path: Path) -> None:
+    symbol_rows = [
+        {
+            "fqname": "src.db.db.db",
+            "name": "db",
+            "kind": "variable",
+            "file_path": "src/db/db.ts",
+            "start_line": 3,
+            "end_line": 3,
+        },
+        {
+            "fqname": "src.pages.user.register",
+            "name": "register",
+            "kind": "function",
+            "file_path": "src/pages/user.ts",
+            "start_line": 1,
+            "end_line": 20,
+        },
+    ]
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file: dict[str, list[dict[str, object]]] = {}
+    for sym in symbol_rows:
+        symbols_by_file.setdefault(str(sym["file_path"]), []).append(sym)
+
+    ref_rows = [
+        {
+            "symbol_fqname": "bun:sqlite.Database",
+            "file_path": "src/db/db.ts",
+            "line": 3,
+            "col": 18,
+            "ref_kind": "call",
+            "ref_role": "constructor_call",
+        },
+        {
+            "symbol_fqname": "src.db.db.db.query",
+            "file_path": "src/pages/user.ts",
+            "line": 10,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "method_call",
+        },
+    ]
+    unresolved_rows = [
+        {
+            "raw_symbol": "bun:sqlite",
+            "file_path": "src/db/db.ts",
+            "line": 1,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+    ]
+    eco_by_file = {"src/db/db.ts": "npm", "src/pages/user.ts": "npm"}
+    boundaries, direct_candidates = _collect_boundaries(
+        ref_rows,
+        unresolved_rows,
+        symbols_by_file,
+        symbols_by_fqname,
+        eco_by_file=eco_by_file,
+    )
+    assert direct_candidates == []
+    assert "src/db/db.ts:3" in boundaries["ds:sqlite"]["call_evidence"]
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        [],
+        ref_rows,
+        [],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file=eco_by_file,
+        boundaries=boundaries,
+    )
+    got = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
+    assert ("src.pages.user.register", "ds:sqlite", "src/pages/user.ts", 10) in got
+
+
+def test_unrelated_import_with_same_simple_name_does_not_match_store_type(tmp_path: Path) -> None:
+    symbol_rows = [
+        {
+            "fqname": "src.db.store.Store",
+            "name": "Store",
+            "kind": "class",
+            "file_path": "src/db/store.ts",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        {
+            "fqname": "src.db.store.Store.save",
+            "name": "save",
+            "kind": "method",
+            "file_path": "src/db/store.ts",
+            "start_line": 5,
+            "end_line": 12,
+        },
+        {
+            "fqname": "src.ui.app.initRedux",
+            "name": "initRedux",
+            "kind": "function",
+            "file_path": "src/ui/app.ts",
+            "start_line": 1,
+            "end_line": 20,
+        },
+        {
+            "fqname": "src.api.handler.initDb",
+            "name": "initDb",
+            "kind": "function",
+            "file_path": "src/api/handler.ts",
+            "start_line": 1,
+            "end_line": 20,
+        },
+    ]
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file: dict[str, list[dict[str, object]]] = {}
+    for sym in symbol_rows:
+        symbols_by_file.setdefault(str(sym["file_path"]), []).append(sym)
+
+    boundaries = {
+        "ds:sqlite": {
+            "boundary": "datastore",
+            "kind": "sql",
+            "canonical": "sqlite",
+            "label": "SQLite",
+            "evidence": {"src/db/store.ts:8"},
+            "call_evidence": {"src/db/store.ts:8"},
+            "rule_ids": {"builtin:bun:sqlite"},
+        },
+    }
+    ref_rows = [
+        {
+            "symbol_fqname": "redux.Store",
+            "file_path": "src/ui/app.ts",
+            "line": 1,
+            "col": 0,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+        {
+            "symbol_fqname": "Store",
+            "file_path": "src/ui/app.ts",
+            "line": 5,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "constructor_call",
+        },
+        {
+            "symbol_fqname": "db.store.Store",
+            "file_path": "src/api/handler.ts",
+            "line": 1,
+            "col": 0,
+            "ref_kind": "import",
+            "ref_role": "import",
+        },
+        {
+            "symbol_fqname": "Store",
+            "file_path": "src/api/handler.ts",
+            "line": 5,
+            "col": 0,
+            "ref_kind": "call",
+            "ref_role": "constructor_call",
+        },
+    ]
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        [],
+        ref_rows,
+        [],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={},
+        boundaries=boundaries,
+    )
+    got = {(c["source_fqname"], c["target"], c["file"], c["line"]) for c in candidates}
+    assert ("src.ui.app.initRedux", "ds:sqlite", "src/ui/app.ts", 5) not in got
+    assert ("src.api.handler.initDb", "ds:sqlite", "src/api/handler.ts", 5) in got
