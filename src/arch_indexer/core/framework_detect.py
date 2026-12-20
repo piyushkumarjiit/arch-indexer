@@ -775,7 +775,11 @@ def detect_framework_coverage(
         direct_route_files = http_route_files_by_unit.get(uid, set())
         all_route_files = http_all_route_files_by_unit.get(uid, set())
 
-        def _is_low_coverage(route_files: set[str]) -> bool:
+        def _is_low_coverage(
+            route_files: set[str],
+            strict_files: list[str] = strict_files,
+            route_count: int = route_count,
+        ) -> bool:
             covered_strict = sum(1 for f in strict_files if f in route_files)
             # Emit low_route_coverage when >= 4 strict keyword files and < 25% emit routes,
             # or when a single/few-file router extracts < 25% of its route-registration calls.

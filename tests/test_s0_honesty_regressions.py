@@ -227,8 +227,7 @@ def test_idl_connect_unit_with_symbol_resolved_proto_routes_no_false_low_coverag
     tmp_path: Path,
 ) -> None:
     (tmp_path / "go.mod").write_text(
-        "module example.com/svc\n\ngo 1.23\n\n"
-        "require (\n\tconnectrpc.com/connect v1.16.0\n)\n",
+        "module example.com/svc\n\ngo 1.23\n\nrequire (\n\tconnectrpc.com/connect v1.16.0\n)\n",
         encoding="utf-8",
     )
     handler_dir = tmp_path / "internal" / "handler"
