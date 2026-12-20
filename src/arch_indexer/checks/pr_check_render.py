@@ -14,7 +14,12 @@ MAX_ENTRYPOINT_ROWS = 15
 MAX_COVERAGE_ROWS = 15
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
-_COVERAGE_WARNING_REASONS = ("framework_detected_no_routes", "unsupported_framework")
+_COVERAGE_WARNING_REASONS = (
+    "framework_detected_no_routes",
+    "unsupported_framework",
+    "low_route_coverage",
+    "file_scan_skipped",
+)
 _STICKY_MARKER = "<!-- arch-indexer:pr-check:v1 -->"
 
 
