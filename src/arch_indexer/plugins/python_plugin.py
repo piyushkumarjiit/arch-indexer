@@ -1534,13 +1534,13 @@ def _gather_module_facts(
                         ) or _nth_positional_arg(node, 1)
                         prefix_str = _extract_string_literal(prefix_node, source_bytes)
                         if (
-                            obj_node.type == "identifier"
+                            obj_node.type in ("identifier", "attribute")
                             and prefix_str is not None
                             and vs_node is not None
                         ):
                             facts.drf_registrations.append(
                                 (
-                                    _get_node_text(obj_node, source_bytes),
+                                    re.sub(r"\s+", "", _get_node_text(obj_node, source_bytes)),
                                     prefix_str,
                                     vs_node,
                                     node.start_point[0] + 1,
@@ -2792,6 +2792,17 @@ def _django_include_arg(
     resolver: _Resolver,
 ) -> Node | None:
     """Return the target argument node if ``node`` is a Django ``include(...)`` or resolver."""
+    if node.type == "attribute":
+        txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes))
+        if txt.endswith(".urls"):
+            recv_t = resolver.resolve_django_symbol(module_name, txt[: -len(".urls")])
+            if (
+                recv_t is not None
+                and recv_t[0] == "internal"
+                and resolver.target_kind(recv_t) in ("drf_router", "ninja")
+            ):
+                return node
+        return None
     if node.type != "call":
         return None
     fn_node = node.child_by_field_name("function")
@@ -3914,7 +3925,7 @@ class PythonPlugin(LanguagePlugin):
         exactly one of them.
         """
         receiver, _, attr = fn_text.rpartition(".")
-        if not receiver:
+        if not receiver or attr not in ROUTER_MOUNT_ATTRS:
             # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
             if record_mount:
                 fn_t = resolver.resolve_django_symbol(module_name, fn_text)
@@ -3935,8 +3946,6 @@ class PythonPlugin(LanguagePlugin):
                             resolver.record_mount(
                                 arg_t, ("internal", fn_t[1], first_p), "helper_mount", "", []
                             )
-            return
-        if attr not in ROUTER_MOUNT_ATTRS:
             return
         if attr == "add_routes" and receiver.endswith(".router"):
             receiver = receiver[: -len(".router")]
@@ -5146,8 +5155,12 @@ class PythonPlugin(LanguagePlugin):
             # 3e-2. DRF router.register(prefix, viewset)
             if mod_facts is not None and mod_facts.drf_registrations:
                 for router_var, reg_prefix, vs_node, reg_line in mod_facts.drf_registrations:
-                    r_target: _Target = ("internal", module_name, router_var)
-                    if resolver.target_kind(r_target) != "drf_router":
+                    r_target = resolver.resolve_django_symbol(module_name, router_var)
+                    if (
+                        r_target is None
+                        or r_target[0] != "internal"
+                        or resolver.target_kind(r_target) != "drf_router"
+                    ):
                         continue
                     r_prefixes = resolver.get_effective_prefixes_and_deps(r_target)
                     vs_txt = re.sub(r"\s+", "", _get_node_text(vs_node, source_bytes))
@@ -5289,7 +5302,7 @@ class PythonPlugin(LanguagePlugin):
                                         "identifier",
                                         "attribute",
                                     ):
-                                        ht = resolver.resolve(
+                                        ht = resolver.resolve_django_symbol(
                                             module_name,
                                             re.sub(
                                                 r"\s+", "", _get_node_text(h_node, source_bytes)
@@ -5338,7 +5351,7 @@ class PythonPlugin(LanguagePlugin):
                                         htxt = re.sub(
                                             r"\s+", "", _get_node_text(h_node, source_bytes)
                                         )
-                                        ht = resolver.resolve(module_name, htxt)
+                                        ht = resolver.resolve_django_symbol(module_name, htxt)
                                         h_name = htxt.rsplit(".", 1)[-1]
                                         if ht is not None and ht[0] == "internal":
                                             h_fq = f"{ht[1]}.{ht[2]}"

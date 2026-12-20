@@ -707,3 +707,115 @@ urlpatterns = [
     assert ("GET", "/drf/ledgers/{pk}/") in http
     assert ("GET", "/v1/ping") in http
     assert ("ANY", "/v1/") not in http
+
+
+def test_direct_ninja_urls_imported_drf_register_and_qualified_helper(
+    tmp_path: Path,
+) -> None:
+    """Direct path(..., api.urls), imported DRF register, pkg-root add_view, qualified helper."""
+    pkg = tmp_path / "myproj"
+    api = pkg / "api"
+    srv = pkg / "srv"
+    for d in (pkg, api, srv):
+        d.mkdir()
+        (d / "__init__.py").write_text("", encoding="utf-8")
+
+    (api / "ninja_app.py").write_text(
+        """\
+from ninja import NinjaAPI
+
+api = NinjaAPI()
+
+
+@api.post("/add")
+def add_item(request):
+    return {}
+""",
+        encoding="utf-8",
+    )
+    (api / "router.py").write_text(
+        """\
+from rest_framework.routers import DefaultRouter
+
+router = DefaultRouter()
+""",
+        encoding="utf-8",
+    )
+    (api / "views.py").write_text(
+        """\
+from rest_framework.viewsets import ReadOnlyModelViewSet
+
+
+class TaskViewSet(ReadOnlyModelViewSet):
+    pass
+""",
+        encoding="utf-8",
+    )
+    (api / "urls.py").write_text(
+        """\
+from django.urls import include, path
+from myproj.api.ninja_app import api
+from myproj.api.router import router
+from myproj.api.views import TaskViewSet
+
+router.register("tasks", TaskViewSet, basename="task")
+
+urlpatterns = [
+    path("api/", api.urls),
+    path("drf/", include(router.urls)),
+]
+""",
+        encoding="utf-8",
+    )
+
+    (srv / "handlers.py").write_text(
+        """\
+from aiohttp import web
+
+
+class ItemView(web.View):
+    async def get(self):
+        return web.Response(text="get")
+
+    async def delete(self):
+        return web.Response(text="del")
+
+
+def register_sub_routes(sub_app: web.Application) -> None:
+    sub_app.router.add_get("/health", sub_health)
+
+
+async def sub_health(request):
+    return web.Response(text="ok")
+""",
+        encoding="utf-8",
+    )
+    (srv / "main.py").write_text(
+        """\
+from aiohttp import web
+from myproj.srv import handlers
+from myproj.srv.handlers import ItemView
+
+app = web.Application()
+app.router.add_view("/item/{id}", ItemView)
+
+sub = web.Application()
+app.add_subapp("/sub", sub)
+handlers.register_sub_routes(sub)
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(tmp_path.rglob("*.py")), unit_name="myproj")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("POST", "/api/add") in http
+    assert ("POST", "/add") not in http
+    assert ("ANY", "/api/") not in http
+    assert ("GET", "/drf/tasks/") in http
+    assert ("GET", "/drf/tasks/{pk}/") in http
+    assert ("GET", "/item/{id}") in http
+    assert ("DELETE", "/item/{id}") in http
+    assert ("ANY", "/item/{id}") not in http
+    assert ("GET", "/sub/health") in http
+    assert ("GET", "/health") not in http
