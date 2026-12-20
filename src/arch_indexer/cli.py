@@ -1494,6 +1494,17 @@ def _preprocess_query_argv(argv: Sequence[str] | None, query_actions: frozenset[
     return tokens
 
 
+def _diag_fallback_detail(diag: dict[str, Any]) -> str:
+    kind = str(diag.get("phase") or "scan")
+    file_path = str(diag.get("file") or "")
+    size_bytes = diag.get("size_bytes")
+    if file_path and size_bytes is not None:
+        return f"{kind}: {file_path}, {size_bytes} bytes"
+    if file_path:
+        return f"{kind}: {file_path}"
+    return kind
+
+
 def _read_coverage_diagnostics(graph_path: Path) -> list[dict[str, Any]]:
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -1656,7 +1667,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     try:
                         for d in _read_coverage_diagnostics(graph_path):
                             uid, reason, fw = d.get("unit_id"), d.get("reason"), d.get("framework")
-                            sys.stderr.write(f"Warning: {uid}: {reason} ({fw})\n")
+                            detail = fw if fw else _diag_fallback_detail(d)
+                            sys.stderr.write(f"Warning: {uid}: {reason} ({detail})\n")
                     except (OSError, ValueError):
                         pass
             return rc
@@ -1735,10 +1747,20 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 for d in diags:
                     ev = d.get("manifest_evidence")
                     ev_map = ev if isinstance(ev, dict) else {}
-                    sys.stdout.write(
-                        f"{d.get('unit_id')}\t{d.get('reason')}\t{d.get('framework')}\t"
-                        f"{ev_map.get('file', '')}:{ev_map.get('line', '')}\n"
-                    )
+                    fw = d.get("framework")
+                    if fw or ev_map:
+                        col3 = fw
+                        col4 = f"{ev_map.get('file', '')}:{ev_map.get('line', '')}"
+                    else:
+                        col3 = d.get("phase") or "scan"
+                        file_path = str(d.get("file") or "")
+                        size_bytes = d.get("size_bytes")
+                        col4 = (
+                            f"{file_path} ({size_bytes} bytes)"
+                            if file_path and size_bytes is not None
+                            else file_path
+                        )
+                    sys.stdout.write(f"{d.get('unit_id')}\t{d.get('reason')}\t{col3}\t{col4}\n")
             return EXIT_OK
         if args.query_action == "inventory":
             import sqlite3

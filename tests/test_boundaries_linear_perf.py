@@ -347,3 +347,140 @@ def test_repository_stores_does_not_swallow_headers_across_comments_or_bodyless_
         "org.example.VectorRepo.findById",
         "org.example.KtVectorRepo.findById",
     }
+
+
+def test_index_stderr_warning_formats_file_scan_skipped_and_preserves_framework(
+    tmp_path: Path, capsys: object
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    (repo / "package.json").write_text(
+        '{"name": "web", "dependencies": {"next": "14.0.0"}}\n', encoding="utf-8"
+    )
+    (repo / "index.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    java_file = repo / "BigHolder.java"
+    content = _generate_large_java_file(class_count=2000, pad_chars=1150)
+    file_size = len(content.encode("utf-8"))
+    assert file_size > 2 * 1024 * 1024
+    java_file.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    cache = tmp_path / "cache"
+    rc = main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+    assert rc in (0, 2)
+    err = capsys.readouterr().err
+    assert "Warning: typescript:root: framework_detected_no_routes (nextjs)\n" in err
+    assert (
+        f"Warning: java:root: file_scan_skipped (repository_stores: BigHolder.java, "
+        f"{file_size} bytes)\n"
+    ) in err
+    assert "(None)" not in err
+
+
+def test_query_coverage_text_formats_file_scan_skipped_and_preserves_framework(
+    tmp_path: Path, capsys: object
+) -> None:
+    repo = tmp_path / "repo"
+    docs_dir = repo / "docs"
+    docs_dir.mkdir(parents=True)
+    graph = {
+        "schema_version": "1.0",
+        "coverage_diagnostics": [
+            {
+                "unit_id": "typescript:web",
+                "reason": "framework_detected_no_routes",
+                "framework": "nextjs",
+                "manifest_evidence": {"file": "web/package.json", "line": 67},
+                "candidate_route_files": [],
+            },
+            {
+                "unit_id": "java:api",
+                "reason": "file_scan_skipped",
+                "file": "api/TdApi.java",
+                "size_bytes": 4878298,
+                "limit_bytes": 2097152,
+                "phase": "repository_stores",
+            },
+        ],
+    }
+    (docs_dir / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
+    capsys.readouterr()
+
+    rc = main(["query", str(repo), "coverage"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out == (
+        "typescript:web\tframework_detected_no_routes\tnextjs\tweb/package.json:67\n"
+        "java:api\tfile_scan_skipped\trepository_stores\tapi/TdApi.java (4878298 bytes)\n"
+    )
+
+
+def test_ai_audit_limitations_formats_file_scan_skipped_and_preserves_framework(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.checks.ai_audit import run_ai_audit
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    graph = {
+        "nodes": [],
+        "edges": [],
+        "files": [],
+        "coverage_diagnostics": [
+            {
+                "unit_id": "typescript:web",
+                "reason": "framework_detected_no_routes",
+                "framework": "nextjs",
+                "manifest_evidence": {"file": "web/package.json", "line": 67},
+            },
+            {
+                "unit_id": "java:api",
+                "reason": "file_scan_skipped",
+                "file": "api/TdApi.java",
+                "size_bytes": 4878298,
+                "limit_bytes": 2097152,
+                "phase": "repository_stores",
+            },
+        ],
+    }
+    audit = run_ai_audit(graph, repo, cache_dir=tmp_path / "cache")
+    assert "typescript:web: framework_detected_no_routes (nextjs)" in audit["limitations"]
+    assert (
+        "java:api: file_scan_skipped (repository_stores: api/TdApi.java, 4878298 bytes)"
+        in audit["limitations"]
+    )
+
+
+def test_pr_check_render_coverage_table_formats_file_scan_skipped_and_preserves_framework() -> None:
+    from arch_indexer.checks.pr_check_render import _format_coverage_warnings
+
+    lines = _format_coverage_warnings(
+        [
+            {
+                "unit_id": "typescript:web",
+                "reason": "framework_detected_no_routes",
+                "framework": "nextjs",
+                "manifest_evidence": {"file": "web/package.json", "line": 67},
+            },
+            {
+                "unit_id": "java:api",
+                "reason": "file_scan_skipped",
+                "file": "api/TdApi.java",
+                "size_bytes": 4878298,
+                "limit_bytes": 2097152,
+                "phase": "repository_stores",
+            },
+        ]
+    )
+    rendered = "\n".join(lines)
+    assert (
+        "| `typescript:web` | nextjs | `framework_detected_no_routes` | `web/package.json:67` |"
+        in rendered
+    )
+    expected_skip_row = (
+        "| `java:api` | repository_stores | `file_scan_skipped` "
+        "| `api/TdApi.java` (4878298 bytes) |"
+    )
+    assert expected_skip_row in rendered
