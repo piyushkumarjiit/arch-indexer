@@ -342,5 +342,5 @@ def test_repository_stores_does_not_swallow_headers_across_comments_or_bodyless_
     )
     assert "ds:jpa" in boundaries
     assert "ds:pgvector" in boundaries
-    pgvector_sources = {c["source_fqname"] for c in candidates if c["target"] == "ds:pgvector"}
-    assert pgvector_sources == {"org.example.VectorRepo", "org.example.KtVectorRepo"}
+    pgvector_tokens = {c["token"] for c in candidates if c["target"] == "ds:pgvector"}
+    assert pgvector_tokens == {"org.example.VectorRepo.findById", "org.example.KtVectorRepo.findById"}
