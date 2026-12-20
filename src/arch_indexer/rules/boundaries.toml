@@ -2837,3 +2837,337 @@ ecosystems = ["nuget"]
 match = { package = "mailkit", anchor = "root" }
 confidence = "exact"
 examples = { positive = ["MailKit", "MailKit.Net.Smtp.SmtpClient"], negative = ["Acme.MailKitHelper.Send"] }
+
+# --- W3-3: Embedded SQLite & stdlib filesystem rules ---
+
+[[rule]]
+id = "builtin:bun:sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["npm"]
+match = { package = "bun:sqlite", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["bun:sqlite", "bun:sqlite.Database"], negative = ["my_bun_sqlite_helper"] }
+
+[[rule]]
+id = "builtin:cargo.rusqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+ecosystems = ["cargo"]
+match = { package = "rusqlite", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["rusqlite::Connection::open"], negative = ["my_rusqlite_helper::run"] }
+
+[[rule]]
+id = "builtin:go.pocketbase"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite (PocketBase)"
+ecosystems = ["go"]
+match = { package = "github.com/pocketbase/pocketbase", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["github.com/pocketbase/pocketbase.NewWithConfig"], negative = ["github.com/acme/pocketbase_helper"] }
+
+[[rule]]
+id = "builtin:go.pocketbase.dbx"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite (PocketBase)"
+ecosystems = ["go"]
+match = { package = "github.com/pocketbase/dbx", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["github.com/pocketbase/dbx.Builder"], negative = ["github.com/acme/dbx_helper"] }
+
+[[rule]]
+id = "builtin:node:fs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["npm"]
+match = { package = "node:fs", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["node:fs", "node:fs/promises", "node:fs.rmSync"], negative = ["my_node_fs_helper"] }
+
+[[rule]]
+id = "builtin:npm.fs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["npm"]
+match = { package = "fs", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["fs.readFileSync", "fs/promises.unlink"], negative = ["my_fs_helper"] }
+
+[[rule]]
+id = "builtin:bun.fs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["npm"]
+match = { package = "bun", anchor = "root" }
+request_calls = ["Bun.file", "Bun.write", "Bun.Archive.write"]
+confidence = "exact"
+examples = { positive = ["Bun.file", "Bun.write", "Bun.Archive.write"], negative = ["my_bun_helper"] }
+
+[[rule]]
+id = "builtin:python.open"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "python.open" }
+confidence = "exact"
+examples = { positive = ["python.open"], negative = ["acme.noop"] }
+
+[[rule]]
+id = "builtin:python.shelve"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { package = "shelve", anchor = "root" }
+request_calls = ["shelve.open"]
+confidence = "exact"
+examples = { positive = ["shelve.open"], negative = ["my_shelve_helper"] }
+
+[[rule]]
+id = "builtin:python.aiofiles"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { package = "aiofiles", anchor = "root" }
+confidence = "exact"
+examples = { positive = ["aiofiles.open"], negative = ["my_aiofiles_helper"] }
+
+[[rule]]
+id = "builtin:python.os.replace"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.replace" }
+confidence = "exact"
+examples = { positive = ["os.replace"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.os.remove"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.remove" }
+confidence = "exact"
+examples = { positive = ["os.remove"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.os.unlink"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.unlink" }
+confidence = "exact"
+examples = { positive = ["os.unlink"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.os.rename"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.rename" }
+confidence = "exact"
+examples = { positive = ["os.rename"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.os.makedirs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.makedirs" }
+confidence = "exact"
+examples = { positive = ["os.makedirs"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.os.fdopen"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "os.fdopen" }
+confidence = "exact"
+examples = { positive = ["os.fdopen"], negative = ["os.getenv"] }
+
+[[rule]]
+id = "builtin:python.pathlib.io"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["pypi"]
+match = { token = "python.pathlib.io" }
+confidence = "exact"
+examples = { positive = ["python.pathlib.io"], negative = ["pathlib.PurePath"] }
+
+[[rule]]
+id = "builtin:go.os.readfile"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.readfile" }
+confidence = "exact"
+examples = { positive = ["os.ReadFile"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.writefile"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.writefile" }
+confidence = "exact"
+examples = { positive = ["os.WriteFile"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.open"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.open" }
+confidence = "exact"
+examples = { positive = ["os.Open"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.openfile"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.openfile" }
+confidence = "exact"
+examples = { positive = ["os.OpenFile"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.create"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.create" }
+confidence = "exact"
+examples = { positive = ["os.Create"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.remove"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.remove" }
+confidence = "exact"
+examples = { positive = ["os.Remove", "os.RemoveAll"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.mkdirall"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.mkdirall" }
+confidence = "exact"
+examples = { positive = ["os.MkdirAll"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.os.rename"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "os.rename" }
+confidence = "exact"
+examples = { positive = ["os.Rename"], negative = ["os.LookupEnv"] }
+
+[[rule]]
+id = "builtin:go.net.http.dir"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "net/http.dir" }
+confidence = "exact"
+examples = { positive = ["net/http.Dir"], negative = ["net/http.Get"] }
+
+[[rule]]
+id = "builtin:go.net.http.servefile"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["go"]
+match = { token = "net/http.servefile" }
+confidence = "exact"
+examples = { positive = ["net/http.ServeFile"], negative = ["net/http.Get"] }
+
+[[rule]]
+id = "builtin:cargo.std.fs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["cargo"]
+match = { token = "std.fs" }
+confidence = "exact"
+examples = { positive = ["std.fs.read_to_string", "std.fs.OpenOptions.new"], negative = ["my_std_fs_helper"] }
+
+[[rule]]
+id = "builtin:cargo.std.fs.colon"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["cargo"]
+match = { token = "std::fs" }
+confidence = "exact"
+examples = { positive = ["std::fs::write"], negative = ["my_std_fs_helper"] }
+
+[[rule]]
+id = "builtin:cargo.tokio.fs"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem storage"
+ecosystems = ["cargo"]
+match = { token = "tokio.fs" }
+confidence = "exact"
+examples = { positive = ["tokio.fs.read_to_string"], negative = ["my_tokio_fs_helper"] }
