@@ -307,20 +307,17 @@ def test_csharp_api_version_backslash_literal_and_ef_attr_brackets(tmp_path: Pat
     cache_dir = tmp_path / ".cache"
     assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
     capsys.readouterr()
-    assert (
-        main(
-            [
-                "check-arch",
-                str(tmp_path),
-                "--ai-audit",
-                "--format",
-                "json",
-                "--cache-dir",
-                str(cache_dir),
-            ]
-        )
-        in (0, 2, 3)
-    )
+    assert main(
+        [
+            "check-arch",
+            str(tmp_path),
+            "--ai-audit",
+            "--format",
+            "json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    ) in (0, 2, 3)
     report = json.loads(capsys.readouterr().out)
     dead_paths = {m["path"] for m in report.get("dead_modules", [])}
     assert "src/Global.Migrations" not in dead_paths
