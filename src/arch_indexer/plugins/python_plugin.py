@@ -3465,6 +3465,8 @@ class PythonPlugin(LanguagePlugin):
                         and b"add_namespace" not in src_bytes
                         and b"init_app" not in src_bytes
                         and b"Api(" not in src_bytes
+                        and b"add_subapp" not in src_bytes
+                        and b"add_router" not in src_bytes
                         and not (
                             b"django" in src_bytes
                             and (b"urlpatterns" in src_bytes or b"include" in src_bytes)

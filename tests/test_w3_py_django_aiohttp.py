@@ -819,3 +819,68 @@ handlers.register_sub_routes(sub)
     assert ("ANY", "/item/{id}") not in http
     assert ("GET", "/sub/health") in http
     assert ("GET", "/health") not in http
+
+
+def test_aiohttp_subapp_mount_survives_cross_unit_mount_cache(tmp_path: Path) -> None:
+    """A sibling unit indexed first must not drop aiohttp ``add_subapp`` prefixes.
+
+    The CLI indexes several units with one plugin instance (a forked worker handles
+    more than one unit when units exceed the worker cap), sharing the repository-wide
+    mount cache. aiohttp documents that routes on a sub-application registered with
+    ``app.add_subapp("/sub", sub)`` are served under ``/sub``, so ``/health`` must be
+    reported as ``/sub/health`` regardless of which unit populated the cache first.
+    """
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "other" / "util.py").write_text("def noop():\n    return 1\n", encoding="utf-8")
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    (srv / "__init__.py").write_text("", encoding="utf-8")
+    (srv / "helpers.py").write_text(
+        """\
+from aiohttp import web
+
+
+async def health(request):
+    return web.Response(text="ok")
+""",
+        encoding="utf-8",
+    )
+    (srv / "app.py").write_text(
+        """\
+from aiohttp import web
+from srv.helpers import health
+
+app = web.Application()
+sub = web.Application()
+sub.router.add_get("/health", health)
+app.add_subapp("/sub", sub)
+""",
+        encoding="utf-8",
+    )
+
+    plugin = PythonPlugin()
+    units = {
+        name: IndexUnit(
+            unit_id=f"python:{name}",
+            name=name,
+            language="python",
+            root_dir=tmp_path,
+            files=sorted((tmp_path / name).rglob("*.py")),
+        )
+        for name in ("other", "srv")
+    }
+    definitions = {name: plugin.extract_definitions(u) for name, u in units.items()}
+    all_records = [rec for files, _syms in definitions.values() for rec in files]
+    symbol_context = {"file_records": {plugin.name: all_records}}
+
+    plugin.index_unit_tier2(
+        units["other"], symbol_context=symbol_context, definitions=definitions["other"]
+    )
+    eps = plugin.index_unit_tier2(
+        units["srv"], symbol_context=symbol_context, definitions=definitions["srv"]
+    ).entrypoints
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/sub/health") in http
+    assert ("GET", "/health") not in http
