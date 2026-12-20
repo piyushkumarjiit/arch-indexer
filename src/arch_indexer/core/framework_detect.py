@@ -210,7 +210,7 @@ _BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
 _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
     "pypi": (
         "falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
-        "connexion chalice hug cherrypy masonite"
+        "connexion chalice hug cherrypy masonite django-ninja"
     ),
     "npm": (
         "koa @koa/router=koa hono @hapi/hapi=hapi hapi restify polka elysia "
@@ -222,7 +222,8 @@ _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
         "github.com/gofiber/fiber=fiber github.com/beego/beego=beego "
         "github.com/revel/revel=revel github.com/kataras/iris=iris "
         "github.com/julienschmidt/httprouter=httprouter github.com/valyala/fasthttp=fasthttp "
-        "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen"
+        "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen "
+        "github.com/pocketbase/pocketbase=pocketbase"
     ),
     "maven": (
         "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
@@ -635,7 +636,11 @@ def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[
     return hits, manifest_dirs
 
 
-def _candidate_route_files(unit_files: list[str]) -> list[str]:
+_LOW_ROUTE_COVERAGE_MIN_FILES = 4
+
+
+def _strict_route_keyword_files(unit_files: list[str]) -> list[str]:
+    """Return sorted unit files whose stem or directory matches route keywords."""
     matched: list[str] = []
     for p in unit_files:
         path_obj = Path(p)
@@ -645,8 +650,13 @@ def _candidate_route_files(unit_files: list[str]) -> list[str]:
             t in _ROUTE_DIR_KEYWORDS for t in dir_tokens if t
         ):
             matched.append(p)
+    return sorted(matched)
+
+
+def _candidate_route_files(unit_files: list[str]) -> list[str]:
+    matched = _strict_route_keyword_files(unit_files)
     if matched:
-        return sorted(matched)[:20]
+        return matched[:20]
     return sorted(unit_files)[:15]
 
 
@@ -683,14 +693,18 @@ def detect_framework_coverage(
     }
 
     http_routes_by_unit: dict[str, int] = {}
+    http_route_files_by_unit: dict[str, set[str]] = {}
     for ep in entrypoint_rows:
         if str(ep.get("kind") or "").lower() != "http":
             continue
-        uid = file_to_unit.get(str(ep.get("file_path") or ""))
+        ep_file = str(ep.get("file_path") or "")
+        uid = file_to_unit.get(ep_file)
         if not uid and (sym := str(ep.get("symbol_fqname") or "")):
-            uid = file_to_unit.get(symbol_to_file.get(sym, ""))
+            ep_file = symbol_to_file.get(sym, "")
+            uid = file_to_unit.get(ep_file)
         if uid:
             http_routes_by_unit[uid] = http_routes_by_unit.get(uid, 0) + 1
+            http_route_files_by_unit.setdefault(uid, set()).add(ep_file)
 
     manifest_hits, manifest_dirs = _scan_manifests(repo_root)
     if not manifest_hits:
@@ -724,15 +738,28 @@ def detect_framework_coverage(
 
     diagnostics: list[dict[str, Any]] = []
     for uid, closest in unit_closest_hits.items():
-        if http_routes_by_unit.get(uid, 0) > 0:
-            continue
+        has_routes = http_routes_by_unit.get(uid, 0) > 0
+        strict_files = _strict_route_keyword_files(unit_files[uid])
+        route_files = http_route_files_by_unit.get(uid, set())
+        covered_strict = sum(1 for f in strict_files if f in route_files)
+        # Emit low_route_coverage when >= 4 strict keyword files and < 25% emit routes.
+        is_low_coverage = len(
+            strict_files
+        ) >= _LOW_ROUTE_COVERAGE_MIN_FILES and covered_strict * 4 < len(strict_files)
         seen_fw: set[str] = set()
         candidates = _candidate_route_files(unit_files[uid])
         for hit in sorted(closest, key=lambda h: (h.framework, h.file, h.line)):
-            if hit.file in manifest_files_with_routes or hit.framework in seen_fw:
+            if hit.framework in seen_fw:
+                continue
+            if not hit.supported:
+                reason = "unsupported_framework"
+            elif is_low_coverage:
+                reason = "low_route_coverage"
+            elif not has_routes and hit.file not in manifest_files_with_routes:
+                reason = "framework_detected_no_routes"
+            else:
                 continue
             seen_fw.add(hit.framework)
-            reason = "framework_detected_no_routes" if hit.supported else "unsupported_framework"
             diagnostics.append(
                 {
                     "unit_id": uid,
