@@ -484,3 +484,42 @@ def test_pr_check_render_coverage_table_formats_file_scan_skipped_and_preserves_
         "| `api/TdApi.java` (4878298 bytes) |"
     )
     assert expected_skip_row in rendered
+
+
+def test_arch_map_compact_formats_file_scan_skipped_and_preserves_framework(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.arch_map import build_arch_map
+    from arch_indexer.core.store import IndexStore
+
+    store = IndexStore(tmp_path / "index.db")
+    try:
+        graph = {
+            "coverage_diagnostics": [
+                {
+                    "unit_id": "typescript:web",
+                    "reason": "framework_detected_no_routes",
+                    "framework": "nextjs",
+                    "manifest_evidence": {"file": "web/package.json", "line": 67},
+                },
+                {
+                    "unit_id": "java:api",
+                    "reason": "file_scan_skipped",
+                    "file": "api/TdApi.java",
+                    "size_bytes": 4878298,
+                    "limit_bytes": 2097152,
+                    "phase": "repository_stores",
+                },
+            ],
+        }
+        res = build_arch_map(store.conn, repo_root=tmp_path, graph=graph, fmt="compact")
+    finally:
+        store.close()
+
+    map_text = res["map_text"]
+    assert (
+        "! coverage_warnings=2: "
+        "typescript:web:framework_detected_no_routes(nextjs), "
+        "java:api:file_scan_skipped(repository_stores:api/TdApi.java)"
+    ) in map_text
+    assert "(?)" not in map_text

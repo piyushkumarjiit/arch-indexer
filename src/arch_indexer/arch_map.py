@@ -119,6 +119,20 @@ def _compute_symbol_degrees(conn: sqlite3.Connection) -> dict[str, int]:
     return degrees
 
 
+def _format_coverage_warning(w: Mapping[str, Any]) -> str:
+    fw = w.get("framework")
+    if fw:
+        detail = str(fw)
+    else:
+        phase = str(w.get("phase") or "")
+        file_path = str(w.get("file") or "")
+        if phase and file_path:
+            detail = f"{phase}:{file_path}"
+        else:
+            detail = phase or file_path or "?"
+    return f"{w.get('unit_id', '?')}:{w.get('reason', '?')}({detail})"
+
+
 def _build_header(
     *,
     repo_name: str,
@@ -144,10 +158,7 @@ def _build_header(
         extra = f" (+{len(degraded_units) - 3} more)" if len(degraded_units) > 3 else ""
         lines.append(f"! degraded_units={len(degraded_units)}: {sample}{extra}")
     if coverage_warnings:
-        sample = ", ".join(
-            f"{w.get('unit_id', '?')}:{w.get('reason', '?')}({w.get('framework', '?')})"
-            for w in coverage_warnings[:3]
-        )
+        sample = ", ".join(_format_coverage_warning(w) for w in coverage_warnings[:3])
         extra = f" (+{len(coverage_warnings) - 3} more)" if len(coverage_warnings) > 3 else ""
         lines.append(f"! coverage_warnings={len(coverage_warnings)}: {sample}{extra}")
     return lines
