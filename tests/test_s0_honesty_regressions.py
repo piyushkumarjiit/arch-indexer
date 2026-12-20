@@ -221,3 +221,57 @@ func handlePageContent(w http.ResponseWriter, r *http.Request) {}
     routes = {(e["method"], e["route_or_trigger"]) for e in res.entrypoints if e["kind"] == "http"}
     assert ("GET", "/") in routes
     assert ("GET", "/api/pages/{page}/content") in routes
+
+
+def test_idl_connect_unit_with_symbol_resolved_proto_routes_no_false_low_coverage(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "go.mod").write_text(
+        "module example.com/svc\n\ngo 1.23\n\n"
+        "require (\n\tconnectrpc.com/connect v1.16.0\n)\n",
+        encoding="utf-8",
+    )
+    handler_dir = tmp_path / "internal" / "handler"
+    handler_dir.mkdir(parents=True)
+    names = ("users", "orders", "items", "auth")
+    files = []
+    symbols = []
+    entrypoints = []
+    for idx, name in enumerate(names, start=1):
+        rel = f"internal/handler/{name}.go"
+        (tmp_path / rel).write_text("package handler\n", encoding="utf-8")
+        files.append({"path": rel, "language": "go", "unit_id": "go:root", "ecosystem": "go"})
+        fqname = f"example.com/svc/internal/handler.{name}Handler.Handle"
+        symbols.append(
+            {
+                "fqname": fqname,
+                "name": "Handle",
+                "kind": "method",
+                "language": "go",
+                "file_path": rel,
+                "start_line": 1,
+                "end_line": 2,
+                "body_sha256": f"sha-{idx}",
+                "signature": "Handle()",
+            }
+        )
+        entrypoints.append(
+            {
+                "kind": "http",
+                "name": f"POST /svc.v1.{name.title()}Service/Handle",
+                "method": "POST",
+                "route_or_trigger": f"/svc.v1.{name.title()}Service/Handle",
+                "file_path": f"proto/{name}/v1/{name}.proto",
+                "line": 10,
+                "symbol_fqname": fqname,
+            }
+        )
+
+    store = _seed_store(tmp_path, files=files, entrypoints=entrypoints)
+    store.insert_symbols(symbols)
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []
