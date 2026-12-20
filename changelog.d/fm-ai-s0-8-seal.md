@@ -1,0 +1,1 @@
+- Added `benchmarks/holdout_v3a.toml` (18 unseen repositories: 3 each for TypeScript, Python, Java, Go, C#, plus 3 wild repositories) pinned to 40-hex SHAs with external `0444` blind keys verified by `key_sha256`.
