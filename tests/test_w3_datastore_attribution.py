@@ -416,7 +416,7 @@ def test_bun_non_fs_apis_do_not_record_filesystem_evidence() -> None:
     assert candidates == []
 
 
-def test_stdlib_fs_classify_as_applies_when_root_already_external_and_preserves_specific_rules() -> (
+def test_stdlib_fs_classify_as_applies_when_root_already_external_and_preserves_specific_rules() -> (  # noqa: E501
     None
 ):
     symbols_by_file = {
@@ -1116,8 +1116,9 @@ def test_node_fs_default_and_namespace_imports_emit_filesystem_edges_end_to_end(
 
     Oracle: Node documents ``node:fs`` as the filesystem module and ``fs.writeFileSync`` /
     ``readFileSync`` as file I/O (nodejs.org/api/fs.html), regardless of the local binding
-    import form (``import fs from`` or ``import * as fs from``), exactly as for ``"fs"``. ``node:os.hostname`` is
-    not filesystem I/O and a same-named method on an unrelated object must stay unattributed,
+    import form (``import fs from`` or ``import * as fs from``), exactly as for ``"fs"``.
+    ``node:os.hostname`` is not filesystem I/O and a same-named method on an unrelated object
+    must stay unattributed,
     so a rewrite that treated every ``<x>.writeFileSync`` as fs would be rejected.
     """
     import json
