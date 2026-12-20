@@ -126,10 +126,7 @@ def _format_coverage_warning(w: Mapping[str, Any]) -> str:
     else:
         phase = str(w.get("phase") or "")
         file_path = str(w.get("file") or "")
-        if phase and file_path:
-            detail = f"{phase}:{file_path}"
-        else:
-            detail = phase or file_path or "?"
+        detail = f"{phase}:{file_path}" if phase and file_path else phase or file_path or "?"
     return f"{w.get('unit_id', '?')}:{w.get('reason', '?')}({detail})"
 
 
