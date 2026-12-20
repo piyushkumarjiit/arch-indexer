@@ -36,6 +36,7 @@ from arch_indexer.config import (
     RepoCachePaths,
     config_override,
 )
+from arch_indexer.core.doctor import format_doctor_report, run_doctor
 from arch_indexer.dataflow.runner import run_dataflow
 from arch_indexer.describe import (
     DEFAULT_TOP_FLOWS,
@@ -1370,7 +1371,39 @@ def build_parser() -> argparse.ArgumentParser:
         "--index",
         action="store_true",
         default=False,
-        help="Also run `arch-indexer index --offline` after writing configuration",
+        help=(
+            "Also run `arch-indexer index` after writing configuration "
+            "(online by default; pass --offline to skip toolchain downloads)"
+        ),
+    )
+    init_parser.add_argument(
+        "--offline",
+        action="store_true",
+        default=False,
+        help="Skip toolchain downloads when used with --index",
+    )
+
+    # doctor
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check toolchain runtimes, SCIP indexers, and repository dependency readiness",
+    )
+    doctor_parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help="Target repository path (default: current directory)",
+    )
+    doctor_parser.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Custom cache directory path",
+    )
+    doctor_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
     )
 
     # 14. export
@@ -1501,6 +1534,18 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
     """Dispatch parsed CLI arguments to the selected subcommand."""
 
     # Execute implemented commands
+    if args.command == "doctor":
+        try:
+            report = run_doctor(args.repo, cache_dir=args.cache_dir)
+            if args.format == "json":
+                print(json.dumps(report, indent=2))
+            else:
+                print(format_doctor_report(report))
+            return EXIT_OK
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+            sys.stderr.write(f"Error running doctor: {e}\n")
+            return EXIT_ERROR
+
     if args.command == "toolchain":
         if args.toolchain_action == "status":
             try:
@@ -2097,10 +2142,15 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         if args.check:
             return EXIT_VALIDATION_FAILED if result.has_drift else EXIT_OK
         if args.index and not args.dry_run:
+            if not args.offline:
+                try:
+                    ensure_toolchain(args.repo, cache_dir=args.cache_dir)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    sys.stderr.write(f"Warning: Toolchain ensure failed: {exc}\n")
             try:
                 rc = run_index(
                     args.repo,
-                    offline=True,
+                    offline=args.offline,
                     docs_dir=args.docs_dir,
                     cache_dir=args.cache_dir,
                 )
