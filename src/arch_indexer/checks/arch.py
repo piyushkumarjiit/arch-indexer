@@ -569,7 +569,7 @@ def _alembic_migration_dirs(
 _EF_MIGRATION_BASE_RE = re.compile(
     r"\bclass\s+\w+[^{]*:\s*(?:[\w.:]+\.)?(?:Migration|ModelSnapshot)\b"
 )
-_EF_MIGRATION_ATTR_RE = re.compile(r"(?:\[|,)\s*(?:[\w.]+\.)?Migration(?:Attribute)?\s*\(")
+_EF_MIGRATION_ATTR_RE = re.compile(r"\[(?:[^\]]*,)?\s*(?:[\w.:]+\.)?Migration(?:Attribute)?\s*\(")
 
 
 def _is_ef_migration_module(mfiles: Sequence[Mapping[str, Any]], repo_path: Path | None) -> bool:

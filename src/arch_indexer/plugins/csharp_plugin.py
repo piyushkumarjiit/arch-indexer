@@ -1426,7 +1426,8 @@ def _extract_controller_entrypoints(
                 route = _combine_aspnet_route(c_tmpl, m_tmpl, ctrl_token, action_token, area)
                 if method_versions and _API_VERSION_TOKEN_RE.search(route):
                     expanded_routes = [
-                        _API_VERSION_TOKEN_RE.sub(ver, route) for ver in method_versions
+                        _API_VERSION_TOKEN_RE.sub(lambda _m, v=ver: v, route)
+                        for ver in method_versions
                     ]
                 else:
                     expanded_routes = [route]
