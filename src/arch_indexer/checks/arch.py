@@ -566,6 +566,34 @@ def _alembic_migration_dirs(
     return tuple(sorted(dirs))
 
 
+_EF_MIGRATION_BASE_RE = re.compile(
+    r"\bclass\s+\w+[^{]*:\s*(?:[\w.:]+\.)?(?:Migration|ModelSnapshot)\b"
+)
+_EF_MIGRATION_ATTR_RE = re.compile(r"\[(?:[^\]]*,)?\s*(?:[\w.:]+\.)?Migration(?:Attribute)?\s*\(")
+
+
+def _is_ef_migration_module(mfiles: Sequence[Mapping[str, Any]], repo_path: Path | None) -> bool:
+    """Return True only when every .cs file in the module proves EF migration evidence."""
+    if not mfiles or repo_path is None:
+        return False
+    cs_files = [
+        str(f.get("path") or "") for f in mfiles if str(f.get("path") or "").lower().endswith(".cs")
+    ]
+    if not cs_files:
+        return False
+    for fpath in cs_files:
+        full_path = repo_path / fpath
+        if not full_path.is_file():
+            return False
+        try:
+            text = full_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if not (_EF_MIGRATION_BASE_RE.search(text) or _EF_MIGRATION_ATTR_RE.search(text)):
+            return False
+    return True
+
+
 def _is_alembic_migration_module(
     mfiles: Sequence[Mapping[str, Any]], alembic_dirs: tuple[str, ...]
 ) -> bool:
@@ -722,6 +750,8 @@ def _detect_dead_modules(
         if _is_non_exec_or_config_module(mid, mfiles, nodes_by_id):
             continue
         if _is_alembic_migration_module(mfiles, alembic_dirs):
+            continue
+        if _is_ef_migration_module(mfiles, repo_path):
             continue
         if _matches_any((mid, mname), ignore_patterns):
             continue
