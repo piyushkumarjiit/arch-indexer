@@ -215,3 +215,132 @@ def test_repository_stores_skips_file_over_2mib_and_records_once(tmp_path: Path)
             "phase": "repository_stores",
         }
     ]
+
+
+def test_repository_stores_does_not_swallow_headers_across_comments_or_bodyless_decls(
+    tmp_path: Path,
+) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "VectorItem.java").write_text(
+        '@Entity\n@Table(name = "item_vectors")\npublic class VectorItem {}\n',
+        encoding="utf-8",
+    )
+    (src_dir / "VectorRepo.java").write_text(
+        "/** JPA repository interface for storing VectorItem entities. */\n"
+        "public interface VectorRepo extends JpaRepository<VectorItem, String> {\n}\n",
+        encoding="utf-8",
+    )
+    (src_dir / "KotlinRepos.kt").write_text(
+        '@Entity\n@Table(name = "item_vectors")\n'
+        "class KtVectorItem(val id: String)\n"
+        "interface KtVectorRepo : JpaRepository<KtVectorItem, String>\n",
+        encoding="utf-8",
+    )
+    (src_dir / "Service.java").write_text(
+        "public class Service { void run() {} }\n", encoding="utf-8"
+    )
+    (src_dir / "V1__init.sql").write_text(
+        "CREATE TABLE item_vectors (id uuid PRIMARY KEY, embedding vector(768) NOT NULL);\n",
+        encoding="utf-8",
+    )
+
+    symbol_rows = [
+        {
+            "fqname": "org.example.VectorItem",
+            "name": "VectorItem",
+            "kind": "class",
+            "file_path": "src/VectorItem.java",
+            "start_line": 3,
+            "end_line": 3,
+        },
+        {
+            "fqname": "org.example.VectorRepo",
+            "name": "VectorRepo",
+            "kind": "interface",
+            "file_path": "src/VectorRepo.java",
+            "start_line": 2,
+            "end_line": 3,
+        },
+        {
+            "fqname": "org.example.KtVectorItem",
+            "name": "KtVectorItem",
+            "kind": "class",
+            "file_path": "src/KotlinRepos.kt",
+            "start_line": 3,
+            "end_line": 3,
+        },
+        {
+            "fqname": "org.example.KtVectorRepo",
+            "name": "KtVectorRepo",
+            "kind": "interface",
+            "file_path": "src/KotlinRepos.kt",
+            "start_line": 4,
+            "end_line": 4,
+        },
+        {
+            "fqname": "org.example.Service.run",
+            "name": "run",
+            "kind": "method",
+            "file_path": "src/Service.java",
+            "start_line": 1,
+            "end_line": 1,
+        },
+    ]
+    symbols_by_fqname = {s["fqname"]: s for s in symbol_rows}
+    symbols_by_file = {
+        "src/VectorItem.java": [symbol_rows[0]],
+        "src/VectorRepo.java": [symbol_rows[1]],
+        "src/KotlinRepos.kt": [symbol_rows[2], symbol_rows[3]],
+        "src/Service.java": [symbol_rows[4]],
+    }
+    symbol_relations = [
+        {
+            "kind": "extends",
+            "source_fqname": "org.example.VectorRepo",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+        },
+        {
+            "kind": "extends",
+            "source_fqname": "org.example.KtVectorRepo",
+            "target_fqname": "org.springframework.data.jpa.repository.JpaRepository",
+        },
+    ]
+    ref_rows = [
+        {
+            "symbol_fqname": "org.example.VectorRepo.findById",
+            "file_path": "src/Service.java",
+            "line": 1,
+            "col": 0,
+            "ref_kind": "call",
+        },
+        {
+            "symbol_fqname": "org.example.KtVectorRepo.findById",
+            "file_path": "src/Service.java",
+            "line": 1,
+            "col": 0,
+            "ref_kind": "call",
+        },
+    ]
+    boundaries: dict[str, dict[str, object]] = {}
+    candidates = _repository_stores(
+        symbol_rows,
+        symbols_by_fqname,
+        symbols_by_file,
+        symbol_relations,
+        ref_rows,
+        [{"kind": "sql_migration", "file_path": "src/V1__init.sql"}],
+        repo=tmp_path,
+        rules=None,
+        eco_by_file={
+            "src/VectorItem.java": "maven",
+            "src/VectorRepo.java": "maven",
+            "src/KotlinRepos.kt": "maven",
+            "src/Service.java": "maven",
+        },
+        boundaries=boundaries,
+    )
+    assert "ds:jpa" in boundaries
+    assert "ds:pgvector" in boundaries
+    pgvector_sources = {c["source_fqname"] for c in candidates if c["target"] == "ds:pgvector"}
+    assert pgvector_sources == {"org.example.VectorRepo", "org.example.KtVectorRepo"}

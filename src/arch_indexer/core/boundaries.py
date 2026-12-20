@@ -712,21 +712,19 @@ def _repo_declares_vector_entity(header: str, vector_entities: set[str]) -> bool
     return False
 
 
-def _declaration_header(src_text: str, sym_name: str) -> str:
-    """Return the text after ``class``/``interface <sym_name>`` up to the body brace."""
-    decl_re = re.compile(rf"\b(?:class|interface)\s+{re.escape(sym_name)}\b([^{{]*)")
-    return "\n".join(m.group(1) for m in decl_re.finditer(src_text))
-
-
 _MAX_BOUNDARY_SCAN_BYTES = 2 * 1024 * 1024
-_DECL_HEADER_RE = re.compile(r"\b(?:class|interface)\s+(\w+)\b([^{]*)")
+_DECL_HEADER_RE = re.compile(r"\b(?:class|interface)\s+(\w+)\b")
 
 
 def _declaration_headers_by_name(src_text: str) -> dict[str, str]:
     """Map each declared class/interface name to its joined header text in one pass."""
+    matches = list(_DECL_HEADER_RE.finditer(src_text))
     grouped: dict[str, list[str]] = {}
-    for m in _DECL_HEADER_RE.finditer(src_text):
-        grouped.setdefault(m.group(1), []).append(m.group(2))
+    for i, m in enumerate(matches):
+        next_start = matches[i + 1].start() if i + 1 < len(matches) else len(src_text)
+        brace_idx = src_text.find("{", m.end(), next_start)
+        header_end = brace_idx if brace_idx != -1 else next_start
+        grouped.setdefault(m.group(1), []).append(src_text[m.end():header_end])
     return {name: "\n".join(parts) for name, parts in grouped.items()}
 
 
