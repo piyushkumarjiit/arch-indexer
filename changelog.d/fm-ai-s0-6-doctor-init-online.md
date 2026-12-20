@@ -1,2 +1,0 @@
-- Add `arch-indexer doctor` (`core/doctor.py`) wrapping `get_toolchain_status` with repository dependency readiness checks (`node_modules`, Python venv, `go.mod`, Maven/Gradle) and single-line fix commands.
-- Flip `arch-indexer init --index` to online default (`ensure_toolchain` + `offline=False`) with opt-in `--offline` to skip toolchain downloads.
