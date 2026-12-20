@@ -1454,7 +1454,12 @@ def _in_repo_store_wrappers(
         line = int(row["line"])
         matched_stores: list[tuple[str, str, str, str, str]] | None = None
 
-        if "." in target_fq:
+        if target_fq in store_types:
+            # A resolved reference to the wrapper type itself (e.g. Python's
+            # ``app.todo_store.TodoStore(...)``, whose fqname is dotted).
+            if symbols_by_fqname[target_fq]["file_path"] != fp:
+                matched_stores = store_types[target_fq]
+        elif "." in target_fq:
             owner = target_fq.rsplit(".", 1)[0]
             if owner in store_vars and store_vars[owner][0] != fp:
                 matched_stores = store_vars[owner][1]
@@ -1465,8 +1470,6 @@ def _in_repo_store_wrappers(
                 mod_file = mod_to_store_file.get(mod_prefix)
                 if mod_file and mod_file != fp and _is_store_var_name(var_name):
                     matched_stores = stores_by_file[mod_file]
-        elif target_fq in store_types and symbols_by_fqname[target_fq]["file_path"] != fp:
-            matched_stores = store_types[target_fq]
         else:
             lang = _file_lang_group(fp)
             imported_fqs = imported_by_file.get(fp, {}).get(target_fq, ())

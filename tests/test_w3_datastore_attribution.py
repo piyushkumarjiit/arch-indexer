@@ -1156,3 +1156,57 @@ def test_node_fs_default_and_namespace_imports_emit_filesystem_edges_end_to_end(
     assert any(s.endswith("saveDefault") for s in fs_sources), fs_sources
     assert any(s.endswith("loadNamespace") for s in fs_sources), fs_sources
     assert not any(s.endswith(("host", "decoy")) for s in fs_sources), fs_sources
+
+
+def test_imported_store_wrapper_constructor_propagates_end_to_end(tmp_path: Path) -> None:
+    """Constructing an imported in-repo store wrapper attributes its datastore to the caller.
+
+    Oracle: ``sqlite3.connect`` opens a SQLite database (docs.python.org/3/library/sqlite3),
+    so a function that constructs ``TodoStore`` (whose ``__init__`` connects) touches SQLite.
+    The Python plugin resolves ``TodoStore(...)`` to the dotted ``app.todo_store.TodoStore``;
+    a lookup that only matched undotted type names would drop this edge. ``Formatter`` also
+    connects but is not store-named, and ``greet`` touches nothing, so both must stay
+    unattributed, rejecting a rewrite that propagated every class constructor.
+    """
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "requirements.txt").write_text("flask\n", encoding="utf-8")
+    pkg = tmp_path / "app"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "todo_store.py").write_text(
+        "import sqlite3\n\n\n"
+        "class TodoStore:\n"
+        "    def __init__(self, path):\n"
+        "        self.conn = sqlite3.connect(path)\n",
+        encoding="utf-8",
+    )
+    (pkg / "formatter.py").write_text(
+        "import sqlite3\n\n\n"
+        "class Formatter:\n"
+        "    def fmt(self, x):\n"
+        '        sqlite3.connect("audit.db")\n'
+        "        return str(x)\n",
+        encoding="utf-8",
+    )
+    (pkg / "web.py").write_text(
+        "from app.todo_store import TodoStore\n"
+        "from app.formatter import Formatter\n\n\n"
+        "def add_todo():\n"
+        '    return TodoStore("app.db")\n\n\n'
+        "def format_value():\n"
+        '    return Formatter().fmt("x")\n\n\n'
+        "def greet(name):\n"
+        '    return "hi " + name\n',
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    sqlite_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:sqlite"
+    }
+    assert any(s.endswith("web.add_todo") for s in sqlite_sources), sqlite_sources
+    assert not any(s.endswith("web.format_value") for s in sqlite_sources), sqlite_sources
+    assert not any(s.endswith("web.greet") for s in sqlite_sources), sqlite_sources
