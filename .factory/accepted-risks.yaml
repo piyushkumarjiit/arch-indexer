@@ -90,3 +90,12 @@ risks:
       credentials.
     approved_by: captain
     expires: 2027-12-09
+  - id: generic-api-key
+    tool: secrets
+    scope: benchmarks/holdout_v3a.toml
+    reason: >-
+      False positive: key_sha256 entries in benchmarks/holdout_v3a.toml are
+      public SHA-256 checksums of benchmark answer-key JSON files, not API keys
+      or credentials.
+    approved_by: captain
+    expires: 2027-12-09

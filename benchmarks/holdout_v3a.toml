@@ -1,0 +1,214 @@
+schema_version = "2.1"
+
+# S0-8 unseen holdout_v3a manifest (15 language repos: 3x TS/Python/Java/Go/C# + 3 wild repos).
+# Blind keys are stored outside the repository and verified via key_sha256.
+
+# --- TypeScript (3) ---
+
+[[repos]]
+slug = "giscus"
+repo = "giscus/giscus"
+sha = "3d6430237108ca4ee3eb6a1a20595201c09c72d5"
+track = "holdout_v3a"
+size_class = "small"
+languages = ["typescript"]
+framework_versions = { nextjs = "12.x" }
+license = "MIT"
+key_sha256 = "95d2d024280fc8a6664f7c433548ef4582e31e9e19652a85aa8935003ca85127"
+
+[[repos]]
+slug = "taxonomy"
+repo = "shadcn-ui/taxonomy"
+sha = "298a8857c7128a0d121e7f699dfd729f23b3966d"
+track = "holdout_v3a"
+size_class = "medium"
+languages = ["typescript"]
+framework_versions = { nextjs = "13.x", prisma = "4.x", next_auth = "4.x" }
+license = "MIT"
+key_sha256 = "179ee2f02ac087df6f62364240df597b0cd955b7e6a582dfe7eee65cc9b89587"
+
+[[repos]]
+slug = "nextjs-saas-starter"
+repo = "nextjs/saas-starter"
+sha = "6e33e58b1e553a41fe22e6b941a7229a002de361"
+track = "holdout_v3a"
+size_class = "small"
+languages = ["typescript"]
+framework_versions = { nextjs = "15.x", drizzle = "0.43+", stripe = "18.x" }
+license = "MIT"
+key_sha256 = "58af3ee84a3498a2394c9b488bfb42847800a41dfc61bc8eacb65afd426b3268"
+
+# --- Python (3) ---
+
+[[repos]]
+slug = "fastapi-mcp"
+repo = "tadata-org/fastapi_mcp"
+sha = "e5cad13cabfc725bbcb047e526816d887d96da62"
+track = "holdout_v3a"
+size_class = "small"
+languages = ["python"]
+framework_versions = { fastapi = "0.115+" }
+license = "MIT"
+key_sha256 = "641e0d5b516c81605d34fad88e5b25fbd27906c313326879104bfa940203ddf4"
+
+[[repos]]
+slug = "djangoblog"
+repo = "liangliangyy/DjangoBlog"
+sha = "01cdbfc8debdf5e00b2c007bfbd5b71efc96a425"
+track = "holdout_v3a"
+size_class = "medium"
+languages = ["python"]
+framework_versions = { django = "5.x" }
+license = "MIT"
+key_sha256 = "6ca7da59929647453a0c0017d4c67fcf576c8fcfab900aca84dc2dfaf47b6073"
+
+[[repos]]
+slug = "simple-login"
+repo = "simple-login/app"
+sha = "843e20636b7821bf48fae5870752972b000a3c1a"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["python"]
+framework_versions = { flask = "2.x", sqlalchemy = "1.4+" }
+license = "AGPL-3.0"
+key_sha256 = "9d5bba62a60e7ca42e560cee110832613f4288988bb3a840db274923447b8e57"
+
+# --- Java (3) ---
+
+[[repos]]
+slug = "eladmin"
+repo = "elunez/eladmin"
+sha = "ca743021050281bd354eae625fa9bdbbbe5f3d37"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["java"]
+framework_versions = { spring_boot = "2.7+", jpa = "2.x" }
+license = "Apache-2.0"
+key_sha256 = "a94cfea3a8d1cb5437b17cd86aa772c42256eaebd738eff8b01859493f1e976c"
+
+[[repos]]
+slug = "litemall"
+repo = "linlinjava/litemall"
+sha = "a1ef964a718b7277925b19ea26afe78ea3a1d325"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["java"]
+framework_versions = { spring_boot = "2.x", mybatis = "3.x" }
+license = "MIT"
+key_sha256 = "38f9a9017fa57178fd87df60667cbaff7efd18c0843f48d9a8b3eea2d811234e"
+
+[[repos]]
+slug = "nblog"
+repo = "Naccl/NBlog"
+sha = "b8e537cb27bb6635a0e0ecea0b51fcc327e2e32c"
+track = "holdout_v3a"
+size_class = "medium"
+languages = ["java"]
+framework_versions = { spring_boot = "2.x", mybatis = "3.x" }
+license = "MIT"
+key_sha256 = "3144218cf8548896877e970d97e5a194414be605a9cb8b98a19c3e73a1071a0d"
+
+# --- Go (3) ---
+
+[[repos]]
+slug = "mediamtx"
+repo = "bluenviron/mediamtx"
+sha = "98bca3cd2427f311d2138f23f3a1e20c00a458d7"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["go"]
+framework_versions = { gin = "1.x" }
+license = "MIT"
+key_sha256 = "5ef7e7917adf30f7a2a57b531c33f2c3c7c5c4d9d78f1eb36eba8bd082b634f0"
+
+[[repos]]
+slug = "chisel"
+repo = "jpillora/chisel"
+sha = "4122ed214b54d35464f6a3c4827af13bba6b54ee"
+track = "holdout_v3a"
+size_class = "small"
+languages = ["go"]
+framework_versions = { net_http = "stdlib" }
+license = "MIT"
+key_sha256 = "d9ec333590408a433db8fb454b80c9d5bc8f63d67c62cc3a67b925f31bdeb784"
+
+[[repos]]
+slug = "go-admin"
+repo = "go-admin-team/go-admin"
+sha = "e39e4669222b0f9b58f9dd66a0c1c179265e49d9"
+track = "holdout_v3a"
+size_class = "medium"
+languages = ["go"]
+framework_versions = { gin = "1.x", gorm = "1.x" }
+license = "MIT"
+key_sha256 = "a916fd32523747c583cf3aefa907e06ad56bf25b1366c300a0801ae8cb51c18b"
+
+# --- C# (3) ---
+
+[[repos]]
+slug = "ardalis-clean-arch"
+repo = "ardalis/CleanArchitecture"
+sha = "8956739b6fcc7449a3f5dafacabf065479a24775"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["csharp"]
+framework_versions = { aspnetcore = "8/9", efcore = "8/9", fastendpoints = "5.x" }
+license = "MIT"
+key_sha256 = "7f259e9e260788bf7dd2d5a2fd520427a2c5ebd84bff759d778c0bb49a3e6738"
+
+[[repos]]
+slug = "eshoponweb"
+repo = "dotnet-architecture/eShopOnWeb"
+sha = "4da8212117e87d808d4bbc7da6286fd2147ce606"
+track = "holdout_v3a"
+size_class = "medium"
+languages = ["csharp"]
+framework_versions = { aspnetcore = "8.x", efcore = "8.x" }
+license = "MIT"
+key_sha256 = "8a083a4f25bfddba2cecc9408113589bebfd850957f244ac271ffc2dc1067676"
+
+[[repos]]
+slug = "ocelot"
+repo = "ThreeMammals/Ocelot"
+sha = "45d31fe7f158d5cf6dc927f7cdfb8e2e5aafdeed"
+track = "holdout_v3a"
+size_class = "large"
+languages = ["csharp"]
+framework_versions = { aspnetcore = "8.x" }
+license = "MIT"
+key_sha256 = "33701db42d2dc0c983a3236a91a8a5a140eae5fd8cc7796f7740512ed2ed0653"
+
+# --- Wild (3) ---
+
+[[repos]]
+slug = "markitdown"
+repo = "microsoft/markitdown"
+sha = "3ad018d01cdd2227f8e0942c18b199df547503b5"
+track = "holdout_v3_wild"
+size_class = "small"
+languages = ["python"]
+framework_versions = {}
+license = "MIT"
+key_sha256 = "b283f57e4b3170a4f38c5d48daf2ac32743cc0dc0beafa05879a0ef3a3c8752b"
+
+[[repos]]
+slug = "act"
+repo = "nektos/act"
+sha = "9ae6f10002ba61c3af7112d2a2df1458e22d872a"
+track = "holdout_v3_wild"
+size_class = "medium"
+languages = ["go"]
+framework_versions = { cobra = "1.x" }
+license = "MIT"
+key_sha256 = "6e0bf86d11adf335a5b2a985219921d02e6bbde581927ff9a2a3aa54ac482f45"
+
+[[repos]]
+slug = "discord-chat-exporter"
+repo = "Tyrrrz/DiscordChatExporter"
+sha = "249c59864b73d0b3b46ac664d33d68479a34bc3d"
+track = "holdout_v3_wild"
+size_class = "medium"
+languages = ["csharp"]
+framework_versions = { dotnet = "8/9" }
+license = "MIT"
+key_sha256 = "868e733fc918bdf0a560516a458d0cde6a6ed4c768e01a930e24025ff720362c"
