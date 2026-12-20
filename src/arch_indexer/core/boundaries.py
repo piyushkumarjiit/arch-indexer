@@ -501,6 +501,13 @@ def _collect_boundaries(
             )
 
     external_roots = {_external_root(row["raw_symbol"]) for row in unresolved_rows}
+    # `import fs from "node:fs"` binds the same module as `"fs"`; register the bare root
+    # so `fs.writeFileSync(...)` is treated like it is for a plain `"fs"` import.
+    external_roots |= {
+        _external_root(raw[len("node:") :])
+        for raw in (str(row["raw_symbol"]) for row in unresolved_rows)
+        if raw.startswith("node:")
+    }
     node_fs_files: set[str] = set()
     pathlib_files: set[str] = set()
     for row in unresolved_rows:

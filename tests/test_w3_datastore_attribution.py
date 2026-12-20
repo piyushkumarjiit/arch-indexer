@@ -1107,3 +1107,52 @@ def test_rust_std_fs_calls_emit_filesystem_edges_end_to_end(tmp_path: Path) -> N
         and str(e.get("target", "")).startswith(("ds:", "ext:"))
         for e in graph.get("edges", [])
     )
+
+
+def test_node_fs_default_and_namespace_imports_emit_filesystem_edges_end_to_end(
+    tmp_path: Path,
+) -> None:
+    """Default and namespace bindings of ``node:fs`` reach ``ds:filesystem`` in a real index.
+
+    Oracle: Node documents ``node:fs`` as the filesystem module and ``fs.writeFileSync`` /
+    ``readFileSync`` as file I/O (nodejs.org/api/fs.html), regardless of the local binding
+    import form (``import fs from`` or ``import * as fs from``), exactly as for ``"fs"``. ``node:os.hostname`` is
+    not filesystem I/O and a same-named method on an unrelated object must stay unattributed,
+    so a rewrite that treated every ``<x>.writeFileSync`` as fs would be rejected.
+    """
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "fsapp", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.ts").write_text(
+        'import fs from "node:fs";\n\n'
+        "export function saveDefault(body: string) {\n"
+        '  fs.writeFileSync("out.txt", body);\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "b.ts").write_text(
+        'import * as fs from "node:fs";\n'
+        'import * as os from "node:os";\n\n'
+        "export function loadNamespace(): string {\n"
+        '  return fs.readFileSync("in.txt", "utf-8");\n'
+        "}\n\n"
+        "export function host(): string {\n"
+        "  return os.hostname();\n"
+        "}\n\n"
+        "export function decoy(store: { writeFileSync(p: string): void }) {\n"
+        '  store.writeFileSync("x");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    fs_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:filesystem"
+    }
+    assert any(s.endswith("saveDefault") for s in fs_sources), fs_sources
+    assert any(s.endswith("loadNamespace") for s in fs_sources), fs_sources
+    assert not any(s.endswith(("host", "decoy")) for s in fs_sources), fs_sources
