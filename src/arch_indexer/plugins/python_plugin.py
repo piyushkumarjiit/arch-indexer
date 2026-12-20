@@ -92,6 +92,14 @@ FRAMEWORK_FACTORIES = {
     "typer.main.Typer": "typer",
     "starlette.applications.Starlette": "starlette",
     "starlette.Starlette": "starlette",
+    "ninja.NinjaAPI": "ninja",
+    "ninja.Router": "ninja",
+    "aiohttp.web.Application": "aiohttp_app",
+    "aiohttp.web_app.Application": "aiohttp_app",
+    "aiohttp.web.RouteTableDef": "aiohttp_routes",
+    "aiohttp.web_routedef.RouteTableDef": "aiohttp_routes",
+    "rest_framework.routers.DefaultRouter": "drf_router",
+    "rest_framework.routers.SimpleRouter": "drf_router",
 }
 # The ``click`` module itself is a valid receiver for ``@click.command()``/``@click.group()``.
 CLICK_MODULE = "click_module"
@@ -102,6 +110,8 @@ RECEIVER_ROUTE_ATTRS = {
     "flask": HTTP_VERB_ATTRS | {"route"},
     "flask_restx_api": frozenset({"route"}),
     "flask_restx_ns": frozenset({"route"}),
+    "ninja": HTTP_VERB_ATTRS | {"api_route"},
+    "aiohttp_routes": HTTP_VERB_ATTRS | {"route", "view"},
 }
 RECEIVER_CLI_ATTRS = {
     CLICK_MODULE: frozenset({"command", "group"}),
@@ -110,8 +120,17 @@ RECEIVER_CLI_ATTRS = {
 }
 ASGI_LIFECYCLE_KINDS = frozenset({"fastapi", "starlette"})
 LIFECYCLE_EVENTS = frozenset({"startup", "shutdown"})
-ROUTE_LIKE_ATTRS = HTTP_VERB_ATTRS | {"route", "api_route", "command", "group", "on_event"}
-ROUTER_MOUNT_ATTRS = frozenset({"include_router", "register_blueprint", "add_namespace"})
+ROUTE_LIKE_ATTRS = HTTP_VERB_ATTRS | {"route", "api_route", "view", "command", "group", "on_event"}
+ROUTER_MOUNT_ATTRS = frozenset(
+    {
+        "include_router",
+        "register_blueprint",
+        "add_namespace",
+        "add_router",
+        "add_routes",
+        "add_subapp",
+    }
+)
 _FLASK_RESTX_RESOURCE_TARGETS = frozenset(
     {
         "flask_restx.Resource",
@@ -837,6 +856,41 @@ _DJANGO_RE_PATH_TARGETS = frozenset(
 _DJANGO_INCLUDE_TARGETS = frozenset(
     {"django.urls.include", "django.urls.conf.include", "django.conf.urls.include"}
 )
+_DJANGO_URL_RESOLVER_TARGETS = frozenset(
+    {"django.urls.resolvers.URLResolver", "django.urls.URLResolver"}
+)
+_DJANGO_CBV_DEFAULT_VERBS: dict[str, tuple[str, ...]] = {
+    "TemplateView": ("GET",),
+    "RedirectView": ("GET",),
+    "ListView": ("GET",),
+    "DetailView": ("GET",),
+    "FormView": ("GET", "POST"),
+    "CreateView": ("GET", "POST"),
+    "UpdateView": ("GET", "POST"),
+    "DeleteView": ("POST", "DELETE"),
+}
+_DRF_VIEWSET_METHOD_VERBS: dict[str, str] = {
+    "list": "GET",
+    "create": "POST",
+    "retrieve": "GET",
+    "update": "PUT",
+    "partial_update": "PATCH",
+    "destroy": "DELETE",
+}
+_AIOHTTP_ADD_ATTRS = frozenset(
+    {
+        "add_get",
+        "add_post",
+        "add_put",
+        "add_delete",
+        "add_patch",
+        "add_head",
+        "add_options",
+        "add_route",
+        "add_view",
+        "add_static",
+    }
+)
 _DJANGO_BASE_COMMAND_TARGETS = frozenset(
     {
         "django.core.management.BaseCommand",
@@ -1037,6 +1091,8 @@ def _normalize_django_route(raw: str, *, is_regex: bool) -> str:
             route = f"{route[:-2]}/"
         route = route.replace("\\/", "/").replace("\\.", ".")
         route = _replace_named_regex_groups(route)
+        if "(?:" in route:
+            route = re.sub(r"\(\?:|\)\??", "", route)
     return _DJANGO_CONVERTER_RE.sub(r"{\1}", route)
 
 
@@ -1151,6 +1207,20 @@ class _ModuleFacts:
     return_types: dict[str, tuple[bool, str]] = field(default_factory=dict)
     # module-level Django URL pattern lists (``urlpatterns``, etc.) -> call nodes
     django_pattern_nodes: dict[str, list[Node]] = field(default_factory=dict)
+    # module-level class name -> defined method names
+    class_methods: dict[str, set[str]] = field(default_factory=dict)
+    # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
+    drf_actions: dict[str, list[tuple[str, list[str], bool, str]]] = field(default_factory=dict)
+    # DRF router.register(prefix, viewset) calls: (router_var, prefix, viewset_node, line)
+    drf_registrations: list[tuple[str, str, Node, int]] = field(default_factory=list)
+    # Ninja api.urls -> urlpatterns links: (var_name, api_var_name)
+    ninja_url_links: list[tuple[str, str]] = field(default_factory=list)
+    # helper function name -> first parameter name (for helper-mounted routes)
+    first_params: dict[str, str] = field(default_factory=dict)
+    # Django ModelAdmin.get_urls() pattern calls: class_name -> list[Node]
+    admin_get_urls: dict[str, list[Node]] = field(default_factory=dict)
+    # Django admin.register(Model, AdminCls) calls: (model_name, admin_cls_expr)
+    admin_registrations: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
@@ -1387,14 +1457,44 @@ def _gather_module_facts(
                     facts.class_attr_nodes.setdefault((class_scope, name), attr_node)
                 if callee is not None:
                     facts.scoped_calls.setdefault(name, callee)
-            if module_level and _has_django_url_imports(facts.bindings):
+            if module_level:
                 left = node.child_by_field_name("left")
                 right = node.child_by_field_name("right")
-                if left is not None and left.type == "identifier" and right is not None:
-                    var_name = _get_node_text(left, source_bytes)
-                    calls = _collect_django_pattern_calls(right)
-                    if calls:
-                        _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                if left is not None and right is not None:
+                    var_name: str | None = None
+                    if left.type == "identifier":
+                        var_name = _get_node_text(left, source_bytes)
+                    elif left.type == "subscript":
+                        sub_val = left.child_by_field_name("value")
+                        if sub_val is not None and sub_val.type == "identifier":
+                            var_name = _get_node_text(sub_val, source_bytes)
+                    if var_name is not None:
+                        if _has_django_url_imports(facts.bindings):
+                            calls = _collect_django_pattern_calls(right)
+                            if calls:
+                                _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                        # Track ``urls = api.urls`` / ``urlpatterns = urls[0]`` / ``api.urls[0]``
+                        r_unwrapped = right
+                        if r_unwrapped.type == "subscript":
+                            r_unwrapped = r_unwrapped.child_by_field_name("value") or r_unwrapped
+                        if r_unwrapped.type == "attribute":
+                            r_obj = r_unwrapped.child_by_field_name("object")
+                            r_attr = r_unwrapped.child_by_field_name("attribute")
+                            if (
+                                r_obj is not None
+                                and r_obj.type == "identifier"
+                                and r_attr is not None
+                                and _get_node_text(r_attr, source_bytes) == "urls"
+                            ):
+                                facts.ninja_url_links.append(
+                                    (var_name, _get_node_text(r_obj, source_bytes))
+                                )
+                        elif r_unwrapped.type == "identifier":
+                            r_name = _get_node_text(r_unwrapped, source_bytes)
+                            for prev_var, prev_api in facts.ninja_url_links:
+                                if prev_var == r_name:
+                                    facts.ninja_url_links.append((var_name, prev_api))
+                                    break
         elif (
             node.type == "augmented_assignment"
             and module_level
@@ -1407,23 +1507,39 @@ def _gather_module_facts(
                 calls = _collect_django_pattern_calls(right)
                 if calls:
                     _add_django_pattern_calls(facts, var_name, calls, source_bytes)
-        elif node.type == "call" and module_level and _has_django_url_imports(facts.bindings):
+        elif node.type == "call" and module_level:
             fn_node = node.child_by_field_name("function")
             if fn_node is not None and fn_node.type == "attribute":
                 obj_node = fn_node.child_by_field_name("object")
                 attr_node = fn_node.child_by_field_name("attribute")
-                if (
-                    obj_node is not None
-                    and obj_node.type == "identifier"
-                    and attr_node is not None
-                    and _get_node_text(attr_node, source_bytes) in ("append", "extend")
-                ):
-                    arg0 = _nth_positional_arg(node, 0)
-                    if arg0 is not None:
-                        calls = _collect_django_pattern_calls(arg0)
-                        if calls:
-                            var_name = _get_node_text(obj_node, source_bytes)
-                            _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                if obj_node is not None and obj_node.type == "identifier" and attr_node is not None:
+                    attr_txt = _get_node_text(attr_node, source_bytes)
+                    if attr_txt in ("append", "extend", "insert") and _has_django_url_imports(
+                        facts.bindings
+                    ):
+                        arg = _nth_positional_arg(node, 1 if attr_txt == "insert" else 0)
+                        if arg is not None:
+                            calls = _collect_django_pattern_calls(arg)
+                            if calls:
+                                var_name = _get_node_text(obj_node, source_bytes)
+                                _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                    elif attr_txt == "register":
+                        prefix_node = _get_call_kwarg(
+                            node, source_bytes, ("prefix",)
+                        ) or _nth_positional_arg(node, 0)
+                        vs_node = _get_call_kwarg(
+                            node, source_bytes, ("viewset",)
+                        ) or _nth_positional_arg(node, 1)
+                        prefix_str = _extract_string_literal(prefix_node, source_bytes)
+                        if prefix_str is not None and vs_node is not None:
+                            facts.drf_registrations.append(
+                                (
+                                    _get_node_text(obj_node, source_bytes),
+                                    prefix_str,
+                                    vs_node,
+                                    node.start_point[0] + 1,
+                                )
+                            )
         elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -1435,6 +1551,51 @@ def _gather_module_facts(
                         qual = f"{class_scope}.{fn_name}" if class_scope else fn_name
                         facts.return_types.setdefault(qual, ret_info)
                 if module_level:
+                    params_node = node.child_by_field_name("parameters")
+                    if params_node is not None:
+                        for pchild in params_node.named_children:
+                            if pchild.type in (
+                                "identifier",
+                                "typed_parameter",
+                                "typed_default_parameter",
+                            ):
+                                pname_node = (
+                                    pchild
+                                    if pchild.type == "identifier"
+                                    else (
+                                        pchild.child_by_field_name("name")
+                                        or next(
+                                            (
+                                                c
+                                                for c in pchild.named_children
+                                                if c.type == "identifier"
+                                            ),
+                                            None,
+                                        )
+                                    )
+                                )
+                                if pname_node is not None:
+                                    pname = _get_node_text(pname_node, source_bytes)
+                                    facts.first_params.setdefault(fn_name, pname)
+                                    ptype = pchild.child_by_field_name("type")
+                                    if ptype is not None:
+                                        pt_info = _unwrap_return_type(ptype, source_bytes)
+                                        if pt_info is not None and not pt_info[0]:
+                                            facts.scoped_calls.setdefault(pname, pt_info[1])
+                                    break
+                        for pchild in params_node.named_children:
+                            if pchild.type in ("typed_parameter", "typed_default_parameter"):
+                                pname_node = pchild.child_by_field_name("name") or next(
+                                    (c for c in pchild.named_children if c.type == "identifier"),
+                                    None,
+                                )
+                                ptype = pchild.child_by_field_name("type")
+                                if pname_node is not None and ptype is not None:
+                                    pt_info = _unwrap_return_type(ptype, source_bytes)
+                                    if pt_info is not None and not pt_info[0]:
+                                        facts.scoped_calls.setdefault(
+                                            _get_node_text(pname_node, source_bytes), pt_info[1]
+                                        )
                     ffacts = _FunctionFacts()
                     parent = node.parent
                     if parent is not None and parent.type == "decorated_definition":
@@ -1468,6 +1629,23 @@ def _gather_module_facts(
                                 if fn_txt and fn_txt not in seen_calls:
                                     seen_calls.add(fn_txt)
                                     ffacts.calls.append(fn_txt)
+                                if fn_txt.endswith(".register"):
+                                    a0 = _nth_positional_arg(f_curr, 0)
+                                    a1 = _nth_positional_arg(f_curr, 1)
+                                    if (
+                                        a0 is not None
+                                        and a0.type in ("identifier", "attribute")
+                                        and a1 is not None
+                                        and a1.type in ("identifier", "attribute")
+                                    ):
+                                        facts.admin_registrations.append(
+                                            (
+                                                _get_node_text(a0, source_bytes).rsplit(".", 1)[-1],
+                                                re.sub(
+                                                    r"\s+", "", _get_node_text(a1, source_bytes)
+                                                ),
+                                            )
+                                        )
                         f_stack.extend(f_curr.children)
                     facts.functions.setdefault(fn_name, ffacts)
         elif node.type == "class_definition" and module_level:
@@ -1484,15 +1662,91 @@ def _gather_module_facts(
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
                 cls_decs = _decorator_wrapper_names(node, source_bytes, class_level=True)
+                methods_set = facts.class_methods.setdefault(cls_name, set())
                 for member in body.named_children if body is not None else ():
+                    if member.type == "function_definition":
+                        mname = member.child_by_field_name("name")
+                        if mname is not None:
+                            m_txt = _get_node_text(mname, source_bytes)
+                            methods_set.add(m_txt)
+                            if m_txt == "get_urls" and _has_django_url_imports(facts.bindings):
+                                gcalls: list[Node] = []
+                                gst = [member]
+                                while gst:
+                                    gc = gst.pop()
+                                    if gc.type == "call":
+                                        gcalls.append(gc)
+                                    else:
+                                        gst.extend(reversed(gc.children))
+                                facts.admin_get_urls[cls_name] = gcalls
+                        continue
                     member_def = member.child_by_field_name("definition")
                     if member.type == "decorated_definition" and member_def is not None:
                         member_name = member_def.child_by_field_name("name")
-                        if (
-                            member_name is not None
-                            and _get_node_text(member_name, source_bytes) == "dispatch"
-                        ):
-                            cls_decs.extend(_decorator_wrapper_names(member_def, source_bytes))
+                        if member_name is not None:
+                            mname_txt = _get_node_text(member_name, source_bytes)
+                            if member_def.type == "function_definition":
+                                methods_set.add(mname_txt)
+                                for dec in member.children:
+                                    if dec.type != "decorator":
+                                        continue
+                                    split = _split_decorator(dec, source_bytes)
+                                    act_call: Node | None = None
+                                    if (
+                                        split is not None
+                                        and split[1] == "action"
+                                        and split[2] is not None
+                                    ):
+                                        act_call = split[2]
+                                    elif split is None:
+                                        d_expr = next(
+                                            (c for c in dec.named_children if c.type != "comment"),
+                                            None,
+                                        )
+                                        if d_expr is not None and d_expr.type == "call":
+                                            d_fn = d_expr.child_by_field_name("function")
+                                            if (
+                                                d_fn is not None
+                                                and _get_node_text(d_fn, source_bytes).rsplit(
+                                                    ".", 1
+                                                )[-1]
+                                                == "action"
+                                            ):
+                                                act_call = d_expr
+                                    if act_call is not None:
+                                        detail_n = _get_call_kwarg(
+                                            act_call, source_bytes, ("detail",)
+                                        )
+                                        is_detail = (
+                                            detail_n is not None
+                                            and _get_node_text(detail_n, source_bytes) == "True"
+                                        )
+                                        methods_n = _get_call_kwarg(
+                                            act_call, source_bytes, ("methods",)
+                                        )
+                                        act_verbs: list[str] = []
+                                        if methods_n is not None and methods_n.type in (
+                                            "list",
+                                            "tuple",
+                                            "set",
+                                        ):
+                                            for elem in methods_n.named_children:
+                                                mv = _extract_string_literal(elem, source_bytes)
+                                                if mv and mv.strip().isalpha():
+                                                    act_verbs.append(mv.strip().upper())
+                                        if not act_verbs:
+                                            act_verbs = ["GET"]
+                                        url_path = (
+                                            _get_call_kwarg_string(
+                                                act_call, source_bytes, ("url_path",)
+                                            )
+                                            or mname_txt
+                                        )
+                                        facts.drf_actions.setdefault(cls_name, []).append(
+                                            (mname_txt, act_verbs, is_detail, url_path)
+                                        )
+                            if mname_txt == "dispatch":
+                                cls_decs.extend(_decorator_wrapper_names(member_def, source_bytes))
                 if cls_decs:
                     facts.class_decorators[cls_name] = cls_decs
                 if body is not None:
@@ -1874,12 +2128,91 @@ class _Resolver:
 
         return None
 
+    def resolve_route_path_expr(
+        self, module: str, node: Node | None, source_bytes: bytes
+    ) -> str | None:
+        """Resolve a route path expression, stripping an unresolvable prefix in ``prefix + lit``."""
+        resolved = self.resolve_string_expr(module, node, source_bytes)
+        if resolved is not None:
+            return resolved
+        curr = node
+        while curr is not None and curr.type == "parenthesized_expression":
+            curr = curr.named_children[0] if curr.named_children else None
+        if curr is not None and curr.type == "binary_operator":
+            op = curr.child_by_field_name("operator")
+            if op is not None and _get_node_text(op, source_bytes) == "+":
+                right_val = self.resolve_string_expr(
+                    module, curr.child_by_field_name("right"), source_bytes
+                )
+                if right_val is not None:
+                    return right_val
+        return None
+
+    def resolve_django_module(self, mod_str: str, facts: _ModuleFacts) -> _Target | None:
+        """Resolve a Django dotted module path, stripping a package-root prefix if needed."""
+        translated = self.translate(mod_str, facts.project, self.paths.get(facts.module, ""))
+        target = self.resolve_dotted(translated)
+        if target is not None and target[0] in ("module", "internal"):
+            return target
+        if "." in mod_str:
+            pkg, rest = mod_str.split(".", 1)
+            t2 = self.translate(rest, facts.project, self.paths.get(facts.module, ""))
+            cand = self.resolve_dotted(t2)
+            if cand is not None and cand[0] in ("module", "internal"):
+                cand_path = self.paths.get(cand[1], "").replace("\\", "/")
+                if pkg == facts.project or cand_path.startswith(f"{pkg}/"):
+                    return cand
+        return target
+
+    def is_url_resolver_class(
+        self, target: _Target | None, seen: frozenset[tuple[str, str]] = frozenset()
+    ) -> bool:
+        """Return True when ``target`` is or subclasses ``django.urls.resolvers.URLResolver``."""
+        if target is None:
+            return False
+        if target[0] == "external":
+            return target[1] in _DJANGO_URL_RESOLVER_TARGETS
+        if target[0] != "internal":
+            return False
+        key = (target[1], target[2])
+        if key in seen:
+            return False
+        cls_facts = self.facts(target[1])
+        if cls_facts is None:
+            return False
+        for base in cls_facts.classes.get(target[2], ()):
+            if self.is_url_resolver_class(self.resolve(target[1], base), seen | {key}):
+                return True
+        return False
+
     def factory_kind(self, module: str, callee: str, depth: int = 0) -> str | None:
         """Kind of the object a factory call creates, or ``None`` when unresolved."""
         target = self.resolve(module, callee, depth + 1)
-        if target is None or target[0] != "external":
+        if target is None:
             return None
-        return FRAMEWORK_FACTORIES.get(target[1])
+        if target[0] == "external":
+            return FRAMEWORK_FACTORIES.get(target[1])
+        if target[0] != "internal" or depth > MAX_RESOLVE_DEPTH:
+            return None
+        stack = [(target[1], target[2])]
+        seen: set[tuple[str, str]] = set()
+        while stack:
+            mod_k, cls_k = stack.pop()
+            if (mod_k, cls_k) in seen:
+                continue
+            seen.add((mod_k, cls_k))
+            cls_facts = self.facts(mod_k)
+            if cls_facts is None:
+                continue
+            for base in cls_facts.classes.get(cls_k, ()):
+                bt = self.resolve(mod_k, base, depth + 1)
+                if bt is not None and bt[0] == "external":
+                    fk = FRAMEWORK_FACTORIES.get(bt[1])
+                    if fk == "ninja":
+                        return fk
+                elif bt is not None and bt[0] == "internal":
+                    stack.append((bt[1], bt[2]))
+        return None
 
     def target_kind(self, target: _Target, depth: int = 0) -> str | None:
         """Classify a resolved target as a framework receiver kind.
@@ -2312,19 +2645,42 @@ def _extract_django_pattern_call(
     source_bytes: bytes,
     resolver: _Resolver,
 ) -> tuple[str, Node] | None:
-    """Extract ``(normalized_route, view_node)`` from a Django ``path``/``re_path``/``url`` call."""
+    """Extract ``(normalized_route, view_node)`` from a Django URL pattern or resolver call."""
     fn_node = call_node.child_by_field_name("function")
     if fn_node is None:
         return None
     fn_text = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
     target = resolver.resolve(module_name, fn_text)
-    if target is None or target[0] != "external":
+    if target is None:
         return None
-    fq = target[1]
-    if fq in _DJANGO_PATH_TARGETS:
+    if target[0] == "external" and target[1] in _DJANGO_PATH_TARGETS:
         is_regex = False
-    elif fq in _DJANGO_RE_PATH_TARGETS:
+    elif target[0] == "external" and target[1] in _DJANGO_RE_PATH_TARGETS:
         is_regex = True
+    elif resolver.is_url_resolver_class(target):
+        pat_node = _get_call_kwarg(call_node, source_bytes, ("pattern",)) or _nth_positional_arg(
+            call_node, 0
+        )
+        urlconf_node = _get_call_kwarg(
+            call_node, source_bytes, ("urlconf_name",)
+        ) or _nth_positional_arg(call_node, 1)
+        if pat_node is None or urlconf_node is None:
+            return None
+        is_regex = False
+        if pat_node.type == "call":
+            p_fn = pat_node.child_by_field_name("function")
+            if (
+                p_fn is not None
+                and _get_node_text(p_fn, source_bytes).rsplit(".", 1)[-1] == "RegexPattern"
+            ):
+                is_regex = True
+            pat_node = _nth_positional_arg(pat_node, 0)
+        raw_pat = _extract_string_literal(pat_node, source_bytes) or resolver.resolve_string_expr(
+            module_name, pat_node, source_bytes
+        )
+        if raw_pat is None:
+            return None
+        return _normalize_django_route(raw_pat, is_regex=is_regex), urlconf_node
     else:
         return None
 
@@ -2340,9 +2696,34 @@ def _extract_django_pattern_call(
     raw_route = _extract_string_literal(route_node, source_bytes)
     if raw_route is None:
         raw_route = resolver.resolve_string_expr(module_name, route_node, source_bytes)
+    if raw_route is None and is_regex and route_node.type == "string":
+        # f-string regex like ``rf"^(?P<id>{HexUUIDConverter.regex})/$"``: replace
+        # unresolvable ``{expr}`` inside named groups with ``[^/]+`` so group names survive.
+        raw_route = _extract_fstring_regex_fallback(route_node, module_name, source_bytes, resolver)
     if raw_route is None:
         return None
     return _normalize_django_route(raw_route, is_regex=is_regex), view_node
+
+
+def _extract_fstring_regex_fallback(
+    node: Node, module_name: str, source_bytes: bytes, resolver: _Resolver
+) -> str | None:
+    """Fallback for f-string ``re_path`` patterns with unresolvable regex interpolations."""
+    parts: list[str] = []
+    raw = False
+    for child in node.children:
+        if child.type == "string_start":
+            raw = "r" in _get_node_text(child, source_bytes).lower()
+        elif child.type == "string_content":
+            content = _string_content_value(child, source_bytes, raw)
+            if content is None:
+                return None
+            parts.append(content)
+        elif child.type == "interpolation":
+            expr = child.child_by_field_name("expression")
+            val = resolver.resolve_string_expr(module_name, expr, source_bytes)
+            parts.append(val if val is not None else "[^/]+")
+    return "".join(parts) if parts else None
 
 
 def _django_include_arg(
@@ -2351,7 +2732,7 @@ def _django_include_arg(
     source_bytes: bytes,
     resolver: _Resolver,
 ) -> Node | None:
-    """Return the first argument node if ``node`` is a Django ``include(...)`` call."""
+    """Return the target argument node if ``node`` is a Django ``include(...)`` or resolver."""
     if node.type != "call":
         return None
     fn_node = node.child_by_field_name("function")
@@ -2362,6 +2743,10 @@ def _django_include_arg(
     if target is not None and target[0] == "external" and target[1] in _DJANGO_INCLUDE_TARGETS:
         arg = _get_call_kwarg(node, source_bytes, ("arg",))
         return arg if arg is not None else _nth_positional_arg(node, 0)
+    if resolver.is_url_resolver_class(target):
+        return _get_call_kwarg(node, source_bytes, ("urlconf_name",)) or _nth_positional_arg(
+            node, 1
+        )
     return None
 
 
@@ -2379,9 +2764,7 @@ def _resolve_django_include_targets(
     if mod_str is None and curr.type not in ("list", "tuple"):
         mod_str = resolver.resolve_string_expr(module_name, curr, source_bytes)
     if mod_str is not None:
-        target = resolver.resolve_dotted(
-            resolver.translate(mod_str, facts.project, resolver.paths.get(facts.module, ""))
-        )
+        target = resolver.resolve_django_module(mod_str, facts)
         if target is not None and target[0] == "module":
             return [("internal", target[1], "urlpatterns")]
         if target is not None and target[0] == "internal":
@@ -2396,6 +2779,13 @@ def _resolve_django_include_targets(
 
     if curr.type in ("identifier", "attribute"):
         txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
+        if curr.type == "attribute" and txt.endswith(".urls"):
+            recv_txt = txt[: -len(".urls")]
+            recv_t = resolver.resolve(module_name, recv_txt)
+            if recv_t is not None and recv_t[0] == "internal":
+                rk = resolver.target_kind(recv_t)
+                if rk in ("drf_router", "ninja"):
+                    return [recv_t]
         if "." not in txt and txt in facts.django_pattern_nodes:
             return [("internal", module_name, txt)]
         target = resolver.resolve(module_name, txt)
@@ -2419,13 +2809,43 @@ def _django_as_view_target(node: Node, source_bytes: bytes) -> Node | None:
     return fn_node.child_by_field_name("object")
 
 
+def _cbv_class_verbs(
+    target_mod: str,
+    target_name: str,
+    resolver: _Resolver,
+) -> list[str]:
+    """Derive concrete HTTP verbs from a Django/DRF/aiohttp CBV class hierarchy."""
+    found: set[str] = set()
+    class_stack = [(target_mod, target_name)]
+    seen: set[tuple[str, str]] = set()
+    while class_stack:
+        cls_key = class_stack.pop()
+        cls_facts = resolver.facts(cls_key[0])
+        if cls_key in seen or cls_facts is None:
+            continue
+        seen.add(cls_key)
+        for m in cls_facts.class_methods.get(cls_key[1], ()):
+            if m in HTTP_VERB_ATTRS:
+                found.add(m.upper())
+        for base in cls_facts.classes.get(cls_key[1], ()):
+            base_short = base.rsplit(".", 1)[-1]
+            if base_short in _DJANGO_CBV_DEFAULT_VERBS:
+                found.update(_DJANGO_CBV_DEFAULT_VERBS[base_short])
+            base_target = resolver.resolve(cls_key[0], base)
+            if base_target is not None and base_target[0] == "internal":
+                class_stack.append((base_target[1], base_target[2]))
+    order = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+    ordered = [v for v in order if v in found]
+    return ordered or ["ANY"]
+
+
 def _resolve_django_view(
     view_node: Node,
     module_name: str,
     source_bytes: bytes,
     resolver: _Resolver,
-) -> tuple[str, str, list[str]] | None:
-    """Resolve a Django view function or ``CBV.as_view()`` to ``(name, fqname, auth_symbols)``."""
+) -> tuple[str, str, list[str], list[str]] | None:
+    """Resolve a Django view function or CBV to ``(name, fqname, auth_symbols, methods)``."""
     curr = view_node
     auth_symbols: list[str] = []
     for _ in range(6):
@@ -2452,17 +2872,51 @@ def _resolve_django_view(
             auth_symbols.append(fn_short)
         curr = call_args[0]
 
+    as_view_actions: list[str] = []
     as_view_target = _django_as_view_target(curr, source_bytes)
     if as_view_target is not None:
+        arg0 = _nth_positional_arg(curr, 0)
+        if arg0 is not None and arg0.type == "dictionary":
+            for pair in arg0.named_children:
+                if pair.type == "pair":
+                    k = _extract_string_literal(pair.child_by_field_name("key"), source_bytes)
+                    if k and k.strip().lower() in HTTP_VERB_ATTRS:
+                        as_view_actions.append(k.strip().upper())
         curr = as_view_target
     if curr.type not in ("identifier", "attribute"):
         return None
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
+    if as_view_target is None and txt.endswith(".urls"):
+        return None
     target = resolver.resolve(module_name, txt)
-    if target is None or target[0] != "internal":
+    if target is not None and target[0] == "external":
+        short = target[1].rsplit(".", 1)[-1]
+        if as_view_target is not None and short in _DJANGO_CBV_DEFAULT_VERBS:
+            return short, target[1], auth_symbols, list(_DJANGO_CBV_DEFAULT_VERBS[short])
+    if target is None or target[0] == "external":
+        mod_facts = resolver.facts(module_name)
+        fq = target[1] if target is not None else ""
+        if not fq and mod_facts is not None:
+            head, *rest = txt.split(".", 1)
+            bound = mod_facts.bindings.get(head)
+            if bound:
+                fq = f"{bound}.{rest[0]}" if rest else bound
+        if mod_facts is not None and "." in fq:
+            mod_part, sym_part = fq.rsplit(".", 1)
+            pkg_t = resolver.resolve_django_module(mod_part, mod_facts)
+            if pkg_t is not None and pkg_t[0] in ("module", "internal"):
+                target = ("internal", pkg_t[1], sym_part)
+            else:
+                return None
+        else:
+            return None
+    if target[0] != "internal":
         return None
     target_mod, target_name = target[1], target[2]
     target_facts = resolver.facts(target_mod)
+    is_cbv = as_view_target is not None or (
+        target_facts is not None and target_name in target_facts.classes
+    )
     if target_facts is not None:
         fn_facts = target_facts.functions.get(target_name)
         if fn_facts is not None:
@@ -2489,13 +2943,29 @@ def _resolve_django_view(
             base_target = resolver.resolve(cls_key[0], base)
             if base_target is not None and base_target[0] == "internal":
                 class_stack.append((base_target[1], base_target[2]))
-    return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols
+    if as_view_actions:
+        methods = as_view_actions
+    elif is_cbv:
+        methods = _cbv_class_verbs(target_mod, target_name, resolver)
+    else:
+        methods = ["ANY"]
+    return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols, methods
 
 
 def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
     """Record ``django_include`` mounts from a module's ``urlpatterns``/pattern lists."""
     facts = resolver.facts(module_name)
-    if facts is None or not facts.django_pattern_nodes:
+    if facts is None:
+        return
+    for var_name, api_var in facts.ninja_url_links:
+        if var_name != "urlpatterns" and var_name not in facts.django_pattern_nodes:
+            continue
+        api_target = resolver.resolve(module_name, api_var)
+        if api_target is not None and api_target[0] == "internal":
+            resolver.record_mount(
+                ("internal", module_name, var_name), api_target, "django_include", "", []
+            )
+    if not facts.django_pattern_nodes:
         return
     for var_name, call_nodes in facts.django_pattern_nodes.items():
         parent_target: _Target = ("internal", module_name, var_name)
@@ -2506,7 +2976,9 @@ def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
             if extracted is None:
                 continue
             prefix, view_node = extracted
-            inc_arg = _django_include_arg(view_node, module_name, facts.source_bytes, resolver)
+            inc_arg = _django_include_arg(
+                view_node, module_name, facts.source_bytes, resolver
+            ) or _django_include_arg(call_node, module_name, facts.source_bytes, resolver)
             if inc_arg is None:
                 continue
             for child_target in _resolve_django_include_targets(
@@ -3232,33 +3704,42 @@ class PythonPlugin(LanguagePlugin):
         if raw_path_override is not None:
             raw_route_path = raw_path_override
         elif call_node is not None:
-            args = call_node.child_by_field_name("arguments")
-            path_node: Node | None = None
-            if args is not None:
-                saw_keyword = False
-                for child in args.named_children:
-                    if child.type == "comment":
-                        continue
-                    if child.type == "keyword_argument":
-                        saw_keyword = True
-                        kname = child.child_by_field_name("name")
-                        if kname is not None and _get_node_text(kname, source_bytes) in (
-                            "path",
-                            "rule",
+            recv_kind = resolver.receiver_kind(module_name, receiver)
+            if recv_kind == "aiohttp_routes" and attr == "route":
+                m_node = _get_call_kwarg(
+                    call_node, source_bytes, ("method",)
+                ) or _nth_positional_arg(call_node, 0)
+                m_val = _extract_string_literal(m_node, source_bytes)
+                if m_val:
+                    cleaned = m_val.strip().upper()
+                    method_name = "ANY" if cleaned == "*" else cleaned
+                path_node = _get_call_kwarg(
+                    call_node, source_bytes, ("path",)
+                ) or _nth_positional_arg(call_node, 1)
+            else:
+                args = call_node.child_by_field_name("arguments")
+                path_node = None
+                if args is not None:
+                    saw_keyword = False
+                    for child in args.named_children:
+                        if child.type == "comment":
+                            continue
+                        if child.type == "keyword_argument":
+                            saw_keyword = True
+                            kname = child.child_by_field_name("name")
+                            if kname is not None and _get_node_text(kname, source_bytes) in (
+                                "path",
+                                "rule",
+                            ):
+                                path_node = child.child_by_field_name("value")
+                                break
+                        elif not saw_keyword and child.type not in (
+                            "list_splat",
+                            "dictionary_splat",
                         ):
-                            path_node = child.child_by_field_name("value")
+                            path_node = child
                             break
-                    elif not saw_keyword and child.type not in ("list_splat", "dictionary_splat"):
-                        path_node = child
-                        break
-            extracted_path = _extract_string_literal(path_node, source_bytes)
-            if extracted_path is None:
-                unwrapped = path_node
-                while unwrapped is not None and unwrapped.type == "parenthesized_expression":
-                    unwrapped = unwrapped.named_children[0] if unwrapped.named_children else None
-                if unwrapped is not None and unwrapped.type in ("identifier", "attribute"):
-                    expr_text = re.sub(r"\s+", "", _get_node_text(unwrapped, source_bytes))
-                    extracted_path = resolver.resolve_string_constant(module_name, expr_text)
+            extracted_path = resolver.resolve_route_path_expr(module_name, path_node, source_bytes)
             if extracted_path is not None:
                 raw_route_path = extracted_path
 
@@ -3372,25 +3853,86 @@ class PythonPlugin(LanguagePlugin):
         exactly one of them.
         """
         receiver, _, attr = fn_text.rpartition(".")
-        if attr not in ROUTER_MOUNT_ATTRS or not receiver:
+        if not receiver:
+            # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
+            if record_mount:
+                fn_t = resolver.resolve(module_name, fn_text)
+                if fn_t is not None and fn_t[0] == "internal":
+                    fn_facts = resolver.facts(fn_t[1])
+                    first_p = fn_facts.first_params.get(fn_t[2]) if fn_facts is not None else None
+                    arg0 = _nth_positional_arg(call, 0)
+                    if first_p and arg0 is not None and arg0.type in ("identifier", "attribute"):
+                        arg_t = resolver.resolve(module_name, _get_node_text(arg0, source_bytes))
+                        if (
+                            arg_t is not None
+                            and arg_t[0] == "internal"
+                            and resolver.target_kind(arg_t) in ("aiohttp_app", "ninja")
+                            and arg_t != ("internal", fn_t[1], first_p)
+                        ):
+                            resolver.record_mount(
+                                arg_t, ("internal", fn_t[1], first_p), "helper_mount", "", []
+                            )
             return
-        if resolver.receiver_kind(module_name, receiver) not in RECEIVER_ROUTE_ATTRS:
+        if attr not in ROUTER_MOUNT_ATTRS:
             return
-        if attr == "include_router":
-            first_arg_name = "router"
-        elif attr == "add_namespace":
-            first_arg_name = "ns"
+        if attr == "add_routes" and receiver.endswith(".router"):
+            receiver = receiver[: -len(".router")]
+        recv_kind = resolver.receiver_kind(module_name, receiver)
+        if recv_kind not in RECEIVER_ROUTE_ATTRS and recv_kind != "aiohttp_app":
+            return
+
+        if attr in ("add_router", "add_subapp"):
+            arg_kw = ("router",) if attr == "add_router" else ("subapp",)
+            arg = _get_call_kwarg(call, source_bytes, arg_kw) or _nth_positional_arg(call, 1)
+            prefix_node = _get_call_kwarg(call, source_bytes, ("prefix",)) or _nth_positional_arg(
+                call, 0
+            )
         else:
-            first_arg_name = "blueprint"
-        arg = _first_argument(call, source_bytes, first_arg_name)
-        if arg is None or arg.type not in ("identifier", "attribute"):
+            if attr == "include_router":
+                first_arg_name = "router"
+            elif attr == "add_namespace":
+                first_arg_name = "ns"
+            elif attr == "add_routes":
+                first_arg_name = "routes"
+            else:
+                first_arg_name = "blueprint"
+            arg = _first_argument(call, source_bytes, first_arg_name)
+            if attr == "add_namespace":
+                prefix_node = _get_call_kwarg(call, source_bytes, ("path",)) or _nth_positional_arg(
+                    call, 1
+                )
+            elif attr == "add_routes":
+                prefix_node = None
+            else:
+                prefix_node = _get_call_kwarg(call, source_bytes, ("prefix", "url_prefix"))
+
+        if arg is None:
             return
-        target = resolver.resolve(module_name, _get_node_text(arg, source_bytes))
+        target: _Target | None = None
+        if arg.type in ("identifier", "attribute"):
+            target = resolver.resolve(module_name, _get_node_text(arg, source_bytes))
+        elif attr == "add_router":
+            mod_attr = _extract_string_literal(arg, source_bytes)
+            if mod_attr and "." in mod_attr:
+                mod_part, var_part = mod_attr.rsplit(".", 1)
+                mod_facts = resolver.facts(module_name)
+                if mod_facts is not None:
+                    mod_t = resolver.resolve_django_module(mod_part, mod_facts)
+                    if mod_t is not None and mod_t[0] in ("module", "internal"):
+                        target = ("internal", mod_t[1], var_part)
+        if target is not None and target[0] == "external" and "." in target[1]:
+            mod_part, var_part = target[1].rsplit(".", 1)
+            mod_facts = resolver.facts(module_name)
+            if mod_facts is not None:
+                mod_t = resolver.resolve_django_module(mod_part, mod_facts)
+                if mod_t is not None and mod_t[0] in ("module", "internal"):
+                    target = ("internal", mod_t[1], var_part)
         if target is None or target[0] != "internal":
             return
-        if resolver.target_kind(target) not in RECEIVER_ROUTE_ATTRS:
+        t_kind = resolver.target_kind(target)
+        if t_kind not in RECEIVER_ROUTE_ATTRS and t_kind != "aiohttp_app":
             return
-        if record_ref:
+        if record_ref and arg.type in ("identifier", "attribute"):
             references.append(
                 {
                     "symbol_fqname": resolver.fqname(target, ""),
@@ -3403,12 +3945,16 @@ class PythonPlugin(LanguagePlugin):
             )
 
         parent_target = resolver.resolve(module_name, receiver)
-        if attr == "add_namespace":
-            prefix_node = _get_call_kwarg(call, source_bytes, ("path",)) or _nth_positional_arg(
-                call, 1
-            )
-        else:
-            prefix_node = _get_call_kwarg(call, source_bytes, ("prefix", "url_prefix"))
+        if parent_target is None and recv_kind == "ninja":
+            mod_facts = resolver.facts(module_name)
+            if mod_facts is not None:
+                ninja_vars = [
+                    vn
+                    for vn, c in mod_facts.variables.items()
+                    if resolver.factory_kind(module_name, c) == "ninja"
+                ]
+                if len(ninja_vars) == 1:
+                    parent_target = ("internal", module_name, ninja_vars[0])
         prefix = resolver.resolve_string_expr(module_name, prefix_node, source_bytes)
         mount_deps: list[tuple[str, str, str]] = []
         deps_val = _get_call_kwarg(call, source_bytes, ("dependencies",))
@@ -4475,25 +5021,277 @@ class PythonPlugin(LanguagePlugin):
                         )
                         if resolved_view is None:
                             continue
-                        handler_name, handler_fqname, auth_symbols = resolved_view
-                        seen_paths: set[str] = set()
+                        handler_name, handler_fqname, auth_symbols, methods = resolved_view
+                        seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
                             full_route = _join_route_paths(*prefixes, norm_route)
-                            if full_route in seen_paths:
-                                continue
-                            seen_paths.add(full_route)
+                            for m in methods:
+                                if (m, full_route) in seen_paths:
+                                    continue
+                                seen_paths.add((m, full_route))
+                                add_entrypoint(
+                                    {
+                                        "kind": "http",
+                                        "name": handler_name,
+                                        "method": m,
+                                        "route_or_trigger": full_route,
+                                        "file_path": rel_path,
+                                        "line": call_node.start_point[0] + 1,
+                                        "symbol_fqname": handler_fqname,
+                                        "auth_symbols_json": json.dumps(auth_symbols),
+                                    }
+                                )
+
+            # 3e-2. DRF router.register(prefix, viewset)
+            if mod_facts is not None and mod_facts.drf_registrations:
+                for router_var, reg_prefix, vs_node, reg_line in mod_facts.drf_registrations:
+                    r_target: _Target = ("internal", module_name, router_var)
+                    if resolver.target_kind(r_target) != "drf_router":
+                        continue
+                    r_prefixes = resolver.get_effective_prefixes_and_deps(r_target)
+                    vs_txt = re.sub(r"\s+", "", _get_node_text(vs_node, source_bytes))
+                    vs_t = resolver.resolve(module_name, vs_txt)
+                    if vs_t is None or vs_t[0] != "internal":
+                        continue
+                    vs_mod, vs_name = vs_t[1], vs_t[2]
+                    vs_fq = f"{vs_mod}.{vs_name}"
+                    vs_short = vs_name.rsplit(".", 1)[-1]
+                    list_verbs: list[str] = []
+                    detail_verbs: list[str] = []
+                    actions: list[tuple[str, list[str], bool, str]] = []
+                    vs_stack = [(vs_mod, vs_name)]
+                    vs_seen: set[tuple[str, str]] = set()
+                    while vs_stack:
+                        ck = vs_stack.pop()
+                        cf = resolver.facts(ck[0])
+                        if ck in vs_seen or cf is None:
+                            continue
+                        vs_seen.add(ck)
+                        for m in cf.class_methods.get(ck[1], ()):
+                            if m in ("list", "create"):
+                                v = _DRF_VIEWSET_METHOD_VERBS[m]
+                                if v not in list_verbs:
+                                    list_verbs.append(v)
+                            elif m in ("retrieve", "update", "partial_update", "destroy"):
+                                v = _DRF_VIEWSET_METHOD_VERBS[m]
+                                if v not in detail_verbs:
+                                    detail_verbs.append(v)
+                        actions.extend(cf.drf_actions.get(ck[1], ()))
+                        for base in cf.classes.get(ck[1], ()):
+                            bs = base.rsplit(".", 1)[-1]
+                            if bs == "ModelViewSet":
+                                for v in ("GET", "POST"):
+                                    if v not in list_verbs:
+                                        list_verbs.append(v)
+                                for v in ("GET", "PUT", "PATCH", "DELETE"):
+                                    if v not in detail_verbs:
+                                        detail_verbs.append(v)
+                            elif bs == "ReadOnlyModelViewSet":
+                                if "GET" not in list_verbs:
+                                    list_verbs.append("GET")
+                                if "GET" not in detail_verbs:
+                                    detail_verbs.append("GET")
+                            bt = resolver.resolve(ck[0], base)
+                            if bt is not None and bt[0] == "internal":
+                                vs_stack.append((bt[1], bt[2]))
+                    clean_reg = reg_prefix.strip("/")
+                    base_p = f"/{clean_reg}/" if clean_reg else "/"
+                    det_p = f"/{clean_reg}/{{pk}}/" if clean_reg else "/{pk}/"
+                    specs = (
+                        [(base_p, v, vs_short, vs_fq) for v in list_verbs]
+                        + [(det_p, v, vs_short, vs_fq) for v in detail_verbs]
+                        + [
+                            (
+                                _join_route_paths(det_p if is_det else base_p, f"{up.strip('/')}/"),
+                                v,
+                                act_n,
+                                f"{vs_fq}.{act_n}",
+                            )
+                            for act_n, act_vs, is_det, up in actions
+                            for v in act_vs
+                        ]
+                    )
+                    for prefixes, _ in r_prefixes:
+                        for sub_p, v, nm, fq in specs:
                             add_entrypoint(
                                 {
                                     "kind": "http",
-                                    "name": handler_name,
-                                    "method": "ANY",
-                                    "route_or_trigger": full_route,
+                                    "name": nm,
+                                    "method": v,
+                                    "route_or_trigger": _join_route_paths(*prefixes, sub_p),
                                     "file_path": rel_path,
-                                    "line": call_node.start_point[0] + 1,
-                                    "symbol_fqname": handler_fqname,
-                                    "auth_symbols_json": json.dumps(auth_symbols),
+                                    "line": reg_line,
+                                    "symbol_fqname": fq,
+                                    "auth_symbols_json": "[]",
                                 }
                             )
+
+            # 3f. aiohttp imperative routes (app.router.add_* and routes.static)
+            aio_stack: list[Node] = [root]
+            while aio_stack:
+                an = aio_stack.pop()
+                if an.type == "call":
+                    afn = an.child_by_field_name("function")
+                    if afn is not None and afn.type == "attribute":
+                        afn_text = re.sub(r"\s+", "", _get_node_text(afn, source_bytes))
+                        arecv, _, aattr = afn_text.rpartition(".")
+                        is_router_add = aattr in _AIOHTTP_ADD_ATTRS and arecv.endswith(".router")
+                        is_routes_static = (
+                            aattr == "static"
+                            and resolver.receiver_kind(module_name, arecv) == "aiohttp_routes"
+                        )
+                        if is_router_add or is_routes_static:
+                            app_recv = arecv[: -len(".router")] if is_router_add else arecv
+                            app_kind = resolver.receiver_kind(module_name, app_recv)
+                            if app_kind in ("aiohttp_app", "aiohttp_routes") or is_router_add:
+                                methods_list: list[str] = []
+                                p_node: Node | None = None
+                                h_node: Node | None = None
+                                if aattr == "add_route":
+                                    m_n = _get_call_kwarg(
+                                        an, source_bytes, ("method",)
+                                    ) or _nth_positional_arg(an, 0)
+                                    m_s = _extract_string_literal(m_n, source_bytes)
+                                    if m_s:
+                                        mc = m_s.strip().upper()
+                                        methods_list = ["ANY" if mc == "*" else mc]
+                                    p_node = _get_call_kwarg(
+                                        an, source_bytes, ("path",)
+                                    ) or _nth_positional_arg(an, 1)
+                                    h_node = _get_call_kwarg(
+                                        an, source_bytes, ("handler",)
+                                    ) or _nth_positional_arg(an, 2)
+                                elif aattr in ("add_static", "static"):
+                                    methods_list = ["GET"]
+                                    p_node = _get_call_kwarg(
+                                        an, source_bytes, ("prefix",)
+                                    ) or _nth_positional_arg(an, 0)
+                                elif aattr == "add_view":
+                                    p_node = _get_call_kwarg(
+                                        an, source_bytes, ("path",)
+                                    ) or _nth_positional_arg(an, 0)
+                                    h_node = _get_call_kwarg(
+                                        an, source_bytes, ("handler",)
+                                    ) or _nth_positional_arg(an, 1)
+                                    if h_node is not None and h_node.type in (
+                                        "identifier",
+                                        "attribute",
+                                    ):
+                                        ht = resolver.resolve(
+                                            module_name,
+                                            re.sub(
+                                                r"\s+", "", _get_node_text(h_node, source_bytes)
+                                            ),
+                                        )
+                                        if ht is not None and ht[0] == "internal":
+                                            methods_list = _cbv_class_verbs(ht[1], ht[2], resolver)
+                                    if not methods_list:
+                                        methods_list = ["ANY"]
+                                else:
+                                    methods_list = [aattr[4:].upper()]
+                                    p_node = _get_call_kwarg(
+                                        an, source_bytes, ("path",)
+                                    ) or _nth_positional_arg(an, 0)
+                                    h_node = _get_call_kwarg(
+                                        an, source_bytes, ("handler",)
+                                    ) or _nth_positional_arg(an, 1)
+                                raw_p = resolver.resolve_route_path_expr(
+                                    module_name, p_node, source_bytes
+                                )
+                                is_plain_lit = (
+                                    p_node is not None
+                                    and _extract_string_literal(p_node, source_bytes) is not None
+                                )
+                                app_t = resolver.resolve(module_name, app_recv)
+                                is_mounted = app_t is not None and app_t in resolver.mounts
+                                if (
+                                    is_router_add
+                                    and aattr not in ("add_route", "add_view", "add_static")
+                                    and is_plain_lit
+                                    and not is_mounted
+                                    and app_kind == "aiohttp_app"
+                                    and app_recv
+                                    in (
+                                        resolver.facts(module_name).variables
+                                        if resolver.facts(module_name)
+                                        else {}
+                                    )
+                                ):
+                                    continue
+                                if raw_p is not None and methods_list:
+                                    h_name = aattr
+                                    h_fq = f"{module_name}.{aattr}"
+                                    if h_node is not None and h_node.type in (
+                                        "identifier",
+                                        "attribute",
+                                    ):
+                                        htxt = re.sub(
+                                            r"\s+", "", _get_node_text(h_node, source_bytes)
+                                        )
+                                        ht = resolver.resolve(module_name, htxt)
+                                        h_name = htxt.rsplit(".", 1)[-1]
+                                        if ht is not None and ht[0] == "internal":
+                                            h_fq = f"{ht[1]}.{ht[2]}"
+                                    for full_p, _ in resolver.get_effective_route_paths_and_deps(
+                                        module_name, app_recv, raw_p
+                                    ):
+                                        for m in methods_list:
+                                            add_entrypoint(
+                                                {
+                                                    "kind": "http",
+                                                    "name": h_name,
+                                                    "method": m,
+                                                    "route_or_trigger": full_p,
+                                                    "file_path": rel_path,
+                                                    "line": an.start_point[0] + 1,
+                                                    "symbol_fqname": h_fq,
+                                                    "auth_symbols_json": "[]",
+                                                }
+                                            )
+                aio_stack.extend(reversed(an.children))
+
+            # 3g. Django ModelAdmin.get_urls() registered via admin_site.register(Model, Admin)
+            if mod_facts is not None and mod_facts.admin_registrations:
+                for model_name, admin_cls_txt in mod_facts.admin_registrations:
+                    at = resolver.resolve(module_name, admin_cls_txt)
+                    if at is not None and at[0] == "external" and "." in at[1]:
+                        mp, sp = at[1].rsplit(".", 1)
+                        pt = resolver.resolve_django_module(mp, mod_facts)
+                        if pt is not None and pt[0] in ("module", "internal"):
+                            at = ("internal", pt[1], sp)
+                    if at is None or at[0] != "internal":
+                        continue
+                    af = resolver.facts(at[1])
+                    if af is None or at[2] not in af.admin_get_urls:
+                        continue
+                    app_lbl = at[1].split(".")[0]
+                    admin_prefix = f"/admin/{app_lbl}/{model_name.lower()}/"
+                    for cnode in af.admin_get_urls[at[2]]:
+                        ext = _extract_django_pattern_call(cnode, at[1], af.source_bytes, resolver)
+                        if ext is None:
+                            continue
+                        n_route, v_node = ext
+                        while v_node.type == "call":
+                            inner_v = _nth_positional_arg(v_node, 0)
+                            if inner_v is None:
+                                break
+                            v_node = inner_v
+                        if v_node.type not in ("identifier", "attribute"):
+                            continue
+                        vtxt = re.sub(r"\s+", "", _get_node_text(v_node, af.source_bytes))
+                        h_nm = vtxt.rsplit(".", 1)[-1]
+                        add_entrypoint(
+                            {
+                                "kind": "http",
+                                "name": h_nm,
+                                "method": "ANY",
+                                "route_or_trigger": _join_route_paths(admin_prefix, n_route),
+                                "file_path": resolver.paths.get(at[1], rel_path),
+                                "line": cnode.start_point[0] + 1,
+                                "symbol_fqname": f"{at[1]}.{at[2]}.{h_nm}",
+                                "auth_symbols_json": "[]",
+                            }
+                        )
 
         if facts is not None:
             facts.extend(
