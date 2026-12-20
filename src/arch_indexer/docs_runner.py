@@ -233,16 +233,26 @@ def _collect_gate_errors(
     )
     for runner, label, key in runners:
         buf = io.StringIO()
-        runner(buf)
+        if runner(buf) == 0:
+            continue
         try:
             payload = json.loads(buf.getvalue() or "{}")
         except ValueError:
             continue
+        failing_style_rules: set[tuple[str, str]] | None = None
+        if label == "STYLE":
+            failing_style_rules = {
+                (Path(str(r.get("document") or "")).name, str(r.get("rule_id") or ""))
+                for r in (payload.get("rates") or [])
+                if isinstance(r, dict) and r.get("status") == "fail"
+            }
         for item in payload.get(key) or []:
             if not isinstance(item, dict):
                 continue
             doc = Path(str(item.get("document") or item.get("file") or "")).name or "*"
             rule = str(item.get("rule_id") or item.get("code") or label)
+            if failing_style_rules is not None and (doc, rule) not in failing_style_rules:
+                continue
             loc = f":{item['line']}" if item.get("line") else ""
             by_doc.setdefault(doc, []).append(f"{rule} ({doc}{loc}): {item.get('message') or item}")
     return by_doc
@@ -301,8 +311,13 @@ def run_docs_generate(
     packets: list[dict[str, Any]] = list(
         json.loads(cache_paths.work_plan_json.read_text(encoding="utf-8")).get("packets") or []
     )
+    if not packets:
+        return EXIT_OK
+
     drafts_dir = repo_path / ".arch-indexer-drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
+    for stale in drafts_dir.glob("*.md"):
+        stale.unlink()
 
     def _write_packet(pkt: dict[str, Any], errors: list[str] | None = None) -> None:
         draft_path = drafts_dir / f"{pkt['packet_id']}.md"
@@ -315,13 +330,12 @@ def run_docs_generate(
             encoding="utf-8",
         )
 
-    if packets:
-        try:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                list(pool.map(_write_packet, packets))
-        except LLMRequestError as exc:
-            stderr.write(f"Error generating draft packets: {exc}\n")
-            return EXIT_ERROR
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            list(pool.map(_write_packet, packets))
+    except LLMRequestError as exc:
+        stderr.write(f"Error generating draft packets: {exc}\n")
+        return EXIT_ERROR
 
     for attempt in range(max_retries + 1):
         asm_out, asm_err = io.StringIO(), io.StringIO()
@@ -337,7 +351,7 @@ def run_docs_generate(
         if asm_rc == 0:
             stdout.write(asm_out.getvalue())
             return EXIT_OK
-        if asm_rc != 3 or not packets or attempt >= max_retries:
+        if asm_rc != 3 or attempt >= max_retries:
             stderr.write(asm_err.getvalue())
             return asm_rc
 

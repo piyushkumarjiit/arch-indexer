@@ -15,7 +15,14 @@ from arch_indexer import cli
 from arch_indexer.checks.citations import run_check_citations
 from arch_indexer.checks.mermaid import run_check_mermaid
 from arch_indexer.checks.style import run_check_style
-from arch_indexer.docs_llm import LLMConfig, LLMConfigError, call_llm, resolve_llm_config
+from arch_indexer.docs_llm import (
+    LLMConfig,
+    LLMConfigError,
+    LLMRequestError,
+    call_llm,
+    resolve_llm_config,
+)
+from arch_indexer.docs_runner import _collect_gate_errors
 
 
 class _MockLLMState:
@@ -320,3 +327,175 @@ def test_docs_generate_stops_after_max_retries(tmp_path: Path) -> None:
     assert rc == 3
     assert packet_attempts
     assert all(count == 3 for count in packet_attempts.values())
+
+
+def test_resolve_llm_config_openai_base_url_does_not_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in (
+        "ARCH_INDEXER_LLM_PROVIDER",
+        "ARCH_INDEXER_LLM_MODEL",
+        "ARCH_INDEXER_LLM_BASE_URL",
+        "ARCH_INDEXER_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9999/v1")
+
+    with pytest.raises(LLMConfigError):
+        resolve_llm_config(provider="gemini")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-123")
+    gem_cfg = resolve_llm_config(provider="gemini")
+    assert gem_cfg.provider == "gemini"
+    assert gem_cfg.base_url == "https://generativelanguage.googleapis.com/v1beta"
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ant-123")
+    ant_cfg = resolve_llm_config(provider="anthropic")
+    assert ant_cfg.provider == "anthropic"
+    assert ant_cfg.base_url == "https://api.anthropic.com/v1"
+
+    inferred_cfg = resolve_llm_config()
+    assert inferred_cfg.provider == "openai"
+    assert inferred_cfg.base_url == "http://127.0.0.1:9999/v1"
+
+
+def test_call_llm_rejects_null_or_non_string_content() -> None:
+    def _handle(req: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        path = req["path"]
+        if path.endswith("/chat/completions"):
+            return 200, {"choices": [{"message": {"content": None}}]}
+        if ":generateContent" in path:
+            return 200, {"candidates": [{"content": {"parts": [{"text": None}]}}]}
+        if path.endswith("/messages"):
+            return 200, {"content": [{"text": None}]}
+        return 404, {"error": "unknown"}
+
+    server, _state, base = _start_mock_server(_handle)
+    try:
+        for provider, model in (
+            ("openai", "gpt-4o-mini"),
+            ("gemini", "gemini-2.5-flash"),
+            ("anthropic", "claude-sonnet-4-20250514"),
+        ):
+            with pytest.raises(LLMRequestError):
+                call_llm(
+                    LLMConfig(provider=provider, model=model, api_key="k", base_url=base),
+                    system="",
+                    prompt="hi",
+                )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_docs_generate_clears_stale_drafts_and_skips_empty_packets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "sample_repo_stale"
+    _create_sample_repo(repo)
+    cache_dir = tmp_path / "cache_stale"
+
+    stale_dir = repo / ".arch-indexer-drafts"
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    (stale_dir / "stale-old-packet.md").write_text("corrupt stale draft\n", encoding="utf-8")
+
+    def _handle(req: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        messages = req["body"].get("messages", [])
+        prompt = "\n".join(str(m.get("content", "")) for m in messages)
+        if "descriptions.json" in prompt:
+            return 200, {"choices": [{"message": {"content": _render_describe_response(prompt)}}]}
+        return 200, {
+            "choices": [{"message": {"content": _render_packet_response(prompt, broken=False)}}]
+        }
+
+    server, _state, base = _start_mock_server(_handle)
+    try:
+        rc = cli.main(
+            [
+                "docs",
+                "generate",
+                str(repo),
+                "--offline",
+                "--cache-dir",
+                str(cache_dir),
+                "--provider",
+                "openai",
+                "--model",
+                "mock-model",
+                "--base-url",
+                f"{base}/v1",
+            ]
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert rc == 0
+    assert not stale_dir.exists()
+
+    empty_repo = tmp_path / "empty_packets_repo"
+    _create_sample_repo(empty_repo)
+    empty_cache = tmp_path / "empty_cache"
+    monkeypatch.setattr("arch_indexer.docs_runner.run_plan", lambda *_a, **_kw: 0)
+    from arch_indexer.config import RepoCachePaths
+
+    cache_paths = RepoCachePaths.from_repo(empty_repo, cache_dir_override=empty_cache)
+    cache_paths.work_plan_json.parent.mkdir(parents=True, exist_ok=True)
+    cache_paths.work_plan_json.write_text(json.dumps({"packets": []}), encoding="utf-8")
+
+    server2, _state2, base2 = _start_mock_server(_handle)
+    try:
+        rc2 = cli.main(
+            [
+                "docs",
+                "generate",
+                str(empty_repo),
+                "--offline",
+                "--cache-dir",
+                str(empty_cache),
+                "--provider",
+                "openai",
+                "--model",
+                "mock-model",
+                "--base-url",
+                f"{base2}/v1",
+            ]
+        )
+    finally:
+        server2.shutdown()
+        server2.server_close()
+
+    assert rc2 == 0
+    assert not (empty_repo / ".arch-indexer-drafts").exists()
+
+
+def test_collect_gate_errors_ignores_nonfailing_style_findings(tmp_path: Path) -> None:
+    repo = tmp_path / "repo_style"
+    _create_sample_repo(repo)
+    cache_dir = tmp_path / "cache_style"
+    from arch_indexer.indexer import run_index
+
+    assert run_index(repo, offline=True, cache_dir=cache_dir) in (0, 2)
+
+    design_path = repo / "docs" / "DESIGN.md"
+    design_path.parent.mkdir(parents=True, exist_ok=True)
+    design_path.write_text(
+        "# Design\n\n"
+        "<!-- SECTION:design-sec2:START -->\n"
+        "The API is responsible for handling requests [^1].\n"
+        "<!-- SECTION:design-sec2:END -->\n\n"
+        "[^1]: `missing.py:1` — `missing`\n",
+        encoding="utf-8",
+    )
+
+    assert run_check_style(repo, cache_dir=cache_dir, report_missing_docs=False) == 0
+    errors = _collect_gate_errors(repo, docs_dir="docs", cache_dir=cache_dir, assemble_err="")
+    flattened = [msg for msgs in errors.values() for msg in msgs]
+    assert any("missing.py" in msg or "CITATION" in msg or "CITE" in msg for msg in flattened)
+    assert not any("STYLE-" in msg for msg in flattened)

@@ -60,13 +60,10 @@ def resolve_llm_config(
 ) -> LLMConfig:
     """Resolve provider, model, base URL, and API key from arguments and environment."""
     raw_provider = (provider or os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "")).strip().lower()
-    raw_base = (
-        base_url
-        or os.environ.get("ARCH_INDEXER_LLM_BASE_URL", "")
-        or os.environ.get("OPENAI_BASE_URL", "")
-    ).strip()
+    explicit_base = (base_url or os.environ.get("ARCH_INDEXER_LLM_BASE_URL", "")).strip()
+    openai_base = os.environ.get("OPENAI_BASE_URL", "").strip()
     if not raw_provider:
-        if raw_base or os.environ.get("OPENAI_API_KEY"):
+        if explicit_base or openai_base or os.environ.get("OPENAI_API_KEY"):
             raw_provider = "openai"
         elif os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
             raw_provider = "gemini"
@@ -79,6 +76,7 @@ def resolve_llm_config(
             )
     if raw_provider not in _DEFAULT_MODELS:
         raise LLMConfigError(f"Unsupported LLM provider {raw_provider!r}")
+    raw_base = explicit_base or (openai_base if raw_provider == "openai" else "")
 
     key_envs = {
         "openai": ("OPENAI_API_KEY",),
@@ -163,9 +161,13 @@ def call_llm(config: LLMConfig, *, system: str, prompt: str) -> str:
     try:
         payload = json.loads(raw)
         if config.provider == "openai":
-            return str(payload["choices"][0]["message"]["content"])
-        if config.provider == "gemini":
-            return str(payload["candidates"][0]["content"]["parts"][0]["text"])
-        return str(payload["content"][0]["text"])
+            text = payload["choices"][0]["message"]["content"]
+        elif config.provider == "gemini":
+            text = payload["candidates"][0]["content"]["parts"][0]["text"]
+        else:
+            text = payload["content"][0]["text"]
+        if not isinstance(text, str):
+            raise TypeError(f"Expected string text, got {type(text).__name__}")
+        return text
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMRequestError(f"Invalid {config.provider} response: {exc}") from exc
