@@ -1096,7 +1096,8 @@ def _fallback_definition_span(
             hash_start_col = terminator + 1 + (len(rest) - len(rest.lstrip()))
 
     next_idx = bisect.bisect_right(starts, (start_line, start_col), lo=idx)
-    for line_no, col in starts[next_idx:]:
+    for i in range(next_idx, len(starts)):
+        line_no, col = starts[i]
         if line_no > len(file_lines):
             break
         next_line = file_lines[line_no - 1]
