@@ -233,3 +233,108 @@ def create_app() -> FastAPI:
     assert ("POST", "/sec/second") in http
     assert ("GET", "/built") not in http
     assert ("POST", "/second") not in http
+
+
+def test_aiohttp_factory_root_route_with_same_name_module_var(tmp_path: Path) -> None:
+    """Module-level app = make_app() does not drop factory-local app.router root routes."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "app.py").write_text(
+        """\
+from aiohttp import web
+
+
+async def health(request):
+    return web.Response(text="ok")
+
+
+async def list_users(request):
+    return web.json_response([])
+
+
+def make_app():
+    app = web.Application()
+    app.router.add_get("/health", health)
+
+    sub = web.Application()
+    sub.router.add_get("/users", list_users)
+    app.add_subapp("/api/v1", sub)
+    return app
+
+
+app = make_app()
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(pkg.glob("*.py")), unit_name="pkg")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/health") in http
+    assert ("GET", "/api/v1/users") in http
+    assert ("GET", "/users") not in http
+
+
+def test_fastapi_factory_returning_module_level_and_imported_router(tmp_path: Path) -> None:
+    """Factories returning module-level or imported routers compose mount prefixes."""
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+    (app_dir / "users.py").write_text(
+        """\
+from fastapi import APIRouter
+
+users_router = APIRouter(prefix="/users")
+
+
+@users_router.get("/")
+async def list_users():
+    return []
+""",
+        encoding="utf-8",
+    )
+    (app_dir / "orders.py").write_text(
+        """\
+from fastapi import APIRouter
+
+orders_router = APIRouter(prefix="/orders")
+
+
+@orders_router.get("/list")
+async def list_orders():
+    return []
+
+
+def get_orders_router() -> APIRouter:
+    return orders_router
+""",
+        encoding="utf-8",
+    )
+    (app_dir / "main.py").write_text(
+        """\
+from fastapi import FastAPI
+from app.orders import get_orders_router
+from app.users import users_router
+
+
+def get_users_router():
+    return users_router
+
+
+def create_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(get_users_router(), prefix="/api/v1")
+    app.include_router(get_orders_router(), prefix="/api/v1")
+    return app
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(app_dir.glob("*.py")), unit_name="app")
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/api/v1/users/") in http
+    assert ("GET", "/api/v1/orders/list") in http
+    assert ("GET", "/users/") not in http
+    assert ("GET", "/orders/list") not in http

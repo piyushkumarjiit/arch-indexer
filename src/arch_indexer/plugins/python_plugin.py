@@ -2289,15 +2289,18 @@ class _Resolver:
         if ret is None:
             return None
         ret_kind, ret_val = ret
-        if ret_kind == "var" and (target[2], ret_val) in facts.local_vars:
-            callee = facts.local_vars[(target[2], ret_val)]
-            if callee:
-                fn_t = self.resolve_django_symbol(target[1], callee, depth + 1)
-                if fn_t is not None and fn_t[0] == "internal":
-                    sub_ret = self.resolve_factory_return(fn_t, depth + 1)
-                    if sub_ret is not None:
-                        return sub_ret
-            return ("internal", target[1], f"{target[2]}::{ret_val}")
+        if ret_kind == "var":
+            if (target[2], ret_val) in facts.local_vars:
+                callee = facts.local_vars[(target[2], ret_val)]
+                if callee:
+                    fn_t = self.resolve_django_symbol(target[1], callee, depth + 1)
+                    if fn_t is not None and fn_t[0] == "internal":
+                        sub_ret = self.resolve_factory_return(fn_t, depth + 1)
+                        if sub_ret is not None:
+                            return sub_ret
+                return ("internal", target[1], f"{target[2]}::{ret_val}")
+            sym_t = self.resolve_django_symbol(target[1], ret_val, depth + 1)
+            return sym_t if sym_t is not None and sym_t[0] == "internal" else None
         if ret_kind == "call":
             fn_t = self.resolve_django_symbol(target[1], ret_val, depth + 1)
             if fn_t is not None and fn_t[0] == "internal":
@@ -4110,7 +4113,7 @@ class PythonPlugin(LanguagePlugin):
                             arg_t is not None
                             and arg_t[0] == "internal"
                             and resolver.receiver_kind(module_name, arg_txt, func_scope=func_scope)
-                            in ("aiohttp_app", "ninja", "fastapi", "fastapi_router")
+                            in ("aiohttp_app", "ninja", "fastapi")
                             and arg_t != ("internal", fn_t[1], first_p)
                         ):
                             resolver.record_mount(
@@ -5527,6 +5530,7 @@ class PythonPlugin(LanguagePlugin):
                                     and aattr not in ("add_route", "add_view", "add_static")
                                     and is_plain_lit
                                     and not is_mounted
+                                    and (app_t is None or "::" not in app_t[2])
                                     and app_kind == "aiohttp_app"
                                     and app_recv
                                     in (
