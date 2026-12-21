@@ -1289,7 +1289,10 @@ def test_node_fs_renamed_default_and_namespace_imports_end_to_end(tmp_path: Path
 
 
 def test_ts_external_ctor_call_arg_override_does_not_leak_orm_boundary(tmp_path: Path) -> None:
-    """ES-imported ``DataSource`` singleton with ``type: 'postgres'`` emits ``ds:postgres`` without ``ds:typeorm``."""
+    """ES-imported ``DataSource`` singleton with ``type: 'postgres'`` emits ``ds:postgres``.
+
+    It must not also emit ``ds:typeorm``.
+    """
     import json
 
     from arch_indexer.indexer import run_index
@@ -1321,7 +1324,11 @@ def test_ts_external_ctor_call_arg_override_does_not_leak_orm_boundary(tmp_path:
 
 
 def test_ts_scip_tier1_singleton_and_node_fs_aliases_propagate_end_to_end(tmp_path: Path) -> None:
-    """Tier-1 SCIP TS repos with ``tsconfig.json`` propagate singletons, ``call_arg`` overrides, and ``node:fs`` aliases without duplicating SCIP refs."""
+    """Tier-1 SCIP TS repos with ``tsconfig.json`` propagate store attribution.
+
+    Covers singletons, ``call_arg`` overrides, and ``node:fs`` aliases without
+    duplicating SCIP refs.
+    """
     import json
     import sqlite3
     from unittest.mock import MagicMock, patch
@@ -1642,7 +1649,10 @@ def test_ts_scip_tier1_singleton_and_node_fs_aliases_propagate_end_to_end(tmp_pa
 
 
 def test_ts_scip_live_cli_singleton_and_node_fs_aliases_end_to_end(tmp_path: Path) -> None:
-    """Live ``scip-typescript`` Tier-1 index with ``tsconfig.json`` attributes singletons and ``node:fs`` aliases."""
+    """Live ``scip-typescript`` Tier-1 index with ``tsconfig.json``.
+
+    Attributes singletons and ``node:fs`` aliases.
+    """
     import json
     import shutil
     import sqlite3
