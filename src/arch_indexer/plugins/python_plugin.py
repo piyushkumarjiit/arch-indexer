@@ -3984,9 +3984,7 @@ class PythonPlugin(LanguagePlugin):
             return
         target: _Target | None = None
         if arg.type in ("identifier", "attribute"):
-            target = resolver.resolve_django_symbol(
-                module_name, _get_node_text(arg, source_bytes)
-            )
+            target = resolver.resolve_django_symbol(module_name, _get_node_text(arg, source_bytes))
         elif attr == "add_router":
             mod_attr = _extract_string_literal(arg, source_bytes)
             if mod_attr and "." in mod_attr:
