@@ -1188,6 +1188,16 @@ class _ModuleFacts:
     class_attr_nodes: dict[tuple[str, str], Node] = field(default_factory=dict)
     # ``name = callee(...)`` in any scope (covers app factories such as ``create_app``)
     scoped_calls: dict[str, str] = field(default_factory=dict)
+    # ``(func_name, var_name) -> callee`` for function-local variables
+    local_vars: dict[tuple[str, str], str | None] = field(default_factory=dict)
+    # ``(func_name, var_name)`` -> literal prefix / AST node / deps for local routers
+    local_router_prefixes: dict[tuple[str, str], str] = field(default_factory=dict)
+    local_router_prefix_nodes: dict[tuple[str, str], Node] = field(default_factory=dict)
+    local_router_dependencies: dict[tuple[str, str], list[tuple[str, str]]] = field(
+        default_factory=dict
+    )
+    # ``func_name -> ("var", var_name) | ("call", callee)`` for factory return targets
+    factory_returns: dict[str, tuple[str, str]] = field(default_factory=dict)
     functions: dict[str, _FunctionFacts] = field(default_factory=dict)
     # module-level ``Alias = Annotated[T, Depends(x)]`` -> ``(marker, dependency_text)``
     aliases: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
@@ -1369,6 +1379,61 @@ def _import_bindings(
     return pairs
 
 
+def _enclosing_func_name(node: Node, source_bytes: bytes) -> str | None:
+    """Return the immediate enclosing function name for ``node``, or ``None`` at module level."""
+    curr = node.parent
+    while curr is not None:
+        if curr.type == "function_definition":
+            name_node = curr.child_by_field_name("name")
+            return _get_node_text(name_node, source_bytes) if name_node is not None else None
+        curr = curr.parent
+    return None
+
+
+def _record_router_init_facts(
+    right: Node,
+    callee: str | None,
+    source_bytes: bytes,
+    facts: _ModuleFacts,
+    prefix_map: dict[Any, str],
+    prefix_node_map: dict[Any, Node],
+    deps_map: dict[Any, list[tuple[str, str]]],
+    key: Any,
+) -> None:
+    """Extract literal/expression prefix and dependencies from a router/app constructor call."""
+    prefix_node = _get_call_kwarg(right, source_bytes, ("prefix", "url_prefix"))
+    if prefix_node is not None:
+        prefix = _extract_string_literal(prefix_node, source_bytes)
+        if prefix is not None:
+            prefix_map.setdefault(key, prefix)
+        else:
+            prefix_node_map.setdefault(key, prefix_node)
+    elif callee is not None:
+        callee_root, _, callee_rest = callee.partition(".")
+        bound = facts.bindings.get(callee_root, callee_root)
+        resolved_callee = f"{bound}.{callee_rest}" if callee_rest else bound
+        if FRAMEWORK_FACTORIES.get(resolved_callee) == "flask_restx_ns":
+            ns_path_node = _get_call_kwarg(right, source_bytes, ("path",))
+            if ns_path_node is not None:
+                ns_path = _extract_string_literal(ns_path_node, source_bytes)
+                if ns_path is not None:
+                    prefix_map.setdefault(key, ns_path)
+                else:
+                    prefix_node_map.setdefault(key, ns_path_node)
+            else:
+                ns_name_node = _get_call_kwarg(
+                    right, source_bytes, ("name",)
+                ) or _nth_positional_arg(right, 0)
+                ns_name = _extract_string_literal(ns_name_node, source_bytes)
+                if ns_name is not None:
+                    prefix_map.setdefault(key, f"/{ns_name.lstrip('/')}")
+    deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
+    if deps_val is not None:
+        deps = [(m, t) for m, t, _ in _dependency_calls(deps_val, source_bytes) if t]
+        if deps:
+            deps_map.setdefault(key, deps)
+
+
 def _gather_module_facts(
     root: Node,
     source_bytes: bytes,
@@ -1379,9 +1444,9 @@ def _gather_module_facts(
 ) -> _ModuleFacts:
     """Collect the imports, variables, functions, classes and router facts a module defines."""
     facts = _ModuleFacts(module, importable, is_package, project, source_bytes=source_bytes)
-    stack: list[tuple[Node, bool, str | None]] = [(root, True, None)]
+    stack: list[tuple[Node, bool, str | None, str | None]] = [(root, True, None, None)]
     while stack:
-        node, module_level, class_scope = stack.pop()
+        node, module_level, class_scope, func_scope = stack.pop()
         if node.type in ("import_statement", "import_from_statement"):
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
                 facts.bindings.setdefault(local, target)
@@ -1407,41 +1472,29 @@ def _gather_module_facts(
                         if deps:
                             facts.aliases.setdefault(name, deps)
                     elif right is not None and right.type == "call":
-                        prefix_node = _get_call_kwarg(right, source_bytes, ("prefix", "url_prefix"))
-                        if prefix_node is not None:
-                            prefix = _extract_string_literal(prefix_node, source_bytes)
-                            if prefix is not None:
-                                facts.router_prefixes.setdefault(name, prefix)
-                            else:
-                                facts.router_prefix_nodes.setdefault(name, prefix_node)
-                        elif callee is not None:
-                            callee_root, _, callee_rest = callee.partition(".")
-                            bound = facts.bindings.get(callee_root, callee_root)
-                            resolved_callee = f"{bound}.{callee_rest}" if callee_rest else bound
-                            if FRAMEWORK_FACTORIES.get(resolved_callee) == "flask_restx_ns":
-                                ns_path_node = _get_call_kwarg(right, source_bytes, ("path",))
-                                if ns_path_node is not None:
-                                    ns_path = _extract_string_literal(ns_path_node, source_bytes)
-                                    if ns_path is not None:
-                                        facts.router_prefixes.setdefault(name, ns_path)
-                                    else:
-                                        facts.router_prefix_nodes.setdefault(name, ns_path_node)
-                                else:
-                                    ns_name_node = _get_call_kwarg(
-                                        right, source_bytes, ("name",)
-                                    ) or _nth_positional_arg(right, 0)
-                                    ns_name = _extract_string_literal(ns_name_node, source_bytes)
-                                    if ns_name is not None:
-                                        facts.router_prefixes.setdefault(
-                                            name, f"/{ns_name.lstrip('/')}"
-                                        )
-                        deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
-                        if deps_val is not None:
-                            deps = [
-                                (m, t) for m, t, _ in _dependency_calls(deps_val, source_bytes) if t
-                            ]
-                            if deps:
-                                facts.router_dependencies.setdefault(name, deps)
+                        _record_router_init_facts(
+                            right,
+                            callee,
+                            source_bytes,
+                            facts,
+                            facts.router_prefixes,
+                            facts.router_prefix_nodes,
+                            facts.router_dependencies,
+                            name,
+                        )
+                elif func_scope is not None:
+                    facts.local_vars.setdefault((func_scope, name), callee)
+                    if right is not None and right.type == "call":
+                        _record_router_init_facts(
+                            right,
+                            callee,
+                            source_bytes,
+                            facts,
+                            facts.local_router_prefixes,
+                            facts.local_router_prefix_nodes,
+                            facts.local_router_dependencies,
+                            (func_scope, name),
+                        )
                 elif class_scope is not None and right is not None:
                     attr_node = right
                     if (
@@ -1770,15 +1823,33 @@ def _gather_module_facts(
                 if cls_decs:
                     facts.class_decorators[cls_name] = cls_decs
                 if body is not None:
-                    stack.append((body, False, cls_name))
+                    stack.append((body, False, cls_name, None))
                 continue
+        elif node.type == "return_statement" and func_scope is not None:
+            ret_expr = next((c for c in node.named_children if c.type != "comment"), None)
+            if ret_expr is not None:
+                if ret_expr.type == "identifier":
+                    facts.factory_returns.setdefault(
+                        func_scope, ("var", _get_node_text(ret_expr, source_bytes))
+                    )
+                elif ret_expr.type == "call":
+                    rfn = ret_expr.child_by_field_name("function")
+                    if rfn is not None and rfn.type in ("identifier", "attribute"):
+                        facts.factory_returns.setdefault(
+                            func_scope,
+                            ("call", re.sub(r"\s+", "", _get_node_text(rfn, source_bytes))),
+                        )
         nested = module_level and node.type not in ("function_definition", "class_definition")
         child_cls = (
             class_scope
             if node.type in ("decorated_definition", "block", "expression_statement")
             else None
         )
-        stack.extend((child, nested, child_cls) for child in reversed(node.children))
+        child_func = func_scope
+        if node.type == "function_definition":
+            fn_n = node.child_by_field_name("name")
+            child_func = _get_node_text(fn_n, source_bytes) if fn_n is not None else None
+        stack.extend((child, nested, child_cls, child_func) for child in reversed(node.children))
     return facts
 
 
@@ -2207,8 +2278,57 @@ class _Resolver:
                 return ("internal", pkg_t[1], sym_part)
         return target
 
-    def resolve_mount_target(self, module: str, receiver: str) -> _Target | None:
-        """Resolve ``receiver`` to a mount-graph target, including helper-mounted parameters."""
+    def resolve_factory_return(self, target: _Target, depth: int = 0) -> _Target | None:
+        """Resolve an internal factory function target to its returned router/app target."""
+        if target[0] != "internal" or depth > MAX_RESOLVE_DEPTH:
+            return None
+        facts = self.facts(target[1])
+        if facts is None:
+            return None
+        ret = facts.factory_returns.get(target[2])
+        if ret is None:
+            return None
+        ret_kind, ret_val = ret
+        if ret_kind == "var" and (target[2], ret_val) in facts.local_vars:
+            callee = facts.local_vars[(target[2], ret_val)]
+            if callee:
+                fn_t = self.resolve_django_symbol(target[1], callee, depth + 1)
+                if fn_t is not None and fn_t[0] == "internal":
+                    sub_ret = self.resolve_factory_return(fn_t, depth + 1)
+                    if sub_ret is not None:
+                        return sub_ret
+            return ("internal", target[1], f"{target[2]}::{ret_val}")
+        if ret_kind == "call":
+            fn_t = self.resolve_django_symbol(target[1], ret_val, depth + 1)
+            if fn_t is not None and fn_t[0] == "internal":
+                return self.resolve_factory_return(fn_t, depth + 1)
+        return None
+
+    def _resolve_local_target(
+        self, module: str, receiver: str, func_scope: str | None, depth: int = 0
+    ) -> _Target | None:
+        """Resolve a function-local variable to its local or factory-returned target."""
+        if func_scope is None or "." in receiver:
+            return None
+        facts = self.facts(module)
+        if facts is None or (func_scope, receiver) not in facts.local_vars:
+            return None
+        callee = facts.local_vars[(func_scope, receiver)]
+        if callee:
+            fn_t = self.resolve_django_symbol(module, callee, depth + 1)
+            if fn_t is not None and fn_t[0] == "internal":
+                ret_t = self.resolve_factory_return(fn_t, depth + 1)
+                if ret_t is not None:
+                    return ret_t
+        return ("internal", module, f"{func_scope}::{receiver}")
+
+    def resolve_mount_target(
+        self, module: str, receiver: str, func_scope: str | None = None
+    ) -> _Target | None:
+        """Resolve ``receiver`` to a mount-graph target, including factory locals and helpers."""
+        local_t = self._resolve_local_target(module, receiver, func_scope)
+        if local_t is not None:
+            return local_t
         target = self.resolve_django_symbol(module, receiver)
         if target is not None:
             return target
@@ -2286,6 +2406,21 @@ class _Resolver:
         facts = self.facts(where)
         if facts is None:
             return None
+        if "::" in name:
+            fn_name, _, var_name = name.partition("::")
+            callee = facts.local_vars.get((fn_name, var_name))
+            if not callee:
+                return None
+            fk = self.factory_kind(where, callee, depth)
+            if fk is not None:
+                return fk
+            if depth < MAX_RESOLVE_DEPTH:
+                fn_t = self.resolve_django_symbol(where, callee, depth + 1)
+                if fn_t is not None and fn_t[0] == "internal":
+                    ret_t = self.resolve_factory_return(fn_t, depth + 1)
+                    if ret_t is not None:
+                        return self.target_kind(ret_t, depth + 1)
+            return None
         if name in facts.variables:
             callee = facts.variables[name]
             return self.factory_kind(where, callee, depth) if callee else None
@@ -2299,12 +2434,22 @@ class _Resolver:
         return None
 
     def receiver_kind(
-        self, module: str, receiver: str, depth: int = 0, scoped: bool = True
+        self,
+        module: str,
+        receiver: str,
+        depth: int = 0,
+        scoped: bool = True,
+        func_scope: str | None = None,
     ) -> str | None:
         """Kind of a decorator receiver; ``None`` when it cannot be resolved."""
         facts = self.facts(module)
         if facts is None or depth > MAX_RESOLVE_DEPTH:
             return None
+        local_t = self._resolve_local_target(module, receiver, func_scope, depth)
+        if local_t is not None:
+            tk = self.target_kind(local_t, depth)
+            if tk is not None:
+                return tk
         callee = facts.scoped_calls.get(receiver)
         if scoped and callee is not None and receiver not in facts.variables:
             return self.factory_kind(module, callee, depth)
@@ -2331,6 +2476,19 @@ class _Resolver:
         facts = self.facts(target[1])
         if facts is None:
             return ""
+        if "::" in target[2]:
+            fn_name, _, var_name = target[2].partition("::")
+            key = (fn_name, var_name)
+            prefix = facts.local_router_prefixes.get(key)
+            if prefix is not None:
+                return prefix
+            prefix_node = facts.local_router_prefix_nodes.get(key)
+            if prefix_node is not None:
+                resolved = self.resolve_string_expr(target[1], prefix_node, facts.source_bytes)
+                if resolved is not None:
+                    facts.local_router_prefixes[key] = resolved
+                    return resolved
+            return ""
         prefix = facts.router_prefixes.get(target[2])
         if prefix is not None:
             return prefix
@@ -2348,10 +2506,12 @@ class _Resolver:
         facts = self.facts(target[1])
         if facts is None:
             return []
-        return [
-            (marker, text, target[1])
-            for marker, text in facts.router_dependencies.get(target[2], [])
-        ]
+        if "::" in target[2]:
+            fn_name, _, var_name = target[2].partition("::")
+            raw_deps = facts.local_router_dependencies.get((fn_name, var_name), [])
+        else:
+            raw_deps = facts.router_dependencies.get(target[2], [])
+        return [(marker, text, target[1]) for marker, text in raw_deps]
 
     def get_effective_prefixes_and_deps(
         self, target: _Target, visited: frozenset[_Target] = frozenset()
@@ -2398,9 +2558,9 @@ class _Resolver:
         return variants
 
     def get_effective_route_paths_and_deps(
-        self, module: str, receiver: str, route_path: str
+        self, module: str, receiver: str, route_path: str, func_scope: str | None = None
     ) -> list[tuple[str, list[tuple[str, str, str]]]]:
-        target = self.resolve_mount_target(module, receiver)
+        target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
         if target is None or target[0] != "internal":
             return [(route_path, [])]
         return [
@@ -3762,7 +3922,12 @@ class PythonPlugin(LanguagePlugin):
         """Build ``http`` entrypoints for every mount path of a resolved route decorator."""
         raw_route_path = "/"
         method_name = method_override or attr.upper()
-        recv_kind = resolver.receiver_kind(module_name, receiver) if call_node is not None else None
+        func_scope = _enclosing_func_name(func_node, source_bytes)
+        recv_kind = (
+            resolver.receiver_kind(module_name, receiver, func_scope=func_scope)
+            if call_node is not None
+            else None
+        )
         if raw_path_override is not None:
             raw_route_path = raw_path_override
         elif call_node is not None:
@@ -3835,7 +4000,7 @@ class PythonPlugin(LanguagePlugin):
             method_name = "GET"
 
         route_variants = resolver.get_effective_route_paths_and_deps(
-            module_name, receiver, raw_route_path
+            module_name, receiver, raw_route_path, func_scope=func_scope
         )
 
         # Dependencies come from the decorator (``dependencies=[...]``), the signature
@@ -3926,6 +4091,7 @@ class PythonPlugin(LanguagePlugin):
         used to resolve a router's effective routes and auth; the two call sites pass
         exactly one of them.
         """
+        func_scope = _enclosing_func_name(call, source_bytes)
         receiver, _, attr = fn_text.rpartition(".")
         if not receiver or attr not in ROUTER_MOUNT_ATTRS:
             # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
@@ -3937,12 +4103,14 @@ class PythonPlugin(LanguagePlugin):
                     arg0 = _nth_positional_arg(call, 0)
                     if first_p and arg0 is not None and arg0.type in ("identifier", "attribute"):
                         arg_txt = _get_node_text(arg0, source_bytes)
-                        arg_t = resolver.resolve_mount_target(module_name, arg_txt)
+                        arg_t = resolver.resolve_mount_target(
+                            module_name, arg_txt, func_scope=func_scope
+                        )
                         if (
                             arg_t is not None
                             and arg_t[0] == "internal"
-                            and resolver.receiver_kind(module_name, arg_txt)
-                            in ("aiohttp_app", "ninja")
+                            and resolver.receiver_kind(module_name, arg_txt, func_scope=func_scope)
+                            in ("aiohttp_app", "ninja", "fastapi", "fastapi_router")
                             and arg_t != ("internal", fn_t[1], first_p)
                         ):
                             resolver.record_mount(
@@ -3951,7 +4119,7 @@ class PythonPlugin(LanguagePlugin):
             return
         if attr == "add_routes" and receiver.endswith(".router"):
             receiver = receiver[: -len(".router")]
-        recv_kind = resolver.receiver_kind(module_name, receiver)
+        recv_kind = resolver.receiver_kind(module_name, receiver, func_scope=func_scope)
         if recv_kind not in RECEIVER_ROUTE_ATTRS and recv_kind != "aiohttp_app":
             return
 
@@ -3984,7 +4152,22 @@ class PythonPlugin(LanguagePlugin):
             return
         target: _Target | None = None
         if arg.type in ("identifier", "attribute"):
-            target = resolver.resolve_django_symbol(module_name, _get_node_text(arg, source_bytes))
+            if func_scope is not None and arg.type == "identifier":
+                target = resolver.resolve_mount_target(
+                    module_name, _get_node_text(arg, source_bytes), func_scope=func_scope
+                )
+            if target is None:
+                target = resolver.resolve_django_symbol(
+                    module_name, _get_node_text(arg, source_bytes)
+                )
+        elif arg.type == "call":
+            arg_fn = arg.child_by_field_name("function")
+            if arg_fn is not None and arg_fn.type in ("identifier", "attribute"):
+                fn_t = resolver.resolve_django_symbol(
+                    module_name, re.sub(r"\s+", "", _get_node_text(arg_fn, source_bytes))
+                )
+                if fn_t is not None and fn_t[0] == "internal":
+                    target = resolver.resolve_factory_return(fn_t)
         elif attr == "add_router":
             mod_attr = _extract_string_literal(arg, source_bytes)
             if mod_attr and "." in mod_attr:
@@ -3999,7 +4182,7 @@ class PythonPlugin(LanguagePlugin):
         t_kind = resolver.target_kind(target)
         if t_kind not in RECEIVER_ROUTE_ATTRS and t_kind != "aiohttp_app":
             return
-        if record_ref and arg.type in ("identifier", "attribute"):
+        if record_ref and arg.type in ("identifier", "attribute") and "::" not in target[2]:
             references.append(
                 {
                     "symbol_fqname": resolver.fqname(target, ""),
@@ -4011,7 +4194,7 @@ class PythonPlugin(LanguagePlugin):
                 }
             )
 
-        parent_target = resolver.resolve_mount_target(module_name, receiver)
+        parent_target = resolver.resolve_mount_target(module_name, receiver, func_scope=func_scope)
         if parent_target is None and recv_kind == "ninja":
             mod_facts = resolver.facts(module_name)
             if mod_facts is not None:
@@ -4823,7 +5006,11 @@ class PythonPlugin(LanguagePlugin):
                         if split is None or split[1] not in ROUTE_LIKE_ATTRS:
                             continue
                         receiver, attr, call_node = split
-                        kind = resolver.receiver_kind(module_name, receiver)
+                        kind = resolver.receiver_kind(
+                            module_name,
+                            receiver,
+                            func_scope=_enclosing_func_name(func_node, source_bytes),
+                        )
                         if kind is None:
                             unresolved_refs.append(
                                 {
@@ -5252,15 +5439,23 @@ class PythonPlugin(LanguagePlugin):
                     if afn is not None and afn.type == "attribute":
                         afn_text = re.sub(r"\s+", "", _get_node_text(afn, source_bytes))
                         arecv, _, aattr = afn_text.rpartition(".")
+                        aio_func_scope = _enclosing_func_name(an, source_bytes)
                         is_router_add = aattr in _AIOHTTP_ADD_ATTRS and arecv.endswith(".router")
                         is_routes_static = (
                             aattr == "static"
-                            and resolver.receiver_kind(module_name, arecv) == "aiohttp_routes"
+                            and resolver.receiver_kind(
+                                module_name, arecv, func_scope=aio_func_scope
+                            )
+                            == "aiohttp_routes"
                         )
                         if is_router_add or is_routes_static:
                             app_recv = arecv[: -len(".router")] if is_router_add else arecv
-                            app_kind = resolver.receiver_kind(module_name, app_recv)
-                            app_t = resolver.resolve_mount_target(module_name, app_recv)
+                            app_kind = resolver.receiver_kind(
+                                module_name, app_recv, func_scope=aio_func_scope
+                            )
+                            app_t = resolver.resolve_mount_target(
+                                module_name, app_recv, func_scope=aio_func_scope
+                            )
                             is_mounted = app_t is not None and app_t in resolver.mounts
                             if (is_routes_static and app_kind == "aiohttp_routes") or (
                                 is_router_add
@@ -5356,7 +5551,7 @@ class PythonPlugin(LanguagePlugin):
                                         if ht is not None and ht[0] == "internal":
                                             h_fq = f"{ht[1]}.{ht[2]}"
                                     for full_p, _ in resolver.get_effective_route_paths_and_deps(
-                                        module_name, app_recv, raw_p
+                                        module_name, app_recv, raw_p, func_scope=aio_func_scope
                                     ):
                                         for m in methods_list:
                                             add_entrypoint(
