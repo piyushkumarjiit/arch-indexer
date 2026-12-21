@@ -48,6 +48,11 @@ from arch_indexer.mcp.query_handlers import (
     handle_module_summary,
     handle_units,
 )
+from arch_indexer.mcp.runtime_handlers import (
+    RUNTIME_TOOL_SCHEMAS,
+    handle_runtime_spans,
+    handle_runtime_summary,
+)
 from arch_indexer.query import (
     QueryError,
     SymbolNotFoundError,
@@ -57,6 +62,7 @@ from arch_indexer.query import (
     query_def,
     resolve_symbol,
 )
+from arch_indexer.runtime.collector import runtime_db_path
 
 
 class McpToolError(ValueError):
@@ -227,6 +233,8 @@ class ReadOnlyMcpHandlers:
             "coverage": lambda args: handle_coverage(self, args),
             "arch_map": lambda args: handle_arch_map(self, args),
             "api_inventory": lambda args: handle_api_inventory(self, args),
+            "runtime_spans": lambda args: handle_runtime_spans(self, args),
+            "runtime_summary": lambda args: handle_runtime_summary(self, args),
         }
 
     def close(self) -> None:
@@ -309,7 +317,10 @@ class ReadOnlyMcpHandlers:
         return self._graph_index
 
     def tool_schemas(self) -> list[dict[str, Any]]:
-        return [dict(s) for s in _TOOL_SCHEMAS]
+        schemas = [dict(s) for s in _TOOL_SCHEMAS]
+        if runtime_db_path(self.repo_path, self.cache_dir).is_file():
+            schemas.extend(dict(s) for s in RUNTIME_TOOL_SCHEMAS)
+        return schemas
 
     def dispatch(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         handler = self._handlers.get(tool_name)

@@ -56,6 +56,11 @@ from arch_indexer.query import (
     QueryError,
     run_query,
 )
+from arch_indexer.runtime.collector import (
+    DEFAULT_OTLP_HOST,
+    DEFAULT_OTLP_PORT,
+    listen_otlp,
+)
 from arch_indexer.runtime.jaeger import fetch_traces
 from arch_indexer.runtime.join import (
     join,
@@ -1169,6 +1174,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     trace_ingest.add_argument("--cache-dir", default=None, help="Cache directory override")
 
+    # 8b. debug
+    debug_parser = subparsers.add_parser(
+        "debug", help="Passive local OTLP runtime telemetry collector"
+    )
+    debug_sub = _add_config_subparsers(
+        debug_parser, config_parent, dest="debug_action", required=True
+    )
+    debug_listen = debug_sub.add_parser(
+        "listen", help="Listen for local OTLP/HTTP traces or ingest NDJSON"
+    )
+    debug_listen.add_argument("repo", nargs="?", default=".", help="Target repository path")
+    debug_listen.add_argument(
+        "--host", default=DEFAULT_OTLP_HOST, help=f"Bind host (default: {DEFAULT_OTLP_HOST})"
+    )
+    debug_listen.add_argument(
+        "--port",
+        type=_non_negative_int,
+        default=DEFAULT_OTLP_PORT,
+        help=f"Bind port (default: {DEFAULT_OTLP_PORT})",
+    )
+    debug_listen.add_argument("--ndjson", default=None, help="NDJSON trace file to ingest")
+    debug_listen.add_argument(
+        "--once",
+        action="store_true",
+        default=False,
+        help="Ingest --ndjson and exit without starting HTTP listener",
+    )
+    debug_listen.add_argument("--cache-dir", default=None, help="Cache directory override")
+
     # 9. serve (spec §6.3, §7.1: optional read-only localhost HTTP server)
     serve_parser = subparsers.add_parser(
         "serve", help="Optional read-only localhost HTTP server for live overlay polling"
@@ -2014,6 +2048,21 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 return EXIT_OK
             except (OSError, RuntimeError, ValueError) as e:
                 sys.stderr.write(f"Error ingesting traces: {e}\n")
+                return EXIT_ERROR
+
+    elif args.command == "debug":
+        if args.debug_action == "listen":
+            try:
+                return listen_otlp(
+                    args.repo,
+                    host=args.host,
+                    port=args.port,
+                    cache_dir=args.cache_dir,
+                    ndjson_path=args.ndjson,
+                    once=args.once,
+                )
+            except (OSError, RuntimeError, ValueError) as e:
+                sys.stderr.write(f"Error in debug listen: {e}\n")
                 return EXIT_ERROR
 
     elif args.command == "serve":
