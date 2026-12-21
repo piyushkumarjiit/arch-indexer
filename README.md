@@ -74,6 +74,10 @@ arch-indexer serve /path/to/repo [--docs-dir docs] [--host 127.0.0.1] [--port 87
   [--jaeger <url> --service <name>] [--lookback 1h] [--limit 200] [--poll-interval 15] \
   [--path-prefix-map SRC=DST]... [--cache-dir <dir>]
 
+# Passive local OTLP/HTTP collector for dev runtime telemetry (secret-masked spans go to the
+# cache runtime.db and feed the runtime_spans/runtime_summary MCP tools)
+arch-indexer debug listen /path/to/repo [--host 127.0.0.1] [--port 4318] [--ndjson <path> [--once]] [--cache-dir <dir>]
+
 # Validation gates (offline; exits 0 on clean, 3 on validation failure)
 arch-indexer check-citations /path/to/repo [--docs-dir docs] [--file <path>] [--format text|json]
 arch-indexer check-mermaid /path/to/repo [--docs-dir docs] [--cache-dir <dir>] [--format text|json]
@@ -110,7 +114,7 @@ arch-indexer docs generate /path/to/repo [--provider openai|gemini|anthropic] [-
 
 ### MCP Server Setup
 
-`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, and `api_inventory`.
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, and `api_inventory`, plus `runtime_spans` and `runtime_summary` once `debug listen` has recorded runtime spans for the repository.
 
 Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to download missing SCIP indexers and run `index` (pass `--offline` to skip downloads and run `index --offline`).
 
@@ -326,7 +330,7 @@ For multi-worker automated execution, see the Firstmate skill definition at [`sk
 
 ## Status
 
-In development. Implemented slices include: toolchain management (`toolchain status|ensure|prime`), two-tier indexing (`index` with Tier 1 SCIP, Tier 2 `tree-sitter`, declarative `routes.toml` packs, OpenAPI 3.x / Swagger 2.x, and Protobuf `google.api.http` + ConnectRPC/gRPC route ingestion), incremental delta detection, deterministic `docs/graph.json`, `docs/arch/` bundles, and offline `docs/flow-viewer.html`, coding-agent setup (`init`, `agent-guide`, 14-tool stdio `mcp`, `query` including `arch-map`, `inventory`, `coverage`, and `frameworks`), zero-LLM CI/PR gates (`pr-check`, `check-arch`, `check-citations`, `check-mermaid`, `check-style`), AppSec exports (`export openapi`, SARIF 2.1.0 across `check-arch`/`pr-check`/`dataflow`, opt-in Opengrep/Joern `dataflow`), runtime overlays (`trace ingest`, `serve`), and external-orchestrator documentation planning/assembly/verification (`plan`, `assemble`, `describe`, `verify-claims`), and opt-in one-step LLM documentation generation (`docs generate`). The working specification is committed at [docs/SPEC.md](docs/SPEC.md).
+In development. Implemented slices include: toolchain management (`toolchain status|ensure|prime`), two-tier indexing (`index` with Tier 1 SCIP, Tier 2 `tree-sitter`, declarative `routes.toml` packs, OpenAPI 3.x / Swagger 2.x, and Protobuf `google.api.http` + ConnectRPC/gRPC route ingestion), incremental delta detection, deterministic `docs/graph.json`, `docs/arch/` bundles, and offline `docs/flow-viewer.html`, coding-agent setup (`init`, `agent-guide`, 14-tool stdio `mcp` (plus two runtime tools), `query` including `arch-map`, `inventory`, `coverage`, and `frameworks`), zero-LLM CI/PR gates (`pr-check`, `check-arch`, `check-citations`, `check-mermaid`, `check-style`), AppSec exports (`export openapi`, SARIF 2.1.0 across `check-arch`/`pr-check`/`dataflow`, opt-in Opengrep/Joern `dataflow`), runtime overlays (`trace ingest`, `serve`), a passive local OTLP collector (`debug listen`), and external-orchestrator documentation planning/assembly/verification (`plan`, `assemble`, `describe`, `verify-claims`), and opt-in one-step LLM documentation generation (`docs generate`). The working specification is committed at [docs/SPEC.md](docs/SPEC.md).
 
 ## License
 
