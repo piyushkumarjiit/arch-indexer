@@ -1211,3 +1211,78 @@ def test_imported_store_wrapper_constructor_propagates_end_to_end(tmp_path: Path
     assert any(s.endswith("web.add_todo") for s in sqlite_sources), sqlite_sources
     assert not any(s.endswith("web.format_value") for s in sqlite_sources), sqlite_sources
     assert not any(s.endswith("web.greet") for s in sqlite_sources), sqlite_sources
+
+
+def test_ts_bun_sqlite_singleton_propagates_end_to_end(tmp_path: Path) -> None:
+    """Exported TS ``bun:sqlite`` singleton ``db`` propagates ``ds:sqlite`` to callers."""
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "bunapp", "version": "0.1.0"}', "utf-8")
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "db.ts").write_text(
+        'import { Database } from "bun:sqlite";\n\nexport const db = new Database("app.db");\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "register.ts").write_text(
+        'import { db } from "../db/db";\n\n'
+        "export function registerUser(name: string) {\n"
+        '  return db.query("INSERT INTO users (name) VALUES (?)").run(name);\n'
+        "}\n\n"
+        "export function formatName(name: string): string {\n"
+        "  return name.trim();\n"
+        "}\n\n"
+        "export function decoyQuery(helper: { query(s: string): void }) {\n"
+        '  helper.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    sqlite_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:sqlite"
+    }
+    assert any(s.endswith("register.registerUser") for s in sqlite_sources), sqlite_sources
+    assert not any(
+        s.endswith(("register.formatName", "register.decoyQuery")) for s in sqlite_sources
+    ), sqlite_sources
+
+
+def test_node_fs_renamed_default_and_namespace_imports_end_to_end(tmp_path: Path) -> None:
+    """Renamed default and namespace ``node:fs`` bindings emit ``ds:filesystem`` edges."""
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "fsalias", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.ts").write_text(
+        'import myFs from "node:fs";\n\n'
+        "export function saveRenamedDefault(body: string) {\n"
+        '  myFs.writeFileSync("out.txt", body);\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "b.ts").write_text(
+        'import * as nfs from "node:fs";\n\n'
+        "export function loadRenamedNamespace(): string {\n"
+        '  return nfs.readFileSync("in.txt", "utf-8");\n'
+        "}\n\n"
+        "export function decoy(store: { writeFileSync(p: string): void }) {\n"
+        '  store.writeFileSync("x");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    fs_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:filesystem"
+    }
+    assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
+    assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
+    assert not any(s.endswith("decoy") for s in fs_sources), fs_sources
