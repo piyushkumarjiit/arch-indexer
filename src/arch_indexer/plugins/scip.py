@@ -1408,12 +1408,28 @@ def _parse_scip_payload(
     renames: dict[str, str] = {}
     repo_fqnames: set[str] = set()
     repo_modules: set[str] = set()
+    sub_prefixes = [
+        base.relative_to(root_resolved).as_posix() + "/"
+        for base in search_roots
+        if base != root_resolved
+    ]
+    tsconfig_rel = unit.metadata.get("tsconfig") if isinstance(unit.metadata, dict) else None
+    if isinstance(tsconfig_rel, str) and "/" in tsconfig_rel:
+        tsconfig_dir = tsconfig_rel.rsplit("/", 1)[0] + "/"
+        if tsconfig_dir not in sub_prefixes:
+            sub_prefixes.append(tsconfig_dir)
     if symbol_context:
         for file_rec in symbol_context.get("file_records", {}).get(unit.language, []):
             module = file_rec.get("module", "")
-            prefix = _scip_module_prefix(unit.language, file_rec.get("path", ""))
+            fpath = file_rec.get("path", "")
+            prefix = _scip_module_prefix(unit.language, fpath)
             if prefix and module and prefix != module:
                 renames.setdefault(prefix, module)
+            for sub_p in sub_prefixes:
+                if fpath.startswith(sub_p):
+                    sub_prefix = _scip_module_prefix(unit.language, fpath[len(sub_p) :])
+                    if sub_prefix and module and sub_prefix != module:
+                        renames.setdefault(sub_prefix, module)
         repo_fqnames.update(symbol_context.get("fqnames", {}).get(unit.language, set()))
         repo_modules.update(symbol_context.get("modules", {}).get(unit.language, set()))
     internal_fqnames = defined_fqnames | repo_fqnames | repo_modules
@@ -1457,9 +1473,19 @@ def _parse_scip_payload(
             line_count = 0
 
         module = _module_for_file(unit, rel_path, content_bytes, module_by_path, module_cache)
-        doc_prefix = _doc_module_prefix(doc) or _scip_module_prefix(unit.language, rel_path)
+        doc_rel = doc.relative_path.replace("\\", "/")
+        while doc_rel.startswith("./"):
+            doc_rel = doc_rel[2:]
+        doc_prefix = _doc_module_prefix(doc) or _scip_module_prefix(
+            unit.language, doc_rel or rel_path
+        )
         if doc_prefix and module and doc_prefix != module:
             renames[doc_prefix] = module
+        for sub_p in sub_prefixes:
+            if rel_path.startswith(sub_p):
+                sub_prefix = _scip_module_prefix(unit.language, rel_path[len(sub_p) :])
+                if sub_prefix and module and sub_prefix != module:
+                    renames[sub_prefix] = module
         doc_renames = sorted(renames.items(), key=lambda item: -len(item[0]))
         files.append(
             {
@@ -1906,11 +1932,16 @@ def _parse_scip_payload(
         sym_by_exact: dict[tuple[str, int, str], str] = {}
         sym_by_line: dict[tuple[str, int], str] = {}
         sym_by_name_in_file: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        var_by_line: dict[tuple[str, int], str] = {}
+        var_by_name_in_file: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for s in symbols:
             sym_by_exact.setdefault((s["file_path"], s["start_line"], s["name"]), s["fqname"])
             if s["kind"] in ("function", "method"):
                 sym_by_line.setdefault((s["file_path"], s["start_line"]), s["fqname"])
                 sym_by_name_in_file.setdefault((s["file_path"], s["name"]), []).append(s)
+            elif s["kind"] == "variable":
+                var_by_line.setdefault((s["file_path"], s["start_line"]), s["fqname"])
+                var_by_name_in_file.setdefault((s["file_path"], s["name"]), []).append(s)
 
         tier2_start_by_name: dict[tuple[str, str], int] = {}
         tier2_by_fq: dict[str, dict[str, Any]] = {}
@@ -1923,12 +1954,23 @@ def _parse_scip_payload(
             fp = ep_copy.get("file_path", "")
             line = ep_copy.get("line", 0)
             name = ep_copy.get("name", "")
+            ep_fq = ep_copy.get("symbol_fqname") or ""
+            is_synthetic_block = ep_copy.get("block_end_line") is not None or "<module>" in ep_fq
             matched_fq = sym_by_exact.get((fp, line, name))
-            if matched_fq is None and ep_copy.get("symbol_fqname") in tier2_by_fq:
-                t2 = tier2_by_fq[ep_copy["symbol_fqname"]]
+            if matched_fq is None and ep_fq in tier2_by_fq:
+                t2 = tier2_by_fq[ep_fq]
                 matched_fq = sym_by_exact.get(
                     (t2["file_path"], t2["start_line"], t2["name"])
                 ) or sym_by_line.get((t2["file_path"], t2["start_line"]))
+                if matched_fq is None:
+                    t2_start = t2["start_line"]
+                    t2_end = t2.get("end_line") or t2_start
+                    for s in sym_by_name_in_file.get((t2["file_path"], t2["name"]), ()):
+                        if (s["start_line"] <= t2_end and t2_start <= s["end_line"]) or abs(
+                            s["start_line"] - t2_start
+                        ) <= 5:
+                            matched_fq = s["fqname"]
+                            break
             if matched_fq is None:
                 matched_fq = sym_by_line.get((fp, line))
             if matched_fq is None:
@@ -1945,6 +1987,19 @@ def _parse_scip_payload(
                     ):
                         matched_fq = s["fqname"]
                         break
+            if matched_fq is None and not is_synthetic_block:
+                matched_fq = var_by_line.get((fp, line))
+                if matched_fq is None and ep_fq in tier2_by_fq:
+                    t2 = tier2_by_fq[ep_fq]
+                    matched_fq = var_by_line.get((t2["file_path"], t2["start_line"]))
+                if matched_fq is None:
+                    for s in var_by_name_in_file.get((fp, name), ()):
+                        if (
+                            s["start_line"] <= line <= s["end_line"]
+                            or line <= s["start_line"] <= line + 5
+                        ):
+                            matched_fq = s["fqname"]
+                            break
             if matched_fq is not None:
                 ep_copy["symbol_fqname"] = matched_fq
             aligned_entrypoints.append(ep_copy)
