@@ -3764,7 +3764,9 @@ class TypeScriptPlugin(LanguagePlugin):
                         )
 
                 elif child.type in ("lexical_declaration", "variable_declaration"):
-                    # Handle `export const foo = () => ...`
+                    # Handle `export const foo = () => ...` and module-level singleton
+                    # call/constructor bindings (`export const db = new Database(...)`).
+                    is_module_scope = current.type in ("program", "export_statement")
                     for decl in child.children:
                         if decl.type == "variable_declarator":
                             name_node = decl.child_by_field_name("name")
@@ -3797,6 +3799,45 @@ class TypeScriptPlugin(LanguagePlugin):
                                         **extras(decl),
                                     }
                                 )
+                            elif (
+                                is_module_scope
+                                and name_node is not None
+                                and name_node.type == "identifier"
+                                and val_node is not None
+                                and _require_import_info(decl, source_bytes) is None
+                            ):
+                                unwrapped = _unwrap_ts_value(val_node)
+                                if unwrapped is not None and unwrapped.type == "await_expression":
+                                    inner = unwrapped.child_by_field_name("argument") or (
+                                        unwrapped.named_children[0]
+                                        if unwrapped.named_children
+                                        else None
+                                    )
+                                    unwrapped = _unwrap_ts_value(inner)
+                                if (
+                                    unwrapped is not None
+                                    and unwrapped.type in ("call_expression", "new_expression")
+                                    and not _is_require_call(unwrapped, source_bytes)
+                                ):
+                                    name = _get_node_text(name_node, source_bytes)
+                                    fqname = f"{scope}.{name}" if scope else name
+                                    body_hash = hashlib.sha256(
+                                        source_bytes[decl.start_byte : decl.end_byte]
+                                    ).hexdigest()
+                                    symbols.append(
+                                        {
+                                            "fqname": fqname,
+                                            "name": name,
+                                            "kind": "variable",
+                                            "file_path": rel_path,
+                                            "start_line": decl.start_point[0] + 1,
+                                            "end_line": decl.end_point[0] + 1,
+                                            "body_sha256": body_hash,
+                                            "visibility": "public" if is_exported else "package",
+                                            "decorators_json": "[]",
+                                            **extras(decl),
+                                        }
+                                    )
 
                 elif child.type == "expression_statement":
                     self._collect_cjs_export_definitions(
@@ -4293,6 +4334,17 @@ class TypeScriptPlugin(LanguagePlugin):
                 case_insensitive_import=True,
                 shadowed=shadowed,
             )
+
+            if (
+                not shadowed
+                and target_fqname == fn_text
+                and external_type_imports
+                and (call_site.type == "new_expression" or "." in fn_text)
+            ):
+                for alias in sorted(external_type_imports, key=len, reverse=True):
+                    if fn_text == alias or fn_text.startswith(f"{alias}."):
+                        target_fqname = external_type_imports[alias] + fn_text[len(alias) :]
+                        break
 
             if target_fqname == fn_text and fn_text.startswith("this."):
                 parts = fn_text.split(".", 2)

@@ -444,7 +444,11 @@ def _collect_boundaries(
     ) -> None:
         override = site_overrides.get((file_path, int(line)))
         is_override = override is not None and (
-            token == override[1] or token.startswith((f"{override[1]}.", f"{override[1]}("))
+            token == override[1]
+            or token.startswith((f"{override[1]}.", f"{override[1]}("))
+            or token.endswith(f".{override[1]}")
+            or f".{override[1]}." in token
+            or f".{override[1]}(" in token
         )
         if is_override:
             classified = override[0]

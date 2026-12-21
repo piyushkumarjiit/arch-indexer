@@ -1211,3 +1211,525 @@ def test_imported_store_wrapper_constructor_propagates_end_to_end(tmp_path: Path
     assert any(s.endswith("web.add_todo") for s in sqlite_sources), sqlite_sources
     assert not any(s.endswith("web.format_value") for s in sqlite_sources), sqlite_sources
     assert not any(s.endswith("web.greet") for s in sqlite_sources), sqlite_sources
+
+
+def test_ts_bun_sqlite_singleton_propagates_end_to_end(tmp_path: Path) -> None:
+    """Exported TS ``bun:sqlite`` singleton ``db`` propagates ``ds:sqlite`` to callers."""
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "bunapp", "version": "0.1.0"}', "utf-8")
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "db.ts").write_text(
+        'import { Database } from "bun:sqlite";\n\nexport const db = new Database("app.db");\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "register.ts").write_text(
+        'import { db } from "../db/db";\n\n'
+        "export function registerUser(name: string) {\n"
+        '  return db.query("INSERT INTO users (name) VALUES (?)").run(name);\n'
+        "}\n\n"
+        "export function formatName(name: string): string {\n"
+        "  return name.trim();\n"
+        "}\n\n"
+        "export function decoyQuery(helper: { query(s: string): void }) {\n"
+        '  helper.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    sqlite_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:sqlite"
+    }
+    assert any(s.endswith("register.registerUser") for s in sqlite_sources), sqlite_sources
+    assert not any(
+        s.endswith(("register.formatName", "register.decoyQuery")) for s in sqlite_sources
+    ), sqlite_sources
+
+
+def test_node_fs_renamed_default_and_namespace_imports_end_to_end(tmp_path: Path) -> None:
+    """Renamed default and namespace ``node:fs`` bindings emit ``ds:filesystem`` edges."""
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "fsalias", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.ts").write_text(
+        'import myFs from "node:fs";\n\n'
+        "export function saveRenamedDefault(body: string) {\n"
+        '  myFs.writeFileSync("out.txt", body);\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "b.ts").write_text(
+        'import * as nfs from "node:fs";\n\n'
+        "export function loadRenamedNamespace(): string {\n"
+        '  return nfs.readFileSync("in.txt", "utf-8");\n'
+        "}\n\n"
+        "export function decoy(store: { writeFileSync(p: string): void }) {\n"
+        '  store.writeFileSync("x");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    fs_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:filesystem"
+    }
+    assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
+    assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
+    assert not any(s.endswith("decoy") for s in fs_sources), fs_sources
+
+
+def test_ts_external_ctor_call_arg_override_does_not_leak_orm_boundary(tmp_path: Path) -> None:
+    """ES-imported ``DataSource`` singleton with ``type: 'postgres'`` emits ``ds:postgres``.
+
+    It must not also emit ``ds:typeorm``.
+    """
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "pgapp", "version": "0.1.0"}', "utf-8")
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "db.ts").write_text(
+        'import { DataSource } from "typeorm";\n\n'
+        'export const db = new DataSource({ type: "postgres" });\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "users.ts").write_text(
+        'import { db } from "../db/db";\n\n'
+        "export function listUsers() {\n"
+        '  return db.query("SELECT * FROM users");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = graph.get("edges", [])
+    pg_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:postgres"}
+    typeorm_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:typeorm"}
+    assert any(s.endswith("users.listUsers") for s in pg_sources), pg_sources
+    assert not typeorm_sources, typeorm_sources
+
+
+def test_ts_scip_tier1_singleton_and_node_fs_aliases_propagate_end_to_end(tmp_path: Path) -> None:
+    """Tier-1 SCIP TS repos with ``tsconfig.json`` propagate store attribution.
+
+    Covers singletons, ``call_arg`` overrides, and ``node:fs`` aliases without
+    duplicating SCIP refs.
+    """
+    import json
+    import sqlite3
+    from unittest.mock import MagicMock, patch
+
+    from arch_indexer import scip_pb2
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "scipapp", "version": "0.1.0"}', "utf-8")
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"target": "ES2022", "module": "ESNext", "strict": false}}',
+        "utf-8",
+    )
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+
+    (db_dir / "db.ts").write_text(
+        'import { Database } from "bun:sqlite";\n\nexport const db = new Database("app.db");\n',
+        encoding="utf-8",
+    )
+    (db_dir / "pg.ts").write_text(
+        'import { DataSource } from "typeorm";\n\n'
+        'const pgDb = new DataSource({ type: "postgres" });\n'
+        "export { pgDb };\n",
+        encoding="utf-8",
+    )
+    (routes_dir / "util.ts").write_text(
+        "export function helper() {\n  return 1;\n}\n",
+        encoding="utf-8",
+    )
+    (routes_dir / "register.ts").write_text(
+        'import { db } from "../db/db";\n'
+        'import { pgDb } from "../db/pg";\n'
+        'import { helper } from "./util";\n\n'
+        "export function registerUser(name: string) {\n"
+        "  helper();\n"
+        '  return db.query("INSERT INTO users (name) VALUES (?)").run(name);\n'
+        "}\n\n"
+        "export function listUsers() {\n"
+        '  return pgDb.query("SELECT * FROM users");\n'
+        "}\n\n"
+        "export function formatName(name: string): string {\n"
+        "  return name.trim();\n"
+        "}\n\n"
+        "export function decoyQuery(other: { query(s: string): void }) {\n"
+        '  other.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "fs_alias.ts").write_text(
+        'import myFs from "node:fs";\n'
+        'import * as nfs from "node:fs";\n\n'
+        "export function saveRenamedDefault(body: string) {\n"
+        '  myFs.writeFileSync("out.txt", body);\n'
+        "}\n\n"
+        "export function loadRenamedNamespace(): string {\n"
+        '  return nfs.readFileSync("in.txt", "utf-8");\n'
+        "}\n\n"
+        "export function decoy(store: { writeFileSync(p: string): void }) {\n"
+        '  store.writeFileSync("x");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    db_mod = "scip-typescript npm scipapp 0.1.0 src/db/`db.ts`/"
+    db_sym = f"{db_mod}db."
+    pg_mod = "scip-typescript npm scipapp 0.1.0 src/db/`pg.ts`/"
+    util_mod = "scip-typescript npm scipapp 0.1.0 src/routes/`util.ts`/"
+    helper_sym = f"{util_mod}helper()."
+    reg_mod = "scip-typescript npm scipapp 0.1.0 src/routes/`register.ts`/"
+    fs_mod = "scip-typescript npm scipapp 0.1.0 src/`fs_alias.ts`/"
+
+    scip_index = scip_pb2.Index(
+        metadata=scip_pb2.Metadata(project_root=tmp_path.resolve().as_uri()),
+        documents=[
+            scip_pb2.Document(
+                relative_path="src/db/db.ts",
+                language="TypeScript",
+                symbols=[
+                    scip_pb2.SymbolInformation(
+                        symbol=db_sym,
+                        display_name="db",
+                        kind=scip_pb2.SymbolInformation.Kind.Constant,
+                    )
+                ],
+                occurrences=[
+                    scip_pb2.Occurrence(
+                        symbol=db_mod,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 0, 0],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=db_sym,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[2, 13, 15],
+                    ),
+                ],
+            ),
+            scip_pb2.Document(
+                relative_path="src/db/pg.ts",
+                language="TypeScript",
+                occurrences=[
+                    scip_pb2.Occurrence(
+                        symbol=pg_mod,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 0, 0],
+                    ),
+                ],
+            ),
+            scip_pb2.Document(
+                relative_path="src/routes/util.ts",
+                language="TypeScript",
+                symbols=[
+                    scip_pb2.SymbolInformation(
+                        symbol=helper_sym,
+                        display_name="helper",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    )
+                ],
+                occurrences=[
+                    scip_pb2.Occurrence(
+                        symbol=util_mod,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 0, 0],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=helper_sym,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 16, 22],
+                        enclosing_range=[0, 0, 2, 1],
+                    ),
+                ],
+            ),
+            scip_pb2.Document(
+                relative_path="src/routes/register.ts",
+                language="TypeScript",
+                symbols=[
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{reg_mod}registerUser().",
+                        display_name="registerUser",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{reg_mod}listUsers().",
+                        display_name="listUsers",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{reg_mod}formatName().",
+                        display_name="formatName",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{reg_mod}decoyQuery().",
+                        display_name="decoyQuery",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                ],
+                occurrences=[
+                    scip_pb2.Occurrence(
+                        symbol=reg_mod,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 0, 0],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=db_sym,
+                        symbol_roles=scip_pb2.SymbolRole.ReadAccess,
+                        range=[0, 9, 11],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=helper_sym,
+                        symbol_roles=scip_pb2.SymbolRole.ReadAccess,
+                        range=[2, 9, 15],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{reg_mod}registerUser().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[4, 16, 28],
+                        enclosing_range=[4, 0, 7, 1],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=helper_sym,
+                        symbol_roles=scip_pb2.SymbolRole.ReadAccess,
+                        range=[5, 2, 8],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=db_sym,
+                        symbol_roles=scip_pb2.SymbolRole.ReadAccess,
+                        range=[6, 9, 11],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{reg_mod}listUsers().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[9, 16, 25],
+                        enclosing_range=[9, 0, 11, 1],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{reg_mod}formatName().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[13, 16, 26],
+                        enclosing_range=[13, 0, 15, 1],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{reg_mod}decoyQuery().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[17, 16, 26],
+                        enclosing_range=[17, 0, 19, 1],
+                    ),
+                ],
+            ),
+            scip_pb2.Document(
+                relative_path="src/fs_alias.ts",
+                language="TypeScript",
+                symbols=[
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{fs_mod}saveRenamedDefault().",
+                        display_name="saveRenamedDefault",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{fs_mod}loadRenamedNamespace().",
+                        display_name="loadRenamedNamespace",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                    scip_pb2.SymbolInformation(
+                        symbol=f"{fs_mod}decoy().",
+                        display_name="decoy",
+                        kind=scip_pb2.SymbolInformation.Kind.Function,
+                    ),
+                ],
+                occurrences=[
+                    scip_pb2.Occurrence(
+                        symbol=fs_mod,
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[0, 0, 0],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{fs_mod}saveRenamedDefault().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[3, 16, 34],
+                        enclosing_range=[3, 0, 5, 1],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{fs_mod}loadRenamedNamespace().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[7, 16, 36],
+                        enclosing_range=[7, 0, 9, 1],
+                    ),
+                    scip_pb2.Occurrence(
+                        symbol=f"{fs_mod}decoy().",
+                        symbol_roles=scip_pb2.SymbolRole.Definition,
+                        range=[11, 16, 21],
+                        enclosing_range=[11, 0, 13, 1],
+                    ),
+                ],
+            ),
+        ],
+    )
+    scip_bytes = scip_index.SerializeToString()
+    fake_bin = tmp_path / "fake-scip-typescript"
+    fake_bin.write_text("", encoding="utf-8")
+
+    import subprocess
+
+    orig_run = subprocess.run
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        if cmd and str(cmd[0]) == str(fake_bin):
+            out_idx = cmd.index("--output") + 1
+            Path(cmd[out_idx]).write_bytes(scip_bytes)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return orig_run(cmd, **kwargs)
+
+    cache_dir = tmp_path / ".cache"
+    with (
+        patch(
+            "arch_indexer.plugins.typescript_plugin.check_tool_status",
+            return_value=MagicMock(installed=True, install_path=fake_bin),
+        ),
+        patch("arch_indexer.plugins.typescript_plugin.shutil.which", return_value="/usr/bin/node"),
+        patch("arch_indexer.plugins.typescript_plugin.subprocess.run", side_effect=fake_run),
+    ):
+        assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        ts_tiers = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT path, tier FROM files WHERE language = 'typescript'"
+            ).fetchall()
+        }
+        helper_calls = conn.execute(
+            'SELECT symbol_fqname, line, col FROM "references" '
+            "WHERE file_path = 'src/routes/register.ts' AND line = 6 AND ref_kind = 'call'"
+        ).fetchall()
+    assert ts_tiers and all(tier == "scip" for tier in ts_tiers.values()), ts_tiers
+    assert len(helper_calls) == 1, helper_calls
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = graph.get("edges", [])
+    sqlite_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:sqlite"}
+    pg_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:postgres"}
+    typeorm_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:typeorm"}
+    fs_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:filesystem"}
+
+    assert any(s.endswith("register.registerUser") for s in sqlite_sources), sqlite_sources
+    assert not any(
+        s.endswith(("register.formatName", "register.decoyQuery")) for s in sqlite_sources
+    ), sqlite_sources
+    assert any(s.endswith("register.listUsers") for s in pg_sources), pg_sources
+    assert not typeorm_sources, typeorm_sources
+    assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
+    assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
+    assert not any(s.endswith("decoy") for s in fs_sources), fs_sources
+
+
+def test_ts_scip_live_cli_singleton_and_node_fs_aliases_end_to_end(tmp_path: Path) -> None:
+    """Live ``scip-typescript`` Tier-1 index with ``tsconfig.json``.
+
+    Attributes singletons and ``node:fs`` aliases.
+    """
+    import json
+    import shutil
+    import sqlite3
+
+    import pytest
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.core.toolchain import check_tool_status, get_cache_dir
+    from arch_indexer.indexer import run_index
+
+    cache_dir = get_cache_dir()
+    if not check_tool_status("scip-typescript", cache_dir=cache_dir).installed or not shutil.which(
+        "node"
+    ):
+        pytest.skip("scip-typescript or node not installed")
+
+    (tmp_path / "package.json").write_text('{"name": "liveapp", "version": "0.1.0"}', "utf-8")
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"target": "ES2022", "module": "ESNext", "strict": false}}',
+        "utf-8",
+    )
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "db.ts").write_text(
+        'import { Database } from "bun:sqlite";\n\nexport const db = new Database("app.db");\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "register.ts").write_text(
+        'import { db } from "../db/db";\n\n'
+        "export function registerUser(name: string) {\n"
+        '  return db.query("INSERT INTO users (name) VALUES (?)").run(name);\n'
+        "}\n\n"
+        "export function formatName(name: string): string {\n"
+        "  return name.trim();\n"
+        "}\n\n"
+        "export function decoyQuery(other: { query(s: string): void }) {\n"
+        '  other.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "fs_alias.ts").write_text(
+        'import myFs from "node:fs";\n'
+        'import * as nfs from "node:fs";\n\n'
+        "export function saveRenamedDefault(body: string) {\n"
+        '  myFs.writeFileSync("out.txt", body);\n'
+        "}\n\n"
+        "export function loadRenamedNamespace(): string {\n"
+        '  return nfs.readFileSync("in.txt", "utf-8");\n'
+        "}\n\n"
+        "export function decoy(store: { writeFileSync(p: string): void }) {\n"
+        '  store.writeFileSync("x");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        ts_tiers = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT path, tier FROM files WHERE language = 'typescript'"
+            ).fetchall()
+        }
+    assert ts_tiers and all(tier == "scip" for tier in ts_tiers.values()), ts_tiers
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = graph.get("edges", [])
+    sqlite_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:sqlite"}
+    fs_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:filesystem"}
+
+    assert any(s.endswith("register.registerUser") for s in sqlite_sources), sqlite_sources
+    assert not any(
+        s.endswith(("register.formatName", "register.decoyQuery")) for s in sqlite_sources
+    ), sqlite_sources
+    assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
+    assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
+    assert not any(s.endswith("decoy") for s in fs_sources), fs_sources

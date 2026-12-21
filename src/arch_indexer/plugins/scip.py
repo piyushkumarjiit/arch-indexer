@@ -1918,6 +1918,47 @@ def _parse_scip_payload(
             unresolved_refs.extend(
                 ref for ref in tier2_result.unresolved_refs if ref["file_path"] in uncovered_paths
             )
+        if unit.language == "typescript" and covered_paths:
+            scip_sym_fqnames = {sym["fqname"] for sym in symbols}
+            scip_sym_keys = {(sym["file_path"], sym["start_line"], sym["name"]) for sym in symbols}
+            for sym in tier2_result.symbols:
+                if sym["file_path"] not in covered_paths or sym.get("kind") != "variable":
+                    continue
+                sym_key = (sym["file_path"], sym["start_line"], sym["name"])
+                if sym["fqname"] in scip_sym_fqnames or sym_key in scip_sym_keys:
+                    continue
+                symbols.append(dict(sym))
+                scip_sym_fqnames.add(sym["fqname"])
+                scip_sym_keys.add(sym_key)
+
+            known_sym_fqnames = scip_sym_fqnames | repo_fqnames
+            for sym in tier2_result.symbols:
+                known_sym_fqnames.add(sym["fqname"])
+            scip_ref_positions = {
+                (ref["file_path"], int(ref["line"]), int(ref.get("col") or 0))
+                for ref in references
+                if ref["file_path"] in covered_paths
+            }
+            seen_merged_refs: set[tuple[str, int, int, str, str]] = set()
+            for ref in tier2_result.references:
+                if ref["file_path"] not in covered_paths or ref.get("ref_kind") != "call":
+                    continue
+                if ref["symbol_fqname"] in known_sym_fqnames:
+                    continue
+                line_no = int(ref["line"])
+                col_no = int(ref.get("col") or 0)
+                if (ref["file_path"], line_no, col_no) in scip_ref_positions:
+                    continue
+                ref_key = (
+                    ref["file_path"],
+                    line_no,
+                    col_no,
+                    ref["symbol_fqname"],
+                    ref["ref_kind"],
+                )
+                if ref_key not in seen_merged_refs:
+                    seen_merged_refs.add(ref_key)
+                    references.append(dict(ref))
         if tier2_result.symbol_relations:
             scip_from_pairs = {
                 (r["source_fqname"], r["target_fqname"])
