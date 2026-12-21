@@ -1286,3 +1286,35 @@ def test_node_fs_renamed_default_and_namespace_imports_end_to_end(tmp_path: Path
     assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
     assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
     assert not any(s.endswith("decoy") for s in fs_sources), fs_sources
+
+
+def test_ts_external_ctor_call_arg_override_does_not_leak_orm_boundary(tmp_path: Path) -> None:
+    """ES-imported ``DataSource`` singleton with ``type: 'postgres'`` emits ``ds:postgres`` without ``ds:typeorm``."""
+    import json
+
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "pgapp", "version": "0.1.0"}', "utf-8")
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "db.ts").write_text(
+        'import { DataSource } from "typeorm";\n\n'
+        'export const db = new DataSource({ type: "postgres" });\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "users.ts").write_text(
+        'import { db } from "../db/db";\n\n'
+        "export function listUsers() {\n"
+        '  return db.query("SELECT * FROM users");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert run_index(tmp_path, offline=True, cache_dir=tmp_path / ".cache") in (0, 2)
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = graph.get("edges", [])
+    pg_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:postgres"}
+    typeorm_sources = {str(e["source"]) for e in edges if e.get("target") == "ds:typeorm"}
+    assert any(s.endswith("users.listUsers") for s in pg_sources), pg_sources
+    assert not typeorm_sources, typeorm_sources
