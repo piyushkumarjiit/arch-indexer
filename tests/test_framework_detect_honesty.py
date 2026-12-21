@@ -118,11 +118,11 @@ def test_unsupported_framework_fires_with_route_present_pocketbase(tmp_path: Pat
     assert diags[0]["reason"] == "unsupported_framework"
 
 
-def test_unsupported_framework_django_ninja_fires_despite_shared_manifest_routes(
+def test_unsupported_framework_falcon_fires_despite_shared_manifest_routes(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\ndependencies = ["fastapi>=0.110", "django-ninja>=1.0"]\n',
+        '[project]\nname = "demo"\ndependencies = ["fastapi>=0.110", "falcon>=3.1"]\n',
         encoding="utf-8",
     )
     (tmp_path / "api").mkdir()
@@ -166,7 +166,53 @@ def test_unsupported_framework_django_ninja_fires_despite_shared_manifest_routes
     unsupported = [
         d for d in graph["coverage_diagnostics"] if d["reason"] == "unsupported_framework"
     ]
-    assert {d["framework"] for d in unsupported} == {"django-ninja"}
+    assert {d["framework"] for d in unsupported} == {"falcon"}
+
+
+def test_django_ninja_and_aiohttp_no_longer_flagged_unsupported(tmp_path: Path) -> None:
+    """W3-2 extracts Django Ninja and aiohttp routes, so neither is an unsupported framework."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n'
+        'dependencies = ["django-ninja>=1.0", "aiohttp>=3.9", "falcon>=3.1"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api" / "routes.py").write_text("def health(): pass\n", encoding="utf-8")
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "api/routes.py",
+                "language": "python",
+                "unit_id": "python:api",
+                "ecosystem": "pypi",
+            }
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "GET /api/health",
+                "method": "GET",
+                "route_or_trigger": "/api/health",
+                "file_path": "api/routes.py",
+                "line": 1,
+                "symbol_fqname": "api.routes.health",
+            }
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    unsupported = {
+        d["framework"]
+        for d in graph["coverage_diagnostics"]
+        if d["reason"] == "unsupported_framework"
+    }
+    # falcon is a still-unsupported control proving the diagnostic path is live.
+    assert unsupported == {"falcon"}
 
 
 def test_low_route_coverage_0_of_4_fires(tmp_path: Path) -> None:

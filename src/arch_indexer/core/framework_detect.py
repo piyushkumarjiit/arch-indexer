@@ -209,8 +209,8 @@ _BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
 
 _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
     "pypi": (
-        "falcon sanic quart tornado aiohttp bottle pyramid robyn blacksheep "
-        "connexion chalice hug cherrypy masonite django-ninja"
+        "falcon sanic quart tornado bottle pyramid robyn blacksheep "
+        "connexion chalice hug cherrypy masonite"
     ),
     "npm": (
         "koa @koa/router=koa hono @hapi/hapi=hapi hapi restify polka elysia "
