@@ -1733,3 +1733,251 @@ def test_ts_scip_live_cli_singleton_and_node_fs_aliases_end_to_end(tmp_path: Pat
     assert any(s.endswith("saveRenamedDefault") for s in fs_sources), fs_sources
     assert any(s.endswith("loadRenamedNamespace") for s in fs_sources), fs_sources
     assert not any(s.endswith("decoy") for s in fs_sources), fs_sources
+
+
+def test_ts_named_import_drizzle_factory_singleton_gets_datastore_edge(tmp_path: Path) -> None:
+    """Named-import ``drizzle(...)`` singleton resolves to package fqname and ``ds:drizzle``."""
+    import json
+    import sqlite3
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "drizzleapp", "version": "0.1.0"}', "utf-8")
+    db_dir = tmp_path / "src" / "db"
+    routes_dir = tmp_path / "src" / "routes"
+    db_dir.mkdir(parents=True)
+    routes_dir.mkdir(parents=True)
+    (db_dir / "index.ts").write_text(
+        'import { drizzle } from "drizzle-orm/better-sqlite3";\n\n'
+        'export const db = drizzle("app.db");\n',
+        encoding="utf-8",
+    )
+    (routes_dir / "users.ts").write_text(
+        'import { db } from "../db/index";\n\n'
+        "export function listUsers() {\n"
+        '  return db.select().from("users");\n'
+        "}\n\n"
+        "export function decoyHelper() {\n"
+        "  const drizzle = () => null;\n"
+        "  return drizzle();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        call_fqnames = {
+            row[0]
+            for row in conn.execute(
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'call'"
+            ).fetchall()
+        }
+    assert "drizzle-orm/better-sqlite3.drizzle" in call_fqnames, call_fqnames
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    drizzle_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:drizzle"
+    }
+    assert any(s.endswith("listUsers") for s in drizzle_sources), drizzle_sources
+    assert not any(s.endswith("decoyHelper") for s in drizzle_sources), drizzle_sources
+
+
+def test_ts_named_import_mariadb_create_pool_singleton_gets_datastore_edge(tmp_path: Path) -> None:
+    """Named-import ``createPool(...)`` from ``mariadb`` resolves to ``mariadb.createPool``."""
+    import json
+    import sqlite3
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "mariaapp", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "pool.ts").write_text(
+        'import { createPool } from "mariadb";\n\n'
+        'export const pool = createPool({ host: "localhost" });\n',
+        encoding="utf-8",
+    )
+    (src / "repo.ts").write_text(
+        'import { pool } from "./pool";\n\n'
+        "export function getRows() {\n"
+        '  return pool.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        call_fqnames = {
+            row[0]
+            for row in conn.execute(
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'call'"
+            ).fetchall()
+        }
+    assert "mariadb.createPool" in call_fqnames, call_fqnames
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    maria_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:mariadb"
+    }
+    assert any(s.endswith("getRows") for s in maria_sources), maria_sources
+
+
+def test_ts_renamed_named_node_fs_import_gets_filesystem_edge(tmp_path: Path) -> None:
+    """Renamed named ``node:fs`` import (``writeFileSync as save``) gets ``ds:filesystem``."""
+    import json
+    import sqlite3
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "fsnamed", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "writer.ts").write_text(
+        'import { writeFileSync as save } from "node:fs";\n\n'
+        "export function persist(path: string, data: string) {\n"
+        "  save(path, data);\n"
+        "}\n\n"
+        "export function shadowedSave() {\n"
+        "  const save = (p: string) => p;\n"
+        '  return save("local");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        call_fqnames = {
+            row[0]
+            for row in conn.execute(
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'call'"
+            ).fetchall()
+        }
+    assert "node:fs.writeFileSync" in call_fqnames, call_fqnames
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    fs_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:filesystem"
+    }
+    assert any(s.endswith("persist") for s in fs_sources), fs_sources
+    assert not any(s.endswith("shadowedSave") for s in fs_sources), fs_sources
+
+
+def test_ts_cjs_destructured_require_bare_external_call(tmp_path: Path) -> None:
+    """CommonJS destructured ``require('mariadb')`` bare call resolves to ``mariadb.createPool``."""
+    import json
+    import sqlite3
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+
+    (tmp_path / "package.json").write_text('{"name": "cjsapp", "version": "0.1.0"}', "utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "db.js").write_text(
+        'const { createPool } = require("mariadb");\n'
+        'const pool = createPool({ host: "localhost" });\n'
+        "module.exports = { pool };\n",
+        encoding="utf-8",
+    )
+    (src / "repo.js").write_text(
+        'const { pool } = require("./db");\n\n'
+        "function getRows() {\n"
+        '  return pool.query("SELECT 1");\n'
+        "}\n"
+        "module.exports = { getRows };\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / ".cache"
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        call_fqnames = {
+            row[0]
+            for row in conn.execute(
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'call'"
+            ).fetchall()
+        }
+    assert "mariadb.createPool" in call_fqnames, call_fqnames
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    maria_sources = {
+        str(e["source"]) for e in graph.get("edges", []) if e.get("target") == "ds:mariadb"
+    }
+    assert any(s.endswith("getRows") for s in maria_sources), graph.get("edges")
+
+
+def test_ts_scip_live_cli_bare_named_external_calls_end_to_end(tmp_path: Path) -> None:
+    """Live ``scip-typescript`` Tier-1 index attributes bare named external calls."""
+    import json
+    import shutil
+    import sqlite3
+
+    import pytest
+
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.core.toolchain import check_tool_status, get_cache_dir
+    from arch_indexer.indexer import run_index
+
+    cache_dir = get_cache_dir()
+    if not check_tool_status("scip-typescript", cache_dir=cache_dir).installed or not shutil.which(
+        "node"
+    ):
+        pytest.skip("scip-typescript or node not installed")
+
+    (tmp_path / "package.json").write_text('{"name": "livebare", "version": "0.1.0"}', "utf-8")
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"target": "ES2022", "module": "ESNext", "strict": false}}',
+        "utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "db.ts").write_text(
+        'import { drizzle } from "drizzle-orm/better-sqlite3";\n'
+        'import { createPool } from "mariadb";\n'
+        'import { writeFileSync as save } from "node:fs";\n\n'
+        'export const db = drizzle("app.db");\n'
+        'export const pool = createPool({ host: "localhost" });\n\n'
+        "export function persist(path: string, data: string): void {\n"
+        "  save(path, data);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "routes.ts").write_text(
+        'import { db, pool } from "./db";\n\n'
+        "export function listUsers() {\n"
+        '  return db.select().from("users");\n'
+        "}\n\n"
+        "export function getRows() {\n"
+        '  return pool.query("SELECT 1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert run_index(tmp_path, offline=True, cache_dir=cache_dir) in (0, 2)
+    db_path = RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache_dir).index_db
+    with sqlite3.connect(db_path) as conn:
+        ts_tiers = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT path, tier FROM files WHERE language = 'typescript'"
+            ).fetchall()
+        }
+    assert ts_tiers and all(tier == "scip" for tier in ts_tiers.values()), ts_tiers
+
+    graph = json.loads((tmp_path / "docs" / "graph.json").read_text(encoding="utf-8"))
+    edges = graph.get("edges", [])
+    assert any(e.get("target") == "ds:drizzle" for e in edges), edges
+    assert any(e.get("target") == "ds:mariadb" for e in edges), edges
+    assert any(
+        e.get("target") == "ds:filesystem" and str(e["source"]).endswith("persist") for e in edges
+    ), edges
