@@ -176,15 +176,18 @@ class RuntimeSpanStore:
         """Return ``(total_matching, spans)`` ordered newest-first."""
         clauses: list[str] = []
         params: list[Any] = []
-        for col, val, op in (
-            ("trace_id", trace_id, "="),
-            ("service_name", service, "="),
-            ("status", status, "="),
-            ("name", f"%{name}%" if name else None, "LIKE"),
+        for col, val in (
+            ("trace_id", trace_id),
+            ("service_name", service),
+            ("status", status),
         ):
             if val:
-                clauses.append(f"{col} {op} ?")
+                clauses.append(f"{col} = ?")
                 params.append(val)
+        if name:
+            escaped_name = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("name LIKE ? ESCAPE '\\'")
+            params.append(f"%{escaped_name}%")
         if has_exception is not None:
             clauses.append("exceptions_json != '[]'" if has_exception else "exceptions_json = '[]'")
 
@@ -359,7 +362,15 @@ def create_otlp_server(
                 self._send(code, "application/json", b'{"error":"invalid body size"}')
                 return
             raw = self.rfile.read(length)
-            if self.headers.get("Content-Encoding", "").strip().lower() == "gzip":
+            content_encoding = self.headers.get("Content-Encoding", "").strip().lower()
+            if content_encoding not in ("", "identity", "gzip"):
+                self._send(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    "application/json",
+                    b'{"error":"content-encoding not supported"}',
+                )
+                return
+            if content_encoding == "gzip":
                 try:
                     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
                         raw = gz.read(MAX_OTLP_BODY_BYTES + 1)

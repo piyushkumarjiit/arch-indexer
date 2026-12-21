@@ -455,6 +455,34 @@ def test_otlp_http_error_edges_and_corrupt_runtime_db(tmp_path: Path) -> None:
             resp = conn.getresponse()
             resp.read()
             assert resp.status == 413
+
+            for unsupported_encoding in ("deflate", "br", "zstd"):
+                conn.request(
+                    "POST",
+                    "/v1/traces",
+                    body=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Content-Encoding": unsupported_encoding,
+                        "Content-Length": "2",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 415
+
+            conn.request(
+                "POST",
+                "/v1/traces",
+                body=json.dumps(_otlp_json_payload(name="identity_span")).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "identity",
+                },
+            )
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 200
         finally:
             conn.close()
     finally:
@@ -473,3 +501,83 @@ def test_otlp_http_error_edges_and_corrupt_runtime_db(tmp_path: Path) -> None:
             handlers.dispatch("runtime_summary", {})
     finally:
         handlers.close()
+
+
+def test_query_spans_escapes_like_wildcards(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+
+    store = RuntimeSpanStore(repo, cache_dir=cache_dir)
+    try:
+        store.insert_spans(
+            [
+                {
+                    "trace_id": "1" * 32,
+                    "span_id": "1" * 16,
+                    "parent_id": "",
+                    "name": "user_create",
+                    "kind": "INTERNAL",
+                    "start_ns": 100,
+                    "end_ns": 200,
+                    "status": "OK",
+                    "service_name": "svc",
+                    "attrs": {},
+                    "exceptions": [],
+                },
+                {
+                    "trace_id": "2" * 32,
+                    "span_id": "2" * 16,
+                    "parent_id": "",
+                    "name": "userXcreate",
+                    "kind": "INTERNAL",
+                    "start_ns": 101,
+                    "end_ns": 201,
+                    "status": "OK",
+                    "service_name": "svc",
+                    "attrs": {},
+                    "exceptions": [],
+                },
+                {
+                    "trace_id": "3" * 32,
+                    "span_id": "3" * 16,
+                    "parent_id": "",
+                    "name": "discount_100%",
+                    "kind": "INTERNAL",
+                    "start_ns": 102,
+                    "end_ns": 202,
+                    "status": "OK",
+                    "service_name": "svc",
+                    "attrs": {},
+                    "exceptions": [],
+                },
+                {
+                    "trace_id": "4" * 32,
+                    "span_id": "4" * 16,
+                    "parent_id": "",
+                    "name": "path\\to\\span",
+                    "kind": "INTERNAL",
+                    "start_ns": 103,
+                    "end_ns": 203,
+                    "status": "OK",
+                    "service_name": "svc",
+                    "attrs": {},
+                    "exceptions": [],
+                },
+            ]
+        )
+
+        total, spans = store.query_spans(name="user_create")
+        assert total == 1
+        assert [s["name"] for s in spans] == ["user_create"]
+
+        total, spans = store.query_spans(name="100%")
+        assert total == 1
+        assert [s["name"] for s in spans] == ["discount_100%"]
+
+        total, spans = store.query_spans(name="path\\to")
+        assert total == 1
+        assert [s["name"] for s in spans] == ["path\\to\\span"]
+    finally:
+        store.close()
