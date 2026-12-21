@@ -4335,12 +4335,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 shadowed=shadowed,
             )
 
-            if (
-                not shadowed
-                and target_fqname == fn_text
-                and external_type_imports
-                and (call_site.type == "new_expression" or "." in fn_text)
-            ):
+            if not shadowed and target_fqname == fn_text and external_type_imports:
                 for alias in sorted(external_type_imports, key=len, reverse=True):
                     if fn_text == alias or fn_text.startswith(f"{alias}."):
                         target_fqname = external_type_imports[alias] + fn_text[len(alias) :]
@@ -4519,8 +4514,9 @@ class TypeScriptPlugin(LanguagePlugin):
                         if namespace_alias and target_matched:
                             file_imports[namespace_alias] = mod_key
                     else:
-                        # Third-party external import (kept separate so bare calls stay
-                        # local while class fields resolve `this.x`).
+                        # Third-party external import (kept separate from repo file_imports
+                        # so package-qualified calls and class fields resolve without
+                        # colliding with internal module paths).
                         spec_nodes, namespace_alias = _import_specifiers(node, source_bytes)
                         for sp in spec_nodes:
                             name_node = sp.child_by_field_name("name")

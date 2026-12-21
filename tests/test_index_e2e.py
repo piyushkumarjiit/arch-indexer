@@ -274,7 +274,7 @@ def test_imported_names_shadow_external_imports(tmp_path: Path, capsys):
     assert python_calls == {"dumps"}
 
     c.execute('SELECT symbol_fqname FROM "references" WHERE file_path="app.ts" AND ref_kind="call"')
-    assert {row[0] for row in c.fetchall()} == {"format"}
+    assert {row[0] for row in c.fetchall()} == {"date-fns.format"}
 
     conn.close()
 
@@ -433,7 +433,7 @@ def test_commonjs_require_shadows_repo_names(tmp_path: Path, capsys):
         'SELECT DISTINCT symbol_fqname FROM "references" '
         'WHERE file_path IN ("a.js", "b.js") AND ref_kind="call"'
     )
-    assert {row[0] for row in c.fetchall()} == {"require", "format"}
+    assert {row[0] for row in c.fetchall()} == {"require", "date-fns.format", "date-fns/format"}
     conn.close()
 
 
