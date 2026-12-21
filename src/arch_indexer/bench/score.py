@@ -89,6 +89,7 @@ def _norm_sym(sym: str | None) -> str:
 
 
 _CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
+_GO_FUNC_SUFFIX_RE = re.compile(r"\.func\d*$")
 _DIR_INDEX_SEGMENTS = frozenset({"index", "__init__", "mod"})
 
 
@@ -121,6 +122,10 @@ def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
         return True
     if _segments_match(ks, es):
         return True
+    if _GO_FUNC_SUFFIX_RE.search(ks):
+        stripped = _GO_FUNC_SUFFIX_RE.sub("", ks)
+        if "." in stripped and _segments_match(stripped, es):
+            return True
     call = _CALL_WRAPPED.match(ks)
     return bool(call) and any(
         _segments_match(c, es) for c in (call.group(2).strip("."), call.group(1)) if c

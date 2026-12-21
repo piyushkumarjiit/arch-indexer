@@ -629,3 +629,15 @@ def test_score_repo_excludes_api_call_from_inbound_entrypoints(tmp_path: Path) -
         "recall": 1.0,
         "precision": 1.0,
     }
+
+
+def test_symbols_match_go_func_literal_suffix() -> None:
+    """Go inline handler keys like ``application.server.func1`` match enclosing FQN."""
+    from arch_indexer.bench.score import _symbols_match
+
+    assert _symbols_match("application.server.func1", "internal.glance.application.server")
+    assert _symbols_match("router.Create.func", "gotify.router.Create")
+    # 2-segment negative guard: stripping `.func` leaves a single segment, so never leaf-match.
+    assert not _symbols_match("mod.func", "other.mod")
+    assert not _symbols_match("mod.func1", "other.mod")
+    assert not _symbols_match("other.server.func1", "internal.glance.application.server")

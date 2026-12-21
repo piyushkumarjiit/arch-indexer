@@ -342,14 +342,14 @@ def _link_operation(
     hidx: dict[str, Any],
     spec_units: set[str],
     allow_cross: bool,
-) -> tuple[str | None, bool, str]:
+) -> tuple[str | None, bool, str, str]:
     op_id = op["operationId"].strip() if isinstance(op.get("operationId"), str) else ""
     if op_id:
         hits = _scope(
             hidx["ctrl"].get(op_id, []), lambda x: x[0]["unit_id"], spec_units, allow_cross
         )
         if hits:
-            return str(hits[0][0]["fqname"]), True, hits[0][1]
+            return str(hits[0][0]["fqname"]), True, hits[0][1], str(hits[0][0]["file_path"] or "")
 
     ext = next(
         (
@@ -377,16 +377,16 @@ def _link_operation(
             ]
             scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
             if hit := _sole(scoped, lambda s: s["fqname"]):
-                return str(hit["fqname"]), False, ""
+                return str(hit["fqname"]), False, "", ""
 
     if op_id and ("." in op_id or ":" in op_id) and "." in (op_norm := _norm_qual(op_id)):
         suf = "." + op_norm
         matched = [s for fq_n, s in hidx["all"] if fq_n == op_norm or fq_n.endswith(suf)]
         scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
         if hit := _sole(scoped, lambda s: s["fqname"]):
-            return str(hit["fqname"]), False, ""
+            return str(hit["fqname"]), False, "", ""
 
-    return None, False, ""
+    return None, False, "", ""
 
 
 def _relative_server_prefix(doc: dict[str, Any]) -> str:
@@ -460,6 +460,49 @@ def _extract_operation_auth_symbols(
     return sorted(symbols)
 
 
+def _load_spring_context_paths(conn: sqlite3.Connection) -> list[dict[str, str]]:
+    """Load non-test Spring ``context_path`` artifacts ordered most-specific first."""
+    has_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='infra_artifacts'"
+    ).fetchone()
+    if not has_tbl:
+        return []
+    out: list[dict[str, str]] = []
+    for fp, raw_json in conn.execute(
+        "SELECT file_path, summary_json FROM infra_artifacts WHERE kind = 'gateway_route'"
+    ):
+        if is_test_path(str(fp or "")):
+            continue
+        try:
+            item = json.loads(raw_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(item, dict) or item.get("type") != "context_path":
+            continue
+        pfx = "/" + str(item.get("prefix") or "").strip("/")
+        if pfx == "/" or item.get("service_root") is None:
+            continue
+        root = str(item["service_root"]).replace("\\", "/").strip("/")
+        out.append({"service_root": "" if root == "." else root, "prefix": pfx})
+    out.sort(key=lambda c: len(c["service_root"]), reverse=True)
+    return out
+
+
+def _apply_context_path(path: str, file_path: str, context_paths: list[dict[str, str]]) -> str:
+    """Prepend matching Spring ``server.servlet.context-path`` when not already present."""
+    if not context_paths:
+        return path
+    norm_file = file_path.replace("\\", "/").lstrip("./")
+    for cp in context_paths:
+        root = cp["service_root"]
+        if root == "" or norm_file == root or norm_file.startswith(root + "/"):
+            pfx = cp["prefix"]
+            if path == pfx or path.startswith(pfx + "/"):
+                return path
+            return compose_route_path(pfx, path)
+    return path
+
+
 class OpenAPIRouteSource:
     """Extract HTTP entrypoints from OpenAPI 3.x / Swagger 2.x specs."""
 
@@ -471,6 +514,7 @@ class OpenAPIRouteSource:
             return []
         resolver = _UnitScopeResolver(repo_root, conn, units)
         hidx = _build_handler_index(conn, resolver)
+        context_paths = _load_spring_context_paths(conn)
         results: list[dict[str, Any]] = []
 
         for rel_path, doc, text in specs:
@@ -490,10 +534,14 @@ class OpenAPIRouteSource:
                     ):
                         continue
                     method = m_low.upper()
-                    sym_fq, is_ctrl, ctrl_base = _link_operation(
+                    sym_fq, is_ctrl, ctrl_base, ctrl_file = _link_operation(
                         op, path_item, hidx, spec_units, allow_cross
                     )
                     full_path = compose_route_path(ctrl_base if is_ctrl else rel_pre, spec_path)
+                    if is_ctrl:
+                        full_path = _apply_context_path(
+                            full_path, ctrl_file or rel_path, context_paths
+                        )
                     if sym_fq is not None or any(
                         (u, method, canonical_route_path(full_path)) in hidx["plugin"]
                         for u in spec_units
