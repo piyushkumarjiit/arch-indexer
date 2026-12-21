@@ -191,9 +191,9 @@ class RuntimeSpanStore:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock:
             total = int(
-                self.conn.execute(
-                    f"SELECT COUNT(*) FROM runtime_spans {where}", params
-                ).fetchone()[0]
+                self.conn.execute(f"SELECT COUNT(*) FROM runtime_spans {where}", params).fetchone()[
+                    0
+                ]
             )
             rows = self.conn.execute(
                 "SELECT trace_id, span_id, parent_id, name, kind, start_ns, end_ns, status, "
@@ -241,9 +241,7 @@ class RuntimeSpanStore:
                 [*params, limit],
             ).fetchall()
             exc_where = (
-                f"{where} AND exceptions_json != '[]'"
-                if where
-                else "WHERE exceptions_json != '[]'"
+                f"{where} AND exceptions_json != '[]'" if where else "WHERE exceptions_json != '[]'"
             )
             exc_rows = self.conn.execute(
                 "SELECT trace_id, span_id, service_name, name, exceptions_json "
