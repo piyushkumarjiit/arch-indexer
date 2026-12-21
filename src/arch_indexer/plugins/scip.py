@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import functools
 import hashlib
 import os
 import re
@@ -129,6 +130,7 @@ def parse_scip_descriptors(desc_str: str) -> list[tuple[str, str]]:
     return descriptors
 
 
+@functools.lru_cache(maxsize=65536)
 def parse_scip_symbol(symbol_str: str) -> tuple[str, str, str, str]:
     """Parse SCIP symbol string into (simple_name, fqname, kind, last_suffix)."""
     if not symbol_str:
@@ -1082,8 +1084,9 @@ def _fallback_definition_span(
     current_line = file_lines[start_line - 1]
     current_indent = len(current_line) - len(current_line.lstrip())
 
+    idx = bisect.bisect_left(starts, (start_line, start_col))
     hash_start_col = 0
-    if any(line_no == start_line and col < start_col for line_no, col in starts):
+    if idx > 0 and starts[idx - 1][0] == start_line:
         # Start after the previous statement's terminator on this line so a
         # sibling declaration on the left never enters this body hash.
         masked = _masked_source_lines([current_line], language)[0]
@@ -1092,9 +1095,10 @@ def _fallback_definition_span(
             rest = current_line[terminator + 1 :]
             hash_start_col = terminator + 1 + (len(rest) - len(rest.lstrip()))
 
-    for line_no, col in starts:
-        if (line_no, col) <= (start_line, start_col) or line_no > len(file_lines):
-            continue
+    next_idx = bisect.bisect_right(starts, (start_line, start_col), lo=idx)
+    for line_no, col in starts[next_idx:]:
+        if line_no > len(file_lines):
+            break
         next_line = file_lines[line_no - 1]
         next_indent = len(next_line) - len(next_line.lstrip())
         if next_indent > current_indent:
@@ -1259,13 +1263,21 @@ def _module_fqname(fqname: str, last_suffix: str) -> str:
     return fqname.removesuffix(".__init__") if last_suffix == ":" else fqname
 
 
-def _align_fqname(fqname: str, renames: list[tuple[str, str]]) -> str:
+def _align_fqname(fqname: str, renames: dict[str, str]) -> str:
     """Replace the longest matching SCIP module prefix with the plugin module name."""
-    for prefix, module in renames:
-        if fqname == prefix:
-            return module
-        if fqname.startswith(prefix + "."):
-            return module + fqname[len(prefix) :]
+    if not renames or not fqname:
+        return fqname
+    cur = fqname
+    while cur:
+        module = renames.get(cur)
+        if module is not None:
+            if len(cur) == len(fqname):
+                return module
+            return module + fqname[len(cur) :]
+        dot = cur.rfind(".")
+        if dot < 0:
+            break
+        cur = cur[:dot]
     return fqname
 
 
@@ -1492,7 +1504,6 @@ def _parse_scip_payload(
                 sub_prefix = _scip_module_prefix(unit.language, rel_path[len(sub_p) :])
                 if sub_prefix and module and sub_prefix != module:
                     renames[sub_prefix] = module
-        doc_renames = sorted(renames.items(), key=lambda item: -len(item[0]))
         files.append(
             {
                 "path": rel_path,
@@ -1711,7 +1722,7 @@ def _parse_scip_payload(
                 t2_kind = None
                 ref_fqname = _module_fqname(fqname, last_suffix)
                 if not is_import_line:
-                    aligned_fqname = _align_fqname(ref_fqname, doc_renames)
+                    aligned_fqname = _align_fqname(ref_fqname, renames)
                     tier2_candidates = tier2_refs.get((rel_path, start_line, col), ())
                     if not tier2_candidates and line_str:
                         # Tier 2 columns are UTF-8 byte offsets; SCIP columns are str indices.
@@ -1876,16 +1887,15 @@ def _parse_scip_payload(
         raise ValueError(f"SCIP index yielded no matching documents for unit {unit.unit_id}")
 
     if renames:
-        ordered_renames = sorted(renames.items(), key=lambda item: -len(item[0]))
         for sym in symbols:
-            sym["fqname"] = _align_fqname(sym["fqname"], ordered_renames)
+            sym["fqname"] = _align_fqname(sym["fqname"], renames)
         for ref in references:
-            ref["symbol_fqname"] = _align_fqname(ref["symbol_fqname"], ordered_renames)
+            ref["symbol_fqname"] = _align_fqname(ref["symbol_fqname"], renames)
         for unresolved in unresolved_refs:
-            unresolved["raw_symbol"] = _align_fqname(unresolved["raw_symbol"], ordered_renames)
+            unresolved["raw_symbol"] = _align_fqname(unresolved["raw_symbol"], renames)
         for srel in symbol_relations:
-            srel["source_fqname"] = _align_fqname(srel["source_fqname"], ordered_renames)
-            srel["target_fqname"] = _align_fqname(srel["target_fqname"], ordered_renames)
+            srel["source_fqname"] = _align_fqname(srel["source_fqname"], renames)
+            srel["target_fqname"] = _align_fqname(srel["target_fqname"], renames)
 
     if repo_fqnames or repo_modules:
 
