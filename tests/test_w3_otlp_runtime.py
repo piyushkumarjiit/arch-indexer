@@ -214,7 +214,6 @@ def test_otlp_http_json_and_proto_receive_mask_and_query_mcp(tmp_path: Path) -> 
         store.close()
 
     # Verify index.db was never created/mutated
-    assert not (cache_dir / "repos").glob("*/index.db").__next__() if False else True
     assert list(cache_dir.rglob("index.db")) == []
 
     # Query via MCP handlers & stdio server
@@ -389,3 +388,88 @@ def test_ingest_ndjson_file_direct(tmp_path: Path) -> None:
         assert ingest_ndjson_file(ndjson_file, store) == 0
     finally:
         store.close()
+
+
+def test_otlp_http_error_edges_and_corrupt_runtime_db(tmp_path: Path) -> None:
+    import http.client
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+
+    store = RuntimeSpanStore(repo, cache_dir=cache_dir)
+    server = create_otlp_server(store, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/v1/traces",
+                body=b"0\r\n\r\n",
+                headers={"Transfer-Encoding": "chunked"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 501
+
+            conn.putrequest("POST", "/v1/traces", skip_accept_encoding=True)
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 411
+
+            # Truncated gzip returns 400 instead of crashing handler thread
+            truncated_gz = gzip.compress(b"{}")[:10]
+            conn.request(
+                "POST",
+                "/v1/traces",
+                body=truncated_gz,
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "gzip",
+                    "Content-Length": str(len(truncated_gz)),
+                },
+            )
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 400
+
+            # Gzip payload whose decompressed size exceeds MAX_OTLP_BODY_BYTES returns 413
+            from arch_indexer.runtime.collector import MAX_OTLP_BODY_BYTES
+
+            gz_bomb = gzip.compress(b" " * (MAX_OTLP_BODY_BYTES + 1024))
+            conn.request(
+                "POST",
+                "/v1/traces",
+                body=gz_bomb,
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "gzip",
+                    "Content-Length": str(len(gz_bomb)),
+                },
+            )
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 413
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+
+    # Corrupted runtime.db surfaces McpToolError from runtime_spans & runtime_summary
+    db_file = runtime_db_path(repo, cache_dir)
+    db_file.write_bytes(b"not a sqlite database")
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        with pytest.raises(McpToolError):
+            handlers.dispatch("runtime_spans", {})
+        with pytest.raises(McpToolError):
+            handlers.dispatch("runtime_summary", {})
+    finally:
+        handlers.close()

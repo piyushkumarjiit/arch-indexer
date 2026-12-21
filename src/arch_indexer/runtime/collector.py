@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import sqlite3
 import threading
 import time
+import zlib
 from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,7 +126,8 @@ class RuntimeSpanStore:
         self.conn.row_factory = sqlite3.Row
 
     def close(self) -> None:
-        self.conn.close()
+        with self._lock:
+            self.conn.close()
 
     def insert_spans(self, spans: Sequence[Mapping[str, Any]]) -> int:
         """Mask and persist spans locally; returns number of spans stored."""
@@ -186,15 +189,18 @@ class RuntimeSpanStore:
             clauses.append("exceptions_json != '[]'" if has_exception else "exceptions_json = '[]'")
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        total = int(
-            self.conn.execute(f"SELECT COUNT(*) FROM runtime_spans {where}", params).fetchone()[0]
-        )
-        rows = self.conn.execute(
-            "SELECT trace_id, span_id, parent_id, name, kind, start_ns, end_ns, status, "
-            f"service_name, attrs_json, exceptions_json FROM runtime_spans {where} "
-            "ORDER BY start_ns DESC, id DESC LIMIT ?",
-            [*params, limit],
-        ).fetchall()
+        with self._lock:
+            total = int(
+                self.conn.execute(
+                    f"SELECT COUNT(*) FROM runtime_spans {where}", params
+                ).fetchone()[0]
+            )
+            rows = self.conn.execute(
+                "SELECT trace_id, span_id, parent_id, name, kind, start_ns, end_ns, status, "
+                f"service_name, attrs_json, exceptions_json FROM runtime_spans {where} "
+                "ORDER BY start_ns DESC, id DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
         items = [
             {
                 "trace_id": r["trace_id"],
@@ -217,30 +223,33 @@ class RuntimeSpanStore:
         """Return aggregate counts, per-service breakdown, top spans, and recent exceptions."""
         where = "WHERE service_name = ?" if service else ""
         params: list[Any] = [service] if service else []
-        agg = self.conn.execute(
-            f"SELECT COUNT(*), COUNT(DISTINCT trace_id), "
-            f"SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) FROM runtime_spans {where}",
-            params,
-        ).fetchone()
-        svc_rows = self.conn.execute(
-            f"SELECT service_name, COUNT(*) AS cnt, "
-            f"SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) AS err_cnt "
-            f"FROM runtime_spans {where} GROUP BY service_name ORDER BY cnt DESC, service_name",
-            params,
-        ).fetchall()
-        top_rows = self.conn.execute(
-            f"SELECT name, COUNT(*) AS cnt FROM runtime_spans {where} "
-            "GROUP BY name ORDER BY cnt DESC, name LIMIT ?",
-            [*params, limit],
-        ).fetchall()
-        exc_where = (
-            f"{where} AND exceptions_json != '[]'" if where else "WHERE exceptions_json != '[]'"
-        )
-        exc_rows = self.conn.execute(
-            "SELECT trace_id, span_id, service_name, name, exceptions_json "
-            f"FROM runtime_spans {exc_where} ORDER BY start_ns DESC, id DESC LIMIT ?",
-            [*params, limit],
-        ).fetchall()
+        with self._lock:
+            agg = self.conn.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT trace_id), "
+                f"SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) FROM runtime_spans {where}",
+                params,
+            ).fetchone()
+            svc_rows = self.conn.execute(
+                f"SELECT service_name, COUNT(*) AS cnt, "
+                f"SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) AS err_cnt "
+                f"FROM runtime_spans {where} GROUP BY service_name ORDER BY cnt DESC, service_name",
+                params,
+            ).fetchall()
+            top_rows = self.conn.execute(
+                f"SELECT name, COUNT(*) AS cnt FROM runtime_spans {where} "
+                "GROUP BY name ORDER BY cnt DESC, name LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+            exc_where = (
+                f"{where} AND exceptions_json != '[]'"
+                if where
+                else "WHERE exceptions_json != '[]'"
+            )
+            exc_rows = self.conn.execute(
+                "SELECT trace_id, span_id, service_name, name, exceptions_json "
+                f"FROM runtime_spans {exc_where} ORDER BY start_ns DESC, id DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
         return {
             "available": True,
             "span_count": int(agg[0] or 0),
@@ -322,8 +331,24 @@ def create_otlp_server(
             if self.path.split("?", 1)[0] != "/v1/traces":
                 self._send(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not found"}')
                 return
+            transfer_encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
+            if transfer_encoding and transfer_encoding != "identity":
+                self._send(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    "application/json",
+                    b'{"error":"transfer-encoding not supported"}',
+                )
+                return
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None:
+                self._send(
+                    HTTPStatus.LENGTH_REQUIRED,
+                    "application/json",
+                    b'{"error":"missing content-length"}',
+                )
+                return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
+                length = int(raw_length)
             except ValueError:
                 self._send(HTTPStatus.BAD_REQUEST, "application/json", b'{"error":"bad length"}')
                 return
@@ -338,9 +363,17 @@ def create_otlp_server(
             raw = self.rfile.read(length)
             if self.headers.get("Content-Encoding", "").strip().lower() == "gzip":
                 try:
-                    raw = gzip.decompress(raw)
-                except OSError:
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                        raw = gz.read(MAX_OTLP_BODY_BYTES + 1)
+                except (OSError, EOFError, zlib.error):
                     self._send(HTTPStatus.BAD_REQUEST, "application/json", b'{"error":"bad gzip"}')
+                    return
+                if len(raw) > MAX_OTLP_BODY_BYTES:
+                    self._send(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        "application/json",
+                        b'{"error":"invalid body size"}',
+                    )
                     return
             ctype = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             is_proto = ctype == "application/x-protobuf" or (

@@ -95,6 +95,8 @@ def handle_runtime_spans(
             limit=limit,
         )
         return {"available": True, "total": total, "returned": len(spans), "spans": spans}
+    except sqlite3.DatabaseError as exc:
+        raise McpToolError(f"runtime store unreadable: {exc}") from exc
     finally:
         store.close()
 
@@ -103,7 +105,7 @@ def handle_runtime_summary(
     handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Summarize recorded runtime spans in read-only mode."""
-    from arch_indexer.mcp.handlers import _opt_int
+    from arch_indexer.mcp.handlers import McpToolError, _opt_int
 
     service = _opt_str(arguments, "service")
     limit = _opt_int(arguments, "limit", 20, 1, 200)
@@ -120,5 +122,7 @@ def handle_runtime_summary(
         }
     try:
         return store.summarize(service=service, limit=limit)
+    except sqlite3.DatabaseError as exc:
+        raise McpToolError(f"runtime store unreadable: {exc}") from exc
     finally:
         store.close()
