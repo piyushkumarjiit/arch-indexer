@@ -47,7 +47,10 @@ from arch_indexer.plugins.base import (
 _GO_LANGUAGE = Language(tsgo.language())
 _PACKAGE_CLAUSE_RE = re.compile(r"^\s*package\s+([A-Za-z_]\w*)", re.MULTILINE)
 _GO_MOD_MODULE_RE = re.compile(r"^\s*module\s+(\S+)", re.MULTILINE)
-_HTTP_METHOD_PREFIX_RE = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(.+)$")
+_HTTP_METHOD_PREFIX_RE = re.compile(
+    r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+(.+)$"
+)
+_FMT_VERB_RE = re.compile(r"%(%|[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[a-zA-Z])")
 
 _GIN_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"})
 _CHI_VERBS = frozenset({"Get", "Post", "Put", "Delete", "Patch", "Options", "Head"})
@@ -158,9 +161,13 @@ def _eval_go_string_expr(
         return None if name in local else lookup((module, name))
     if node.type == "selector_expression":
         op, fld = node.child_by_field_name("operand"), node.child_by_field_name("field")
-        op_txt = _get_node_text(op, src) if op is not None else ""
-        if fld is not None and op_txt not in local and (pkg := imports.get(op_txt)):
-            return lookup((pkg, _get_node_text(fld, src).strip()))
+        op_txt = _get_node_text(op, src).strip() if op is not None else ""
+        fld_txt = _get_node_text(fld, src).strip() if fld is not None else ""
+        if fld is not None and op_txt not in local:
+            if imports.get(op_txt) == "net/http" and fld_txt in _HTTP_METHOD_CONSTS:
+                return _HTTP_METHOD_CONSTS[fld_txt]
+            if pkg := imports.get(op_txt):
+                return lookup((pkg, fld_txt))
     if node.type == "call_expression":
         fn = node.child_by_field_name("function")
         if fn is not None and fn.type == "selector_expression":
@@ -189,6 +196,30 @@ def _eval_go_string_expr(
                 if tail and (any(s.startswith("/") for s in tail) or len(tail) >= 2):
                     parts = [s.strip("/") for s in tail if s.strip("/")]
                     return f"/{'/'.join(parts)}" if parts else "/"
+            if fld_txt == "Sprintf" and op_txt not in local and imports.get(op_txt) == "fmt":
+                args = _arg_nodes(node.child_by_field_name("arguments"))
+                if not args:
+                    return None
+                fmt_str = _eval_go_string_expr(args[0], src, module, imports, lookup, local)
+                if fmt_str is None:
+                    return None
+                arg_idx = 1
+
+                def _sub_fmt(m: re.Match[str]) -> str:
+                    nonlocal arg_idx
+                    if m.group(1) == "%":
+                        return "%"
+                    if arg_idx >= len(args):
+                        return m.group(0)
+                    arg_node = args[arg_idx]
+                    arg_idx += 1
+                    val = _eval_go_string_expr(arg_node, src, module, imports, lookup, local)
+                    if val is not None:
+                        return val
+                    raw_arg = re.sub(r"[^A-Za-z0-9_]", "", _get_node_text(arg_node, src))
+                    return f"{{{raw_arg or f'param{arg_idx - 1}'}}}"
+
+                return _FMT_VERB_RE.sub(_sub_fmt, fmt_str)
     return None
 
 
@@ -2417,10 +2448,17 @@ class GoPlugin(LanguagePlugin):
                     fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
-                elif arg.type == "call_expression" and (
-                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
-                ):
-                    return inner
+                elif arg.type == "call_expression":
+                    if (inner := wrapped_handler(arg, local_types, recv_struct_fq)) is not None:
+                        return inner
+                    fn = arg.child_by_field_name("function")
+                    if fn is not None and fn.type == "type_instantiation_expression":
+                        fn = fn.child_by_field_name("function")
+                    if fn is not None and fn.type in ("identifier", "selector_expression"):
+                        txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                        fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                        if _is_indexed_callable(fq, is_int):
+                            return txt.rsplit(".", 1)[-1], fq
             return None
 
         def resolve_handler(

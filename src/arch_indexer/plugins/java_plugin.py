@@ -2190,13 +2190,7 @@ class JavaPlugin(LanguagePlugin):
                             current_class=current_class,
                         )
 
-                        full_route = (
-                            f"{current_base_path}/{route_path.lstrip('/')}"
-                            if route_path
-                            else current_base_path
-                        )
-                        if not full_route:
-                            full_route = "/"
+                        full_route = _join_route(current_base_path, route_path)
 
                         entrypoints.append(
                             {
