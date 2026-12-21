@@ -2533,7 +2533,8 @@ class GoPlugin(LanguagePlugin):
                     return wrapped
                 if (outer := _indexed_callee(arg_node, local_types, recv_struct_fq)) is not None:
                     return outer
-                if (nested := _nested_call_handler(arg_node, local_types, recv_struct_fq)) is not None:
+                nested = _nested_call_handler(arg_node, local_types, recv_struct_fq)
+                if nested is not None:
                     return nested
                 return fallback
             if arg_node.type in ("identifier", "selector_expression"):
