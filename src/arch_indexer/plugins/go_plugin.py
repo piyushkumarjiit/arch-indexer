@@ -2439,6 +2439,20 @@ class GoPlugin(LanguagePlugin):
                     return ""
             return ""
 
+        def _indexed_callee(
+            call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            fn = call_node.child_by_field_name("function")
+            if fn is not None and fn.type == "type_instantiation_expression":
+                fn = fn.child_by_field_name("function")
+            if fn is None or fn.type not in ("identifier", "selector_expression"):
+                return None
+            fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+            fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
+            if _is_indexed_callable(fq, is_int):
+                return fn_txt.rsplit(".", 1)[-1], fq
+            return None
+
         def wrapped_handler(
             call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
         ) -> tuple[str, str] | None:
@@ -2448,17 +2462,21 @@ class GoPlugin(LanguagePlugin):
                     fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
-                elif arg.type == "call_expression":
-                    if (inner := wrapped_handler(arg, local_types, recv_struct_fq)) is not None:
-                        return inner
-                    fn = arg.child_by_field_name("function")
-                    if fn is not None and fn.type == "type_instantiation_expression":
-                        fn = fn.child_by_field_name("function")
-                    if fn is not None and fn.type in ("identifier", "selector_expression"):
-                        txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-                        fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
-                        if _is_indexed_callable(fq, is_int):
-                            return txt.rsplit(".", 1)[-1], fq
+                elif arg.type == "call_expression" and (
+                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
+                ):
+                    return inner
+            return None
+
+        def _nested_call_handler(
+            call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            for arg in _arg_nodes(call_node.child_by_field_name("arguments")):
+                if arg.type == "call_expression":
+                    if (hit := _indexed_callee(arg, local_types, recv_struct_fq)) is not None:
+                        return hit
+                    if (hit := _nested_call_handler(arg, local_types, recv_struct_fq)) is not None:
+                        return hit
             return None
 
         def resolve_handler(
@@ -2513,9 +2531,10 @@ class GoPlugin(LanguagePlugin):
                     return resolve_handler(c_args[0], enclosing_fq, local_types, recv_struct_fq)
                 if (wrapped := wrapped_handler(arg_node, local_types, recv_struct_fq)) is not None:
                     return wrapped
-                fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
-                if _is_indexed_callable(fq, is_int):
-                    return fn_txt.rsplit(".", 1)[-1], fq
+                if (outer := _indexed_callee(arg_node, local_types, recv_struct_fq)) is not None:
+                    return outer
+                if (nested := _nested_call_handler(arg_node, local_types, recv_struct_fq)) is not None:
+                    return nested
                 return fallback
             if arg_node.type in ("identifier", "selector_expression"):
                 txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))

@@ -342,14 +342,14 @@ def _link_operation(
     hidx: dict[str, Any],
     spec_units: set[str],
     allow_cross: bool,
-) -> tuple[str | None, bool, str]:
+) -> tuple[str | None, bool, str, str]:
     op_id = op["operationId"].strip() if isinstance(op.get("operationId"), str) else ""
     if op_id:
         hits = _scope(
             hidx["ctrl"].get(op_id, []), lambda x: x[0]["unit_id"], spec_units, allow_cross
         )
         if hits:
-            return str(hits[0][0]["fqname"]), True, hits[0][1]
+            return str(hits[0][0]["fqname"]), True, hits[0][1], str(hits[0][0]["file_path"] or "")
 
     ext = next(
         (
@@ -377,16 +377,16 @@ def _link_operation(
             ]
             scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
             if hit := _sole(scoped, lambda s: s["fqname"]):
-                return str(hit["fqname"]), False, ""
+                return str(hit["fqname"]), False, "", ""
 
     if op_id and ("." in op_id or ":" in op_id) and "." in (op_norm := _norm_qual(op_id)):
         suf = "." + op_norm
         matched = [s for fq_n, s in hidx["all"] if fq_n == op_norm or fq_n.endswith(suf)]
         scoped = _scope(matched, lambda s: s["unit_id"], spec_units, allow_cross)
         if hit := _sole(scoped, lambda s: s["fqname"]):
-            return str(hit["fqname"]), False, ""
+            return str(hit["fqname"]), False, "", ""
 
-    return None, False, ""
+    return None, False, "", ""
 
 
 def _relative_server_prefix(doc: dict[str, Any]) -> str:
@@ -534,12 +534,14 @@ class OpenAPIRouteSource:
                     ):
                         continue
                     method = m_low.upper()
-                    sym_fq, is_ctrl, ctrl_base = _link_operation(
+                    sym_fq, is_ctrl, ctrl_base, ctrl_file = _link_operation(
                         op, path_item, hidx, spec_units, allow_cross
                     )
                     full_path = compose_route_path(ctrl_base if is_ctrl else rel_pre, spec_path)
                     if is_ctrl:
-                        full_path = _apply_context_path(full_path, rel_path, context_paths)
+                        full_path = _apply_context_path(
+                            full_path, ctrl_file or rel_path, context_paths
+                        )
                     if sym_fq is not None or any(
                         (u, method, canonical_route_path(full_path)) in hidx["plugin"]
                         for u in spec_units

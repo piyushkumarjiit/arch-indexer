@@ -211,3 +211,91 @@ func setupServer() {
     by_route = {e["route_or_trigger"]: e["symbol_fqname"] for e in eps}
     assert by_route["/assets/{path...}"] == "main.fileServerWithCache"
     assert by_route["/static/"] == "main.setupServer"
+
+
+def test_spring_openapi_root_spec_with_subdir_context_path(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "backend/src/main/resources").mkdir(parents=True)
+    (repo / "backend/src/main/java/com/example").mkdir(parents=True)
+    (repo / "backend/src/main/resources/application.properties").write_text(
+        "server.servlet.context-path=/petclinic/\n",
+        encoding="utf-8",
+    )
+    (repo / "openapi.yml").write_text(
+        """openapi: 3.0.1
+info:
+  title: Petclinic
+  version: "1.0"
+paths:
+  /owners:
+    get:
+      operationId: listOwners
+      responses:
+        "200":
+          description: ok
+""",
+        encoding="utf-8",
+    )
+    (repo / "backend/src/main/java/com/example/OwnerController.java").write_text(
+        """package com.example;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("api")
+public class OwnerController implements OwnersApi {
+    public void listOwners() {}
+}
+""",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, force_full=True, cache_dir=tmp_path / "cache")
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=tmp_path / "cache")
+    store = IndexStore(paths.index_db)
+    try:
+        http_eps = [e for e in store.get_entrypoint_records() if e["kind"] == "http"]
+    finally:
+        store.close()
+    assert any(
+        e["method"] == "GET" and e["route_or_trigger"] == "/petclinic/api/owners" for e in http_eps
+    )
+
+
+def test_go_wrapped_handler_precedence_over_nested_helper_calls(tmp_path: Path) -> None:
+    eps = _index_go(
+        tmp_path,
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import "net/http"
+
+func newStore(name string) string { return name }
+func prefixPath() string { return "/assets/" }
+func getConfig() string { return "cfg" }
+
+func handlePlaylist(store string) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {}
+}
+
+func handleAssets(w http.ResponseWriter, r *http.Request) {}
+func handleSong(w http.ResponseWriter, r *http.Request) {}
+
+func wrap(cfg string, next http.HandlerFunc) http.Handler {
+    return next
+}
+
+func setupRoutes() {
+    mux := http.NewServeMux()
+    mux.HandleFunc("/playlists", handlePlaylist(newStore("db")))
+    mux.Handle("/assets/", http.StripPrefix(prefixPath(), http.HandlerFunc(handleAssets)))
+    mux.Handle("/songs", wrap(getConfig(), handleSong))
+}
+""",
+        },
+    )
+    by_route = {e["route_or_trigger"]: e["symbol_fqname"] for e in eps}
+    assert by_route["/playlists"] == "main.handlePlaylist"
+    assert by_route["/assets/"] == "main.handleAssets"
+    assert by_route["/songs"] == "main.handleSong"
