@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -355,6 +356,50 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
         sort_key=lambda r: r["fqname"],
     ),
 }
+
+
+SUPERSEDED_ENTRYPOINTS_META_KEY = "superseded_entrypoints_json"
+
+
+def _load_superseded_entrypoints(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Read handlerless plugin entrypoints stashed in ``meta`` when a route source upgraded them."""
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,)
+    ).fetchone()
+    if row is None or not row[0]:
+        return []
+    return [dict(item) for item in json.loads(row[0])]
+
+
+def _save_superseded_entrypoints(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Persist (or clear, when empty) the superseded-entrypoint stash in ``meta``."""
+    if rows:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (SUPERSEDED_ENTRYPOINTS_META_KEY, json.dumps(rows, sort_keys=True)),
+        )
+    else:
+        conn.execute("DELETE FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,))
+
+
+def stash_superseded_entrypoints(conn: sqlite3.Connection, row_ids: list[int]) -> None:
+    """Move plugin entrypoint rows ``row_ids`` (non-recomputed rule ids) into the ``meta`` stash.
+
+    Must be called inside the caller's transaction, before the rows are deleted, so
+    :meth:`IndexStore.purge_rule_entrypoints` can restore them on the next incremental run.
+    """
+    cols = TABLE_REGISTRY["entrypoints"].columns
+    col_sql = ", ".join(cols)
+    stashed = _load_superseded_entrypoints(conn)
+    for rid in row_ids:
+        row = conn.execute(
+            f"SELECT {col_sql} FROM entrypoints "
+            "WHERE id = ? AND (rule_id IS NULL OR rule_id LIKE 'scip:%')",
+            (rid,),
+        ).fetchone()
+        if row is not None:
+            stashed.append(dict(zip(cols, tuple(row), strict=True)))
+    _save_superseded_entrypoints(conn, stashed)
 
 
 SCHEMA_SQL = """
@@ -1168,6 +1213,12 @@ class IndexStore:
                 f'DELETE FROM "{spec.name}" WHERE "{spec.file_column}" = ?',
                 params,
             )
+        stashed = _load_superseded_entrypoints(self.conn)
+        if stashed:
+            gone = set(purged)
+            _save_superseded_entrypoints(
+                self.conn, [row for row in stashed if row.get("file_path") not in gone]
+            )
 
     def purge_files(self, paths: Iterable[str], *, exclude_tables: Iterable[str] = ()) -> list[str]:
         """Delete every row referencing the given file paths from all registered tables.
@@ -1223,11 +1274,29 @@ class IndexStore:
         return purged
 
     def purge_rule_entrypoints(self) -> int:
-        """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows)."""
+        """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows).
+
+        Also re-inserts plugin entrypoints stashed in ``meta`` by
+        :func:`stash_superseded_entrypoints` and clears the stash, so route sources
+        re-evaluate against the same rows a full index would see. Returns the number of
+        rule-derived rows deleted.
+        """
+        cols = ", ".join(TABLE_REGISTRY["entrypoints"].columns)
         with self.conn:
             cursor = self.conn.execute(
                 "DELETE FROM entrypoints WHERE rule_id IS NOT NULL AND rule_id NOT LIKE 'scip:%'"
             )
+            stashed = _load_superseded_entrypoints(self.conn)
+            if stashed:
+                placeholders = ", ".join("?" for _ in TABLE_REGISTRY["entrypoints"].columns)
+                self.conn.executemany(
+                    f"INSERT INTO entrypoints ({cols}) VALUES ({placeholders})",
+                    [
+                        tuple(row.get(c) for c in TABLE_REGISTRY["entrypoints"].columns)
+                        for row in stashed
+                    ],
+                )
+            self.conn.execute("DELETE FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,))
         return int(cursor.rowcount or 0)
 
     def get_summary(

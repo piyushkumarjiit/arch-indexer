@@ -14,6 +14,7 @@ import yaml
 
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
+from arch_indexer.core.store import stash_superseded_entrypoints
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,20 @@ class _UnitScopeResolver:
         return min(matched) if matched else "."
 
 
+def _entrypoint_dedup_key(
+    ep: dict[str, Any],
+    resolver: _UnitScopeResolver,
+    sym_files: dict[str, str],
+) -> tuple[str, str, str]:
+    sym_fq = ep.get("symbol_fqname")
+    fp = sym_files.get(str(sym_fq), str(ep["file_path"])) if sym_fq else str(ep["file_path"])
+    return (
+        resolver.unit_for_file(fp),
+        str(ep.get("method") or "ANY").strip().upper() or "ANY",
+        canonical_route_path(str(ep.get("route_or_trigger") or "")),
+    )
+
+
 def deduplicate_route_entrypoints(
     existing_eps: list[dict[str, Any]],
     candidate_eps: list[dict[str, Any]],
@@ -167,7 +182,7 @@ def deduplicate_route_entrypoints(
     conn: sqlite3.Connection,
     units: list[IndexUnit],
 ) -> list[dict[str, Any]]:
-    """Deduplicate ``candidate_eps`` by ``(unit_scope, method, canonical_path)``."""
+    """Deduplicate ``candidate_eps`` by ``(unit_scope, method, canonical_path)`` and ``.``."""
     resolver = _UnitScopeResolver(repo_root, conn, units)
     sym_files = {
         str(fq): str(fp) for fq, fp in conn.execute("SELECT fqname, file_path FROM symbols")
@@ -182,15 +197,7 @@ def deduplicate_route_entrypoints(
             if ep.get("kind") != "http":
                 passthrough.append(ep)
                 continue
-            sym_fq = ep.get("symbol_fqname")
-            fp = (
-                sym_files.get(str(sym_fq), str(ep["file_path"])) if sym_fq else str(ep["file_path"])
-            )
-            key = (
-                resolver.unit_for_file(fp),
-                str(ep.get("method") or "ANY").strip().upper() or "ANY",
-                canonical_route_path(str(ep.get("route_or_trigger") or "")),
-            )
+            key = _entrypoint_dedup_key(ep, resolver, sym_files)
             prev = best.get(key)
             if prev is None or (not prev.get("symbol_fqname") and ep.get("symbol_fqname")):
                 best[key] = ep
@@ -198,11 +205,96 @@ def deduplicate_route_entrypoints(
 
     existing_by_key, _ = _index_best(existing_eps)
     best_candidates, to_insert = _index_best(candidate_eps)
-    for key, ep in best_candidates.items():
-        ex = existing_by_key.get(key)
-        if ex is None or (not ex.get("symbol_fqname") and ep.get("symbol_fqname")):
+
+    # Collapse repo-wide (unit='.') candidates against unit-scoped candidates for the same route.
+    cand_by_route: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    for (unit_scope, method, cpath), ep in best_candidates.items():
+        cand_by_route.setdefault((method, cpath), []).append((unit_scope, ep))
+
+    filtered_candidates: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for (method, cpath), entries in cand_by_route.items():
+        unit_entries = [(u, ep) for u, ep in entries if u != "."]
+        root_entries = [(u, ep) for u, ep in entries if u == "."]
+        if unit_entries and root_entries:
+            root_ep = root_entries[0][1]
+            unit_has_handler = any(ep.get("symbol_fqname") for _, ep in unit_entries)
+            if root_ep.get("symbol_fqname") and not unit_has_handler:
+                filtered_candidates[(".", method, cpath)] = root_ep
+                continue
+            for u, ep in unit_entries:
+                filtered_candidates[(u, method, cpath)] = ep
+        else:
+            for u, ep in entries:
+                filtered_candidates[(u, method, cpath)] = ep
+
+    existing_by_route: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    for (unit_scope, method, cpath), ep in existing_by_key.items():
+        existing_by_route.setdefault((method, cpath), []).append((unit_scope, ep))
+
+    for (unit_scope, method, cpath), ep in filtered_candidates.items():
+        route_key = (method, cpath)
+        if unit_scope != ".":
+            ex = existing_by_key.get((unit_scope, method, cpath))
+            if ex is not None:
+                if not ex.get("symbol_fqname") and ep.get("symbol_fqname"):
+                    to_insert.append(ep)
+                continue
+            root_ex = existing_by_key.get((".", method, cpath))
+            if root_ex is not None:
+                if not root_ex.get("symbol_fqname") and ep.get("symbol_fqname"):
+                    to_insert.append(ep)
+                continue
             to_insert.append(ep)
+        else:
+            matches = existing_by_route.get(route_key, [])
+            if not matches or (
+                ep.get("symbol_fqname") and all(not ex.get("symbol_fqname") for _, ex in matches)
+            ):
+                to_insert.append(ep)
     return to_insert
+
+
+def delete_superseded_handlerless_entrypoints(
+    conn: sqlite3.Connection,
+    new_routes: list[dict[str, Any]],
+    *,
+    repo_root: Path,
+    units: list[IndexUnit],
+) -> None:
+    """Delete persisted handlerless HTTP entrypoints upgraded by handler-bearing ``new_routes``."""
+    upgrading = [ep for ep in new_routes if ep.get("kind") == "http" and ep.get("symbol_fqname")]
+    if not upgrading:
+        return
+    resolver = _UnitScopeResolver(repo_root, conn, units)
+    sym_files = {
+        str(fq): str(fp) for fq, fp in conn.execute("SELECT fqname, file_path FROM symbols")
+    }
+    upgrading_by_route: dict[tuple[str, str], set[str]] = {}
+    for ep in upgrading:
+        unit_scope, method, cpath = _entrypoint_dedup_key(ep, resolver, sym_files)
+        upgrading_by_route.setdefault((method, cpath), set()).add(unit_scope)
+
+    superseded_ids: list[int] = []
+    for row_id, method_val, route_val, fp_val in conn.execute(
+        "SELECT id, method, route_or_trigger, file_path FROM entrypoints "
+        "WHERE kind = 'http' AND (symbol_fqname IS NULL OR symbol_fqname = '')"
+    ):
+        method = str(method_val or "ANY").strip().upper() or "ANY"
+        cpath = canonical_route_path(str(route_val or ""))
+        up_units = upgrading_by_route.get((method, cpath))
+        if not up_units:
+            continue
+        ex_unit = resolver.unit_for_file(str(fp_val))
+        if ex_unit in up_units or ex_unit == "." or "." in up_units:
+            superseded_ids.append(int(row_id))
+
+    if superseded_ids:
+        with conn:
+            stash_superseded_entrypoints(conn, superseded_ids)
+            conn.executemany(
+                "DELETE FROM entrypoints WHERE id = ?",
+                [(rid,) for rid in superseded_ids],
+            )
 
 
 def discover_openapi_specs(repo_root: Path) -> list[tuple[str, dict[str, Any], str]]:

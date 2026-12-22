@@ -568,6 +568,79 @@ def _make_proto_entrypoint(
     }
 
 
+_SECONDARY_PROTO_DIRS = frozenset(
+    {
+        "gen",
+        "generated",
+        "pb",
+        "build",
+        "dist",
+        "target",
+        "out",
+        "third_party",
+        "mirror",
+        "docs",
+        "web",
+        "frontend",
+        "client",
+        "sdk",
+    }
+)
+
+
+def _proto_route_rank(ep: dict[str, Any]) -> tuple[int, int, int, int, str]:
+    rel = str(ep.get("file_path") or "").replace("\\", "/")
+    parts_lower = [p.lower() for p in PurePosixPath(rel).parts[:-1]]
+    is_secondary = 1 if any(p in _SECONDARY_PROTO_DIRS for p in parts_lower) else 0
+    is_primary = 0 if rel.startswith(("proto/", "protos/", "api/", "idl/")) else 1
+    return (
+        0 if ep.get("symbol_fqname") is not None else 1,
+        is_secondary,
+        is_primary,
+        rel.count("/"),
+        rel,
+    )
+
+
+def _dedup_proto_routes(
+    routes: list[dict[str, Any]],
+    resolver: _UnitScopeResolver,
+    conn: sqlite3.Connection,
+) -> list[dict[str, Any]]:
+    """Deduplicate identical ``(method, canonical_path)`` across mirrored ``.proto`` trees."""
+    if len(routes) <= 1:
+        return routes
+    sym_files = {
+        str(fq): str(fp) for fq, fp in conn.execute("SELECT fqname, file_path FROM symbols")
+    }
+    kept_by_route: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    for ep in routes:
+        method = str(ep.get("method") or "ANY").strip().upper() or "ANY"
+        cpath = canonical_route_path(str(ep.get("route_or_trigger") or ""))
+        sym_fq = ep.get("symbol_fqname")
+        fp = sym_files.get(str(sym_fq), str(ep["file_path"])) if sym_fq else str(ep["file_path"])
+        unit_scope = resolver.unit_for_file(fp)
+        bucket = kept_by_route.setdefault((method, cpath), [])
+
+        merged = False
+        for idx, (ex_unit, ex_ep) in enumerate(bucket):
+            same_or_shared_unit = unit_scope == ex_unit or unit_scope == "." or ex_unit == "."
+            either_handlerless = not ep.get("symbol_fqname") or not ex_ep.get("symbol_fqname")
+            same_handler = ep.get("symbol_fqname") is not None and ep.get(
+                "symbol_fqname"
+            ) == ex_ep.get("symbol_fqname")
+            same_rpc = ep.get("name") == ex_ep.get("name")
+            if same_or_shared_unit or same_handler or (either_handlerless and same_rpc):
+                if _proto_route_rank(ep) < _proto_route_rank(ex_ep):
+                    bucket[idx] = (unit_scope, ep)
+                merged = True
+                break
+        if not merged:
+            bucket.append((unit_scope, ep))
+
+    return [ep for bucket in kept_by_route.values() for _, ep in bucket]
+
+
 class ProtoRouteSource:
     """Extract HTTP entrypoints from ``.proto`` ``google.api.http`` and ConnectRPC/gRPC services."""
 
@@ -648,4 +721,4 @@ class ProtoRouteSource:
                                 sym_fq,
                             )
                         )
-        return results
+        return _dedup_proto_routes(results, resolver, conn)
