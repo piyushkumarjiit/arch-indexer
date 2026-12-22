@@ -795,7 +795,7 @@ func (s *APIService) ListMemos() {}
 
     impls = {
         (r["source_fqname"], r["target_fqname"], r["kind"])
-        for r in res.relations
+        for r in res.symbol_relations
         if r["kind"] == "implements"
     }
     assert (
