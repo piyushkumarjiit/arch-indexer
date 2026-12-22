@@ -425,3 +425,133 @@ func (f *Foo) ServeHTTP(w int, r int) {}
     assert result.success
     impl_rels = [r for r in result.symbol_relations if r["kind"] == "implements"]
     assert impl_rels == []
+
+
+def test_go_chained_call_route_handler_and_wrapped_handler(tmp_path: Path) -> None:
+    repo = tmp_path / "go_chained_handler"
+    (repo / "api").mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/chained\n\ngo 1.23\n", encoding="utf-8")
+    (repo / "api" / "handler.go").write_text(
+        """package api
+
+import "github.com/gin-gonic/gin"
+
+type UserHandler struct{}
+
+func (h *UserHandler) List(c *gin.Context) {}
+
+type Server struct{}
+
+func (s *Server) UserHandler() *UserHandler { return &UserHandler{} }
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"example.com/chained/api"
+\t"github.com/gin-gonic/gin"
+)
+
+func wrap(h gin.HandlerFunc) gin.HandlerFunc { return h }
+
+func main() {
+\tr := gin.Default()
+\ts := &api.Server{}
+\tr.GET("/users", s.UserHandler().List)
+\tr.GET("/wrapped", wrap(s.UserHandler().List))
+}
+""",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / "cache"
+    rc = run_index(repo, offline=True, cache_dir=cache_dir)
+    assert rc in (0, 2)
+
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        eps = store.conn.execute(
+            "SELECT route_or_trigger, method, name, symbol_fqname FROM entrypoints"
+        ).fetchall()
+        ep_map = {(r[1], r[0]): (r[2], r[3]) for r in eps}
+        assert ep_map.get(("GET", "/users")) == ("List", "api.UserHandler.List")
+        assert ep_map.get(("GET", "/wrapped")) == ("List", "api.UserHandler.List")
+
+
+def test_go_extra_context_route_helper_promoted_handler(tmp_path: Path) -> None:
+    repo = tmp_path / "go_extra_ctx"
+    repo.mkdir(parents=True)
+    (repo / "go.mod").write_text("module example.com/extrac\n\ngo 1.23\n", encoding="utf-8")
+    (repo / "base.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+type BaseHandler struct{}
+
+func (b *BaseHandler) Ping(c *gin.Context) {}
+
+type AppHandler struct {
+\tBaseHandler
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "routes.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+func mountRoutes(r *gin.Engine, path string, h *AppHandler) {
+\tr.GET(path, h.Ping)
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+func main() {
+\tr := gin.Default()
+\th := &AppHandler{}
+\tmountRoutes(r, "/ping", h)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    units = plugin.detect(repo)
+    assert len(units) == 1
+    full_unit = units[0]
+    file_records, symbol_records = plugin.extract_definitions(full_unit)
+
+    # Simulate incremental extraction where main.go is the target unit file and
+    # routes.go + base.go are resolved via extra_context_files.
+    from dataclasses import replace
+
+    from arch_indexer.plugins.base import build_name_table
+
+    partial_unit = replace(full_unit, files=[repo / "main.go"])
+    symbol_context = {
+        "unit_files": {full_unit.unit_id: full_unit.files},
+        "file_records": {"go": file_records},
+        "fqnames": {"go": [s["fqname"] for s in symbol_records]},
+        "names": {"go": build_name_table(symbol_records, file_records)},
+    }
+    ref_res = plugin.index_unit_tier2(
+        partial_unit,
+        symbol_context=symbol_context,
+        definitions=(file_records, symbol_records),
+    )
+    assert ref_res.success
+    ep_map = {
+        (ep.get("method"), ep["route_or_trigger"]): ep["name"]
+        for ep in ref_res.entrypoints
+    }
+    assert ep_map.get(("GET", "/ping")) == "Ping"
+

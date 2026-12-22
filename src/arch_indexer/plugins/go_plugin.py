@@ -1430,6 +1430,7 @@ class GoPlugin(LanguagePlugin):
                     fn_mounts=fn_mounts,
                     local_mounts=local_mounts,
                     ret_types=ret_types,
+                    struct_embeds=struct_embeds,
                     non_callable_fqnames=non_callable_fqnames,
                     route_helpers=route_helpers,
                     helper_handlers=helper_handlers,
@@ -2843,7 +2844,7 @@ class GoPlugin(LanguagePlugin):
             for arg in _arg_nodes(call_node.child_by_field_name("arguments")):
                 if arg.type in ("identifier", "selector_expression"):
                     txt = re.sub(r"\s+", "", _get_node_text(arg, source_bytes))
-                    fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                    fq, is_int = resolve_fn_node(arg, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
                 elif arg.type == "call_expression" and (
@@ -2923,7 +2924,7 @@ class GoPlugin(LanguagePlugin):
                 return fallback
             if arg_node.type in ("identifier", "selector_expression"):
                 txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
-                fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                fq, is_int = resolve_fn_node(arg_node, local_types, recv_struct_fq)
                 if _is_indexed_callable(fq, is_int):
                     return txt.rsplit(".", 1)[-1], fq
             return fallback
