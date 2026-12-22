@@ -385,6 +385,26 @@ class _RouteCall(NamedTuple):
     mw: list[Node]
 
 
+def _chained_bind_middleware(node: Node, src: bytes) -> list[Node]:
+    """Collect middleware argument nodes from chained ``.BindFunc(...)`` / ``.Bind(...)`` calls."""
+    mw_nodes: list[Node] = []
+    cur = node
+    while (
+        cur.parent is not None
+        and cur.parent.type == "selector_expression"
+        and cur.parent.child_by_field_name("operand") == cur
+        and cur.parent.parent is not None
+        and cur.parent.parent.type == "call_expression"
+    ):
+        field = cur.parent.child_by_field_name("field")
+        if field is None or _get_node_text(field, src) not in ("BindFunc", "Bind"):
+            break
+        grand = cur.parent.parent
+        mw_nodes.extend(_arg_nodes(grand.child_by_field_name("arguments")))
+        cur = grand
+    return mw_nodes
+
+
 def _decode_route_call(
     kind: str,
     method_name: str,
@@ -459,6 +479,20 @@ def _decode_route_call(
         if method_name in ("Method", "MethodFunc") and n >= 3:
             m_str = _resolve_http_method_token(args[0], src, raw_imps)
             return _RouteCall(m_str, False, args[1], "", args[2], []) if m_str else None
+    if kind == "pocketbase":
+        chained_mw = _chained_bind_middleware(node, src)
+        if (method_name in _GIN_VERBS or method_name == "Any") and n >= 2:
+            return _RouteCall(
+                "ANY" if method_name == "Any" else method_name,
+                False,
+                args[0],
+                "",
+                args[1],
+                chained_mw,
+            )
+        if method_name == "Route" and n >= 3:
+            m_str = _resolve_http_method_token(args[0], src, raw_imps)
+            return _RouteCall(m_str, False, args[1], "", args[2], chained_mw) if m_str else None
     return None
 
 
@@ -509,6 +543,7 @@ def _is_router_type(type_text: str) -> str | None:
         (("echo.echo", "echo.group"), "echo"),
         (("chi.router", "chi.mux"), "chi"),
         (("http.servemux", "mux.router"), "net_http"),
+        (("router.router", "router.routergroup"), "pocketbase"),
     ):
         if any(k in low for k in keys):
             return fw
@@ -1591,7 +1626,12 @@ class GoPlugin(LanguagePlugin):
             params: list[str] = []
             for pdecl in params_node.named_children if params_node else ():
                 ptxt = _unwrap_type_name(pdecl.child_by_field_name("type"), src).lower()
-                is_chi_param = "chi.router" in ptxt or "chi.mux" in ptxt
+                is_chi_param = (
+                    "chi.router" in ptxt
+                    or "chi.mux" in ptxt
+                    or "router.router" in ptxt
+                    or "router.routergroup" in ptxt
+                )
                 for c in pdecl.named_children:
                     if c.type == "identifier":
                         if is_chi_param:
@@ -1644,12 +1684,31 @@ class GoPlugin(LanguagePlugin):
                     while n is not None and n.type == "call_expression":
                         fn = n.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
-                        if fld is None or text(fld, src) not in ("With", "Use", "Group"):
+                        if fld is None or text(fld, src) not in (
+                            "With",
+                            "Use",
+                            "Group",
+                            "BindFunc",
+                            "Bind",
+                        ):
                             return None
                         n = fn.child_by_field_name("operand")
                     if n is None or n.type not in ("identifier", "selector_expression"):
                         return None
                     return scope.get(text(n, src), text(n, src))
+
+                def group_prefix(n: Node | None) -> str:
+                    pfx = ""
+                    cur = n
+                    while cur is not None and cur.type == "call_expression":
+                        fn = cur.child_by_field_name("function")
+                        fld = fn.child_by_field_name("field") if fn is not None else None
+                        if fld is not None and text(fld, src) == "Group":
+                            ca = _arg_nodes(cur.child_by_field_name("arguments"))
+                            if ca and (sub := ev(ca[0])):
+                                pfx = _join_route(sub, pfx) if pfx else sub
+                        cur = fn.child_by_field_name("operand") if fn is not None else None
+                    return pfx
 
                 def link(child: str, up: str, p: str) -> None:
                     if (up, p) not in (lst := parents.setdefault(child, [])):
@@ -1679,7 +1738,7 @@ class GoPlugin(LanguagePlugin):
                         alias_of = router_of(rn)
                         key = bind(ln)
                         if alias_of is not None:
-                            link(key, alias_of, "")
+                            link(key, alias_of, group_prefix(rn))
                         unwrapped = (
                             rn.child_by_field_name("operand")
                             if rn is not None and rn.type == "unary_expression"
@@ -2284,6 +2343,10 @@ class GoPlugin(LanguagePlugin):
         has_net_http = "net/http" in imported_paths
         has_gorilla_mux = any("gorilla/mux" in p for p in imported_paths)
         has_cobra = any("spf13/cobra" in p for p in imported_paths)
+        has_pocketbase = any(
+            "pocketbase/pocketbase" in p or "pocketbase/core" in p or "pocketbase/tools/router" in p
+            for p in imported_paths
+        )
 
         seen_refs: set[tuple[str, int, int, str, str]] = set()
         seen_unresolved: set[tuple[str, int, str]] = set()
@@ -2360,7 +2423,10 @@ class GoPlugin(LanguagePlugin):
             base = resolve_chain(fn.child_by_field_name("operand"), routers, auth)
             mname = _get_node_text(fn.child_by_field_name("field"), source_bytes)
             args = _arg_nodes(node.child_by_field_name("arguments"))
-            if base is None or mname not in ("Group", "Use", "With"):
+            if base is None or (
+                mname not in ("Group", "Use", "With")
+                and not (base[0] == "pocketbase" and mname in ("BindFunc", "Bind"))
+            ):
                 return None
             fw, pfxs, mws = base
             if mname == "Group":
@@ -2568,12 +2634,17 @@ class GoPlugin(LanguagePlugin):
                 "gorilla/mux" in resolved_pkg and tail == "NewRouter"
             ):
                 return "net_http"
+            if fn_txt == "router.NewRouter" or (
+                "pocketbase/tools/router" in resolved_pkg and tail == "NewRouter"
+            ):
+                return "pocketbase"
             return None
 
         def seed_param_types(
             params_node: Node | None,
             local_types: dict[str, str],
             routers: dict[str, Router],
+            router_auth: dict[str, list[str]] | None = None,
         ) -> None:
             if params_node is None:
                 return
@@ -2586,6 +2657,10 @@ class GoPlugin(LanguagePlugin):
                     continue
                 resolved_type = self._resolve_type_fqname(ttext, module_name, file_imports)
                 r_fw = router_info_from_type(ttext)
+                is_pb_serve_event = ttext.endswith(".ServeEvent") and (
+                    has_pocketbase
+                    or "pocketbase/core" in raw_imports_by_local.get(ttext.split(".", 1)[0], "")
+                )
                 for sub in pdecl.named_children:
                     if sub.type == "identifier":
                         pname = _get_node_text(sub, source_bytes).strip()
@@ -2594,8 +2669,12 @@ class GoPlugin(LanguagePlugin):
                             if r_fw is not None:
                                 routers[pname] = (
                                     r_fw,
-                                    (mount_prefix[0],) if r_fw == "chi" else ("",),
+                                    (mount_prefix[0],) if r_fw in ("chi", "pocketbase") else ("",),
                                 )
+                            if is_pb_serve_event:
+                                routers[f"{pname}.Router"] = ("pocketbase", ("",))
+                                if router_auth is not None:
+                                    router_auth[f"{pname}.Router"] = []
 
         def instantiate_route_helper(
             helper: _RouteHelper,
@@ -2689,6 +2768,14 @@ class GoPlugin(LanguagePlugin):
             # and `r.Use(auth)` propagate sequentially.
             if node.type in _GO_SCOPE_NODES:
                 routers, local_types = dict(routers), dict(local_types)
+            if node.type == "func_literal":
+                router_auth = {k: list(v) for k, v in router_auth.items()}
+                seed_param_types(
+                    node.child_by_field_name("parameters"),
+                    local_types,
+                    routers,
+                    router_auth,
+                )
             if node.type == "short_var_declaration":
                 left = node.child_by_field_name("left")
                 right = node.child_by_field_name("right")
@@ -2829,8 +2916,14 @@ class GoPlugin(LanguagePlugin):
                     args = _arg_nodes(args_node)
                     recv, _, method_name = fn_txt.rpartition(".")
 
-                    # Track `.Use(mw...)` auth middleware on router variables
-                    if method_name == "Use" and recv in routers:
+                    # Track `.Use(mw...)` and PocketBase `.BindFunc(mw...)` / `.Bind(mw...)`
+                    if (
+                        method_name == "Use"
+                        or (
+                            method_name in ("BindFunc", "Bind")
+                            and routers.get(recv, ("", ()))[0] == "pocketbase"
+                        )
+                    ) and recv in routers:
                         mw = _middleware_names(args, source_bytes)
                         if mw:
                             existing = router_auth.setdefault(recv, [])
@@ -2924,6 +3017,7 @@ class GoPlugin(LanguagePlugin):
                             has_chi=has_chi,
                             has_net_http=has_net_http,
                             has_gorilla_mux=has_gorilla_mux,
+                            has_pocketbase=has_pocketbase,
                             raw_imports_by_local=raw_imports_by_local,
                             resolve_handler=resolve_handler,
                             eval_str=eval_str,
@@ -2956,10 +3050,10 @@ class GoPlugin(LanguagePlugin):
                         fn_routers = dict(routers)
                         fn_auth = {k: list(v) for k, v in router_auth.items()}
                         seed_param_types(
-                            child.child_by_field_name("receiver"), fn_types, fn_routers
+                            child.child_by_field_name("receiver"), fn_types, fn_routers, fn_auth
                         )
                         seed_param_types(
-                            child.child_by_field_name("parameters"), fn_types, fn_routers
+                            child.child_by_field_name("parameters"), fn_types, fn_routers, fn_auth
                         )
                         body = child.child_by_field_name("body")
                         if body is not None:
@@ -3005,6 +3099,7 @@ class GoPlugin(LanguagePlugin):
         has_chi: bool,
         has_net_http: bool,
         has_gorilla_mux: bool,
+        has_pocketbase: bool = False,
         raw_imports_by_local: dict[str, str],
         resolve_handler: Any,
         eval_str: Any,
@@ -3039,6 +3134,10 @@ class GoPlugin(LanguagePlugin):
             method_name in _CHI_VERBS or method_name in ("Method", "MethodFunc")
         ):
             kind = "chi"
+        elif (
+            fw == "pocketbase" or (not fw and has_pocketbase and recv.lower().endswith("router"))
+        ) and (method_name in _GIN_VERBS or method_name in ("Any", "Route")):
+            kind = "pocketbase"
         else:
             return
         rc = _decode_route_call(

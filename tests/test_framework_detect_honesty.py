@@ -78,7 +78,7 @@ def test_unsupported_framework_fires_with_route_present_falcon(tmp_path: Path) -
     assert diags[0]["reason"] == "unsupported_framework"
 
 
-def test_unsupported_framework_fires_with_route_present_pocketbase(tmp_path: Path) -> None:
+def test_supported_framework_no_diag_with_route_present_pocketbase(tmp_path: Path) -> None:
     (tmp_path / "go.mod").write_text(
         "module example.com/app\n\ngo 1.22\n\nrequire github.com/pocketbase/pocketbase v0.22.0\n",
         encoding="utf-8",
@@ -112,10 +112,7 @@ def test_unsupported_framework_fires_with_route_present_pocketbase(tmp_path: Pat
     finally:
         store.close()
 
-    diags = graph["coverage_diagnostics"]
-    assert len(diags) == 1
-    assert diags[0]["framework"] == "pocketbase"
-    assert diags[0]["reason"] == "unsupported_framework"
+    assert graph["coverage_diagnostics"] == []
 
 
 def test_unsupported_framework_falcon_fires_despite_shared_manifest_routes(

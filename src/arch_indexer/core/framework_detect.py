@@ -131,6 +131,15 @@ _BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
         "gorilla-mux", "go", "plugin", "http", True, ("github.com/gorilla/mux",), "go"
     ),
     BuiltinFrameworkSpec("net/http", "go", "plugin", "http", False, (), "go"),
+    BuiltinFrameworkSpec(
+        "pocketbase",
+        "go",
+        "plugin",
+        "http",
+        True,
+        ("github.com/pocketbase/pocketbase", "ganigeorgiev.com/pocketbase/pocketbase"),
+        "go",
+    ),
     # Java (java_plugin.py)
     BuiltinFrameworkSpec(
         "spring-web",
@@ -231,9 +240,7 @@ _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
         "github.com/gofiber/fiber=fiber github.com/beego/beego=beego "
         "github.com/revel/revel=revel github.com/kataras/iris=iris "
         "github.com/julienschmidt/httprouter=httprouter github.com/valyala/fasthttp=fasthttp "
-        "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen "
-        "github.com/pocketbase/pocketbase=pocketbase "
-        "ganigeorgiev.com/pocketbase/pocketbase=pocketbase"
+        "github.com/danielgtaylor/huma=huma github.com/ogen-go/ogen=ogen"
     ),
     "maven": (
         "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
