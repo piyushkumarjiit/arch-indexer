@@ -945,8 +945,7 @@ def _collect_unit_controller_hierarchy(
                                 if raw_sup in known_fqnames:
                                     resolved_sup = raw_sup
                                 elif (
-                                    current_class
-                                    and f"{current_class}.{raw_sup}" in known_fqnames
+                                    current_class and f"{current_class}.{raw_sup}" in known_fqnames
                                 ):
                                     resolved_sup = f"{current_class}.{raw_sup}"
                                 elif head in const_imports:
