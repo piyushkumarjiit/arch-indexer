@@ -149,6 +149,7 @@ SERVER_LISTENER_CALLEES = frozenset(
     }
 )
 _PATH_LHS_RE = re.compile(r"(?i)(^|\.)(path|pathname|url|uri|route)$")
+_REQUEST_LHS_PREFIXES = ("req.", "request.", "ctx.req.", "event.node.req.")
 _METHOD_LHS_RE = re.compile(r"(?i)(^|\.)method$")
 _HTTP_CONTEXT_METHOD_LHS_RE = re.compile(r"(?i)(?:^|\.)(?:getRequestMethod\(\)|method)$")
 _STANDARD_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
@@ -1650,6 +1651,52 @@ def _eval_route_literal_rule(
                     elif arg.get("text") in short_to_fqs:
                         server_fqs.add(short_to_fqs[arg["text"]][0])
 
+    # Build call-graph reachability from server_fqs so layered helper functions
+    # invoked by server handlers remain eligible even without a request-object LHS prefix.
+    call_adj: dict[str, set[str]] = {}
+    for ref in references or ():
+        if ref.get("ref_kind") != "call":
+            continue
+        callee_fq = str(ref.get("symbol_fqname") or "")
+        if callee_fq not in symbols_by_fq:
+            continue
+        caller_sym = _enclosing_real_symbol(
+            real_by_file,
+            str(ref.get("file_path") or ""),
+            int(ref.get("line") or 0),
+            ref.get("col"),
+        )
+        if caller_sym is not None:
+            call_adj.setdefault(caller_sym["fqname"], set()).add(callee_fq)
+    for fact in facts:
+        if fact.get("kind") not in ("call", "register") or fact["file_path"] in excluded_files:
+            continue
+        caller_sym = _enclosing_real_symbol(
+            real_by_file, fact["file_path"], fact["line"], fact.get("col")
+        )
+        if caller_sym is None:
+            continue
+        caller_fq = caller_sym["fqname"]
+        allowed_files = import_targets.get(fact["file_path"], set()) | {fact["file_path"]}
+        callee = str(fact.get("name_text") or "").strip()
+        for cand in short_to_fqs.get(_short_name(callee), ()):
+            if symbols_by_fq[cand].get("file_path") in allowed_files:
+                call_adj.setdefault(caller_fq, set()).add(cand)
+        for arg in _parse_args_list(fact):
+            if arg.get("kind") == "ref":
+                r_fq = arg.get("ref_fqname") or ""
+                if r_fq in symbols_by_fq:
+                    call_adj.setdefault(caller_fq, set()).add(r_fq)
+
+    reachable_server_fqs: set[str] = set(server_fqs)
+    rq = sorted(reachable_server_fqs)
+    while rq:
+        cur_fq = rq.pop(0)
+        for nxt_fq in call_adj.get(cur_fq, ()):
+            if nxt_fq not in reachable_server_fqs:
+                reachable_server_fqs.add(nxt_fq)
+                rq.append(nxt_fq)
+
     # Index compare facts by file -> cond_id and guard spans.
     file_unit = {f["file_path"]: f.get("unit_id") for f in files}
     compares_by_file: dict[str, list[dict[str, Any]]] = {}
@@ -1710,17 +1757,20 @@ def _eval_route_literal_rule(
                 enc_fq = enclosing["fqname"]
                 if enc_fq in wrapper_fqs:
                     continue
-                if (
-                    enc_fq not in server_fqs
-                    and fpath not in server_listener_files
-                    and fpath not in server_import_files
-                ):
+                if enc_fq not in server_fqs and fpath not in server_listener_files:
+                    if fpath not in server_import_files:
+                        continue
+                    lhs_low = str(pl.get("lhs") or "").strip().lower()
+                    if not (
+                        lhs_low.startswith(_REQUEST_LHS_PREFIXES) or enc_fq in reachable_server_fqs
+                    ):
+                        continue
+            elif fpath not in server_files_with_toplevel_listener:
+                if fpath not in server_import_files:
                     continue
-            elif (
-                fpath not in server_files_with_toplevel_listener
-                and fpath not in server_import_files
-            ):
-                continue
+                lhs_low = str(pl.get("lhs") or "").strip().lower()
+                if not lhs_low.startswith(_REQUEST_LHS_PREFIXES):
+                    continue
 
             cid = str(pl.get("cond_id") or "")
             parent_ids = set(pl.get("parent_cond_ids") or ())
