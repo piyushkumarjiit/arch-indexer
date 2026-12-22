@@ -296,7 +296,7 @@ All external indexer subprocesses receive strict, configurable caps:
 
 ### 4.5 SQLite Schema (`index.db`)
 Core tables:
-- `meta(key PK, value)` (`schema_version`, `arch_indexer_version`, `created_at_commit`, `include_tests`, `phase_timings_json`, `peak_rss_mb`, `call_edges_has_registers`)
+- `meta(key PK, value)` (`schema_version`, `arch_indexer_version`, `created_at_commit`, `include_tests`, `phase_timings_json`, `peak_rss_mb`, `call_edges_has_registers`, `superseded_entrypoints_json` — language-plugin entrypoint rows replaced by a handler-bearing route-source row, restored by the next route-source re-evaluation and absent when none are pending)
 - `files(path PK, language, sha256, line_count, module, tier, fallback_reason, unit_id, ecosystem)` (`ecosystem` is the package ecosystem used to scope boundary rules and the dependency catalog)
 - `symbols(id PK, fqname, name, kind, file_path, start_line, end_line, body_sha256, visibility, decorators_json, start_col, end_col, docstring)`
   - `visibility` and `decorators_json` are `NULL` when the tier that produced the row does not report them: SCIP carries neither, so a Tier 1 symbol with no matching Tier 2 symbol stores `NULL` rather than a guessed default. A JSON array such as `[]` means the tier recorded that the symbol has no decorators. `start_col`, `end_col` and `docstring` come from the Tier 2 parse; a SCIP row keeps the Tier 2 docstring and only takes span columns when the Tier 2 span lines agree.
