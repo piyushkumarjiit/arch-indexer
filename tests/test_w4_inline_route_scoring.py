@@ -256,3 +256,40 @@ def test_layered_server_request_lhs_emits_and_uncalled_string_helper_is_skipped(
     eps = _index_entrypoints(tmp_path, repo)
     assert "ep:ANY:/health" in eps
     assert "ep:ANY:/tr" not in eps
+
+
+def test_qualified_method_call_does_not_collide_with_uncalled_import_sibling(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "receiver-collision"}\n', encoding="utf-8")
+    (repo / "src" / "utils.ts").write_text(
+        "export function helper() {\n"
+        "  return 'v1';\n"
+        "}\n"
+        "export function parse(url: string) {\n"
+        "  if (url === '/tr') {\n"
+        "    return 'tr';\n"
+        "  }\n"
+        "  return url;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "server.ts").write_text(
+        'import { createServer } from "node:http";\n'
+        'import { helper } from "./utils";\n'
+        "export function start() {\n"
+        "  const v = helper();\n"
+        "  return createServer((req, res) => {\n"
+        "    const data = JSON.parse(String(req.url || '{}'));\n"
+        "    if (req.url === '/ok' && v && data) {\n"
+        "      return res.end('ok');\n"
+        "    }\n"
+        "  });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    eps = _index_entrypoints(tmp_path, repo)
+    assert "ep:ANY:/ok" in eps
+    assert "ep:ANY:/tr" not in eps

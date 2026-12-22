@@ -1513,6 +1513,30 @@ def _eval_inherits_rule(
     return entries
 
 
+def _resolve_call_fact_fqs(
+    fact: dict[str, Any],
+    symbols_by_fq: dict[str, dict[str, Any]],
+    short_to_fqs: dict[str, list[str]],
+    imported_fqs: dict[str, set[str]],
+) -> list[str]:
+    """Resolve a call/register fact to known callee fqnames without receiver collisions."""
+    name_fq = str(fact.get("name_fqname") or "").strip()
+    if name_fq:
+        return [name_fq] if name_fq in symbols_by_fq else []
+    if str(fact.get("receiver_text") or "").strip():
+        return []
+    callee = str(fact.get("name_text") or "").strip()
+    if not callee or "." in callee:
+        return []
+    fpath = fact["file_path"]
+    file_imported = imported_fqs.get(fpath, ())
+    return [
+        cand
+        for cand in short_to_fqs.get(_short_name(callee), ())
+        if symbols_by_fq[cand].get("file_path") == fpath or cand in file_imported
+    ]
+
+
 def _eval_route_literal_rule(
     rule: EntrypointRule,
     files: list[dict[str, Any]],
@@ -1604,14 +1628,18 @@ def _eval_route_literal_rule(
     # listener-bearing file. No package/module-root restriction: root-level entry files,
     # layered app -> router -> dispatch chains and monorepo ``../shared`` imports all count.
     import_targets: dict[str, set[str]] = {}
+    imported_fqs: dict[str, set[str]] = {}
     for ref in references or ():
         if ref.get("ref_kind") != "import":
             continue
-        target_sym = symbols_by_fq.get(str(ref.get("symbol_fqname") or ""))
+        target_fq = str(ref.get("symbol_fqname") or "")
+        target_sym = symbols_by_fq.get(target_fq)
         if target_sym is None:
             continue
         src = str(ref.get("file_path") or "")
         dst = str(target_sym.get("file_path") or "")
+        if src:
+            imported_fqs.setdefault(src, set()).add(target_fq)
         if src and dst and src != dst:
             import_targets.setdefault(src, set()).add(dst)
 
@@ -1640,8 +1668,7 @@ def _eval_route_literal_rule(
                 is not None
             ):
                 continue
-            callee = str(fact.get("name_text") or "").strip()
-            for cand in short_to_fqs.get(_short_name(callee), ()):
+            for cand in _resolve_call_fact_fqs(fact, symbols_by_fq, short_to_fqs, imported_fqs):
                 server_fqs.add(cand)
             for arg in _parse_args_list(fact):
                 if arg.get("kind") == "ref":
@@ -1677,11 +1704,8 @@ def _eval_route_literal_rule(
         if caller_sym is None:
             continue
         caller_fq = caller_sym["fqname"]
-        allowed_files = import_targets.get(fact["file_path"], set()) | {fact["file_path"]}
-        callee = str(fact.get("name_text") or "").strip()
-        for cand in short_to_fqs.get(_short_name(callee), ()):
-            if symbols_by_fq[cand].get("file_path") in allowed_files:
-                call_adj.setdefault(caller_fq, set()).add(cand)
+        for cand in _resolve_call_fact_fqs(fact, symbols_by_fq, short_to_fqs, imported_fqs):
+            call_adj.setdefault(caller_fq, set()).add(cand)
         for arg in _parse_args_list(fact):
             if arg.get("kind") == "ref":
                 r_fq = arg.get("ref_fqname") or ""
