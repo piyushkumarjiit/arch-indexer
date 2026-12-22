@@ -66,7 +66,7 @@ arch-indexer dataflow /path/to/repo [--engine opengrep|joern] [--entry <id>]... 
 
 # Join live-production traces onto the v2 bundle (span files offline; Jaeger read-only;
 # writes docs/arch/runtime-overlay.v1.{json,js})
-arch-indexer trace ingest /path/to/repo (--otlp-file <path> | --collector-file <path> | --jaeger <url> --service <name>) \
+arch-indexer trace ingest /path/to/repo (--otlp-file <path> | --collector-file <path> | --jaeger <url> --service <name> | --from-runtime-db [--service <name>]) \
   [--lookback 1h] [--limit 200] [--path-prefix-map SRC=DST]... [--docs-dir docs] [--cache-dir <dir>]
 
 # Optional read-only localhost viewer server, with optional Jaeger polling
@@ -76,7 +76,7 @@ arch-indexer serve /path/to/repo [--docs-dir docs] [--host 127.0.0.1] [--port 87
 
 # Passive local OTLP/HTTP collector for dev runtime telemetry (secret-masked spans go to the
 # cache runtime.db and feed the runtime_spans/runtime_summary MCP tools)
-arch-indexer debug listen /path/to/repo [--host 127.0.0.1] [--port 4318] [--ndjson <path> [--once]] [--cache-dir <dir>]
+arch-indexer debug listen /path/to/repo [--host 127.0.0.1] [--port 4318] [--ndjson <path> [--once]] [--max-spans 50000] [--cache-dir <dir>]
 
 # Validation gates (offline; exits 0 on clean, 3 on validation failure)
 arch-indexer check-citations /path/to/repo [--docs-dir docs] [--file <path>] [--format text|json]
@@ -301,7 +301,7 @@ Deep dataflow is opt-in and offline. Install an engine once with `arch-indexer t
 
 ### Runtime overlay and live viewer
 
-`arch-indexer trace ingest` joins runtime spans — an OTLP JSON or protobuf file, an OTel Collector file-exporter JSON/JSONL file, or a read-only Jaeger `/api/v3/traces` query — onto the `docs/arch/` bundle written by `index`, and writes `docs/arch/runtime-overlay.v1.json` plus its `window.__ARCH_RUNTIME__` sidecar. Spans match by ranked tier (code location or exception frame, normalised HTTP route, database/messaging peer, then service name); `--path-prefix-map SRC=DST` maps instrumented container paths onto repository paths. A run where fewer than 10% of spans match (including an empty input) exits `3` and prints the top unmatched span names. The overlay never changes `graph.json`, the static `docs/arch/` bundle or `flow-viewer.html`, and a re-index resets the sidecar to a `null` stub when no overlay JSON exists.
+`arch-indexer trace ingest` joins runtime spans — an OTLP JSON or protobuf file, an OTel Collector file-exporter JSON/JSONL file, a read-only Jaeger `/api/v3/traces` query, or the secret-masked spans `debug listen` recorded in the cache `runtime.db` (`--from-runtime-db`) — onto the `docs/arch/` bundle written by `index`, and writes `docs/arch/runtime-overlay.v1.json` plus its `window.__ARCH_RUNTIME__` sidecar. Spans match by ranked tier (code location or exception frame, normalised HTTP route, database/messaging peer, then service name); `--path-prefix-map SRC=DST` maps instrumented container paths onto repository paths. A run where fewer than 10% of spans match at the code, route or peer tier (service-name matches do not count; an empty input also fails) exits `3` and prints the top unmatched span names. The overlay never changes `graph.json`, the static `docs/arch/` bundle or `flow-viewer.html`, and a re-index resets the sidecar to a `null` stub when no overlay JSON exists.
 
 The v2 viewer loads the overlay through **Load Runtime** (a file picker) or from the `runtime-overlay.v1.js` sidecar, and on an HTTP-served page **Live poll** re-reads `docs/arch/runtime-overlay.v1.json` every 5 seconds. With an overlay loaded, the Runtime layer colours nodes by p95 latency and errors, shows the match tier and error count, draws runtime-only edges as dashed drift, adds exception types and frames to the inspector, and offers trace replay. `arch-indexer serve` is an optional read-only (GET/HEAD) localhost server for live debugging: it serves the docs directory, by default at `http://127.0.0.1:8765/flow-viewer.html`, and can poll Jaeger in memory with `--jaeger`/`--service` and serve the live overlay with `Cache-Control: no-store`. [Section 6.3 of the spec](docs/SPEC.md) owns the overlay and server contract.
 
