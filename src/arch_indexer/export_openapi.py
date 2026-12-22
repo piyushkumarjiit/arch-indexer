@@ -222,6 +222,8 @@ def build_openapi_spec(
     *,
     repo_root: Path | None = None,
     title: str | None = None,
+    # Exported OpenAPI info.version default for user APIs, deliberately decoupled
+    # from arch-indexer's own package version.
     api_version: str = "0.1.0",
     servers: Sequence[str] | None = None,
     include_internal: bool = False,
@@ -314,6 +316,7 @@ def build_openapi_spec(
         title.strip() if isinstance(title, str) and title.strip() else f"{repo_name} API"
     )
     resolved_version = (
+        # Keep "0.1.0" fallback decoupled from arch-indexer's package version.
         api_version.strip() if isinstance(api_version, str) and api_version.strip() else "0.1.0"
     )
 

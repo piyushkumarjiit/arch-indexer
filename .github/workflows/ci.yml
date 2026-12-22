@@ -34,6 +34,72 @@ jobs:
       - name: Run make check
         run: make check
 
+  wheel-smoke:
+    name: wheel-smoke (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - "3.11"
+          - "3.12"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist
+
+      - name: Install built wheel into fresh non-editable venv and smoke test
+        run: |
+          set -euo pipefail
+          tmp_root="$(mktemp -d)"
+          trap 'rm -rf "$tmp_root"' EXIT
+          wheel_path="$(ls -1 dist/arch_indexer-*.whl)"
+          python -m venv "$tmp_root/venv"
+          "$tmp_root/venv/bin/pip" install --upgrade pip
+          "$tmp_root/venv/bin/pip" install "$wheel_path"
+
+          cd "$tmp_root"
+          "$tmp_root/venv/bin/arch-indexer" doctor --format json >/dev/null
+          "$tmp_root/venv/bin/arch-indexer" query "$tmp_root" frameworks --format json >/dev/null
+
+          mkdir -p "$tmp_root/fixture/app" "$tmp_root/cache"
+          printf 'def handler():\n    return "ok"\n' > "$tmp_root/fixture/app/main.py"
+          set +e
+          "$tmp_root/venv/bin/arch-indexer" index "$tmp_root/fixture" --offline --cache-dir "$tmp_root/cache"
+          index_rc=$?
+          set -e
+          test "$index_rc" -eq 0 -o "$index_rc" -eq 2
+          test -s "$tmp_root/fixture/docs/flow-viewer.html"
+
+          "$tmp_root/venv/bin/python" -c '
+          import json
+          import subprocess
+          from importlib import resources
+
+          pkg = resources.files("arch_indexer")
+          assert pkg.joinpath("toolchain.toml").is_file(), "missing toolchain.toml"
+          assert pkg.joinpath("rules/boundaries.toml").is_file(), "missing rules/boundaries.toml"
+
+          req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+          proc = subprocess.run(
+              ["'"$tmp_root"'/venv/bin/arch-indexer", "mcp", "--repo", "'"$tmp_root"'/fixture", "--cache-dir", "'"$tmp_root"'/cache"],
+              input=req,
+              text=True,
+              capture_output=True,
+              check=True,
+          )
+          resp = json.loads(proc.stdout.splitlines()[0])
+          assert resp["id"] == 1 and "result" in resp, resp
+          '
+
   viewer:
     name: viewer (Node)
     runs-on: ubuntu-latest

@@ -1464,6 +1464,8 @@ def build_parser() -> argparse.ArgumentParser:
     export_openapi.add_argument("--title", default=None, help="OpenAPI info.title override")
     export_openapi.add_argument(
         "--api-version",
+        # Exported OpenAPI info.version default for user APIs, deliberately decoupled
+        # from arch-indexer's own package version.
         default="0.1.0",
         help="OpenAPI info.version (default: 0.1.0)",
     )
