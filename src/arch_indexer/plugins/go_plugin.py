@@ -1657,10 +1657,6 @@ class GoPlugin(LanguagePlugin):
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
-            if _is_generated_or_excluded_file(rel_path) and not (
-                include_tests and is_test_path(rel_path)
-            ):
-                continue
             is_mock = _is_mock_go_file(rel_path, src)
             for child in root.named_children:
                 if child.type == "type_declaration":
@@ -1754,10 +1750,6 @@ class GoPlugin(LanguagePlugin):
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
-            if _is_generated_or_excluded_file(rel_path) and not (
-                include_tests and is_test_path(rel_path)
-            ):
-                continue
             imports: dict[str, str] = {}
             for child in root.named_children:
                 if child.type == "import_declaration":
@@ -1811,10 +1803,6 @@ class GoPlugin(LanguagePlugin):
         ret_types: dict[str, str] = {}
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
-                continue
-            if _is_generated_or_excluded_file(rel_path) and not (
-                include_tests and is_test_path(rel_path)
-            ):
                 continue
             imports: dict[str, str] = {}
             raw_imps: dict[str, str] = {}
