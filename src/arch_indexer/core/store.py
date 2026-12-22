@@ -1156,9 +1156,7 @@ class IndexStore:
     def _unit_keyed_tables(self) -> list[TableSpec]:
         return [spec for spec in self._registered_tables().values() if spec.unit_column]
 
-    def _purge_files_in_tx(
-        self, purged: list[str], *, exclude_tables: Iterable[str] = ()
-    ) -> None:
+    def _purge_files_in_tx(self, purged: list[str], *, exclude_tables: Iterable[str] = ()) -> None:
         if not purged:
             return
         excluded = set(exclude_tables)
@@ -1171,9 +1169,7 @@ class IndexStore:
                 params,
             )
 
-    def purge_files(
-        self, paths: Iterable[str], *, exclude_tables: Iterable[str] = ()
-    ) -> list[str]:
+    def purge_files(self, paths: Iterable[str], *, exclude_tables: Iterable[str] = ()) -> list[str]:
         """Delete every row referencing the given file paths from all registered tables.
 
         Returns the sorted list of purged paths. Safe to call with an empty list and
