@@ -1251,6 +1251,235 @@ def _resolve_fastify_file_prefix(
     return _normalize_route_path(*parts) if parts else ""
 
 
+def _collect_factory_object_methods(
+    fn_node: Node,
+    fn_fq: str,
+    source_bytes: bytes,
+    rel_path: str,
+    symbols: list[dict[str, Any]],
+    extras: Callable[[Node], dict[str, Any]],
+) -> None:
+    """Emit ``method`` symbols for object-literal properties returned by a factory function."""
+    body_node = fn_node.child_by_field_name("body")
+    if body_node is None:
+        return
+
+    obj_nodes: list[Node] = []
+    unwrapped_body = _unwrap_ts_value(body_node)
+    if unwrapped_body is not None and unwrapped_body.type == "object":
+        obj_nodes.append(unwrapped_body)
+    elif body_node.type == "statement_block":
+        for stmt in body_node.children:
+            if stmt.type == "return_statement" and stmt.named_children:
+                ret_val = _unwrap_ts_value(stmt.named_children[0])
+                if ret_val is not None and ret_val.type == "object":
+                    obj_nodes.append(ret_val)
+
+    for obj_node in obj_nodes:
+        for prop in obj_node.named_children:
+            prop_name: str | None = None
+            prop_body: Node | None = None
+            if prop.type == "method_definition":
+                name_n = prop.child_by_field_name("name")
+                if name_n is not None:
+                    prop_name = _get_node_text(name_n, source_bytes).strip("'\"`")
+                    prop_body = prop.child_by_field_name("body") or prop
+            elif prop.type == "pair":
+                key_n = prop.child_by_field_name("key")
+                val_n = _unwrap_ts_value(prop.child_by_field_name("value"))
+                if (
+                    key_n is not None
+                    and val_n is not None
+                    and val_n.type
+                    in ("arrow_function", "function_expression", "generator_function")
+                ):
+                    prop_name = _get_node_text(key_n, source_bytes).strip("'\"`")
+                    prop_body = val_n.child_by_field_name("body") or val_n
+            if not prop_name or prop_body is None:
+                continue
+            body_hash = hashlib.sha256(
+                source_bytes[prop_body.start_byte : prop_body.end_byte]
+            ).hexdigest()
+            symbols.append(
+                {
+                    "fqname": f"{fn_fq}.{prop_name}",
+                    "name": prop_name,
+                    "kind": "method",
+                    "file_path": rel_path,
+                    "start_line": prop.start_point[0] + 1,
+                    "end_line": prop.end_point[0] + 1,
+                    "body_sha256": body_hash,
+                    "visibility": "private" if prop_name.startswith("#") else "public",
+                    "decorators_json": "[]",
+                    **extras(prop),
+                }
+            )
+
+
+def _collect_fastify_decorated_factories(
+    parsed_files: list[tuple[str, str, bytes, Any]],
+    known_fqnames: set[str],
+    known_names: dict[str, str],
+    known_files: set[str],
+    ts_resolver: TsConfigResolver | None,
+    barrel_resolver: Callable[[str, str, str], str | None] | None,
+    cjs_defaults: _CjsDefaultResolver | None,
+    singleton_classes: dict[str, str] | None,
+    *,
+    include_tests: bool = False,
+) -> dict[str, str]:
+    """Scan unit files for ``fastify.decorate('<prop>', factoryFn(...))`` and
+    ``interface FastifyInstance { <prop>: ReturnType<typeof factoryFn>; }``.
+    """
+    decorated: dict[str, str] = {}
+    for rel_path, module_name, source_bytes, tree in parsed_files:
+        if not include_tests and is_test_path_for_entrypoints(rel_path):
+            continue
+        if b"decorate" not in source_bytes and b"FastifyInstance" not in source_bytes:
+            continue
+        curr_dir = os.path.dirname(rel_path)
+        local_imports: dict[str, str] = {}
+        local_factory_vars: dict[str, str] = {}
+        root = tree.root_node
+
+        def _resolve_factory_name(
+            raw_name: str,
+            _local_imports: dict[str, str] = local_imports,
+            _module_name: str = module_name,
+        ) -> str | None:
+            cand = _local_imports.get(raw_name)
+            if cand and cand in known_fqnames:
+                return cand
+            mod_cand = f"{_module_name}.{raw_name}"
+            if mod_cand in known_fqnames:
+                return mod_cand
+            known_cand = known_names.get(raw_name)
+            if known_cand and known_cand in known_fqnames:
+                return known_cand
+            return None
+
+        stack: list[Node] = [root]
+        while stack:
+            cur = stack.pop()
+            stack.extend(reversed(cur.children))
+            if cur.type == "import_statement":
+                src_n = cur.child_by_field_name("source")
+                if src_n is None:
+                    continue
+                imp_p = _get_node_text(src_n, source_bytes).strip("'\"`")
+                ok, r_path, mod_key = _resolve_ts_import(imp_p, curr_dir, known_files, ts_resolver)
+                if not ok:
+                    continue
+                spec_nodes, _ = _import_specifiers(cur, source_bytes)
+                for sp in spec_nodes:
+                    name_n = sp.child_by_field_name("name")
+                    alias_n = sp.child_by_field_name("alias")
+                    sym_name = _get_node_text(name_n or sp, source_bytes)
+                    local_name = _get_node_text(alias_n, source_bytes) if alias_n else sym_name
+                    fq = f"{mod_key}.{sym_name}"
+                    if fq not in known_fqnames and barrel_resolver is not None:
+                        fq = barrel_resolver(r_path, mod_key, sym_name) or fq
+                    if local_name and fq in known_fqnames:
+                        local_imports[local_name] = fq
+            elif cur.type == "variable_declarator":
+                req_info = _require_import_info(cur, source_bytes)
+                if req_info is not None:
+                    imp_p, bindings, _ = req_info
+                    ok, r_path, mod_key = _resolve_ts_import(
+                        imp_p, curr_dir, known_files, ts_resolver
+                    )
+                    if ok:
+                        for sym_name, local_name in bindings:
+                            if sym_name is None:
+                                fq = (cjs_defaults or _CjsDefaultResolver(known_fqnames)).resolve(
+                                    mod_key, r_path, local_name, singleton_classes
+                                )
+                            else:
+                                fq = f"{mod_key}.{sym_name}"
+                                if fq not in known_fqnames and barrel_resolver is not None:
+                                    fq = barrel_resolver(r_path, mod_key, sym_name) or fq
+                            if fq in known_fqnames:
+                                local_imports[local_name] = fq
+                    continue
+                name_n = cur.child_by_field_name("name")
+                val_n = _unwrap_ts_value(cur.child_by_field_name("value"))
+                if (
+                    name_n is not None
+                    and name_n.type == "identifier"
+                    and val_n is not None
+                    and val_n.type == "call_expression"
+                ):
+                    fn_n = val_n.child_by_field_name("function")
+                    if fn_n is not None:
+                        fn_txt = _get_node_text(fn_n, source_bytes).strip()
+                        fq = _resolve_factory_name(fn_txt)
+                        if fq:
+                            local_factory_vars[_get_node_text(name_n, source_bytes)] = fq
+            elif cur.type == "call_expression":
+                fn_n = cur.child_by_field_name("function")
+                if fn_n is None or fn_n.type != "member_expression":
+                    continue
+                prop_n = fn_n.child_by_field_name("property")
+                if prop_n is None or _get_node_text(prop_n, source_bytes) != "decorate":
+                    continue
+                args = _arg_nodes(cur.child_by_field_name("arguments"))
+                if len(args) < 2 or args[0].type != "string":
+                    continue
+                prop_name = _get_node_text(args[0], source_bytes).strip("'\"`")
+                if not prop_name:
+                    continue
+                arg1 = _unwrap_ts_value(args[1])
+                factory_fq: str | None = None
+                if arg1 is not None and arg1.type == "call_expression":
+                    inner_fn = arg1.child_by_field_name("function")
+                    if inner_fn is not None:
+                        factory_fq = _resolve_factory_name(
+                            _get_node_text(inner_fn, source_bytes).strip()
+                        )
+                elif arg1 is not None and arg1.type == "identifier":
+                    ident = _get_node_text(arg1, source_bytes).strip()
+                    factory_fq = local_factory_vars.get(ident) or _resolve_factory_name(ident)
+                if factory_fq:
+                    decorated[prop_name] = factory_fq
+            elif cur.type == "interface_declaration":
+                iname_n = cur.child_by_field_name("name")
+                if iname_n is None or _get_node_text(iname_n, source_bytes) != "FastifyInstance":
+                    continue
+                ibody = cur.child_by_field_name("body")
+                if ibody is None:
+                    continue
+                for member in ibody.named_children:
+                    if member.type != "property_signature":
+                        continue
+                    pname_n = member.child_by_field_name("name")
+                    ptype_n = member.child_by_field_name("type")
+                    if pname_n is None or ptype_n is None:
+                        continue
+                    prop_name = _get_node_text(pname_n, source_bytes).strip("'\"`")
+                    if not prop_name:
+                        continue
+                    # Match ReturnType<typeof factoryFn>
+                    for gt in ptype_n.named_children:
+                        if gt.type != "generic_type":
+                            continue
+                        gname_n = gt.child_by_field_name("name")
+                        if gname_n is None or _get_node_text(gname_n, source_bytes) != "ReturnType":
+                            continue
+                        targs = gt.child_by_field_name("type_arguments")
+                        if targs is None:
+                            continue
+                        for targ in targs.named_children:
+                            if targ.type == "type_query":
+                                q_expr = targ.named_children[0] if targ.named_children else None
+                                if q_expr is not None:
+                                    factory_fq = _resolve_factory_name(
+                                        _get_node_text(q_expr, source_bytes).strip()
+                                    )
+                                    if factory_fq:
+                                        decorated[prop_name] = factory_fq
+    return decorated
+
+
 def _collect_fastify_file_context(
     root: Node, source_bytes: bytes
 ) -> tuple[set[str], set[tuple[int, int]]]:
@@ -3737,6 +3966,9 @@ class TypeScriptPlugin(LanguagePlugin):
                                 **extras(child),
                             }
                         )
+                        _collect_factory_object_methods(
+                            child, fqname, source_bytes, rel_path, symbols, extras
+                        )
 
                 elif child.type == "method_definition":
                     name_node = child.child_by_field_name("name")
@@ -3798,6 +4030,9 @@ class TypeScriptPlugin(LanguagePlugin):
                                         "decorators_json": "[]",
                                         **extras(decl),
                                     }
+                                )
+                                _collect_factory_object_methods(
+                                    val_node, fqname, source_bytes, rel_path, symbols, extras
                                 )
                             elif (
                                 is_module_scope
@@ -4166,6 +4401,17 @@ class TypeScriptPlugin(LanguagePlugin):
         fastify_autoload = _extract_fastify_autoload_config(
             parsed_files, include_tests=include_tests
         )
+        decorated_factories = _collect_fastify_decorated_factories(
+            parsed_files,
+            known_fqnames,
+            known_names,
+            known_files,
+            ts_resolver,
+            _barrel_resolver,
+            cjs_defaults,
+            singleton_classes,
+            include_tests=include_tests,
+        )
         express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
         express_export_aliases: dict[tuple[str, str], str] = {}
 
@@ -4187,6 +4433,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 nextjs_cache=nextjs_cache,
                 nest_bootstrap=nest_bootstrap,
                 fastify_autoload=fastify_autoload,
+                decorated_factories=decorated_factories,
                 singleton_classes=singleton_classes,
                 class_bases=class_bases,
                 barrel_resolver=_barrel_resolver,
@@ -4245,6 +4492,7 @@ class TypeScriptPlugin(LanguagePlugin):
         nextjs_cache: dict[Path, Path | None] | None = None,
         nest_bootstrap: _NestBootstrapConfig | None = None,
         fastify_autoload: _FastifyAutoloadConfig | None = None,
+        decorated_factories: dict[str, str] | None = None,
         singleton_classes: dict[str, str] | None = None,
         class_bases: dict[str, list[str]] | None = None,
         barrel_resolver: Callable[[str, str, str], str | None] | None = None,
@@ -4266,6 +4514,7 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         create_root_vars: set[str] = set()
         this_fields: dict[str, str] = {}
+        fastify_decorated_vars: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
         handled_require_calls: set[tuple[int, int]] = set()
         curr_dir = os.path.dirname(rel_path)
@@ -4371,6 +4620,17 @@ class TypeScriptPlugin(LanguagePlugin):
                         cand = f"{singleton_classes[base_fq]}.{m_rest}"
                         if cand in known_fqnames:
                             target_fqname = cand
+
+            if target_fqname not in known_fqnames and decorated_factories and "." in fn_text:
+                d_parts = fn_text.split(".")
+                if len(d_parts) >= 3 and d_parts[-2] in decorated_factories:
+                    cand = f"{decorated_factories[d_parts[-2]]}.{d_parts[-1]}"
+                    if cand in known_fqnames:
+                        target_fqname = cand
+                elif len(d_parts) == 2 and d_parts[0] in fastify_decorated_vars:
+                    cand = f"{fastify_decorated_vars[d_parts[0]]}.{d_parts[1]}"
+                    if cand in known_fqnames:
+                        target_fqname = cand
 
             tok = callee_token_node(fn_node)
             references.append(
@@ -4635,6 +4895,25 @@ class TypeScriptPlugin(LanguagePlugin):
                         express_receivers.add(express_receiver)
                 name_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
+                if (
+                    decorated_factories
+                    and name_node is not None
+                    and name_node.type == "object_pattern"
+                    and val_node is not None
+                ):
+                    for pat in name_node.named_children:
+                        if pat.type == "shorthand_property_identifier_pattern":
+                            prop_name = _get_node_text(pat, source_bytes)
+                            if prop_name in decorated_factories:
+                                fastify_decorated_vars[prop_name] = decorated_factories[prop_name]
+                        elif pat.type == "pair_pattern":
+                            k_n = pat.child_by_field_name("key")
+                            v_n = pat.child_by_field_name("value")
+                            if k_n is not None and v_n is not None and v_n.type == "identifier":
+                                prop_name = _get_node_text(k_n, source_bytes)
+                                local_v = _get_node_text(v_n, source_bytes)
+                                if prop_name in decorated_factories:
+                                    fastify_decorated_vars[local_v] = decorated_factories[prop_name]
                 if (
                     name_node is not None
                     and name_node.type == "identifier"
