@@ -43,6 +43,7 @@ from arch_indexer.core.spec_openapi import (
 )
 from arch_indexer.core.spec_proto import ProtoRouteSource
 from arch_indexer.core.symbol_roles import classify_symbol_roles
+from arch_indexer.core.toolchain import is_python_config_file
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
     _CALLBACK_LANGUAGES,
@@ -1062,6 +1063,9 @@ def run_index(
                         continue
                     owner = claimed_files.get(rel)
                     if owner is not None:
+                        if u.language == "infra" and is_python_config_file(rel):
+                            deduped_files.append(f)
+                            continue
                         sys.stderr.write(
                             f"Warning: duplicate unit ownership for {rel}: "
                             f"kept {owner}, dropped from {u.unit_id}\n"
@@ -1257,7 +1261,12 @@ def run_index(
                 plan.file_records = []
                 plan.symbol_records = []
                 continue
-            store.purge_files(plan.changed_rel_paths)
+            purge_paths = (
+                [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
+                if plan.plugin.name == "infra"
+                else plan.changed_rel_paths
+            )
+            store.purge_files(purge_paths)
 
             if plan.action == "partial_tier2":
                 prev_u = prev_units[plan.unit.unit_id]

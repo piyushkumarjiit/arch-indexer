@@ -235,6 +235,14 @@ def is_config_binding_file(rel_path: str) -> bool:
     return any(fnmatch.fnmatch(basename, pat) for pat in _CONFIG_PATTERNS)
 
 
+def is_python_config_file(rel_path: str) -> bool:
+    """Return True if ``rel_path`` is a non-test Python settings/config file."""
+    if is_fixture_path(rel_path):
+        return False
+    basename = os.path.basename(rel_path).lower()
+    return fnmatch.fnmatch(basename, "*settings*.py") or fnmatch.fnmatch(basename, "*config*.py")
+
+
 _GATEWAY_CONFIG_BASENAMES = (
     "vite.config.js",
     "vite.config.ts",
@@ -278,6 +286,7 @@ def is_infra_file(rel_path: str, *, full_path: Path | None = None) -> bool:
         or fnmatch.fnmatch(rel_path, ".github/workflows/*.yaml")
         or is_sql_migration_file(rel_path)
         or is_config_binding_file(rel_path)
+        or is_python_config_file(rel_path)
         or is_gateway_config_file(rel_path, full_path=full_path)
     ):
         return True
