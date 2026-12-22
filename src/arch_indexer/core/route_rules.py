@@ -2712,6 +2712,7 @@ def _extract_event_listener_pack(
                 continue
             py_trees[fp] = tree
             py_consts_by_fp[fp] = _collect_py_list_consts(tree, fp)
+
         def _resolve_py_from_module(
             cur_fp: str, cur_mod: str, level: int, stmt_mod: str | None
         ) -> str | None:
