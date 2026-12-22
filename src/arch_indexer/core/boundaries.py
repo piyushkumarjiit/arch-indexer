@@ -977,6 +977,7 @@ def _repository_stores(
     eco_by_file: dict[str, str | None],
     boundaries: dict[str, dict[str, Any]],
     skipped_files: list[dict[str, Any]] | None = None,
+    unresolved_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Propagate datastore classifications across in-repo repository interfaces."""
     direct_evidence = _snapshot_direct_store_evidence(boundaries)
@@ -1055,10 +1056,10 @@ def _repository_stores(
                 vector_entities.add(sym["name"])
                 vector_entities.add(sym["fqname"])
 
-    # Repositories: in-repo types extending/implementing an external datastore base.
+    # Repositories: in-repo types extending/implementing/embedding an external datastore base.
     repo_stores: dict[str, list[tuple[str, str, str, str, str]]] = {}
     for rel in symbol_relations:
-        if rel.get("kind") not in ("implements", "extends"):
+        if rel.get("kind") not in ("implements", "extends", "embeds"):
             continue
         from_fq = rel.get("source_fqname") or ""
         to_fq = rel.get("target_fqname") or ""
@@ -1098,15 +1099,92 @@ def _repository_stores(
             pgv = ("datastore", "vector_store", "pgvector", "pgvector", "builtin:pgvector")
             repo_stores[from_fq].append(pgv)
 
+    # Java @Mapper (MyBatis) and @Cacheable/@CachePut/@CacheEvict (Spring Cache) seeding.
+    imports_by_file: dict[str, set[str]] = {}
+    for row in ref_rows:
+        if row.get("ref_kind") == "import" and row.get("file_path") and row.get("symbol_fqname"):
+            imports_by_file.setdefault(row["file_path"], set()).add(str(row["symbol_fqname"]))
+    for row in unresolved_rows or ():
+        if (
+            row.get("ref_kind") in (None, "import")
+            and row.get("file_path")
+            and row.get("raw_symbol")
+        ):
+            imports_by_file.setdefault(row["file_path"], set()).add(str(row["raw_symbol"]))
+
+    annotation_candidates: list[dict[str, Any]] = []
+    for sym in symbol_rows:
+        raw_decs = sym.get("decorators_json")
+        if not raw_decs:
+            continue
+        try:
+            decs = json.loads(raw_decs) if isinstance(raw_decs, str) else raw_decs
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(decs, list) or not decs:
+            continue
+        ann_names = {str(dec).strip().lstrip("@").split("(", 1)[0].strip() for dec in decs if dec}
+        fp = sym["file_path"]
+        line_no = int(sym["start_line"])
+        file_imports = imports_by_file.get(fp, ())
+        if (
+            sym.get("kind") in ("interface", "class")
+            and ann_names & {"Mapper", "org.apache.ibatis.annotations.Mapper"}
+            and any(
+                imp.startswith(("org.apache.ibatis.", "org.mybatis."))
+                or imp in ("org.apache.ibatis", "org.mybatis")
+                for imp in file_imports
+            )
+        ):
+            mybatis_cls = ("datastore", "sql", "mybatis", "MyBatis", "builtin:maven.mybatis")
+            fq = sym["fqname"]
+            if mybatis_cls not in repo_stores.get(fq, ()):
+                repo_stores.setdefault(fq, []).append(mybatis_cls)
+            _record_boundary_evidence(boundaries, mybatis_cls, fp, line_no)
+
+        if (
+            sym.get("kind") in ("method", "class", "interface")
+            and ann_names
+            & {
+                "Cacheable",
+                "CachePut",
+                "CacheEvict",
+                "org.springframework.cache.annotation.Cacheable",
+                "org.springframework.cache.annotation.CachePut",
+                "org.springframework.cache.annotation.CacheEvict",
+            }
+            and any(
+                imp.startswith("org.springframework.cache.") or imp == "org.springframework.cache"
+                for imp in file_imports
+            )
+        ):
+            cache_cls = (
+                "datastore",
+                "cache",
+                "cache",
+                "Spring Cache",
+                "builtin:org.springframework.cache",
+            )
+            _record_boundary_evidence(boundaries, cache_cls, fp, line_no)
+            if sym.get("kind") == "method":
+                annotation_candidates.append(
+                    _boundary_candidate(sym["fqname"], cache_cls, fp, line_no, "@Cacheable")
+                )
+
     if not repo_stores:
-        return _in_repo_store_wrappers(
-            symbol_rows,
-            symbols_by_fqname,
-            symbols_by_file,
-            ref_rows,
-            boundaries=boundaries,
-            direct_evidence=direct_evidence,
+        candidates = list(annotation_candidates)
+        candidates.extend(
+            _in_repo_store_wrappers(
+                symbol_rows,
+                symbols_by_fqname,
+                symbols_by_file,
+                ref_rows,
+                symbol_relations=symbol_relations,
+                boundaries=boundaries,
+                direct_evidence=direct_evidence,
+            )
         )
+        return candidates
 
     # Collect methods declared directly on repository types and inherited repository calls.
     method_to_repo: dict[str, str] = {}
@@ -1195,7 +1273,7 @@ def _repository_stores(
                 return type_fq
         return None
 
-    candidates: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = list(annotation_candidates)
     for row in ref_rows:
         if row.get("ref_kind") != "call":
             continue
@@ -1250,6 +1328,7 @@ def _repository_stores(
             symbols_by_fqname,
             symbols_by_file,
             ref_rows,
+            symbol_relations=symbol_relations,
             boundaries=boundaries,
             direct_evidence=direct_evidence,
             exclude_types=set(repo_stores),
@@ -1270,6 +1349,15 @@ _STORE_VAR_EXACT = frozenset(
         "storage",
         "kv",
         "cache",
+        "prisma",
+        "knex",
+        "redis",
+        "clickhouse",
+        "mongo",
+        "mongoose",
+        "client",
+        "datasource",
+        "sequelize",
     }
 )
 _STORE_VAR_SUFFIXES = ("_db", "db", "_store", "store", "_pool", "pool")
@@ -1333,12 +1421,30 @@ def _snapshot_direct_store_evidence(
     return snapshot
 
 
+def _is_store_var_for_files(name: str, file_stores: list[tuple[str, str, str, str, str]]) -> bool:
+    if not _is_store_var_name(name):
+        return False
+    return not (
+        name.lower() == "client" and not any(item[1] != "filesystem" for item in file_stores)
+    )
+
+
+def _merge_store_items(
+    dst: list[tuple[str, str, str, str, str]],
+    src: Iterable[tuple[str, str, str, str, str]],
+) -> None:
+    for item in src:
+        if item not in dst:
+            dst.append(item)
+
+
 def _in_repo_store_wrappers(
     symbol_rows: list[dict[str, Any]],
     symbols_by_fqname: dict[str, dict[str, Any]],
     symbols_by_file: dict[str, list[dict[str, Any]]],
     ref_rows: list[dict[str, Any]],
     *,
+    symbol_relations: list[dict[str, Any]] | None = None,
     boundaries: dict[str, dict[str, Any]],
     direct_evidence: dict[str, set[str]] | None = None,
     exclude_types: set[str] | None = None,
@@ -1397,6 +1503,47 @@ def _in_repo_store_wrappers(
     if not stores_by_file:
         return []
 
+    # Aggregate method-level store evidence onto enclosing types, then propagate
+    # across in-repo embeds/extends/implements edges up to 2 hops.
+    for sym in symbol_rows:
+        if sym["kind"] not in ("class", "struct", "interface"):
+            continue
+        fq = sym["fqname"]
+        prefix = fq + "."
+        agg = stores_by_symbol.setdefault(fq, [])
+        for sym_fq, cls_list in list(stores_by_symbol.items()):
+            if sym_fq.startswith(prefix):
+                _merge_store_items(agg, cls_list)
+        if not agg:
+            stores_by_symbol.pop(fq, None)
+
+    if symbol_relations:
+        for _hop in range(2):
+            changed = False
+            for rel in symbol_relations:
+                if rel.get("kind") not in ("embeds", "extends", "implements"):
+                    continue
+                src = rel.get("source_fqname") or ""
+                tgt = rel.get("target_fqname") or ""
+                if src not in symbols_by_fqname or tgt not in symbols_by_fqname:
+                    continue
+                if tgt in stores_by_symbol:
+                    before = len(stores_by_symbol.get(src, ()))
+                    _merge_store_items(stores_by_symbol.setdefault(src, []), stores_by_symbol[tgt])
+                    if len(stores_by_symbol[src]) > before:
+                        changed = True
+                if (
+                    rel.get("kind") == "implements"
+                    and symbols_by_fqname[tgt].get("kind") == "interface"
+                    and src in stores_by_symbol
+                ):
+                    before = len(stores_by_symbol.get(tgt, ()))
+                    _merge_store_items(stores_by_symbol.setdefault(tgt, []), stores_by_symbol[src])
+                    if len(stores_by_symbol[tgt]) > before:
+                        changed = True
+            if not changed:
+                break
+
     excluded = exclude_types or set()
     store_types: dict[str, list[tuple[str, str, str, str, str]]] = {}
     store_types_by_lang_name: dict[tuple[str, str], list[str]] = {}
@@ -1431,15 +1578,21 @@ def _in_repo_store_wrappers(
             mod_to_store_file.setdefault(sym["fqname"].rsplit(".", 1)[0], fp)
 
     store_vars: dict[str, tuple[str, list[tuple[str, str, str, str, str]]]] = {}
+    store_factories: dict[str, tuple[str, list[tuple[str, str, str, str, str]]]] = {}
     for sym in symbol_rows:
-        if sym["kind"] not in ("variable", "field", "constant"):
-            continue
         fp = sym["file_path"]
-        if fp not in stores_by_file or not _is_store_var_name(sym["name"]):
-            continue
-        store_vars[sym["fqname"]] = (fp, stores_by_file[fp])
+        kind = sym["kind"]
+        if kind in ("variable", "field", "constant"):
+            if fp not in stores_by_file:
+                continue
+            file_stores = stores_by_file[fp]
+            if not _is_store_var_for_files(sym["name"], file_stores):
+                continue
+            store_vars[sym["fqname"]] = (fp, file_stores)
+        elif kind == "function" and sym["fqname"] in stores_by_symbol:
+            store_factories[sym["fqname"]] = (fp, stores_by_symbol[sym["fqname"]])
 
-    if not store_types and not store_vars and not mod_to_store_file:
+    if not store_types and not store_vars and not store_factories and not mod_to_store_file:
         return []
 
     imported_by_file: dict[str, dict[str, list[str]]] = {}
@@ -1463,17 +1616,41 @@ def _in_repo_store_wrappers(
             # ``app.todo_store.TodoStore(...)``, whose fqname is dotted).
             if symbols_by_fqname[target_fq]["file_path"] != fp:
                 matched_stores = store_types[target_fq]
+        elif target_fq in store_factories and store_factories[target_fq][0] != fp:
+            matched_stores = store_factories[target_fq][1]
         elif "." in target_fq:
             owner = target_fq.rsplit(".", 1)[0]
             if owner in store_vars and store_vars[owner][0] != fp:
                 matched_stores = store_vars[owner][1]
             elif owner in store_types and symbols_by_fqname[owner]["file_path"] != fp:
                 matched_stores = stores_by_symbol.get(target_fq) or store_types[owner]
-            elif "." in owner:
-                mod_prefix, _, var_name = owner.rpartition(".")
-                mod_file = mod_to_store_file.get(mod_prefix)
-                if mod_file and mod_file != fp and _is_store_var_name(var_name):
-                    matched_stores = stores_by_file[mod_file]
+            else:
+                # Handle chained client calls like ``prisma.website.findUnique`` where
+                # a dotted prefix of ``owner`` is an exported store singleton.
+                prefix = owner
+                while "." in prefix:
+                    prefix = prefix.rsplit(".", 1)[0]
+                    if prefix in store_vars and store_vars[prefix][0] != fp:
+                        matched_stores = store_vars[prefix][1]
+                        break
+                if matched_stores is None and "." in owner:
+                    mod_prefix, _, var_name = owner.rpartition(".")
+                    mod_file = mod_to_store_file.get(mod_prefix)
+                    if (
+                        mod_file
+                        and mod_file != fp
+                        and _is_store_var_for_files(var_name, stores_by_file[mod_file])
+                    ):
+                        matched_stores = stores_by_file[mod_file]
+                if matched_stores is None:
+                    head = target_fq.split(".", 1)[0]
+                    for imp_fq in imported_by_file.get(fp, {}).get(head, ()):
+                        if imp_fq in store_vars and store_vars[imp_fq][0] != fp:
+                            matched_stores = store_vars[imp_fq][1]
+                            break
+                        if imp_fq in store_types and symbols_by_fqname[imp_fq]["file_path"] != fp:
+                            matched_stores = store_types[imp_fq]
+                            break
         else:
             lang = _file_lang_group(fp)
             imported_fqs = imported_by_file.get(fp, {}).get(target_fq, ())
@@ -1513,3 +1690,132 @@ def _in_repo_store_wrappers(
                 )
 
     return candidates
+
+
+_CONCRETE_SQL_DIALECTS = frozenset(
+    {"sqlite", "postgres", "mysql", "mariadb", "hsqldb", "h2", "oracle", "sqlserver"}
+)
+_GENERIC_SQL_CANONICALS = frozenset(
+    {
+        "gorm",
+        "jpa",
+        "sqlalchemy",
+        "django-orm",
+        "knex",
+        "typeorm",
+        "prisma",
+        "mybatis",
+        "sql",
+        "jdbc",
+        "sqlx",
+    }
+)
+
+
+def _unit_for_path(
+    file_path: str,
+    unit_by_file: dict[str, str],
+    dir_prefixes: list[tuple[str, str]],
+) -> str:
+    if file_path in unit_by_file:
+        return unit_by_file[file_path]
+    for prefix, unit_id in dir_prefixes:
+        if file_path.startswith(prefix):
+            return unit_id
+    return ""
+
+
+def _propagate_configured_sql_dialect(
+    boundaries: dict[str, dict[str, Any]],
+    boundary_candidates: list[dict[str, Any]],
+    *,
+    file_rows: list[dict[str, Any]],
+) -> None:
+    """Co-attribute all configured concrete SQL dialects of a unit onto generic SQL/ORM sites."""
+    unit_by_file = {
+        row["path"]: str(row["unit_id"])
+        for row in file_rows
+        if row.get("path") and row.get("unit_id")
+    }
+    dir_to_units: dict[str, set[str]] = {}
+    for fp, unit_id in unit_by_file.items():
+        parent = _parent_dir(fp)
+        while parent:
+            dir_to_units.setdefault(parent + "/", set()).add(unit_id)
+            parent = _parent_dir(parent)
+    dir_prefixes = sorted(
+        ((prefix, next(iter(units))) for prefix, units in dir_to_units.items() if len(units) == 1),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+
+    unit_dialects: dict[str, list[str]] = {}
+    repo_dialects: list[str] = []
+    concrete_sites: set[tuple[str, str]] = set()
+    for dialect in sorted(_CONCRETE_SQL_DIALECTS):
+        bid = _boundary_id("datastore", dialect)
+        rec = boundaries.get(bid)
+        if not rec or not rec.get("evidence"):
+            continue
+        rule_ids = rec.get("rule_ids") or ()
+        if rule_ids and all(str(rid).startswith("builtin:sql_dialect.") for rid in rule_ids):
+            continue
+        if dialect not in repo_dialects:
+            repo_dialects.append(dialect)
+        for ev in rec["evidence"]:
+            fp, sep, line_str = str(ev).rpartition(":")
+            if not sep:
+                fp, line_str = str(ev), ""
+            concrete_sites.add((fp, line_str))
+            unit_id = _unit_for_path(fp, unit_by_file, dir_prefixes)
+            if unit_id:
+                dlist = unit_dialects.setdefault(unit_id, [])
+                if dialect not in dlist:
+                    dlist.append(dialect)
+
+    if not repo_dialects:
+        return
+
+    for cand in boundary_candidates:
+        if cand.get("canonical") in _CONCRETE_SQL_DIALECTS:
+            concrete_sites.add((str(cand.get("file") or ""), str(int(cand.get("line") or 0))))
+
+    for rec in list(boundaries.values()):
+        if (
+            rec.get("boundary") != "datastore"
+            or rec.get("canonical") not in _GENERIC_SQL_CANONICALS
+        ):
+            continue
+        for ev in list(rec.get("evidence") or ()):
+            fp, sep, line_str = str(ev).rpartition(":")
+            if not sep:
+                fp, line_str = str(ev), ""
+            if (fp, line_str) in concrete_sites:
+                continue
+            unit_id = _unit_for_path(fp, unit_by_file, dir_prefixes)
+            dialects = unit_dialects.get(unit_id) or repo_dialects
+            for dialect in dialects:
+                boundaries[_boundary_id("datastore", dialect)]["evidence"].add(str(ev))
+
+    seen_candidates = {
+        (c.get("source_fqname"), c.get("target"), c.get("file"), int(c.get("line") or 0))
+        for c in boundary_candidates
+    }
+    for cand in list(boundary_candidates):
+        if cand.get("canonical") not in _GENERIC_SQL_CANONICALS:
+            continue
+        fp = str(cand.get("file") or "")
+        line = int(cand.get("line") or 0)
+        if (fp, str(line)) in concrete_sites:
+            continue
+        unit_id = _unit_for_path(fp, unit_by_file, dir_prefixes)
+        dialects = unit_dialects.get(unit_id) or repo_dialects
+        for dialect in dialects:
+            target_id = _boundary_id("datastore", dialect)
+            key = (cand.get("source_fqname"), target_id, fp, line)
+            if key not in seen_candidates:
+                seen_candidates.add(key)
+                boundary_candidates.append(
+                    {**cand, "target": target_id, "canonical": dialect, "boundary_kind": "sql"}
+                )
+            boundaries[target_id]["evidence"].add(f"{fp}:{line}")

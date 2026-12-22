@@ -24,6 +24,7 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _extract_vector_tables_from_sql,
     _graph_token_classifier,
     _java_send_wrapper_candidates,
+    _propagate_configured_sql_dialect,
     _repository_stores,
     collect_call_arg_site_overrides,
 )
@@ -2281,6 +2282,7 @@ def build_graph(
         eco_by_file=eco_by_file,
         boundaries=boundaries,
         skipped_files=boundary_scan_skipped,
+        unresolved_rows=unresolved_rows,
     )
     boundary_candidates.extend(repo_candidates)
     boundary_candidates.extend(
@@ -2379,6 +2381,7 @@ def build_graph(
             merged = boundaries.setdefault(boundary_id, record)
             merged["evidence"].update(record["evidence"])
             merged.setdefault("rule_ids", set()).update(record.get("rule_ids", ()))
+    _propagate_configured_sql_dialect(boundaries, boundary_candidates, file_rows=file_rows)
 
     # Prune ext:http if every ext:http candidate was retargeted to a sidecar, ext:host:*,
     # or ext:cfg:* and no other ext:http evidence remained from unbound files.
