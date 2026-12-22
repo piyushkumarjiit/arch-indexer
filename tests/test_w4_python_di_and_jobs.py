@@ -408,11 +408,15 @@ q2 = QueueConfig(tasks=ADD_TASKS)
 
 
 def test_root_package_prefixed_import_resolves_call_edges(tmp_path: Path) -> None:
-    """Root-package-prefixed imports resolve via resolve_django_module without shadowing external refs."""
+    """Root-package-prefixed imports resolve via resolve_django_module.
+
+    External refs must not be shadowed by same-named local definitions.
+    """
     repo = tmp_path / "repo"
     (repo / "archivebox" / "api").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
-        '[project]\nname = "archivebox"\n\n[tool.setuptools.packages.find]\nwhere = ["archivebox"]\n',
+        '[project]\nname = "archivebox"\n\n'
+        '[tool.setuptools.packages.find]\nwhere = ["archivebox"]\n',
         encoding="utf-8",
     )
     (repo / "archivebox" / "__init__.py").write_text("", encoding="utf-8")
@@ -461,7 +465,7 @@ def call_local() -> None:
         imp_targets = {
             r[0]
             for r in store.conn.execute(
-                'SELECT symbol_fqname FROM "references" WHERE ref_kind = \'import\''
+                "SELECT symbol_fqname FROM \"references\" WHERE ref_kind = 'import'"
             ).fetchall()
         }
         unresolved_imports = {

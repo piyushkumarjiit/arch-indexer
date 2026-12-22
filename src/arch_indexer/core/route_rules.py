@@ -2302,9 +2302,7 @@ def _collect_py_list_consts(
     fp: str | None,
     initial_consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
 ) -> dict[str, list[tuple[str, str | None]]]:
-    consts: dict[str, list[tuple[str, str | None]]] = (
-        dict(initial_consts) if initial_consts else {}
-    )
+    consts: dict[str, list[tuple[str, str | None]]] = dict(initial_consts) if initial_consts else {}
     for stmt in tree.body:
         val: ast.AST | None = None
         names: list[str] = []
