@@ -802,13 +802,13 @@ def _build_source_excerpts(
     candidates: list[tuple[str, int, int, str]] = []
     if db_conn is not None:
         sql = (
-            "SELECT s.file_path, s.line_number, COALESCE(s.end_line, s.line_number), s.fqname, "
+            "SELECT s.file_path, s.start_line, COALESCE(s.end_line, s.start_line), s.fqname, "
             "COUNT(r.id) AS ref_count "
             "FROM symbols s "
             'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
             "WHERE s.file_path IN (SELECT value FROM json_each(?)) "
-            "GROUP BY s.fqname, s.file_path, s.line_number, s.end_line "
-            "ORDER BY ref_count DESC, s.file_path ASC, s.line_number ASC "
+            "GROUP BY s.fqname, s.file_path, s.start_line, s.end_line "
+            "ORDER BY ref_count DESC, s.file_path ASC, s.start_line ASC "
             "LIMIT ?"
         )
         try:

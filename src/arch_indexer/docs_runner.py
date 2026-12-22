@@ -35,8 +35,9 @@ _DESCRIBE_SYSTEM = (
     "Cite only verified file:line locations from the packet targets."
 )
 _PACKET_SYSTEM = (
-    "Write accurate technical architecture docs in Markdown using exact YAML front-matter, "
-    "<!-- SECTION:<id>:START/END --> markers, and <!-- AUTO-DIAGRAM:<id>:START/END --> blocks. "
+    "Write accurate technical architecture docs in Markdown using exact YAML front-matter and "
+    "<!-- SECTION:<id>:START/END --> markers. Do not emit <!-- AUTO-DIAGRAM:... --> markers or "
+    "Mermaid code blocks; diagram slots are owned and injected by the canonical document. "
     "Follow check-style rules (active voice, present tense, concise sentences) and cite only "
     "real file:line locations from source_excerpts with [^n] footnotes."
 )
@@ -171,8 +172,9 @@ def _build_packet_prompt(
         "  ---\n"
         "- Wrap each section in <!-- SECTION:<id>:START --> ... <!-- SECTION:<id>:END -->; "
         "no prose outside SECTION markers.\n"
-        f"- AUTO-DIAGRAM placeholders (for pre_rendered_diagram_ids={json.dumps(diagram_ids)}): "
-        "<!-- AUTO-DIAGRAM:<id>:START --> and <!-- AUTO-DIAGRAM:<id>:END -->.\n"
+        f"- Do NOT emit <!-- AUTO-DIAGRAM:... --> markers or ```mermaid code blocks "
+        f"(pre_rendered_diagram_ids={json.dumps(diagram_ids)} are owned and injected by the "
+        "canonical document during assembly).\n"
         "- check-style: active voice (STYLE-05), present tense (STYLE-07), direct verbs "
         "(STYLE-10), no filler/vague qualifiers (STYLE-08) or ambiguous modals (STYLE-09), "
         "<=25 words/sentence descriptive (<=20 procedural), <=6 sentences/paragraph "

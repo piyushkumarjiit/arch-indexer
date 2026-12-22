@@ -514,8 +514,12 @@ def test_packet_payload_emits_cited_files_and_masked_source_excerpts(tmp_path: P
     repo = tmp_path / "repo_excerpts"
     _create_sample_repo(repo)
     secret_val = "ghp" + "_" + "1234567890abcdefghij1234567890"
+    padding = "\n" * 15
     (repo / "app.py").write_text(
-        (repo / "app.py").read_text(encoding="utf-8") + f'\nAPI_TOKEN = "{secret_val}"\n',
+        (repo / "app.py").read_text(encoding="utf-8")
+        + padding
+        + "def get_api_token() -> str:\n"
+        + f'    return "{secret_val}"\n',
         encoding="utf-8",
     )
     cache_dir = tmp_path / "cache_excerpts"
@@ -531,6 +535,10 @@ def test_packet_payload_emits_cited_files_and_masked_source_excerpts(tmp_path: P
         excerpts = pkt.get("source_excerpts") or []
         assert excerpts
         assert all(re.match(r"^[^:]+:\d+-\d+$", ex.get("span", "")) for ex in excerpts)
+        symbol_excerpts = [ex for ex in excerpts if ex.get("symbol")]
+        assert symbol_excerpts
+        assert any(int(ex["start_line"]) > 20 for ex in symbol_excerpts)
+        assert any(ex.get("symbol", "").endswith("get_api_token") for ex in symbol_excerpts)
         combined = "\n".join(ex.get("text", "") for ex in excerpts)
         assert re.search(r"^\d+:\s", combined, re.MULTILINE)
         assert secret_val not in combined
@@ -544,7 +552,9 @@ def test_docs_generate_prompt_schema_masked_excerpts_and_clean_repo(tmp_path: Pa
     _create_sample_repo(repo)
     secret_val = "sk" + "-ant-" + "secret1234567890abcdefghij"
     (repo / "app.py").write_text(
-        (repo / "app.py").read_text(encoding="utf-8") + f'\nANTHROPIC_KEY = "{secret_val}"\n',
+        (repo / "app.py").read_text(encoding="utf-8")
+        + "\ndef get_anthropic_key() -> str:\n"
+        + f'    return "{secret_val}"\n',
         encoding="utf-8",
     )
     cache_dir = tmp_path / "cache_clean"
@@ -586,7 +596,9 @@ def test_docs_generate_prompt_schema_masked_excerpts_and_clean_repo(tmp_path: Pa
     assert packet_prompts
     for prompt in packet_prompts:
         assert "YAML front-matter" in prompt
-        assert "AUTO-DIAGRAM" in prompt
+        assert "Do NOT emit <!-- AUTO-DIAGRAM" in prompt
+        assert "Do not emit <!-- AUTO-DIAGRAM" in prompt
+        assert "```mermaid" in prompt
         assert "check-style" in prompt
         if '"assigned_modules": []' not in prompt:
             assert re.search(r"app\.py:\d+-\d+", prompt)
