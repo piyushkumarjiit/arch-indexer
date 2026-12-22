@@ -1658,7 +1658,7 @@ class GoPlugin(LanguagePlugin):
             parents: dict[str, list[tuple[str, str]]] = {}
             factory: dict[str, str] = {}
             inits: dict[str, str] = {}
-            fwd_calls: list[tuple[str, str]] = []
+            fwd_calls: list[tuple[str, str, str]] = []
 
             def walk(
                 node: Node,
@@ -1671,7 +1671,7 @@ class GoPlugin(LanguagePlugin):
                 parents: dict[str, list[tuple[str, str]]] = parents,
                 factory: dict[str, str] = factory,
                 inits: dict[str, str] = inits,
-                fwd_calls: list[tuple[str, str]] = fwd_calls,
+                fwd_calls: list[tuple[str, str, str]] = fwd_calls,
             ) -> None:
                 def ev(n: Node) -> str | None:
                     return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
@@ -1759,10 +1759,19 @@ class GoPlugin(LanguagePlugin):
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
                     recv, _, mname = text(fn_node, src).rpartition(".")
-                    up = router_of(fn_node.child_by_field_name("operand")) or recv
+                    op_node = fn_node.child_by_field_name("operand")
+                    up = router_of(op_node) or recv
+                    op_gp = group_prefix(op_node)
                     args = _arg_nodes(node.child_by_field_name("arguments"))
-                    if mname in ("Route", "Group") and args and args[-1].type == "func_literal":
-                        sub = ev(args[0]) if mname == "Route" and len(args) >= 2 else ""
+                    if (
+                        (
+                            (mname == "Route" and len(args) == 2)
+                            or (mname == "Group" and len(args) == 1)
+                        )
+                        and args[-1].type == "func_literal"
+                    ):
+                        sub = ev(args[0]) if mname == "Route" else ""
+                        sub_p = _join_route(op_gp, sub or "") if op_gp else (sub or "")
                         params = args[-1].child_by_field_name("parameters")
                         pids = [
                             c
@@ -1771,7 +1780,7 @@ class GoPlugin(LanguagePlugin):
                             if c.type == "identifier"
                         ]
                         if pids:
-                            link(f"{text(pids[0], src)}@{pids[0].start_byte}", up, sub or "")
+                            link(f"{text(pids[0], src)}@{pids[0].start_byte}", up, sub_p)
                         walk(args[-1], scope, ltypes)
                         return
                     pair = (0, 1) if mname == "Mount" else None
@@ -1786,11 +1795,12 @@ class GoPlugin(LanguagePlugin):
                             key = f"@{handler.start_byte}"
                             if (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
                                 factory[key] = t
-                        link(key, up if mname == "Mount" else "", p)
+                        mount_p = _join_route(op_gp, p) if (mname == "Mount" and op_gp) else p
+                        link(key, up if mname == "Mount" else "", mount_p)
                     elif (target := callee(node, src, mod, imports, ltypes)) in router_params:
                         for pidx in router_params[target]:
                             if pidx < len(args) and (arg_r := router_of(args[pidx])) is not None:
-                                fwd_calls.append((arg_r, target))
+                                fwd_calls.append((arg_r, group_prefix(args[pidx]), target))
                 for c in node.named_children:
                     walk(c, scope, ltypes)
 
@@ -1810,7 +1820,9 @@ class GoPlugin(LanguagePlugin):
                 local_mounts[(fq, key)] = full(key, frozenset((key,)))
             edges.extend((fq, p, t) for key, t in factory.items() for p in local_mounts[(fq, key)])
             fwd_edges.extend(
-                (fq, p, t) for arg_r, t in fwd_calls for p in local_mounts.get((fq, arg_r), [""])
+                (fq, _join_route(p, gp) if gp else p, t)
+                for arg_r, gp, t in fwd_calls
+                for p in local_mounts.get((fq, arg_r), [""])
             )
 
         # Pass 3: propagate prefixes from unmounted callers along mount and router-param edges.
@@ -2011,7 +2023,10 @@ class GoPlugin(LanguagePlugin):
                 return None
             base = rchain(fn.child_by_field_name("operand"), ar, lv)
             mn = _get_node_text(fld, src) if (fld := fn.child_by_field_name("field")) else ""
-            if base is None or mn not in ("Group", "Use", "With"):
+            if base is None or (
+                mn not in ("Group", "Use", "With")
+                and not (r_fw == "pocketbase" and mn in ("BindFunc", "Bind"))
+            ):
                 return None
             pfxs, mws = base
             ca = _arg_nodes(n.child_by_field_name("arguments"))
@@ -2071,7 +2086,9 @@ class GoPlugin(LanguagePlugin):
                 ft = re.sub(r"\s+", "", _get_node_text(fn, src))
                 recv, _, mn = ft.rpartition(".")
                 ca = _arg_nodes(node.child_by_field_name("arguments"))
-                if mn == "Use" and recv in ar:
+                if (
+                    mn == "Use" or (r_fw == "pocketbase" and mn in ("BindFunc", "Bind"))
+                ) and recv in ar:
                     pfxs, mws = ar[recv]
                     ar[recv] = (
                         pfxs,
@@ -2079,9 +2096,9 @@ class GoPlugin(LanguagePlugin):
                     )
                 op_ch = rchain(fn.child_by_field_name("operand"), ar, lv) if recv else None
                 if (
-                    mn in ("Route", "Group")
+                    r_fw != "pocketbase"
+                    and ((mn == "Route" and len(ca) == 2) or (mn == "Group" and len(ca) == 1))
                     and op_ch is not None
-                    and ca
                     and ca[-1].type == "func_literal"
                 ):
                     bpfxs, bmws = op_ch
@@ -2934,9 +2951,12 @@ class GoPlugin(LanguagePlugin):
                     # Handle chi `r.Route("/prefix", func(sub chi.Router) { ... })`
                     # and `r.Group(func(sub chi.Router) { ... })`
                     if (
-                        method_name in ("Route", "Group")
+                        (
+                            (method_name == "Route" and len(args) == 2)
+                            or (method_name == "Group" and len(args) == 1)
+                        )
+                        and routers.get(recv, ("", ()))[0] != "pocketbase"
                         and (recv in routers or has_chi)
-                        and args
                         and args[-1].type == "func_literal"
                     ):
                         fn_lit = args[-1]

@@ -196,3 +196,74 @@ func main() {
 
     eps = _index_go_repo(repo)
     assert eps == []
+
+
+def test_pocketbase_inline_route_handler_inline_group_and_helper_bindfunc(tmp_path: Path) -> None:
+    repo = tmp_path / "pb_regressions"
+    repo.mkdir()
+    (repo / "go.mod").write_text(
+        "module example.com/pbreg\n\ngo 1.23\n\nrequire github.com/pocketbase/pocketbase v0.23.0\n",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+
+\t"github.com/pocketbase/pocketbase"
+\t"github.com/pocketbase/pocketbase/apis"
+\t"github.com/pocketbase/pocketbase/core"
+\t"github.com/pocketbase/pocketbase/tools/router"
+)
+
+type Handler struct{}
+
+func (h *Handler) list(e *core.RequestEvent) error   { return nil }
+func (h *Handler) detail(e *core.RequestEvent) error { return nil }
+func (h *Handler) item(e *core.RequestEvent) error   { return nil }
+
+func registerGroup(g *router.RouterGroup[*core.RequestEvent], h *Handler) {
+\tg.GET("/detail", h.detail)
+}
+
+func registerWithPrefix(r *router.Router[*core.RequestEvent], prefix string, h *Handler) {
+\tg := r.Group(prefix).BindFunc(apis.RequireAuth())
+\tg.GET("/list", h.list)
+\tr.Route(http.MethodPatch, "/inline-helper", func(re *core.RequestEvent) error {
+\t\treturn nil
+\t})
+}
+
+func registerWithDirectBind(r *router.Router[*core.RequestEvent], path string, h *Handler) {
+\tr.BindFunc(apis.RequireAuth())
+\tr.GET(path, h.item)
+}
+
+func main() {
+\tapp := pocketbase.New()
+\th := &Handler{}
+\tapp.OnServe().BindFunc(func(e *core.ServeEvent) error {
+\t\te.Router.Route(http.MethodDelete, "/items/{id}", func(re *core.RequestEvent) error {
+\t\t\treturn nil
+\t\t})
+\t\tregisterGroup(e.Router.Group("/api/v1"), h)
+\t\tregisterWithPrefix(e.Router, "/admin", h)
+\t\tregisterWithDirectBind(e.Router, "/direct", h)
+\t\treturn e.Next()
+\t})
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("DELETE", "/items/{id}") in by_route
+    assert ("GET", "/api/v1/detail") in by_route
+    assert ("GET", "/admin/list") in by_route
+    assert ("PATCH", "/inline-helper") in by_route
+    assert ("GET", "/direct") in by_route
+    assert "apis.RequireAuth" in json.loads(by_route[("GET", "/admin/list")]["auth_symbols_json"])
+    assert "apis.RequireAuth" in json.loads(by_route[("GET", "/direct")]["auth_symbols_json"])
+
