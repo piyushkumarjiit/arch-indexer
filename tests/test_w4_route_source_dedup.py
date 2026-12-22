@@ -533,3 +533,114 @@ def test_dedup_proto_routes_preserves_distinct_microservice_units(tmp_path: Path
         assert kept_mirrored[0]["symbol_fqname"] == "svc_a.HealthServer.Check"
     finally:
         store.close()
+
+
+def test_incremental_restores_superseded_plugin_entrypoint_when_spec_removed(
+    tmp_path: Path,
+) -> None:
+    """Purging rule entrypoints must restore superseded plugin rows unless their file was purged."""
+    _write(tmp_path / "server/go.mod", "module example.com/app\n\ngo 1.22\n")
+    _write(tmp_path / "server/api.go", "package api\nfunc ListWidgets() {}\n")
+
+    class _StubSource:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self._rows = rows
+
+        def extract_routes(
+            self, repo_root: Path, conn: object, units: list[IndexUnit]
+        ) -> list[dict[str, object]]:
+            return list(self._rows)
+
+    store = IndexStore(tmp_path / "index.db")
+    try:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "server/api.go",
+                    "language": "go",
+                    "sha256": "a" * 64,
+                    "line_count": 2,
+                    "module": "api",
+                    "tier": "tree-sitter",
+                    "unit_id": "go:server",
+                }
+            ],
+            symbols=[
+                {
+                    "fqname": "api.ListWidgets",
+                    "name": "ListWidgets",
+                    "kind": "function",
+                    "file_path": "server/api.go",
+                    "start_line": 2,
+                    "end_line": 2,
+                    "body_sha256": "b" * 64,
+                }
+            ],
+            entrypoints=[
+                {
+                    "kind": "http",
+                    "name": "GET /widgets",
+                    "method": "GET",
+                    "route_or_trigger": "/widgets",
+                    "file_path": "server/api.go",
+                    "line": 2,
+                    "symbol_fqname": None,
+                    "rule_id": None,
+                }
+            ],
+        )
+        unit = IndexUnit(
+            unit_id="go:server",
+            name="server",
+            language="go",
+            root_dir=tmp_path / "server",
+            files=[tmp_path / "server/api.go"],
+        )
+        upgraded_source = _StubSource(
+            [
+                {
+                    "kind": "http",
+                    "name": "listWidgets",
+                    "method": "GET",
+                    "route_or_trigger": "/widgets",
+                    "file_path": "openapi.yaml",
+                    "line": 5,
+                    "symbol_fqname": "api.ListWidgets",
+                    "auth_symbols_json": "[]",
+                    "col": 0,
+                    "block_end_line": None,
+                    "confidence": "exact",
+                    "rule_id": "route_source:openapi",
+                }
+            ]
+        )
+
+        # Run 1: route_source:openapi upgrades and supersedes the handlerless plugin row.
+        eps1 = _run_route_sources(
+            [upgraded_source], tmp_path, store, [unit], store.get_entrypoint_records(), None
+        )
+        widgets1 = _http_eps(eps1, "GET", "/widgets")
+        assert len(widgets1) == 1
+        assert widgets1[0]["rule_id"] == "route_source:openapi"
+        assert widgets1[0]["symbol_fqname"] == "api.ListWidgets"
+
+        # Run 2 (incremental, server/api.go unchanged, openapi.yaml removed):
+        # purge_rule_entrypoints deletes route_source:openapi and restores the plugin row.
+        store.purge_rule_entrypoints()
+        eps2 = _run_route_sources(
+            [_StubSource([])], tmp_path, store, [unit], store.get_entrypoint_records(), None
+        )
+        widgets2 = _http_eps(eps2, "GET", "/widgets")
+        assert len(widgets2) == 1
+        assert widgets2[0]["rule_id"] is None
+        assert widgets2[0]["symbol_fqname"] is None
+
+        # Run 3: if server/api.go itself is purged after being superseded, it is not resurrected.
+        _run_route_sources(
+            [upgraded_source], tmp_path, store, [unit], store.get_entrypoint_records(), None
+        )
+        store.purge_files(["server/api.go"])
+        store.purge_rule_entrypoints()
+        assert _http_eps(store.get_entrypoint_records(), "GET", "/widgets") == []
+    finally:
+        store.close()

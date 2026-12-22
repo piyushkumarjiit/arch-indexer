@@ -173,6 +173,27 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
         upsert_mode="insert",
         sort_key=lambda e: (e["file_path"], e["line"], e["kind"], e["name"]),
     ),
+    "superseded_entrypoints": TableSpec(
+        name="superseded_entrypoints",
+        file_column="file_path",
+        columns=(
+            "kind",
+            "name",
+            "method",
+            "route_or_trigger",
+            "file_path",
+            "line",
+            "symbol_fqname",
+            "auth_symbols_json",
+            "col",
+            "block_end_line",
+            "confidence",
+            "rule_id",
+        ),
+        required_columns=frozenset({"kind", "name", "route_or_trigger", "file_path", "line"}),
+        upsert_mode="insert",
+        sort_key=lambda e: (e["file_path"], e["line"], e["kind"], e["name"]),
+    ),
     "infra_artifacts": TableSpec(
         name="infra_artifacts",
         file_column="file_path",
@@ -417,6 +438,22 @@ CREATE TABLE IF NOT EXISTS entrypoints (
     rule_id TEXT
 );
 
+CREATE TABLE IF NOT EXISTS superseded_entrypoints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    method TEXT,
+    route_or_trigger TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    symbol_fqname TEXT,
+    auth_symbols_json TEXT,
+    col INTEGER,
+    block_end_line INTEGER,
+    confidence TEXT,
+    rule_id TEXT
+);
+
 CREATE TABLE IF NOT EXISTS infra_artifacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -533,6 +570,8 @@ CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
 CREATE INDEX IF NOT EXISTS idx_refs_symbol_fqname ON "references"(symbol_fqname);
 CREATE INDEX IF NOT EXISTS idx_refs_file_path ON "references"(file_path);
 CREATE INDEX IF NOT EXISTS idx_entrypoints_file_path ON entrypoints(file_path);
+CREATE INDEX IF NOT EXISTS idx_superseded_entrypoints_file_path
+    ON superseded_entrypoints(file_path);
 CREATE INDEX IF NOT EXISTS idx_infra_artifacts_file_path ON infra_artifacts(file_path);
 CREATE INDEX IF NOT EXISTS idx_unresolved_refs_file_path ON unresolved_refs(file_path);
 CREATE INDEX IF NOT EXISTS idx_facts_file_path ON facts(file_path);
@@ -1224,10 +1263,15 @@ class IndexStore:
 
     def purge_rule_entrypoints(self) -> int:
         """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows)."""
+        cols = ", ".join(TABLE_REGISTRY["entrypoints"].columns)
         with self.conn:
             cursor = self.conn.execute(
                 "DELETE FROM entrypoints WHERE rule_id IS NOT NULL AND rule_id NOT LIKE 'scip:%'"
             )
+            self.conn.execute(
+                f"INSERT INTO entrypoints ({cols}) SELECT {cols} FROM superseded_entrypoints"
+            )
+            self.conn.execute("DELETE FROM superseded_entrypoints")
         return int(cursor.rowcount or 0)
 
     def get_summary(
