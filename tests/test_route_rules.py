@@ -1059,3 +1059,48 @@ def test_rust_trait_impl_events_skip_cfg_test_blocks(tmp_path: Path) -> None:
     worker_eps = [ep for ep in all_eps if ep.get("rule_id") == "builtin:routes.loco-workers"]
     names = {ep["name"] for ep in worker_eps}
     assert names == {"ProdWorker.perform"}
+
+
+def test_rust_rocket_skips_cfg_test_mounts_and_handlers(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        (
+            '[package]\nname = "demo-rocket-cfg-test"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nrocket = "0.5"\n'
+        ),
+    )
+    _write(
+        repo / "src" / "main.rs",
+        (
+            "use rocket::{get, routes};\n\n"
+            '#[get("/users")]\n'
+            "fn list_users() {}\n\n"
+            "fn rocket() -> rocket::Rocket<rocket::Build> {\n"
+            '    rocket::build().mount("/api", routes![list_users])\n'
+            "}\n\n"
+            "#[cfg(test)]\n"
+            '#[get("/test-fn")]\n'
+            "fn test_fn_handler() {}\n\n"
+            "#[cfg(test)]\n"
+            "fn test_fn_mount() {\n"
+            '    let _r = rocket::build().mount("/dup", routes![list_users]);\n'
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            '    #[get("/test-mod")]\n'
+            "    fn test_mod_handler() {}\n"
+            "    #[test]\n"
+            "    fn test_rocket_client() {\n"
+            '        let _r = rocket::build().mount("/", routes![list_users]);\n'
+            "    }\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert got == {("GET", "/api/users", "builtin:routes.rocket")}
