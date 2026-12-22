@@ -670,6 +670,7 @@ def assemble(
     remove_slices: Sequence[str] | None = None,
     cache_dir: str | Path | None = None,
     style_gate: str | None = None,
+    allow_external_drafts: bool = False,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -689,7 +690,11 @@ def assemble(
 
     requested_removals = list(remove_slices or [])
     resolved_drafts_dir = _in_repo(drafts_dir)
-    if resolved_drafts_dir != repo_path and repo_path not in resolved_drafts_dir.parents:
+    if (
+        not allow_external_drafts
+        and resolved_drafts_dir != repo_path
+        and repo_path not in resolved_drafts_dir.parents
+    ):
         stderr.write(
             f"Error: Drafts directory '{resolved_drafts_dir}' is outside the target "
             f"repository '{repo_path}'\n"

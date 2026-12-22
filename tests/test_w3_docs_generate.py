@@ -401,7 +401,11 @@ def test_docs_generate_clears_stale_drafts_and_skips_empty_packets(
     _create_sample_repo(repo)
     cache_dir = tmp_path / "cache_stale"
 
-    stale_dir = repo / ".arch-indexer-drafts"
+    from arch_indexer.config import RepoCachePaths
+
+    stale_dir = (
+        RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).repo_cache_dir / "drafts"
+    )
     stale_dir.mkdir(parents=True, exist_ok=True)
     (stale_dir / "stale-old-packet.md").write_text("corrupt stale draft\n", encoding="utf-8")
 
@@ -438,6 +442,7 @@ def test_docs_generate_clears_stale_drafts_and_skips_empty_packets(
 
     assert rc == 0
     assert not stale_dir.exists()
+    assert not (repo / ".arch-indexer-drafts").exists()
 
     empty_repo = tmp_path / "empty_packets_repo"
     _create_sample_repo(empty_repo)
@@ -499,3 +504,98 @@ def test_collect_gate_errors_ignores_nonfailing_style_findings(tmp_path: Path) -
     flattened = [msg for msgs in errors.values() for msg in msgs]
     assert any("missing.py" in msg or "CITATION" in msg or "CITE" in msg for msg in flattened)
     assert not any("STYLE-" in msg for msg in flattened)
+
+
+def test_packet_payload_emits_cited_files_and_masked_source_excerpts(tmp_path: Path) -> None:
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.indexer import run_index
+    from arch_indexer.planner import run_plan
+
+    repo = tmp_path / "repo_excerpts"
+    _create_sample_repo(repo)
+    secret_val = "ghp" + "_" + "1234567890abcdefghij1234567890"
+    (repo / "app.py").write_text(
+        (repo / "app.py").read_text(encoding="utf-8") + f'\nAPI_TOKEN = "{secret_val}"\n',
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache_excerpts"
+    assert run_index(repo, offline=True, cache_dir=cache_dir) in (0, 2)
+    assert run_plan(repo, cache_dir=cache_dir) == 0
+
+    plan_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).work_plan_json
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    mod_packets = [p for p in plan["packets"] if p.get("assigned_modules")]
+    assert mod_packets
+    for pkt in mod_packets:
+        assert "cited_files" in pkt and "app.py" in pkt["cited_files"]
+        excerpts = pkt.get("source_excerpts") or []
+        assert excerpts
+        assert all(re.match(r"^[^:]+:\d+-\d+$", ex.get("span", "")) for ex in excerpts)
+        combined = "\n".join(ex.get("text", "") for ex in excerpts)
+        assert re.search(r"^\d+:\s", combined, re.MULTILINE)
+        assert secret_val not in combined
+        assert "[REDACTED]" in combined
+
+
+def test_docs_generate_prompt_schema_masked_excerpts_and_clean_repo(tmp_path: Path) -> None:
+    from arch_indexer.config import RepoCachePaths
+
+    repo = tmp_path / "repo_clean"
+    _create_sample_repo(repo)
+    secret_val = "sk" + "-ant-" + "secret1234567890abcdefghij"
+    (repo / "app.py").write_text(
+        (repo / "app.py").read_text(encoding="utf-8") + f'\nANTHROPIC_KEY = "{secret_val}"\n',
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache_clean"
+    packet_prompts: list[str] = []
+
+    def _handle(req: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        messages = req["body"].get("messages", [])
+        prompt = "\n".join(str(m.get("content", "")) for m in messages)
+        if "descriptions.json" in prompt:
+            return 200, {"choices": [{"message": {"content": _render_describe_response(prompt)}}]}
+        packet_prompts.append(prompt)
+        return 200, {
+            "choices": [{"message": {"content": _render_packet_response(prompt, broken=False)}}]
+        }
+
+    server, _state, base = _start_mock_server(_handle)
+    try:
+        rc = cli.main(
+            [
+                "docs",
+                "generate",
+                str(repo),
+                "--offline",
+                "--cache-dir",
+                str(cache_dir),
+                "--provider",
+                "openai",
+                "--model",
+                "mock-model",
+                "--base-url",
+                f"{base}/v1",
+            ]
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert rc == 0
+    assert packet_prompts
+    for prompt in packet_prompts:
+        assert "YAML front-matter" in prompt
+        assert "AUTO-DIAGRAM" in prompt
+        assert "check-style" in prompt
+        if '"assigned_modules": []' not in prompt:
+            assert re.search(r"app\.py:\d+-\d+", prompt)
+            assert secret_val not in prompt
+            assert "[REDACTED]" in prompt
+
+    assert not (repo / ".arch-indexer-drafts").exists()
+    assert not list(repo.rglob("*.drafts"))
+    cache_drafts = (
+        RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).repo_cache_dir / "drafts"
+    )
+    assert not list(cache_drafts.glob("*.md")) if cache_drafts.exists() else True

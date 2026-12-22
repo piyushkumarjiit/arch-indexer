@@ -35,9 +35,10 @@ _DESCRIBE_SYSTEM = (
     "Cite only verified file:line locations from the packet targets."
 )
 _PACKET_SYSTEM = (
-    "Write accurate technical architecture docs in Markdown using exact YAML front-matter and "
-    "<!-- SECTION:<id>:START/END --> markers. Use only writing_context symbols and real "
-    "file:line citations with [^n] footnotes."
+    "Write accurate technical architecture docs in Markdown using exact YAML front-matter, "
+    "<!-- SECTION:<id>:START/END --> markers, and <!-- AUTO-DIAGRAM:<id>:START/END --> blocks. "
+    "Follow check-style rules (active voice, present tense, concise sentences) and cite only "
+    "real file:line locations from source_excerpts with [^n] footnotes."
 )
 
 
@@ -151,32 +152,59 @@ def _run_describe_stage(
 def _build_packet_prompt(
     pkt: dict[str, Any], errors: list[str] | None = None, draft: str = ""
 ) -> str:
+    packet_id = pkt.get("packet_id", "")
+    target_doc = Path(str(pkt.get("target_doc", "DESIGN.md"))).name
+    section_ids = [str(s) for s in (pkt.get("section_ids") or [])]
+    diagram_ids = [str(d) for d in (pkt.get("pre_rendered_diagram_ids") or [])]
     header = (
-        f"packet_id: {pkt.get('packet_id', '')}\n"
-        f"target_doc: {Path(str(pkt.get('target_doc', 'DESIGN.md'))).name}\n"
-        f"section_ids: {json.dumps([str(s) for s in (pkt.get('section_ids') or [])])}\n"
+        f"packet_id: {packet_id}\n"
+        f"target_doc: {target_doc}\n"
+        f"section_ids: {json.dumps(section_ids)}\n"
+    )
+    schema_rules = (
+        "SCHEMA & CHECK-STYLE RULES:\n"
+        "- Start with exact YAML front-matter:\n"
+        "  ---\n"
+        f"  packet_id: {packet_id}\n"
+        f"  target_doc: {target_doc}\n"
+        f"  section_ids: {json.dumps(section_ids)}\n"
+        "  ---\n"
+        "- Wrap each section in <!-- SECTION:<id>:START --> ... <!-- SECTION:<id>:END -->; "
+        "no prose outside SECTION markers.\n"
+        f"- AUTO-DIAGRAM placeholders (for pre_rendered_diagram_ids={json.dumps(diagram_ids)}): "
+        "<!-- AUTO-DIAGRAM:<id>:START --> and <!-- AUTO-DIAGRAM:<id>:END -->.\n"
+        "- check-style: active voice (STYLE-05), present tense (STYLE-07), direct verbs "
+        "(STYLE-10), no filler/vague qualifiers (STYLE-08) or ambiguous modals (STYLE-09), "
+        "<=25 words/sentence descriptive (<=20 procedural), <=6 sentences/paragraph "
+        "(<=4 procedural), imperative single-action numbered steps for procedural sections, "
+        "and FACT-01 (only backticked symbols present in writing_context.symbols or "
+        "source_excerpts).\n"
+        "- Ground every claim with [^n] inline and [^n]: `file_path:line` — `symbol` footnotes "
+        "using only real file:line spans from source_excerpts.\n"
     )
     if errors:
         return (
             f"Repair this draft packet to fix all validation gate errors.\n{header}\n"
+            f"{schema_rules}\n"
             "GATE ERRORS:\n" + "\n".join(f"- {e}" for e in errors) + "\n\n"
             f"CURRENT DRAFT:\n{draft}\n\n"
+            f"SOURCE EXCERPTS:\n{json.dumps(pkt.get('source_excerpts') or [], indent=2)}\n\n"
             f"WRITING CONTEXT:\n{json.dumps(pkt.get('writing_context') or {}, indent=2)}\n"
         )
     ctx = {
-        k: pkt.get(k) or ([] if k != "writing_context" and k != "verified_descriptions" else {})
+        k: pkt.get(k) or ({} if k in ("writing_context", "verified_descriptions") else [])
         for k in (
             "assigned_modules",
             "cited_files",
             "pre_rendered_diagram_ids",
+            "source_excerpts",
             "verified_descriptions",
             "writing_context",
         )
     }
     return (
         f"Write DraftPacket Markdown.\n{header}\n"
-        "Include YAML front-matter, <!-- SECTION:<id>:START/END --> blocks, "
-        "and [^n]: `file_path:line` — `symbol` footnotes.\n\n"
+        f"{schema_rules}\n"
         f"PACKET DATA:\n{json.dumps(ctx, indent=2)}\n"
     )
 
@@ -314,7 +342,7 @@ def run_docs_generate(
     if not packets:
         return EXIT_OK
 
-    drafts_dir = repo_path / ".arch-indexer-drafts"
+    drafts_dir = cache_paths.repo_cache_dir / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
     for stale in drafts_dir.glob("*.md"):
         stale.unlink()
@@ -345,6 +373,7 @@ def run_docs_generate(
             docs_dir=docs_dir,
             cache_dir=cache_dir,
             style_gate="error",
+            allow_external_drafts=True,
             out=asm_out,
             err=asm_err,
         )
