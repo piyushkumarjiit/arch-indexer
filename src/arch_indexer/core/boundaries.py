@@ -1732,10 +1732,13 @@ def _propagate_configured_sql_dialect(
     file_rows: list[dict[str, Any]],
 ) -> None:
     """Co-attribute all configured concrete SQL dialects of a unit onto generic SQL/ORM sites."""
+    # Config/infra files (application.properties, compose files, ...) are owned by the
+    # repo-wide ``infra:*`` unit; resolve them by directory to their owning code unit
+    # instead so each code unit only receives the dialects configured beside it.
     unit_by_file = {
         row["path"]: str(row["unit_id"])
         for row in file_rows
-        if row.get("path") and row.get("unit_id")
+        if row.get("path") and row.get("unit_id") and not str(row["unit_id"]).startswith("infra:")
     }
     dir_to_units: dict[str, set[str]] = {}
     for fp, unit_id in unit_by_file.items():

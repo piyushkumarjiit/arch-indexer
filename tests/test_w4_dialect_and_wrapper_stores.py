@@ -460,3 +460,52 @@ def test_ordinary_helper_function_does_not_propagate_stores_to_callers(tmp_path:
     assert not any("routes/user_controller.ts:" in item for item in prisma_ev), (
         f"routes/user_controller.ts must not receive direct ds:prisma evidence from getUser(): {prisma_ev}"
     )
+
+
+def _jpa_module(name: str, dialect_url: str) -> dict[str, str]:
+    pkg = name.replace("-", "")
+    base = f"{name}/src/main/java/com/acme/{pkg}"
+    return {
+        f"{name}/pom.xml": (
+            "<project><modelVersion>4.0.0</modelVersion><groupId>com.acme</groupId>"
+            f"<artifactId>{name}</artifactId><version>1</version><dependencies><dependency>"
+            "<groupId>org.springframework.boot</groupId>"
+            "<artifactId>spring-boot-starter-data-jpa</artifactId>"
+            "</dependency></dependencies></project>\n"
+        ),
+        f"{name}/src/main/resources/application.properties": (
+            f"spring.datasource.url={dialect_url}\n"
+        ),
+        f"{base}/OwnerRepository.java": (
+            f"package com.acme.{pkg};\n"
+            "import org.springframework.data.jpa.repository.JpaRepository;\n"
+            "public interface OwnerRepository extends JpaRepository<Object, Integer> {}\n"
+        ),
+        f"{base}/OwnerService.java": (
+            f"package com.acme.{pkg};\n"
+            "public class OwnerService {\n"
+            "  private final OwnerRepository repo;\n"
+            "  public OwnerService(OwnerRepository repo) { this.repo = repo; }\n"
+            "  public Object all() { return repo.findAll(); }\n"
+            "}\n"
+        ),
+    }
+
+
+def test_sql_dialect_propagation_is_scoped_to_each_modules_own_config(tmp_path: Path) -> None:
+    """Each Maven module's JPA sites get only the dialect configured in that module.
+
+    Oracle: the per-unit contract of dialect co-attribution — a module configured for
+    postgres must not be reported as talking to the sibling module's mysql database.
+    """
+    files = _jpa_module("svc-a", "jdbc:postgresql://localhost/db")
+    files.update(_jpa_module("svc-b", "jdbc:mysql://localhost/db"))
+    graph = _index_repo(tmp_path, "multi_module_dialects", files)
+    pg_ev = _ds_evidence(graph, "ds:postgres")
+    my_ev = _ds_evidence(graph, "ds:mysql")
+    svc_a = "svc-a/src/main/java/com/acme/svca/OwnerService.java:"
+    svc_b = "svc-b/src/main/java/com/acme/svcb/OwnerService.java:"
+    assert any(item.startswith(svc_a) for item in pg_ev), pg_ev
+    assert any(item.startswith(svc_b) for item in my_ev), my_ev
+    assert not any(item.startswith(svc_a) for item in my_ev), my_ev
+    assert not any(item.startswith(svc_b) for item in pg_ev), pg_ev
