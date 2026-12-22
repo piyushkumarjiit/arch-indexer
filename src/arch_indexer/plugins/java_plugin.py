@@ -1340,8 +1340,7 @@ class _JavaTypeCtx:
     known_fqnames: set[str]
     known_prefixes: set[str]
     known_names: dict[str, str]
-    field_types_by_class: dict[str, dict[str, str]]
-    field_elem_types_by_class: dict[str, dict[str, str]]
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]]
     method_return_types: dict[str, str]
     method_return_elem_types: dict[str, str]
     source_bytes: bytes
@@ -1458,10 +1457,9 @@ def _collect_file_field_types(
     known_prefixes: set[str],
     known_names: dict[str, str],
     source_bytes: bytes,
-) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
-    """Collect field types and generic element types scoped per declaring class."""
-    field_types: dict[str, dict[str, str]] = {}
-    field_elem_types: dict[str, dict[str, str]] = {}
+) -> dict[str, dict[str, tuple[str | None, str | None]]]:
+    """Collect ``(field_type, elem_type)`` pairs scoped per declaring class."""
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]] = {}
     stack: list[tuple[Node, str]] = [(root, "")]
     while stack:
         current, current_class = stack.pop()
@@ -1497,39 +1495,35 @@ def _collect_file_field_types(
                     source_bytes,
                 )
                 if resolved_type or elem_type:
-                    cls_fields = field_types.setdefault(current_class, {})
-                    cls_elems = field_elem_types.setdefault(current_class, {})
+                    cls_fields = fields_by_class.setdefault(current_class, {})
                     for decl in child.named_children:
                         if decl.type == "variable_declarator":
                             vname_node = decl.child_by_field_name("name")
                             if vname_node is not None:
                                 vname = _get_node_text(vname_node, source_bytes).strip()
                                 if vname:
-                                    if resolved_type:
-                                        cls_fields[vname] = resolved_type
-                                    if elem_type:
-                                        cls_elems[vname] = elem_type
-    return field_types, field_elem_types
+                                    cls_fields[vname] = (resolved_type or None, elem_type)
+    return fields_by_class
 
 
 def _lookup_scoped_field_type(
-    field_map: dict[str, dict[str, str]],
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]],
     current_class: str,
     pkg_name: str,
     field_name: str,
-) -> str | None:
-    """Look up a field type in ``current_class`` or its enclosing classes."""
+) -> tuple[str | None, str | None]:
+    """Look up ``(field_type, elem_type)`` in ``current_class`` or its enclosing classes."""
     cls = current_class
     while cls:
-        found = field_map.get(cls, {}).get(field_name)
-        if found is not None:
-            return found
+        cls_fields = fields_by_class.get(cls)
+        if cls_fields is not None and field_name in cls_fields:
+            return cls_fields[field_name]
         if "." not in cls:
             break
         cls = cls.rsplit(".", 1)[0]
         if pkg_name and cls == pkg_name:
             break
-    return None
+    return None, None
 
 
 def _match_java_binding(
@@ -1732,11 +1726,8 @@ def _resolve_expr_type(
         )
         if found_local:
             return local_t, local_elem
-        field_t = _lookup_scoped_field_type(
-            ctx.field_types_by_class, current_class, ctx.pkg_name, ident
-        )
-        field_elem = _lookup_scoped_field_type(
-            ctx.field_elem_types_by_class, current_class, ctx.pkg_name, ident
+        field_t, field_elem = _lookup_scoped_field_type(
+            ctx.fields_by_class, current_class, ctx.pkg_name, ident
         )
         if field_t is not None or field_elem is not None:
             return field_t, field_elem
@@ -1754,13 +1745,8 @@ def _resolve_expr_type(
         text = _get_node_text(node, ctx.source_bytes).strip()
         if text.startswith("this."):
             f_name = text[5:]
-            return (
-                _lookup_scoped_field_type(
-                    ctx.field_types_by_class, current_class, ctx.pkg_name, f_name
-                ),
-                _lookup_scoped_field_type(
-                    ctx.field_elem_types_by_class, current_class, ctx.pkg_name, f_name
-                ),
+            return _lookup_scoped_field_type(
+                ctx.fields_by_class, current_class, ctx.pkg_name, f_name
             )
         if text in ctx.known_fqnames or text in ctx.known_prefixes:
             return text, None
@@ -2877,7 +2863,7 @@ class JavaPlugin(LanguagePlugin):
                                 }
                             )
 
-        field_types_by_class, field_elem_types_by_class = _collect_file_field_types(
+        fields_by_class = _collect_file_field_types(
             root,
             pkg_name,
             file_imports,
@@ -2892,8 +2878,7 @@ class JavaPlugin(LanguagePlugin):
             known_fqnames=known_fqnames,
             known_prefixes=known_prefixes,
             known_names=known_names,
-            field_types_by_class=field_types_by_class,
-            field_elem_types_by_class=field_elem_types_by_class,
+            fields_by_class=fields_by_class,
             method_return_types=ret_types,
             method_return_elem_types=ret_elem_types,
             source_bytes=source_bytes,

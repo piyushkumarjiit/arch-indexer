@@ -294,3 +294,36 @@ def test_unknown_receiver_method_reference_does_not_fabricate_known_fqname(tmp_p
     calls = _call_fqnames(res)
     assert "com.acme.KnownService.doWork" not in calls
     assert "com.acme.KnownService.new" not in calls
+
+
+def test_shadowed_non_generic_inner_field_does_not_leak_outer_elem_type(tmp_path: Path):
+    res = _index_java_unit(
+        tmp_path,
+        {
+            "src/main/java/com/acme/Order.java": (
+                "package com.acme;\npublic class Order { public void findVet() {} }\n"
+            ),
+            "src/main/java/com/acme/VetRepo.java": (
+                "package com.acme;\n"
+                "import java.util.function.Consumer;\n"
+                "public class VetRepo { public void forEach(Consumer<VetRepo> cb) {} }\n"
+            ),
+            "src/main/java/com/acme/Outer.java": (
+                "package com.acme;\n"
+                "import java.util.List;\n"
+                "public class Outer {\n"
+                "    private List<Order> repo;\n"
+                "    public class Inner {\n"
+                "        private VetRepo repo;\n"
+                "        public void run() {\n"
+                "            repo.forEach(x -> x.findVet());\n"
+                "            this.repo.forEach(y -> y.findVet());\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    )
+    calls = _call_fqnames(res)
+    assert "com.acme.VetRepo.forEach" in calls
+    assert "com.acme.Order.findVet" not in calls
