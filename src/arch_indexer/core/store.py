@@ -1274,7 +1274,13 @@ class IndexStore:
         return purged
 
     def purge_rule_entrypoints(self) -> int:
-        """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows)."""
+        """Delete previously evaluated rule-derived entrypoints (excluding SCIP-enriched rows).
+
+        Also re-inserts plugin entrypoints stashed in ``meta`` by
+        :func:`stash_superseded_entrypoints` and clears the stash, so route sources
+        re-evaluate against the same rows a full index would see. Returns the number of
+        rule-derived rows deleted.
+        """
         cols = ", ".join(TABLE_REGISTRY["entrypoints"].columns)
         with self.conn:
             cursor = self.conn.execute(
