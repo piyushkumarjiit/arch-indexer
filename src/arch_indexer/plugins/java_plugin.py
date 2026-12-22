@@ -273,6 +273,468 @@ def _get_node_text(node: Node, source_bytes: bytes) -> str:
 _JAVA_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
+_VERTX_ROUTE_METHODS = frozenset(
+    {"get", "post", "put", "patch", "delete", "head", "options", "route"}
+)
+_VERTX_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_VERTX_HANDLER_METHODS = frozenset({"handler", "blockingHandler"})
+
+
+def _has_vertx_web_import(root: Node, source_bytes: bytes) -> bool:
+    """Return True if ``root`` imports ``io.vertx.ext.web`` (explicit or wildcard)."""
+    for child in root.children:
+        if child.type != "import_declaration":
+            continue
+        for c in child.children:
+            if c.type in ("scoped_identifier", "identifier"):
+                sym = _get_node_text(c, source_bytes).strip()
+                if sym == "io.vertx.ext.web" or sym.startswith("io.vertx.ext.web."):
+                    return True
+    return False
+
+
+def _is_vertx_router_type(type_node: Node | None, source_bytes: bytes) -> bool:
+    """Return True if ``type_node`` denotes Vert.x ``Router``."""
+    stripped = _strip_java_type_name(type_node, source_bytes)
+    return stripped in ("Router", "io.vertx.ext.web.Router")
+
+
+def _parse_vertx_http_method(arg_node: Node | None, source_bytes: bytes) -> str | None:
+    """Extract an HTTP verb from ``HttpMethod.X`` or static-imported ``X``."""
+    if arg_node is None:
+        return None
+    text = _get_node_text(arg_node, source_bytes).strip()
+    leaf = text.rsplit(".", 1)[-1].upper()
+    return leaf if leaf in _VERTX_HTTP_VERBS else None
+
+
+def _strip_vertx_mount_prefix(prefix: str) -> str:
+    """Normalize a Vert.x sub-router mount prefix by stripping trailing ``/*``."""
+    s = prefix.strip()
+    if s.endswith("/*"):
+        s = s[:-2]
+    elif s.endswith("*"):
+        s = s[:-1]
+    return s.rstrip("/")
+
+
+def _arg_nodes(invocation: Node) -> list[Node]:
+    """Return named argument nodes of a ``method_invocation``."""
+    args = invocation.child_by_field_name("arguments")
+    return [c for c in args.named_children] if args is not None else []
+
+
+def _unwrapped_java_node(node: Node | None) -> Node | None:
+    cur = node
+    while cur is not None and cur.type == "parenthesized_expression":
+        cur = next((c for c in cur.named_children), None)
+    return cur
+
+
+def _extract_vertx_routes(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    pkg_name: str,
+    *,
+    file_imports: dict[str, str],
+    const_imports: dict[str, str],
+    wildcard_imports: list[str],
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    string_consts: dict[str, str],
+    columns: LineColumns,
+    entrypoints: list[dict[str, Any]],
+) -> None:
+    """Extract Vert.x Web HTTP routes, sub-router mounts, and handler fqnames."""
+    routes_by_router: dict[str, list[dict[str, Any]]] = {}
+    mounts: dict[str, list[tuple[str, str]]] = {}
+    child_routers: set[str] = set()
+
+    def add_mount(parent_key: str, prefix: str, child_key: str) -> None:
+        mounts.setdefault(parent_key, []).append((prefix, child_key))
+        child_routers.add(child_key)
+
+    def resolve_type_name(raw_name: str) -> str:
+        if raw_name in file_imports:
+            return file_imports[raw_name]
+        if pkg_name:
+            cand = f"{pkg_name}.{raw_name}"
+            if cand in known_fqnames or cand in known_prefixes:
+                return cand
+        if raw_name in known_names:
+            return known_names[raw_name]
+        return f"{pkg_name}.{raw_name}" if pkg_name and "." not in raw_name else raw_name
+
+    def resolve_type_node(type_node: Node | None) -> str | None:
+        resolved = _resolve_java_type(
+            type_node,
+            file_imports,
+            pkg_name,
+            known_fqnames,
+            known_prefixes,
+            known_names,
+            source_bytes,
+        )
+        return resolved if resolved is not None else _strip_java_type_name(type_node, source_bytes)
+
+    def eval_str(node: Node | None, current_class: str) -> str | None:
+        if node is None:
+            return None
+        return _eval_string_expr(
+            _get_node_text(node, source_bytes),
+            string_consts=string_consts,
+            file_imports=const_imports,
+            wildcard_imports=wildcard_imports,
+            pkg_name=pkg_name,
+            current_class=current_class,
+        )
+
+    def resolve_handler(
+        arg_node: Node,
+        *,
+        current_class: str,
+        enclosing_fq: str,
+        enclosing_name: str,
+        local_types: dict[str, str],
+        field_types: dict[str, str],
+    ) -> tuple[str, str, int, int, int | None]:
+        h_node = _unwrapped_java_node(arg_node) or arg_node
+        h_line = h_node.start_point[0] + 1
+        h_col = columns.col(h_node.start_point[0], h_node.start_point[1])
+
+        if h_node.type == "method_reference":
+            named = [c for c in h_node.named_children]
+            method_id = named[-1] if named else None
+            m_name = _get_node_text(method_id, source_bytes).strip() if method_id else ""
+            recv_text = ""
+            # Children before '::' hold receiver (either 'this'/'super' or named node)
+            for ch in h_node.children:
+                if ch.type == "::":
+                    break
+                if ch.type in ("this", "super") or ch.is_named:
+                    recv_text = _get_node_text(ch, source_bytes).strip()
+            if recv_text == "this" or not recv_text:
+                target_cls = current_class
+            else:
+                recv_key = recv_text[5:] if recv_text.startswith("this.") else recv_text
+                if not recv_text.startswith("this.") and recv_key in local_types:
+                    target_cls = local_types[recv_key]
+                elif recv_key in field_types:
+                    target_cls = field_types[recv_key]
+                else:
+                    target_cls = resolve_type_name(recv_text)
+            fq = f"{target_cls}.{m_name}" if target_cls and m_name else (m_name or enclosing_fq)
+            return m_name or enclosing_name, fq, h_line, h_col, None
+
+        if h_node.type == "lambda_expression":
+            block_fq = f"{enclosing_fq}#L{h_line}" if enclosing_fq else f"#L{h_line}"
+            disp = enclosing_name or f"<lambda>@L{h_line}"
+            return disp, block_fq, h_line, h_col, h_node.end_point[0] + 1
+
+        if h_node.type == "object_creation_expression":
+            t_node = h_node.child_by_field_name("type")
+            t_name = resolve_type_node(t_node)
+            if t_name:
+                return "handle", f"{t_name}.handle", h_line, h_col, None
+
+        if h_node.type == "identifier":
+            ident = _get_node_text(h_node, source_bytes).strip()
+            t_name = local_types.get(ident) or field_types.get(ident)
+            if t_name and t_name.rsplit(".", 1)[-1] != "Handler":
+                return "handle", f"{t_name}.handle", h_line, h_col, None
+
+        return enclosing_name, enclosing_fq, h_line, h_col, None
+
+    def is_static_router_factory(node: Node) -> bool:
+        if node.type != "method_invocation":
+            return False
+        name_node = node.child_by_field_name("name")
+        obj_node = node.child_by_field_name("object")
+        if name_node is None or obj_node is None:
+            return False
+        if _get_node_text(name_node, source_bytes).strip() != "router":
+            return False
+        obj_txt = _get_node_text(obj_node, source_bytes).strip()
+        return obj_txt in ("Router", "io.vertx.ext.web.Router")
+
+    def walk_class(class_node: Node, current_class: str) -> None:
+        body = class_node.child_by_field_name("body")
+        if body is None:
+            return
+        field_types: dict[str, str] = {}
+        router_fields: set[str] = set()
+        router_methods: set[str] = set()
+
+        for member in body.named_children:
+            if member.type == "field_declaration":
+                t_node = member.child_by_field_name("type")
+                resolved_t = resolve_type_node(t_node)
+                is_r = _is_vertx_router_type(t_node, source_bytes)
+                for decl in member.named_children:
+                    if decl.type == "variable_declarator":
+                        vn = decl.child_by_field_name("name")
+                        if vn is not None:
+                            vname = _get_node_text(vn, source_bytes).strip()
+                            if vname:
+                                if resolved_t:
+                                    field_types[vname] = resolved_t
+                                if is_r:
+                                    router_fields.add(vname)
+            elif member.type == "method_declaration":
+                t_node = member.child_by_field_name("type")
+                mn = member.child_by_field_name("name")
+                if mn is not None and _is_vertx_router_type(t_node, source_bytes):
+                    router_methods.add(_get_node_text(mn, source_bytes).strip())
+
+        def analyze_method(member: Node) -> None:
+            mn = member.child_by_field_name("name")
+            m_name = _get_node_text(mn, source_bytes).strip() if mn else ""
+            enclosing_fq = f"{current_class}.{m_name}" if current_class else m_name
+            m_scope = f"{enclosing_fq}@{member.start_byte}"
+
+            local_types: dict[str, str] = {}
+            router_vars: set[str] = set(router_fields)
+            params = member.child_by_field_name("parameters")
+            if params is not None:
+                for p in params.named_children:
+                    if p.type == "formal_parameter":
+                        pt = p.child_by_field_name("type")
+                        pn = p.child_by_field_name("name")
+                        if pn is not None:
+                            pname = _get_node_text(pn, source_bytes).strip()
+                            rt = resolve_type_node(pt)
+                            if rt:
+                                local_types[pname] = rt
+                            if _is_vertx_router_type(pt, source_bytes):
+                                router_vars.add(pname)
+
+            def var_key(vname: str) -> str:
+                if vname in router_fields and vname not in local_types:
+                    return f"field:{current_class}:{vname}"
+                return f"var:{m_scope}:{vname}"
+
+            def resolve_router_expr(expr: Node | None) -> str | None:
+                cur = _unwrapped_java_node(expr)
+                if cur is None:
+                    return None
+                if cur.type == "identifier":
+                    name = _get_node_text(cur, source_bytes).strip()
+                    return var_key(name) if name in router_vars else None
+                if cur.type == "field_access":
+                    txt = _get_node_text(cur, source_bytes).strip()
+                    if txt.startswith("this."):
+                        fname = txt[5:]
+                        return f"field:{current_class}:{fname}" if fname in router_fields else None
+                if cur.type == "method_invocation":
+                    if is_static_router_factory(cur):
+                        return f"anon:{cur.start_byte}"
+                    mn_node = cur.child_by_field_name("name")
+                    obj_node = cur.child_by_field_name("object")
+                    if mn_node is not None:
+                        callee = _get_node_text(mn_node, source_bytes).strip()
+                        obj_txt = _get_node_text(obj_node, source_bytes).strip() if obj_node else ""
+                        if callee in router_methods and obj_txt in ("", "this"):
+                            return f"ret:{current_class}.{callee}"
+                return None
+
+            def scan_node(n: Node) -> None:
+                if n.type == "local_variable_declaration":
+                    t_node = n.child_by_field_name("type")
+                    rt = resolve_type_node(t_node)
+                    is_r_type = _is_vertx_router_type(t_node, source_bytes)
+                    for decl in n.named_children:
+                        if decl.type == "variable_declarator":
+                            vn = decl.child_by_field_name("name")
+                            init = decl.child_by_field_name("value")
+                            if vn is not None:
+                                vname = _get_node_text(vn, source_bytes).strip()
+                                if rt:
+                                    local_types[vname] = rt
+                                init_key = resolve_router_expr(init)
+                                if is_r_type or init_key is not None:
+                                    router_vars.add(vname)
+                                    if init_key is not None and init_key != var_key(vname):
+                                        add_mount(var_key(vname), "", init_key)
+                elif n.type == "assignment_expression":
+                    left = n.child_by_field_name("left")
+                    right = n.child_by_field_name("right")
+                    if left is not None and left.type == "identifier":
+                        vname = _get_node_text(left, source_bytes).strip()
+                        rkey = resolve_router_expr(right)
+                        if rkey is not None:
+                            router_vars.add(vname)
+                            if rkey != var_key(vname):
+                                add_mount(var_key(vname), "", rkey)
+                elif n.type == "return_statement" and m_name in router_methods:
+                    ret_expr = next((c for c in n.named_children), None)
+                    rkey = resolve_router_expr(ret_expr)
+                    if rkey is not None:
+                        add_mount(f"ret:{current_class}.{m_name}", "", rkey)
+                elif n.type == "method_invocation":
+                    mn_node = n.child_by_field_name("name")
+                    m_call = _get_node_text(mn_node, source_bytes).strip() if mn_node else ""
+                    if m_call in _VERTX_HANDLER_METHODS:
+                        args = _arg_nodes(n)
+                        if args:
+                            chained_method: str | None = None
+                            chained_path: Node | None = None
+                            cur = n.child_by_field_name("object")
+                            while cur is not None and cur.type == "method_invocation":
+                                cname_node = cur.child_by_field_name("name")
+                                cname = (
+                                    _get_node_text(cname_node, source_bytes).strip()
+                                    if cname_node
+                                    else ""
+                                )
+                                cargs = _arg_nodes(cur)
+                                if cname in _VERTX_ROUTE_METHODS:
+                                    rkey = resolve_router_expr(cur.child_by_field_name("object"))
+                                    if rkey is not None:
+                                        http_method = chained_method or "ALL"
+                                        path_expr: Node | None = chained_path
+                                        if cname != "route":
+                                            http_method = cname.upper()
+                                            if cargs:
+                                                path_expr = cargs[0]
+                                        elif len(cargs) == 1:
+                                            parsed_m = _parse_vertx_http_method(
+                                                cargs[0], source_bytes
+                                            )
+                                            if parsed_m is not None:
+                                                http_method = parsed_m
+                                            else:
+                                                path_expr = cargs[0]
+                                        elif len(cargs) >= 2:
+                                            parsed_m = _parse_vertx_http_method(
+                                                cargs[0], source_bytes
+                                            )
+                                            if parsed_m is not None:
+                                                http_method = parsed_m
+                                            path_expr = cargs[1]
+                                        raw_path = eval_str(path_expr, current_class)
+                                        if raw_path is not None:
+                                            h_name, h_fq, h_line, h_col, b_end = resolve_handler(
+                                                args[0],
+                                                current_class=current_class,
+                                                enclosing_fq=enclosing_fq,
+                                                enclosing_name=m_name,
+                                                local_types=local_types,
+                                                field_types=field_types,
+                                            )
+                                            routes_by_router.setdefault(rkey, []).append(
+                                                {
+                                                    "name": h_name,
+                                                    "method": http_method,
+                                                    "path": raw_path,
+                                                    "line": h_line,
+                                                    "col": h_col,
+                                                    "symbol_fqname": h_fq,
+                                                    "block_end_line": b_end,
+                                                }
+                                            )
+                                    break
+                                if cname == "method" and cargs:
+                                    chained_method = (
+                                        _parse_vertx_http_method(cargs[0], source_bytes)
+                                        or chained_method
+                                    )
+                                elif cname == "path" and cargs:
+                                    chained_path = cargs[0]
+                                cur = cur.child_by_field_name("object")
+                    elif m_call == "subRouter":
+                        args = _arg_nodes(n)
+                        if args:
+                            ckey = resolve_router_expr(args[0])
+                            cur = n.child_by_field_name("object")
+                            while cur is not None and cur.type == "method_invocation":
+                                cname_node = cur.child_by_field_name("name")
+                                cname = (
+                                    _get_node_text(cname_node, source_bytes).strip()
+                                    if cname_node
+                                    else ""
+                                )
+                                if cname == "route":
+                                    pkey = resolve_router_expr(cur.child_by_field_name("object"))
+                                    cargs = _arg_nodes(cur)
+                                    p_expr = cargs[-1] if cargs else None
+                                    raw_prefix = eval_str(p_expr, current_class)
+                                    if (
+                                        pkey is not None
+                                        and ckey is not None
+                                        and raw_prefix is not None
+                                    ):
+                                        add_mount(pkey, _strip_vertx_mount_prefix(raw_prefix), ckey)
+                                    break
+                                cur = cur.child_by_field_name("object")
+                    elif m_call == "mountSubRouter":
+                        args = _arg_nodes(n)
+                        if len(args) >= 2:
+                            pkey = resolve_router_expr(n.child_by_field_name("object"))
+                            raw_prefix = eval_str(args[0], current_class)
+                            ckey = resolve_router_expr(args[1])
+                            if pkey is not None and ckey is not None and raw_prefix is not None:
+                                add_mount(pkey, _strip_vertx_mount_prefix(raw_prefix), ckey)
+
+                for ch in n.children:
+                    scan_node(ch)
+
+            m_body = member.child_by_field_name("body")
+            if m_body is not None:
+                scan_node(m_body)
+
+        for member in body.named_children:
+            if member.type in DECLARATION_KINDS:
+                nn = member.child_by_field_name("name")
+                cname = _get_node_text(nn, source_bytes) if nn else ""
+                walk_class(member, f"{current_class}.{cname}" if current_class else cname)
+                continue
+            if member.type in ("method_declaration", "constructor_declaration"):
+                analyze_method(member)
+
+    for top in root.children:
+        if top.type in DECLARATION_KINDS:
+            nn = top.child_by_field_name("name")
+            cname = _get_node_text(nn, source_bytes) if nn else ""
+            walk_class(top, f"{pkg_name}.{cname}" if pkg_name else cname)
+
+    visited_routers: set[str] = set()
+
+    def emit_router(rkey: str, prefix: str, active: set[str]) -> None:
+        if rkey in active:
+            return
+        visited_routers.add(rkey)
+        next_active = active | {rkey}
+        for rt in routes_by_router.get(rkey, ()):
+            full_route = _join_route(prefix, rt["path"])
+            ep: dict[str, Any] = {
+                "kind": "http",
+                "name": rt["name"],
+                "method": rt["method"],
+                "route_or_trigger": full_route,
+                "file_path": rel_path,
+                "line": rt["line"],
+                "col": rt["col"],
+                "symbol_fqname": rt["symbol_fqname"],
+                "auth_symbols_json": "[]",
+            }
+            if rt["block_end_line"] is not None:
+                ep["block_end_line"] = rt["block_end_line"]
+            entrypoints.append(ep)
+        for mount_prefix, child_key in mounts.get(rkey, ()):
+            next_prefix = _join_route(prefix, mount_prefix) if (prefix or mount_prefix) else ""
+            emit_router(child_key, next_prefix, next_active)
+
+    all_keys = set(routes_by_router) | set(mounts) | child_routers
+    roots = sorted(k for k in all_keys if k not in child_routers)
+    for rkey in roots:
+        emit_router(rkey, "", set())
+    for rkey in sorted(routes_by_router):
+        if rkey not in visited_routers:
+            emit_router(rkey, "", set())
+
+
 def _split_top_level(text: str, sep: str) -> list[str]:
     """Split ``text`` on ``sep`` outside string/char literals and brackets."""
     parts: list[str] = []
@@ -2221,6 +2683,23 @@ class JavaPlugin(LanguagePlugin):
             walk_stack.extend(
                 (child, child_class, child_base_path, child_auth, child_ctx)
                 for child in reversed(node.children)
+            )
+
+        if not is_test and _has_vertx_web_import(root, source_bytes):
+            _extract_vertx_routes(
+                root,
+                source_bytes,
+                rel_path,
+                pkg_name,
+                file_imports=file_imports,
+                const_imports=const_imports,
+                wildcard_imports=wildcard_imports,
+                known_fqnames=known_fqnames,
+                known_prefixes=known_prefixes,
+                known_names=known_names,
+                string_consts=string_consts or {},
+                columns=columns,
+                entrypoints=entrypoints,
             )
 
         if facts is not None:

@@ -177,6 +177,15 @@ _BUILTIN_FRAMEWORK_SPECS: tuple[BuiltinFrameworkSpec, ...] = (
         ("quarkus-rest", "quarkus-resteasy", "quarkus-resteasy-reactive"),
         "maven",
     ),
+    BuiltinFrameworkSpec(
+        "vertx-web",
+        "java",
+        "plugin",
+        "http",
+        False,
+        ("vertx-web",),
+        "maven",
+    ),
     # Rust (rust_plugin.py)
     BuiltinFrameworkSpec("axum", "rust", "plugin", "http", False, ("axum",), "cargo"),
     BuiltinFrameworkSpec("actix-web", "rust", "plugin", "http", False, ("actix-web",), "cargo"),
@@ -228,7 +237,7 @@ _UNSUPPORTED_CATALOG_SPECS: dict[str, str] = {
     ),
     "maven": (
         "micronaut-http-server=micronaut micronaut-http-server-netty=micronaut javalin "
-        "ktor-server-core=ktor ktor-server-netty=ktor vertx-web spark-core=sparkjava "
+        "ktor-server-core=ktor ktor-server-netty=ktor spark-core=sparkjava "
         "dropwizard-core=dropwizard"
     ),
     "cargo": "rocket poem warp tide tonic salvo gotham ntex loco-rs=loco",
