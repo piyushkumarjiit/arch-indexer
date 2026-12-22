@@ -336,6 +336,21 @@ def _first_result_type(result_node: Node | None, source_bytes: bytes) -> str:
     return _unwrap_type_name(result_node, source_bytes)
 
 
+_STDLIB_SINGLE_METHOD_IFACES = frozenset({"Error", "String", "Close", "Read", "Write", "ServeHTTP"})
+
+
+def _is_mock_go_file(rel_path: str, source_bytes: bytes) -> bool:
+    """Return True for generated mock files or files in mock directories."""
+    parts = PurePosixPath(rel_path.lower()).parts
+    if any(p in ("mock", "mocks") for p in parts[:-1]):
+        return True
+    fname = parts[-1] if parts else ""
+    if fname.endswith("_mock.go") or fname.startswith("mock_"):
+        return True
+    header = source_bytes[:512].lower()
+    return b"code generated" in header and (b"mockgen" in header or b"mockery" in header)
+
+
 def _resolve_http_method_token(
     node: Node | None, source_bytes: bytes, raw_imports_by_local: dict[str, str]
 ) -> str | None:
@@ -1305,6 +1320,8 @@ class GoPlugin(LanguagePlugin):
 
         # Index struct field types per package module so `s.db.Query(...)` resolves across files.
         struct_fields: dict[tuple[str, str], str] = {}
+        struct_embeds: dict[str, list[str]] = {}
+        embeds_relations: list[dict[str, Any]] = []
         parsed_files: list[tuple[str, bytes, Node, str]] = []
         for full_path in unit.files:
             try:
@@ -1326,10 +1343,24 @@ class GoPlugin(LanguagePlugin):
             unit, repo_root, parsed_files, file_records, internal_import_map, symbol_context
         )
         context_parsed_files = parsed_files + extra_context_files
-        for _rel, source_bytes, root, module_name in context_parsed_files:
+        parsed_rels = {rel for rel, _, _, _ in parsed_files}
+        for rel, source_bytes, root, module_name in context_parsed_files:
             self._collect_struct_fields(
-                root, source_bytes, module_name, internal_import_map, struct_fields
+                root,
+                source_bytes,
+                rel,
+                module_name,
+                internal_import_map,
+                struct_fields,
+                struct_embeds,
+                embeds_relations if rel in parsed_rels else None,
             )
+        implements_relations = self._infer_interface_implements(
+            context_parsed_files,
+            struct_embeds,
+            include_tests=include_tests,
+            target_rels=parsed_rels,
+        )
         pkg_consts = self._collect_pkg_consts(
             context_parsed_files, internal_import_map, include_tests
         )
@@ -1366,6 +1397,7 @@ class GoPlugin(LanguagePlugin):
                 fn_mounts=fn_mounts,
                 local_mounts=local_mounts,
                 ret_types=ret_types,
+                struct_embeds=struct_embeds,
                 non_callable_fqnames=non_callable_fqnames,
                 route_helpers=route_helpers,
                 helper_handlers=helper_handlers,
@@ -1398,6 +1430,7 @@ class GoPlugin(LanguagePlugin):
                     fn_mounts=fn_mounts,
                     local_mounts=local_mounts,
                     ret_types=ret_types,
+                    struct_embeds=struct_embeds,
                     non_callable_fqnames=non_callable_fqnames,
                     route_helpers=route_helpers,
                     helper_handlers=helper_handlers,
@@ -1422,7 +1455,9 @@ class GoPlugin(LanguagePlugin):
             entrypoints=entrypoints,
             infra_artifacts=[],
             facts=facts,
-            symbol_relations=relations_from_inherits_facts(facts),
+            symbol_relations=self._merge_symbol_relations(
+                relations_from_inherits_facts(facts), embeds_relations, implements_relations
+            ),
         )
 
     def _collect_context_parsed_files(
@@ -1519,13 +1554,28 @@ class GoPlugin(LanguagePlugin):
 
         return extra
 
+    @staticmethod
+    def _merge_symbol_relations(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for group in groups:
+            for rel in group:
+                key = (rel["source_fqname"], rel["kind"], rel["target_fqname"])
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(rel)
+        return merged
+
     def _collect_struct_fields(
         self,
         root: Node,
         source_bytes: bytes,
+        rel_path: str,
         module_name: str,
         internal_import_map: dict[str, str],
         struct_fields: dict[tuple[str, str], str],
+        struct_embeds: dict[str, list[str]],
+        embeds_relations: list[dict[str, Any]] | None,
     ) -> None:
         local_imports: dict[str, str] = {}
         for child in root.named_children:
@@ -1556,11 +1606,130 @@ class GoPlugin(LanguagePlugin):
                         if not ftype:
                             continue
                         resolved = self._resolve_type_fqname(ftype, module_name, local_imports)
-                        for sub in fdecl.named_children:
-                            if sub.type == "field_identifier":
+                        field_ids = [
+                            sub for sub in fdecl.named_children if sub.type == "field_identifier"
+                        ]
+                        if field_ids:
+                            for sub in field_ids:
                                 fname = _get_node_text(sub, source_bytes).strip()
                                 if fname and resolved:
                                     struct_fields[(struct_fq, fname)] = resolved
+                        elif resolved:
+                            embeds = struct_embeds.setdefault(struct_fq, [])
+                            if resolved not in embeds:
+                                embeds.append(resolved)
+                            simple = ftype.rsplit(".", 1)[-1]
+                            if simple and (struct_fq, simple) not in struct_fields:
+                                struct_fields[(struct_fq, simple)] = resolved
+                            if embeds_relations is not None:
+                                embeds_relations.append(
+                                    {
+                                        "source_fqname": struct_fq,
+                                        "target_fqname": resolved,
+                                        "kind": "embeds",
+                                        "file_path": rel_path,
+                                        "line": fdecl.start_point[0] + 1,
+                                        "tier": "tree-sitter",
+                                    }
+                                )
+
+    def _infer_interface_implements(
+        self,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        struct_embeds: dict[str, list[str]],
+        *,
+        include_tests: bool,
+        target_rels: set[str],
+    ) -> list[dict[str, Any]]:
+        """Infer structural Go ``implements`` relations with mock-file exclusion."""
+        iface_methods: dict[str, set[str]] = {}
+        direct_methods: dict[str, set[str]] = {}
+        candidate_structs: dict[str, tuple[str, int]] = {}
+
+        for rel_path, src, root, mod in parsed_files:
+            if not include_tests and is_test_path(rel_path):
+                continue
+            is_mock = _is_mock_go_file(rel_path, src)
+            for child in root.named_children:
+                if child.type == "type_declaration":
+                    for spec in child.named_children:
+                        if spec.type != "type_spec":
+                            continue
+                        tname_node = spec.child_by_field_name("name")
+                        type_node = spec.child_by_field_name("type")
+                        if tname_node is None or type_node is None:
+                            continue
+                        tname = _get_node_text(tname_node, src).strip()
+                        if not tname:
+                            continue
+                        tfq = f"{mod}.{tname}" if mod else tname
+                        if type_node.type == "interface_type":
+                            mset = iface_methods.setdefault(tfq, set())
+                            for elem in type_node.named_children:
+                                if elem.type != "method_elem":
+                                    continue
+                                mnode = elem.child_by_field_name("name")
+                                if mnode is not None and (
+                                    mname := _get_node_text(mnode, src).strip()
+                                ):
+                                    mset.add(mname)
+                        elif type_node.type == "struct_type" and not is_mock:
+                            candidate_structs.setdefault(tfq, (rel_path, spec.start_point[0] + 1))
+                elif child.type == "method_declaration" and not is_mock:
+                    rtype = _receiver_type_name(child, src)
+                    mnode = child.child_by_field_name("name")
+                    if (
+                        rtype
+                        and mnode is not None
+                        and (mname := _get_node_text(mnode, src).strip())
+                    ):
+                        sfq = f"{mod}.{rtype}" if mod else rtype
+                        direct_methods.setdefault(sfq, set()).add(mname)
+
+        eff_cache: dict[str, set[str]] = {}
+        visiting: set[str] = set()
+
+        def effective_methods(struct_fq: str) -> set[str]:
+            if struct_fq in eff_cache:
+                return eff_cache[struct_fq]
+            if struct_fq in visiting:
+                return direct_methods.get(struct_fq, set())
+            visiting.add(struct_fq)
+            methods = set(direct_methods.get(struct_fq, ()))
+            for emb in struct_embeds.get(struct_fq, ()):
+                methods.update(effective_methods(emb))
+            visiting.discard(struct_fq)
+            eff_cache[struct_fq] = methods
+            return methods
+
+        by_method: dict[str, set[str]] = {}
+        for struct_fq in candidate_structs:
+            for mname in effective_methods(struct_fq):
+                by_method.setdefault(mname, set()).add(struct_fq)
+
+        relations: list[dict[str, Any]] = []
+        for iface_fq, methods in sorted(iface_methods.items()):
+            if not methods:
+                continue
+            if len(methods) == 1 and next(iter(methods)) in _STDLIB_SINGLE_METHOD_IFACES:
+                continue
+            rarest = min(methods, key=lambda m: len(by_method.get(m, ())))
+            for struct_fq in sorted(by_method.get(rarest, ())):
+                s_file, s_line = candidate_structs[struct_fq]
+                if s_file not in target_rels:
+                    continue
+                if methods <= effective_methods(struct_fq):
+                    relations.append(
+                        {
+                            "source_fqname": struct_fq,
+                            "target_fqname": iface_fq,
+                            "kind": "implements",
+                            "file_path": s_file,
+                            "line": s_line,
+                            "tier": "tree-sitter",
+                        }
+                    )
+        return relations
 
     def _collect_pkg_consts(
         self,
@@ -1623,6 +1792,7 @@ class GoPlugin(LanguagePlugin):
         factory also mounts the ``Routes``/``routes`` method of the struct it returns.
         """
         fns: list[tuple[str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
+        ret_types: dict[str, str] = {}
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
@@ -1643,11 +1813,36 @@ class GoPlugin(LanguagePlugin):
                     name = _get_node_text(child.child_by_field_name("name"), src).strip()
                     fq = ".".join(p for p in (mod, rtype, name) if p)
                     fns.append((fq, child, src, mod, imports, raw_imps, has_pb))
+                elif child.type == "type_declaration":
+                    for spec in child.named_children:
+                        if spec.type != "type_spec":
+                            continue
+                        tname_node = spec.child_by_field_name("name")
+                        type_node = spec.child_by_field_name("type")
+                        if (
+                            tname_node is None
+                            or type_node is None
+                            or type_node.type != "interface_type"
+                        ):
+                            continue
+                        iname = _get_node_text(tname_node, src).strip()
+                        if not iname:
+                            continue
+                        ifq = f"{mod}.{iname}" if mod else iname
+                        for elem in type_node.named_children:
+                            if elem.type != "method_elem":
+                                continue
+                            mnode = elem.child_by_field_name("name")
+                            if mnode is None or not (mname := _get_node_text(mnode, src).strip()):
+                                continue
+                            if ttxt := _first_result_type(elem.child_by_field_name("result"), src):
+                                ret_types[f"{ifq}.{mname}"] = self._resolve_type_fqname(
+                                    ttxt, mod, imports
+                                )
 
         def text(node: Node, src: bytes) -> str:
             return re.sub(r"\s+", "", _get_node_text(node, src))
 
-        ret_types: dict[str, str] = {}
         wrappers: dict[str, tuple[int, int]] = {}
 
         def callee(
@@ -2318,6 +2513,7 @@ class GoPlugin(LanguagePlugin):
         fn_mounts: dict[str, list[str]] | None = None,
         local_mounts: dict[tuple[str, str], list[str]] | None = None,
         ret_types: dict[str, str] | None = None,
+        struct_embeds: dict[str, list[str]] | None = None,
         non_callable_fqnames: frozenset[str] = frozenset(),
         route_helpers: dict[str, _RouteHelper] | None = None,
         helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
@@ -2325,6 +2521,7 @@ class GoPlugin(LanguagePlugin):
     ) -> None:
         fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
         ret_types = ret_types or {}
+        struct_embeds = struct_embeds or {}
         route_helpers = route_helpers or {}
         helper_handlers = {} if helper_handlers is None else helper_handlers
         pending_handlers = [] if pending_handlers is None else pending_handlers
@@ -2506,6 +2703,23 @@ class GoPlugin(LanguagePlugin):
                 mws + [m for m in _middleware_names(args, source_bytes) if m not in mws],
             )
 
+        def _resolve_promoted_method(base_type: str, rest: str) -> tuple[str, bool] | None:
+            cand = f"{base_type}.{rest}"
+            if cand in known_fqnames or not struct_embeds:
+                return None
+            seen_emb: set[str] = {base_type}
+            queue = list(struct_embeds.get(base_type, ()))
+            while queue:
+                emb = queue.pop(0)
+                if emb in seen_emb:
+                    continue
+                seen_emb.add(emb)
+                emb_cand = f"{emb}.{rest}"
+                if emb_cand in known_fqnames:
+                    return emb_cand, True
+                queue.extend(struct_embeds.get(emb, ()))
+            return None
+
         def resolve_callee(
             fn_text: str,
             local_types: dict[str, str],
@@ -2520,17 +2734,26 @@ class GoPlugin(LanguagePlugin):
                 # Struct field chain: e.g. `s.db.Query` -> resolve `s`'s struct field `db`
                 if len(parts) >= 3 and (base_type, parts[1]) in struct_fields:
                     field_type = struct_fields[(base_type, parts[1])]
-                    cand = ".".join([field_type, *parts[2:]])
+                    rest = ".".join(parts[2:])
+                    if (promoted := _resolve_promoted_method(field_type, rest)) is not None:
+                        return promoted
+                    cand = f"{field_type}.{rest}"
                     return cand, cand in known_fqnames
                 if len(parts) >= 2:
-                    cand = ".".join([base_type, *parts[1:]])
+                    rest = ".".join(parts[1:])
+                    if (promoted := _resolve_promoted_method(base_type, rest)) is not None:
+                        return promoted
+                    cand = f"{base_type}.{rest}"
                     return cand, cand in known_fqnames
                 return base_type, base_type in known_fqnames
 
             # 2. Method receiver field shortcut
             if recv_struct_fq and len(parts) >= 2 and (recv_struct_fq, head) in struct_fields:
                 field_type = struct_fields[(recv_struct_fq, head)]
-                cand = ".".join([field_type, *parts[1:]])
+                rest = ".".join(parts[1:])
+                if (promoted := _resolve_promoted_method(field_type, rest)) is not None:
+                    return promoted
+                cand = f"{field_type}.{rest}"
                 return cand, cand in known_fqnames
 
             # 3. File imports (internal or external package)
@@ -2573,6 +2796,34 @@ class GoPlugin(LanguagePlugin):
                     return ""
             return ""
 
+        def resolve_fn_node(
+            fn_node: Node,
+            local_types: dict[str, str],
+            recv_struct_fq: str | None,
+        ) -> tuple[str, bool]:
+            if fn_node.type == "type_instantiation_expression":
+                inner = fn_node.child_by_field_name("function")
+                if inner is not None:
+                    fn_node = inner
+            if fn_node.type == "selector_expression":
+                op = fn_node.child_by_field_name("operand")
+                fld = fn_node.child_by_field_name("field")
+                if op is not None and fld is not None and op.type == "call_expression":
+                    inner_fn = op.child_by_field_name("function")
+                    if inner_fn is not None:
+                        inner_fq, _ = resolve_fn_node(inner_fn, local_types, recv_struct_fq)
+                        ret_type = ret_types.get(inner_fq)
+                        if ret_type:
+                            fld_txt = _get_node_text(fld, source_bytes).strip()
+                            if (
+                                promoted := _resolve_promoted_method(ret_type, fld_txt)
+                            ) is not None:
+                                return promoted
+                            cand = f"{ret_type}.{fld_txt}"
+                            return cand, cand in known_fqnames
+            fn_txt = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
+            return resolve_callee(fn_txt, local_types, recv_struct_fq)
+
         def _indexed_callee(
             call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
         ) -> tuple[str, str] | None:
@@ -2582,7 +2833,7 @@ class GoPlugin(LanguagePlugin):
             if fn is None or fn.type not in ("identifier", "selector_expression"):
                 return None
             fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-            fq, is_int = resolve_callee(fn_txt, local_types, recv_struct_fq)
+            fq, is_int = resolve_fn_node(fn, local_types, recv_struct_fq)
             if _is_indexed_callable(fq, is_int):
                 return fn_txt.rsplit(".", 1)[-1], fq
             return None
@@ -2593,7 +2844,7 @@ class GoPlugin(LanguagePlugin):
             for arg in _arg_nodes(call_node.child_by_field_name("arguments")):
                 if arg.type in ("identifier", "selector_expression"):
                     txt = re.sub(r"\s+", "", _get_node_text(arg, source_bytes))
-                    fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                    fq, is_int = resolve_fn_node(arg, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
                 elif arg.type == "call_expression" and (
@@ -2673,7 +2924,7 @@ class GoPlugin(LanguagePlugin):
                 return fallback
             if arg_node.type in ("identifier", "selector_expression"):
                 txt = re.sub(r"\s+", "", _get_node_text(arg_node, source_bytes))
-                fq, is_int = resolve_callee(txt, local_types, recv_struct_fq)
+                fq, is_int = resolve_fn_node(arg_node, local_types, recv_struct_fq)
                 if _is_indexed_callable(fq, is_int):
                     return txt.rsplit(".", 1)[-1], fq
             return fallback
@@ -2882,8 +3133,7 @@ class GoPlugin(LanguagePlugin):
                         if unwrapped is not None and unwrapped.type == "call_expression":
                             fn = unwrapped.child_by_field_name("function")
                             if fn is not None:
-                                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-                                fq, _ = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                                fq, _ = resolve_fn_node(fn, local_types, recv_struct_fq)
                                 local_types[lname] = (
                                     ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
                                 )
@@ -2966,7 +3216,7 @@ class GoPlugin(LanguagePlugin):
                     fn_txt = re.sub(r"\s+", "", _get_node_text(fn_node, source_bytes))
                     line = node.start_point[0] + 1
                     col = node.start_point[1]
-                    target_fq, is_internal = resolve_callee(fn_txt, local_types, recv_struct_fq)
+                    target_fq, is_internal = resolve_fn_node(fn_node, local_types, recv_struct_fq)
                     role_target = (
                         fn_node.child_by_field_name("field") or fn_node
                         if fn_node.type == "selector_expression"
