@@ -37,7 +37,7 @@ def _seed_store(
     return store
 
 
-def test_pocketbase_ganigeorgiev_module_emits_unsupported_framework(tmp_path: Path) -> None:
+def test_pocketbase_ganigeorgiev_module_is_supported(tmp_path: Path) -> None:
     (tmp_path / "go.mod").write_text(
         "module example.com/beszel\n\ngo 1.23\n\n"
         "require (\n\tganigeorgiev.com/pocketbase/pocketbase v0.43.1\n)\n",
@@ -65,10 +65,7 @@ def test_pocketbase_ganigeorgiev_module_emits_unsupported_framework(tmp_path: Pa
     finally:
         store.close()
 
-    diags = graph["coverage_diagnostics"]
-    assert len(diags) == 1
-    assert diags[0]["framework"] == "pocketbase"
-    assert diags[0]["reason"] == "unsupported_framework"
+    assert graph["coverage_diagnostics"] == []
 
 
 def test_spring_boot_starter_webmvc_emits_low_route_coverage(tmp_path: Path) -> None:
