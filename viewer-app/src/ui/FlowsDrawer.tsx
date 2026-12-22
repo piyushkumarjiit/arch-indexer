@@ -24,8 +24,9 @@ function parseRoute(raw: string, meta?: Record<string, unknown>, searchRoute?: s
   const mRoute = typeof meta?.route === "string" ? meta.route.trim() : "";
   const src = mRoute || searchRoute || raw;
   const m = METHOD_RE.exec(src);
+  const rawMatch = mMethod || m ? null : METHOD_RE.exec(raw);
   return {
-    method: mMethod || (m ? m[1].toUpperCase() : ""),
+    method: mMethod || (m ? m[1].toUpperCase() : "") || (rawMatch ? rawMatch[1].toUpperCase() : ""),
     path: (m ? (m[2] ?? "").trim() : "") || src.replace(/^ep:/, ""),
   };
 }
@@ -40,6 +41,10 @@ function parseAuth(meta?: Record<string, unknown>): { auth: Exclude<AuthFilter, 
     return !l || l === "none" || l === "public" || l === "false"
       ? { auth: "public", authLabel: l || "public" }
       : { auth: "auth", authLabel: meta.auth.trim() };
+  }
+  if (Array.isArray(meta.auth)) {
+    const labels = meta.auth.filter((a): a is string => typeof a === "string").map((a) => a.trim()).filter(Boolean);
+    if (labels.length > 0) return { auth: "auth", authLabel: labels.join(", ") };
   }
   if (meta.auth === true || meta.auth_required === true) return { auth: "auth", authLabel: "auth" };
   if (Array.isArray(meta.middlewares) && meta.middlewares.some((m) => /auth|jwt|session|guard|login/i.test(String(m)))) {
@@ -81,7 +86,8 @@ export function buildExplorerItems(
   for (const fl of overview.flow_index) {
     seen.add(fl.entry_id);
     const s = searchById.get(fl.entry_id);
-    items.push(makeItem(`flow:${fl.id}`, fl.id, fl.entry_id, fl.part_id, fl.ends_at || "", fl.step_count, descriptions?.entries?.[fl.id]?.title ?? s?.label ?? "", s?.route));
+    const dataStore = fl.ends_at && fl.ends_at !== fl.entry_id ? fl.ends_at : "";
+    items.push(makeItem(`flow:${fl.id}`, fl.id, fl.entry_id, fl.part_id, dataStore, fl.step_count, descriptions?.entries?.[fl.id]?.title ?? s?.label ?? "", s?.route));
   }
   for (const [id, s] of searchById.entries()) {
     if (!seen.has(id) && (s.kind === "entrypoint" || s.route)) {

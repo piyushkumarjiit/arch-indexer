@@ -25,7 +25,7 @@ const overview: OverviewData = {
     { id: "f2", entry_id: "ep:POST:/orders", part_id: "part:api", step_count: 4, ends_at: "ds:postgres", end_reason: "boundary" },
     { id: "f3", entry_id: "ep:POST:/pay", part_id: "part:api", step_count: 3, ends_at: "ext:stripe", end_reason: "boundary" },
     { id: "f4", entry_id: "ep:DELETE:/sessions", part_id: "part:api", step_count: 1, ends_at: "ds:redis", end_reason: "boundary" },
-    { id: "f5", entry_id: "ep:GET:/health", part_id: "part:api", step_count: 1, ends_at: "", end_reason: "no-outgoing-edges" },
+    { id: "f5", entry_id: "ep:GET:/health", part_id: "part:api", step_count: 1, ends_at: "ep:GET:/health", end_reason: "no-outgoing-edges" },
   ],
   delta: { changed_files: [], new_files: [] },
   chunks: {},
@@ -38,7 +38,7 @@ const chunks: Record<string, PartChunk> = {
     files: [],
     nodes: [
       { id: "ep:GET:/users", kind: "entrypoint", label: "GET /users", module_id: "m", file: "a.py", line: 1, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "GET", route: "/users", auth: "jwt" } },
-      { id: "ep:POST:/orders", kind: "entrypoint", label: "POST /orders", module_id: "m", file: "b.py", line: 2, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "POST", route: "/orders", auth: true } },
+      { id: "ep:POST:/orders", kind: "entrypoint", label: "POST /orders", module_id: "m", file: "b.py", line: 2, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "POST", route: "/orders", auth: ["login_required"] } },
       { id: "ep:POST:/pay", kind: "entrypoint", label: "POST /pay", module_id: "m", file: "c.py", line: 3, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "POST", route: "/pay", auth: "jwt" } },
       { id: "ep:DELETE:/sessions", kind: "entrypoint", label: "DELETE /sessions", module_id: "m", file: "d.py", line: 4, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "DELETE", route: "/sessions", auth: true } },
       { id: "ep:GET:/health", kind: "entrypoint", label: "GET /health", module_id: "m", file: "e.py", line: 5, tier: "tier1", confidence: "exact", evidence: [], metadata: { method: "GET", route: "/health", auth: false } },
@@ -48,7 +48,7 @@ const chunks: Record<string, PartChunk> = {
   },
 };
 
-const searchIndex: SearchTuple[] = [["ep:GET:/metrics", "GET /metrics", "entrypoint", "part:api", "GET /metrics"]];
+const searchIndex: SearchTuple[] = [["ep:GET:/metrics", "GET /metrics", "entrypoint", "part:api", "/metrics"]];
 const setVal = (el: HTMLSelectElement | HTMLInputElement, v: string) => {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, v);
   el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
@@ -86,13 +86,22 @@ describe("FlowsDrawer (U-3)", () => {
     const hopsSel = container.querySelector<HTMLSelectElement>('[data-testid="flows-filter-hops"]')!;
     const searchEl = container.querySelector<HTMLInputElement>('[data-testid="flows-search-input"]')!;
 
+    expect(Array.from(dsSel.options).map((o) => o.value)).not.toContain("ep:GET:/health");
+
+    await act(async () => { setVal(methodSel, "GET"); });
+    expect(items()).toHaveLength(3);
+    expect(items().some((el) => el.textContent?.includes("/metrics"))).toBe(true);
     await act(async () => { setVal(methodSel, "POST"); });
     expect(items()).toHaveLength(2);
     await act(async () => { setVal(dsSel, "ds:postgres"); });
     expect(items()).toHaveLength(1);
-    await act(async () => { setVal(methodSel, "ALL"); setVal(dsSel, "ALL"); setVal(authSel, "public"); });
+    await act(async () => { setVal(methodSel, "ALL"); setVal(dsSel, "ALL"); setVal(authSel, "auth"); });
+    expect(items()).toHaveLength(4);
+    expect(items().some((el) => el.textContent?.includes("login_required"))).toBe(true);
+    await act(async () => { setVal(authSel, "public"); });
     expect(items()).toHaveLength(1);
     expect(items()[0].textContent).toContain("/health");
+    expect(items()[0].textContent).not.toContain("ep:GET:/health");
     await act(async () => { setVal(authSel, "all"); setVal(hopsSel, "3"); setVal(searchEl, "orders"); });
     expect(items()).toHaveLength(1);
 
