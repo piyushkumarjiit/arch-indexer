@@ -1273,7 +1273,12 @@ def run_index(
             current_unit_ids = {plan.unit.unit_id for plan in unit_plans}
             removed_unit_ids = sorted(set(prev_units) - current_unit_ids)
             for removed_uid in removed_unit_ids:
-                store.purge_unit(removed_uid)
+                exclude_tables = (
+                    ("infra_artifacts",)
+                    if prev_units[removed_uid].get("language") == "python"
+                    else ()
+                )
+                store.purge_unit(removed_uid, exclude_tables=exclude_tables)
             deleted_file_paths = sorted(set(prev_files) - repo_files)
             if deleted_file_paths:
                 store.purge_files(deleted_file_paths)

@@ -375,3 +375,35 @@ def test_python_config_secret_redaction_covers_attributes_and_env_vars(tmp_path:
     assert by_key["api_token"]["value"] is None
     assert by_key["dsn"]["value"] is None
     assert by_key["PUBLIC_REDIS"]["value"] == "redis://localhost:6379/0"
+
+
+def test_python_unit_rename_preserves_unchanged_config_infra_artifacts(tmp_path: Path) -> None:
+    """Renaming/replacing a Python unit must not wipe infra_artifacts for unchanged config files."""
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "py_unit_rename"
+    repo.mkdir()
+    (repo / "app").mkdir()
+    (repo / "app" / "settings.py").write_text(
+        'REDIS_URL = "redis://localhost:6379/0"\n', encoding="utf-8"
+    )
+    (repo / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    cache_dir = tmp_path / "py_unit_rename_cache"
+
+    rc1 = main(["index", str(repo), "--offline", "--cache-dir", str(cache_dir)])
+    assert rc1 in (0, 2)
+    assert "ds:redis" in _ds_ids(load_graph(repo / "docs" / "graph.json"))
+
+    # Add a nested pyproject.toml so the Python unit ID changes from python:root to python:app
+    # while app/settings.py remains unchanged.
+    (repo / "app" / "pyproject.toml").write_text('[project]\nname = "app"\n', encoding="utf-8")
+    rc2 = main(["index", str(repo), "--offline", "--cache-dir", str(cache_dir)])
+    assert rc2 in (0, 2)
+    db_path = next(cache_dir.rglob("index.db"))
+    with IndexStore(db_path) as store:
+        rows = store.conn.execute(
+            "SELECT file_path, line, summary_json FROM infra_artifacts WHERE file_path = ?",
+            ("app/settings.py",),
+        ).fetchall()
+    assert len(rows) == 1
+    assert "ds:redis" in _ds_ids(load_graph(repo / "docs" / "graph.json"))

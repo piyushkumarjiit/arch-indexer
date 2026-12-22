@@ -1198,7 +1198,13 @@ class IndexStore:
             )
         return purged
 
-    def purge_unit(self, unit_id: str, *, remove_unit: bool = True) -> list[str]:
+    def purge_unit(
+        self,
+        unit_id: str,
+        *,
+        remove_unit: bool = True,
+        exclude_tables: Iterable[str] = (),
+    ) -> list[str]:
         """Delete all rows in every registered table for files belonging to ``unit_id``.
 
         Also deletes rows keyed directly by ``unit_id`` (including ``units`` when
@@ -1210,7 +1216,7 @@ class IndexStore:
         ).fetchall()
         purged = [row[0] for row in rows]
         with self.conn:
-            self._purge_files_in_tx(purged)
+            self._purge_files_in_tx(purged, exclude_tables=exclude_tables)
             for spec in self._unit_keyed_tables():
                 if spec.name == "units" and not remove_unit:
                     continue
