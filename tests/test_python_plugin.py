@@ -246,4 +246,3 @@ def test_extra_pythonpath_precedence_over_other_project(tmp_path: Path) -> None:
     edges = _call_edges(paths.index_db)
     assert ("proj_a.app.main.run", "proj_a.app.config.get_setting") in edges
     assert ("proj_a.app.main.run", "proj_b.config.get_setting") not in edges
-
