@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import tomllib
@@ -42,7 +43,7 @@ from arch_indexer.core.symbol_roles import (
     SymbolRole,
     classify_symbol_roles,
 )
-from arch_indexer.dependencies import build_dependencies, discover_manifests
+from arch_indexer.dependencies import build_dependencies, discover_manifests, manifest_raw_entries
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_symbol
 from arch_indexer.graph_rules import (
     BoundaryRuleIndex,
@@ -70,7 +71,7 @@ from arch_indexer.rule_engine import (
     merge_boundary_rules,
     merge_entrypoint_rules,
 )
-from arch_indexer.source_scope import filter_rows
+from arch_indexer.source_scope import filter_rows, in_scope
 from arch_indexer.store import IndexStore
 from arch_indexer.synthetic import module_boot_edges
 from arch_indexer.toolchain import get_repo_files
@@ -107,19 +108,69 @@ _URL_LITERAL_RE = re.compile(
     r"""https?://([A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?)(?:/[^\s'"`]*)?"""
 )
 _DS_URL_RE = re.compile(
-    r"(?:jdbc:(postgresql|postgres|mysql|mariadb|oracle|sqlserver)|(postgresql|postgres|redis|mongodb))://([A-Za-z0-9][A-Za-z0-9._-]*)",
+    r"(?:jdbc:(sqlite|hsqldb|h2|postgresql|postgres|mysql|mariadb|oracle|sqlserver):"
+    r"|(sqlite|postgresql|postgres|mysql|mariadb|rediss?|mongodb)(?:\+[a-z0-9_]+)?://)",
+    re.I,
+)
+_DJANGO_DB_BACKEND_RE = re.compile(
+    r"django\.db\.backends\.(sqlite3|postgresql(?:_psycopg2)?|mysql)\b",
     re.I,
 )
 _DS_URL_SPECS: dict[str, tuple[str, str, str]] = {
+    "sqlite": ("sql", "sqlite", "SQLite"),
+    "sqlite3": ("sql", "sqlite", "SQLite"),
+    "hsqldb": ("sql", "hsqldb", "HSQLDB"),
+    "h2": ("sql", "h2", "H2"),
     "postgresql": ("sql", "postgres", "PostgreSQL"),
+    "postgresql_psycopg2": ("sql", "postgres", "PostgreSQL"),
     "postgres": ("sql", "postgres", "PostgreSQL"),
     "mysql": ("sql", "mysql", "MySQL"),
     "mariadb": ("sql", "mariadb", "MariaDB"),
     "oracle": ("sql", "oracle", "Oracle"),
     "sqlserver": ("sql", "sqlserver", "SQL Server"),
     "redis": ("cache", "redis", "Redis"),
+    "rediss": ("cache", "redis", "Redis"),
     "mongodb": ("nosql", "mongodb", "MongoDB"),
 }
+_MANIFEST_SQL_DRIVER_EXACT: dict[tuple[str, str], tuple[str, str]] = {
+    ("maven", "mysql:mysql-connector-java"): ("mysql", "MySQL"),
+    ("maven", "org.mariadb.jdbc:mariadb-java-client"): ("mariadb", "MariaDB"),
+    ("maven", "org.hsqldb:hsqldb"): ("hsqldb", "HSQLDB"),
+    ("maven", "com.h2database:h2"): ("h2", "H2"),
+    ("maven", "org.xerial:sqlite-jdbc"): ("sqlite", "SQLite"),
+    ("maven", "org.postgresql:postgresql"): ("postgres", "PostgreSQL"),
+    ("npm", "mysql2"): ("mysql", "MySQL"),
+    ("npm", "mysql"): ("mysql", "MySQL"),
+    ("npm", "pg"): ("postgres", "PostgreSQL"),
+    ("npm", "better-sqlite3"): ("sqlite", "SQLite"),
+    ("npm", "sqlite3"): ("sqlite", "SQLite"),
+    ("pypi", "psycopg2"): ("postgres", "PostgreSQL"),
+    ("pypi", "psycopg2_binary"): ("postgres", "PostgreSQL"),
+    ("pypi", "psycopg"): ("postgres", "PostgreSQL"),
+    ("pypi", "asyncpg"): ("postgres", "PostgreSQL"),
+    ("pypi", "pymysql"): ("mysql", "MySQL"),
+    ("pypi", "mysqlclient"): ("mysql", "MySQL"),
+    ("go", "gorm.io/driver/sqlite"): ("sqlite", "SQLite"),
+    ("go", "github.com/mattn/go-sqlite3"): ("sqlite", "SQLite"),
+    ("go", "modernc.org/sqlite"): ("sqlite", "SQLite"),
+    ("go", "github.com/glebarez/sqlite"): ("sqlite", "SQLite"),
+    ("go", "gorm.io/driver/mysql"): ("mysql", "MySQL"),
+    ("go", "github.com/go-sql-driver/mysql"): ("mysql", "MySQL"),
+    ("go", "gorm.io/driver/postgres"): ("postgres", "PostgreSQL"),
+}
+
+
+def _match_manifest_sql_driver(ecosystem: str, raw_coord: str) -> tuple[str, str] | None:
+    """Return ``(canonical_dialect, label)`` for concrete SQL driver coordinates only."""
+    eco = ecosystem.lower()
+    coord = raw_coord.lower()
+    if hit := _MANIFEST_SQL_DRIVER_EXACT.get((eco, coord)):
+        return hit
+    if eco == "maven" and coord.startswith("com.mysql:mysql-connector-"):
+        return ("mysql", "MySQL")
+    return None
+
+
 _SPRING_VALUE_RE = re.compile(r"""@Value\(\s*["']\$\{([^:}]+)(?::[^}]*)?\}["']\s*\)""")
 _ENV_REF_RE = re.compile(
     r"""(?:os\.environ(?:\.get)?\s*[\[(]\s*|os\.(?:getenv|Getenv|LookupEnv)\s*\(\s*|process\.env\.)['"]?([A-Za-z_][A-Za-z0-9_]*)"""
@@ -979,6 +1030,8 @@ def _collect_infra_boundaries(
     repo: Path,
     part_names: set[str],
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -1120,6 +1173,16 @@ def _collect_infra_boundaries(
                         env_var.lower() if isinstance(env_var, str) and env_var else None,
                     )
                 )
+            if isinstance(val, str) and val:
+                m_ds = _DS_URL_RE.search(val)
+                if m_ds:
+                    scheme = (m_ds.group(1) or m_ds.group(2)).lower()
+                    if spec := _DS_URL_SPECS.get(scheme):
+                        add_boundary("datastore", *spec, evidence)
+                else:
+                    m_dj = _DJANGO_DB_BACKEND_RE.search(val)
+                    if m_dj and (spec := _DS_URL_SPECS.get(m_dj.group(1).lower())):
+                        add_boundary("datastore", *spec, evidence)
             if key and host:
                 binding = {
                     "key": key,
@@ -1137,6 +1200,21 @@ def _collect_infra_boundaries(
                         "profile": profile,
                     }
                 )
+
+    # Emit concrete SQL driver datastore boundaries from package manifests.
+    candidate_paths: set[str] = {r["path"] for r in file_rows if r.get("path")}
+    if repo.is_dir():
+        with contextlib.suppress(Exception):
+            candidate_paths.update(get_repo_files(repo, include_tests=include_tests))
+    scoped_paths = sorted(
+        p for p in candidate_paths if in_scope(p, include_tests, scope_options=scope_options)
+    )
+    for eco, raw_coord, rel_path, line in manifest_raw_entries(
+        discover_manifests(repo, scoped_paths), include_dev=False
+    ):
+        if driver_spec := _match_manifest_sql_driver(eco, raw_coord):
+            dialect, label = driver_spec
+            add_boundary("datastore", "sql", dialect, label, f"{rel_path}:{line}")
 
     # Also treat compose environment URLs pointing to a service as config bindings for that key.
     for key, host, val, ev_str, _svc_name in env_url_refs_from_services:
@@ -2255,6 +2333,8 @@ def build_graph(
             repo=repo,
             part_names=sidecar_part_names,
             rules=active_boundary_rules,
+            include_tests=include_tests,
+            scope_options=scope_options,
         )
     )
     config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}

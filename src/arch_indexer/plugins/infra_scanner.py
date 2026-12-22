@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import fnmatch
 import hashlib
 import json
@@ -19,6 +20,7 @@ from arch_indexer.core.toolchain import (
     is_gateway_config_file,
     is_infra_file,
     is_k8s_manifest_content,
+    is_python_config_file,
     is_sql_migration_file,
 )
 from arch_indexer.plugins.base import (
@@ -81,6 +83,15 @@ _URL_CONFIG_KEY_RE = re.compile(
 )
 _HOST_PORT_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*):(\d{1,5})(?:/.*)?$")
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_DS_LITERAL_URL_RE = re.compile(
+    r"^(?:jdbc:(?:sqlite|hsqldb|h2|postgresql|postgres|mysql|mariadb|oracle|sqlserver):"
+    r"|(?:sqlite|postgresql|postgres|mysql|mariadb|rediss?|mongodb)(?:\+[a-z0-9_]+)?://)",
+    re.I,
+)
+_DJANGO_DB_BACKEND_RE = re.compile(
+    r"^django\.db\.backends\.(?:sqlite3|postgresql(?:_psycopg2)?|mysql)$",
+    re.I,
+)
 
 
 def _is_secret_key(key: str) -> bool:
@@ -99,22 +110,164 @@ def _extract_env_var(raw_value: str) -> str | None:
 
 
 def _extract_url_host(raw_value: str) -> tuple[str | None, str | None]:
-    """Return ``(normalized_value, url_host)`` if ``raw_value`` is a URL or ``host:port``."""
+    """Return ``(normalized_value, url_host)`` for a URL, hostless DS URL, or ``host:port``."""
     cleaned = raw_value.strip().strip("\"'")
     if not cleaned:
         return None, None
     resolved = _unwrap_env_default(cleaned)
-    if resolved.startswith("jdbc:"):
-        resolved = resolved[5:]
-    if _URL_SCHEME_RE.match(resolved):
-        parsed = urlparse(resolved)
+    is_ds_url = bool(_DS_LITERAL_URL_RE.match(resolved))
+    is_jdbc = resolved.lower().startswith("jdbc:")
+    for_parse = resolved[5:] if is_jdbc else resolved
+    if _URL_SCHEME_RE.match(for_parse):
+        parsed = urlparse(for_parse)
         if parsed.hostname:
-            return resolved, parsed.hostname.lower()
+            return (resolved if is_jdbc else for_parse), parsed.hostname.lower()
+        if is_ds_url:
+            return resolved, None
         return None, None
-    hp = _HOST_PORT_RE.match(resolved)
+    if is_ds_url:
+        return resolved, None
+    hp = _HOST_PORT_RE.match(for_parse)
     if hp:
-        return resolved, hp.group(1).lower()
+        return for_parse, hp.group(1).lower()
     return None, None
+
+
+def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[str, Any]]:
+    """Scan Python ``*settings*.py`` / ``*config*.py`` AST for DS URL & Django ENGINE literals."""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str | None]] = set()
+
+    def _emit(
+        key: str, line_no: int, val: str | None, host: str | None, env_var: str | None
+    ) -> None:
+        dedup = (key, line_no, val)
+        if dedup in seen:
+            return
+        seen.add(dedup)
+        out.append(
+            {
+                "kind": "config",
+                "file_path": rel_path,
+                "line": line_no,
+                "summary_json": json.dumps(
+                    {
+                        "type": "config_binding",
+                        "key": key,
+                        "value": val,
+                        "url_host": host,
+                        "env_var": env_var,
+                        "profile": None,
+                    }
+                ),
+            }
+        )
+
+    def _env_var_from_call(node: ast.Call) -> str | None:
+        func = node.func
+        is_env_get = (
+            isinstance(func, ast.Attribute)
+            and func.attr == "get"
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "environ"
+        ) or (
+            isinstance(func, ast.Attribute)
+            and func.attr == "getenv"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "os"
+        )
+        if (
+            is_env_get
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            return node.args[0].value
+        return None
+
+    def _target_key(target: ast.AST) -> str | None:
+        if isinstance(target, ast.Name):
+            return target.id
+        if isinstance(target, ast.Attribute):
+            return target.attr
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.slice, ast.Constant)
+            and isinstance(target.slice.value, str)
+        ):
+            return target.slice.value
+        return None
+
+    def _walk(
+        node: ast.AST,
+        *,
+        assign_key: str | None = None,
+        dict_key: str | None = None,
+        env_var: str | None = None,
+    ) -> None:
+        if isinstance(node, ast.Assign):
+            target_names = [k for t in node.targets if (k := _target_key(t))]
+            secret_target = next((k for k in target_names if _is_secret_key(k)), None)
+            target_name = secret_target or (target_names[0] if target_names else None)
+            _walk(
+                node.value, assign_key=target_name or assign_key, dict_key=dict_key, env_var=env_var
+            )
+            return
+        if isinstance(node, ast.AnnAssign):
+            target_name = _target_key(node.target) or assign_key
+            if node.value is not None:
+                _walk(node.value, assign_key=target_name, dict_key=dict_key, env_var=env_var)
+            return
+        if isinstance(node, ast.Dict):
+            for k_node, v_node in zip(node.keys, node.values, strict=False):
+                k_str = (
+                    k_node.value
+                    if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str)
+                    else dict_key
+                )
+                if v_node is not None:
+                    _walk(v_node, assign_key=assign_key, dict_key=k_str, env_var=env_var)
+            return
+        if isinstance(node, ast.Call):
+            call_env = _env_var_from_call(node) or env_var
+            for arg in node.args:
+                _walk(arg, assign_key=assign_key, dict_key=dict_key, env_var=call_env)
+            for kw in node.keywords:
+                kw_dict_key = kw.arg if (kw.arg and _is_secret_key(kw.arg)) else dict_key
+                _walk(kw.value, assign_key=assign_key, dict_key=kw_dict_key, env_var=call_env)
+            return
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            raw_val = node.value.strip()
+            if not raw_val:
+                return
+            is_ds = bool(_DS_LITERAL_URL_RE.match(raw_val) or _DJANGO_DB_BACKEND_RE.match(raw_val))
+            if not is_ds:
+                return
+            key = dict_key or assign_key or env_var or "python_config"
+            if (
+                _is_secret_key(key)
+                or (assign_key and _is_secret_key(assign_key))
+                or (env_var and _is_secret_key(env_var))
+            ):
+                _emit(assign_key or key, node.lineno, None, None, env_var)
+                return
+            if _DJANGO_DB_BACKEND_RE.match(raw_val):
+                _emit(key, node.lineno, raw_val, None, env_var)
+            else:
+                norm_val, host = _extract_url_host(raw_val)
+                if norm_val:
+                    _emit(key, node.lineno, norm_val, host, env_var)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child, assign_key=assign_key, dict_key=dict_key, env_var=env_var)
+
+    _walk(tree)
+    return out
 
 
 def _sanitize_compose_env(raw_env: Any) -> dict[str, str | None]:
@@ -659,18 +812,19 @@ class InfraScanner(LanguagePlugin):
             line_count = len(lines)
             sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "infra",
-                    "sha256": sha256,
-                    "line_count": line_count,
-                    "module": "infra",
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": None,
-                }
-            )
+            if not is_python_config_file(rel_path):
+                file_records.append(
+                    {
+                        "path": rel_path,
+                        "language": "infra",
+                        "sha256": sha256,
+                        "line_count": line_count,
+                        "module": "infra",
+                        "tier": IndexingTier.TIER2.value,
+                        "fallback_reason": "tool_unavailable",
+                        "ecosystem": None,
+                    }
+                )
 
             basename = os.path.basename(rel_path)
 
@@ -883,7 +1037,8 @@ class InfraScanner(LanguagePlugin):
                 def _append_binding(
                     key: str, raw_val: str, line_no: int, prof: str | None, fpath: str = rel_path
                 ) -> None:
-                    if _is_secret_key(key):
+                    env_var = _extract_env_var(raw_val)
+                    if _is_secret_key(key) or (env_var and _is_secret_key(env_var)):
                         infra_artifacts.append(
                             {
                                 "kind": "config",
@@ -902,8 +1057,11 @@ class InfraScanner(LanguagePlugin):
                         )
                         return
                     norm_val, host = _extract_url_host(raw_val)
-                    env_var = _extract_env_var(raw_val)
-                    if host or _URL_CONFIG_KEY_RE.search(key):
+                    if (
+                        host
+                        or _URL_CONFIG_KEY_RE.search(key)
+                        or (norm_val and _DS_LITERAL_URL_RE.match(norm_val))
+                    ):
                         infra_artifacts.append(
                             {
                                 "kind": "config",
@@ -951,6 +1109,10 @@ class InfraScanner(LanguagePlugin):
                         if not key:
                             continue
                         _append_binding(key, val, idx, eff_profile)
+
+            # 2d. Python settings*.py / config*.py datastore literals
+            elif is_python_config_file(rel_path):
+                infra_artifacts.extend(_extract_python_config_bindings(rel_path, content))
 
             # 3. Terraform
             elif rel_path.endswith((".tf", ".hcl")):

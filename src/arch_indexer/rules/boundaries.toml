@@ -4,6 +4,237 @@
 # --- Anchored package store rules (checked before DATA_STORE_RULES) ---
 
 [[rule]]
+id = "builtin:gorm.driver.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "gorm.io/driver/sqlite", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["gorm.io/driver/sqlite"], negative = ["gorm.io/gorm"] }
+
+[[rule]]
+id = "builtin:gorm.driver.mysql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "gorm.io/driver/mysql", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["gorm.io/driver/mysql"], negative = ["gorm.io/gorm"] }
+
+[[rule]]
+id = "builtin:gorm.driver.postgres"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "gorm.io/driver/postgres", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["gorm.io/driver/postgres"], negative = ["gorm.io/gorm"] }
+
+[[rule]]
+id = "builtin:go-sqlite3"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "github.com/mattn/go-sqlite3", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/mattn/go-sqlite3"], negative = ["github.com/acme/sqlite_helper"] }
+
+[[rule]]
+id = "builtin:modernc.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "modernc.org/sqlite", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["modernc.org/sqlite"], negative = ["modernc.org/libc"] }
+
+[[rule]]
+id = "builtin:glebarez.sqlite"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlite"
+label = "SQLite"
+match = { package = "github.com/glebarez/sqlite", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/glebarez/sqlite"], negative = ["github.com/glebarez/other"] }
+
+[[rule]]
+id = "builtin:go-sql-driver.mysql"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "github.com/go-sql-driver/mysql", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/go-sql-driver/mysql"], negative = ["github.com/acme/mysql_helper"] }
+
+[[rule]]
+id = "builtin:org.apache.ibatis"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mybatis"
+label = "MyBatis"
+match = { package = "org.apache.ibatis" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.apache.ibatis.annotations.Mapper"], negative = ["org.mapstruct.Mapper"] }
+
+[[rule]]
+id = "builtin:org.mybatis"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mybatis"
+label = "MyBatis"
+match = { package = "org.mybatis" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.mybatis.spring.annotation.MapperScan"], negative = ["org.mapstruct.Mapper"] }
+
+[[rule]]
+id = "builtin:org.springframework.ai.vectorstore"
+kind = "data_store"
+boundary_kind = "vector_store"
+canonical = "vector_store"
+label = "Spring AI VectorStore"
+match = { package = "org.springframework.ai.vectorstore" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.springframework.ai.vectorstore.VectorStore"], negative = ["org.springframework.ai.openai.OpenAiChatModel"] }
+
+[[rule]]
+id = "builtin:org.springframework.cache"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "cache"
+label = "Spring Cache"
+match = { package = "org.springframework.cache" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.springframework.cache.annotation.Cacheable"], negative = ["org.springframework.web.bind.annotation.GetMapping"] }
+
+[[rule]]
+id = "builtin:org.hsqldb"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "hsqldb"
+label = "HSQLDB"
+match = { package = "org.hsqldb" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.hsqldb.jdbc.JDBCDriver"], negative = ["org.springframework.jdbc.core.JdbcTemplate"] }
+
+[[rule]]
+id = "builtin:io.vertx.jdbcclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "jdbc"
+label = "Vert.x JDBC"
+match = { package = "io.vertx.jdbcclient" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.jdbcclient.JDBCPool"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:io.vertx.sqlclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sql"
+label = "Vert.x SQL Client"
+match = { package = "io.vertx.sqlclient" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.sqlclient.Pool"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:io.vertx.pgclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "postgres"
+label = "PostgreSQL"
+match = { package = "io.vertx.pgclient" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.pgclient.PgPool"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:io.vertx.mysqlclient"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "mysql"
+label = "MySQL"
+match = { package = "io.vertx.mysqlclient" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.mysqlclient.MySQLPool"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:io.vertx.redis"
+kind = "data_store"
+boundary_kind = "cache"
+canonical = "redis"
+label = "Redis"
+match = { package = "io.vertx.redis" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.redis.client.Redis"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:io.vertx.core.file"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem"
+match = { package = "io.vertx.core.file" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["io.vertx.core.file.FileSystem"], negative = ["io.vertx.core.Vertx"] }
+
+[[rule]]
+id = "builtin:java.nio.file.files"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem"
+match = { package = "java.nio.file.Files" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["java.nio.file.Files.readString"], negative = ["java.nio.charset.StandardCharsets"] }
+
+[[rule]]
+id = "builtin:flask_sqlalchemy"
+kind = "data_store"
+boundary_kind = "sql"
+canonical = "sqlalchemy"
+label = "SQLAlchemy"
+match = { package = "flask_sqlalchemy", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["flask_sqlalchemy.SQLAlchemy"], negative = ["flask.Flask"] }
+
+[[rule]]
+id = "builtin:multer.diskstorage"
+kind = "data_store"
+boundary_kind = "filesystem"
+canonical = "filesystem"
+label = "Filesystem (multer diskStorage)"
+match = { package = "multer.diskStorage" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["multer.diskStorage"], negative = ["multer.memoryStorage"] }
+
+[[rule]]
 id = "builtin:faiss"
 kind = "data_store"
 boundary_kind = "vector_store"
