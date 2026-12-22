@@ -581,3 +581,184 @@ def test_query_spans_escapes_like_wildcards(tmp_path: Path) -> None:
         assert [s["name"] for s in spans] == ["path\\to\\span"]
     finally:
         store.close()
+
+
+def test_runtime_db_retention_max_spans(tmp_path: Path) -> None:
+    from arch_indexer.runtime.collector import DEFAULT_MAX_SPANS
+
+    assert DEFAULT_MAX_SPANS == 50_000
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    cache_dir.mkdir()
+
+    with pytest.raises(ValueError, match="max_spans"):
+        RuntimeSpanStore(repo, cache_dir=cache_dir, max_spans=0)
+
+    with RuntimeSpanStore(repo, cache_dir=cache_dir, max_spans=4) as store:
+        batch = [
+            {
+                "trace_id": f"{i:032x}",
+                "span_id": f"{i:016x}",
+                "parent_id": "",
+                "name": f"span-{i}",
+                "kind": "INTERNAL",
+                "start_ns": 1000 + i,
+                "end_ns": 2000 + i,
+                "status": "OK",
+                "service_name": "svc",
+                "attrs": {"url.path": "/item?token=" + "ghp_" + f"{i:020d}"},
+                "exceptions": [],
+            }
+            for i in range(1, 7)
+        ]
+        assert store.insert_spans(batch) == 6
+        total, kept = store.query_spans(limit=20)
+        assert total == 4
+        assert [s["name"] for s in kept] == ["span-6", "span-5", "span-4", "span-3"]
+        assert "ghp_" not in json.dumps(kept)
+
+    ndjson_file = tmp_path / "extra.ndjson"
+    ndjson_file.write_text(
+        json.dumps(
+            _otlp_json_payload(trace_id="0" * 31 + "7", span_id="0" * 15 + "7", name="span-7")
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc = cli_main(
+        [
+            "debug",
+            "listen",
+            str(repo),
+            "--ndjson",
+            str(ndjson_file),
+            "--once",
+            "--max-spans",
+            "3",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == 0
+    with RuntimeSpanStore(repo, cache_dir=cache_dir, read_only=True) as ro_store:
+        total, kept = ro_store.query_spans(limit=20)
+        assert total == 3
+        assert [s["name"] for s in kept] == ["span-7", "span-6", "span-5"]
+        assert "ghp_" not in json.dumps(kept)
+
+
+def test_trace_ingest_from_runtime_db_end_to_end(tmp_path: Path) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    cache_dir.mkdir()
+    (repo / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n"
+        "@app.get('/checkout')\ndef checkout():\n    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    assert cli_main(
+        ["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache_dir)]
+    ) in (0, 2)
+    assert (
+        cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
+        == 1
+    )
+
+    ndjson_file = tmp_path / "traces.ndjson"
+    ndjson_file.write_text(
+        json.dumps(_otlp_json_payload(service_name="billing-api", name="GET /checkout")) + "\n",
+        encoding="utf-8",
+    )
+    assert (
+        cli_main(
+            [
+                "debug",
+                "listen",
+                str(repo),
+                "--ndjson",
+                str(ndjson_file),
+                "--once",
+                "--cache-dir",
+                str(cache_dir),
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
+        == 0
+    )
+
+    overlay_json = repo / "docs" / "arch" / "runtime-overlay.v1.json"
+    assert overlay_json.is_file() and (repo / "docs" / "arch" / "runtime-overlay.v1.js").is_file()
+    raw_overlay = overlay_json.read_text(encoding="utf-8")
+    assert "ghp_" not in raw_overlay and "raw_password_123" not in raw_overlay
+    overlay = json.loads(raw_overlay)
+    assert overlay["source"]["kind"] == "runtime-db"
+    assert "ep:GET:/checkout" in overlay["node_metrics"]
+    assert overlay["join_stats"]["exact_matched_spans"] == 1
+    assert overlay["join_stats"]["service_matched_spans"] == 0
+    assert overlay["join_stats"]["exact_match_rate"] == 1.0
+
+
+def test_exact_join_excludes_service_tier(tmp_path: Path) -> None:
+    from arch_indexer.runtime.join import EXACT_MATCH_TIERS, join, load_bundle_for_join
+
+    assert set(EXACT_MATCH_TIERS) == {"code", "route", "peer"}
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    cache_dir.mkdir()
+    (repo / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n"
+        "@app.get('/checkout')\ndef checkout():\n    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    assert cli_main(
+        ["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache_dir)]
+    ) in (0, 2)
+
+    overview, chunks = load_bundle_for_join(repo / "docs")
+    svc_name = str(overview["parts"][0]["name"])
+    service_only_span = {
+        "trace_id": "a" * 32,
+        "span_id": "b" * 16,
+        "parent_id": "",
+        "name": "internal.bg_tick",
+        "kind": "INTERNAL",
+        "start_ns": 1700000000000000000,
+        "end_ns": 1700000000010000000,
+        "status": "OK",
+        "service_name": svc_name,
+        "attrs": {},
+        "exceptions": [],
+    }
+    route_span = {
+        "trace_id": "c" * 32,
+        "span_id": "d" * 16,
+        "parent_id": "",
+        "name": "GET /checkout",
+        "kind": "SERVER",
+        "start_ns": 1700000001000000000,
+        "end_ns": 1700000001010000000,
+        "status": "OK",
+        "service_name": svc_name,
+        "attrs": {"http.request.method": "GET", "http.route": "/checkout"},
+        "exceptions": [],
+    }
+
+    overlay = join([service_only_span, route_span], overview, chunks)
+    stats = overlay["join_stats"]
+    assert stats["total_spans"] == 2
+    assert stats["matched_spans"] == 2
+    assert stats["exact_matched_spans"] == 1
+    assert stats["service_matched_spans"] == 1
+    assert stats["unmatched_spans"] == 0
+    assert stats["exact_match_rate"] == 0.5
+    assert stats["tiers"] == {"code": 0, "route": 1, "peer": 0, "service": 1, "unmatched": 0}
+
+    with RuntimeSpanStore(repo, cache_dir=cache_dir) as store:
+        store.insert_spans([service_only_span])
+    assert (
+        cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
+        == 3
+    )

@@ -57,8 +57,10 @@ from arch_indexer.query import (
     run_query,
 )
 from arch_indexer.runtime.collector import (
+    DEFAULT_MAX_SPANS,
     DEFAULT_OTLP_HOST,
     DEFAULT_OTLP_PORT,
+    RuntimeSpanStore,
     listen_otlp,
 )
 from arch_indexer.runtime.jaeger import fetch_traces
@@ -1148,6 +1150,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--collector-file", default=None, help="OTel Collector file-exporter JSON/JSONL path"
     )
     trace_src.add_argument("--jaeger", default=None, help="Jaeger v2 base URL (read-only GET)")
+    trace_src.add_argument(
+        "--from-runtime-db",
+        action="store_true",
+        default=False,
+        help="Read secret-masked spans from local runtime.db",
+    )
     trace_ingest.add_argument("--service", default=None, help="Service name for --jaeger query")
     trace_ingest.add_argument(
         "--lookback",
@@ -1200,6 +1208,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Ingest --ndjson and exit without starting HTTP listener",
+    )
+    debug_listen.add_argument(
+        "--max-spans",
+        type=_positive_int,
+        default=DEFAULT_MAX_SPANS,
+        help=f"Maximum spans retained in runtime.db (default: {DEFAULT_MAX_SPANS})",
     )
     debug_listen.add_argument("--cache-dir", default=None, help="Cache directory override")
 
@@ -1992,6 +2006,19 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                             {s["service_name"] for s in spans if s["service_name"]}
                         ),
                     }
+                elif args.from_runtime_db:
+                    with RuntimeSpanStore(
+                        repo_path, cache_dir=args.cache_dir, read_only=True
+                    ) as rstore:
+                        spans = rstore.load_spans(service=args.service)
+                        db_name = rstore.db_path.name
+                    source_info = {
+                        "kind": "runtime-db",
+                        "uri_redacted": db_name,
+                        "service_names": sorted(
+                            {str(s["service_name"]) for s in spans if s.get("service_name")}
+                        ),
+                    }
                 else:
                     opath = Path(args.otlp_file)
                     spans, skind = _load_otlp_auto(opath)
@@ -2026,12 +2053,19 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     )
 
                 total_spans = len(spans)
-                unmatched_cnt = overlay["unmatched"]["span_count"]
-                matched_cnt = total_spans - unmatched_cnt
-                if total_spans == 0 or (matched_cnt / total_spans) < 0.10:
+                join_stats = overlay.get("join_stats") or {}
+                exact_matched_cnt = int(
+                    join_stats.get(
+                        "exact_matched_spans",
+                        total_spans - overlay["unmatched"]["span_count"],
+                    )
+                )
+                service_cnt = int(join_stats.get("service_matched_spans", 0))
+                if total_spans == 0 or (exact_matched_cnt / total_spans) < 0.10:
                     sys.stderr.write(
-                        "Runtime overlay match rate too low "
-                        f"({matched_cnt}/{total_spans} spans matched).\n"
+                        "Runtime overlay exact match rate too low "
+                        f"({exact_matched_cnt}/{total_spans} exact spans matched; "
+                        f"{service_cnt} service-tier excluded).\n"
                     )
                     top_unmatched = overlay["unmatched"]["top_names"]
                     if top_unmatched:
@@ -2042,8 +2076,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
                 json_path, js_path = write_runtime_overlay(docs_path / "arch", overlay)
                 print(
-                    f"Wrote runtime overlay ({matched_cnt}/{total_spans} spans matched): "
-                    f"{json_path}, {js_path}"
+                    f"Wrote runtime overlay ({exact_matched_cnt}/{total_spans} "
+                    f"exact spans matched): {json_path}, {js_path}"
                 )
                 return EXIT_OK
             except (OSError, RuntimeError, ValueError) as e:
@@ -2060,6 +2094,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     cache_dir=args.cache_dir,
                     ndjson_path=args.ndjson,
                     once=args.once,
+                    max_spans=args.max_spans,
                 )
             except (OSError, RuntimeError, ValueError) as e:
                 sys.stderr.write(f"Error in debug listen: {e}\n")

@@ -31,6 +31,7 @@ _TIER_RANK: dict[str, int] = {
     "peer": 2,
     "service": 3,
 }
+EXACT_MATCH_TIERS: frozenset[str] = frozenset({"code", "route", "peer"})
 
 _DB_SYSTEM_ALIASES: dict[str, str] = {
     "postgresql": "postgres",
@@ -913,6 +914,7 @@ def join(
 
     unmatched_names: Counter[str] = Counter()
     unmatched_count = 0
+    tier_counts: Counter[str] = Counter()
 
     min_start_ns: int | None = None
     max_end_ns: int | None = None
@@ -930,6 +932,7 @@ def join(
             max_end_ns = end_ns if max_end_ns is None else max(max_end_ns, max(start_ns, end_ns))
 
         node_id, match_tier = idx.match_span(span, normalized_map)
+        tier_counts[match_tier] += 1
         span_results.append((span, node_id, match_tier))
 
         if node_id is None:
@@ -1143,6 +1146,9 @@ def join(
         if pid:
             node_to_part[nid] = pid
 
+    total_spans = len(spans)
+    exact_matched_count = sum(tier_counts[t] for t in EXACT_MATCH_TIERS)
+
     return {
         "schema_version": SCHEMA_VERSION,
         "source": src_dict,
@@ -1153,6 +1159,18 @@ def join(
         "edge_metrics": edge_metrics,
         "node_to_part": node_to_part,
         "traces": sampled_traces,
+        "join_stats": {
+            "total_spans": total_spans,
+            "matched_spans": total_spans - unmatched_count,
+            "exact_matched_spans": exact_matched_count,
+            "service_matched_spans": tier_counts["service"],
+            "unmatched_spans": unmatched_count,
+            "exact_match_rate": round(exact_matched_count / total_spans, 6) if total_spans else 0.0,
+            "tiers": {
+                tier: tier_counts.get(tier, 0)
+                for tier in ("code", "route", "peer", "service", "unmatched")
+            },
+        },
         "unmatched": {
             "span_count": unmatched_count,
             "top_names": [

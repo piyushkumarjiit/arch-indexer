@@ -32,6 +32,7 @@ from arch_indexer.runtime.otlp import (
 
 DEFAULT_OTLP_HOST = "127.0.0.1"
 DEFAULT_OTLP_PORT = 4318
+DEFAULT_MAX_SPANS = 50_000
 RUNTIME_DB_NAME = "runtime.db"
 MAX_OTLP_BODY_BYTES = 16 * 1024 * 1024
 
@@ -108,9 +109,13 @@ class RuntimeSpanStore:
         *,
         cache_dir: str | Path | None = None,
         read_only: bool = False,
+        max_spans: int = DEFAULT_MAX_SPANS,
     ) -> None:
+        if max_spans < 1:
+            raise ValueError("max_spans must be >= 1")
         self.db_path = runtime_db_path(repo_path, cache_dir)
         self.read_only = read_only
+        self.max_spans = max_spans
         self._lock = threading.Lock()
         if read_only:
             if not self.db_path.is_file():
@@ -124,6 +129,12 @@ class RuntimeSpanStore:
             self.conn.executescript(_SCHEMA_SQL)
             self.conn.commit()
         self.conn.row_factory = sqlite3.Row
+
+    def __enter__(self) -> RuntimeSpanStore:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def close(self) -> None:
         with self._lock:
@@ -160,6 +171,12 @@ class RuntimeSpanStore:
                 "recorded_at_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
+            self.conn.execute(
+                "DELETE FROM runtime_spans WHERE id <= ("
+                "SELECT id FROM runtime_spans ORDER BY id DESC LIMIT 1 OFFSET ?"
+                ")",
+                (self.max_spans,),
+            )
             self.conn.commit()
         return len(rows)
 
@@ -171,7 +188,7 @@ class RuntimeSpanStore:
         name: str | None = None,
         status: str | None = None,
         has_exception: bool | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> tuple[int, list[dict[str, Any]]]:
         """Return ``(total_matching, spans)`` ordered newest-first."""
         clauses: list[str] = []
@@ -198,11 +215,13 @@ class RuntimeSpanStore:
                     0
                 ]
             )
+            limit_sql = " LIMIT ?" if limit is not None else ""
+            exec_params = [*params, limit] if limit is not None else params
             rows = self.conn.execute(
                 "SELECT trace_id, span_id, parent_id, name, kind, start_ns, end_ns, status, "
                 f"service_name, attrs_json, exceptions_json FROM runtime_spans {where} "
-                "ORDER BY start_ns DESC, id DESC LIMIT ?",
-                [*params, limit],
+                f"ORDER BY start_ns DESC, id DESC{limit_sql}",
+                exec_params,
             ).fetchall()
         items = [
             {
@@ -221,6 +240,16 @@ class RuntimeSpanStore:
             for r in rows
         ]
         return total, items
+
+    def load_spans(
+        self,
+        *,
+        service: str | None = None,
+        limit: int | None = None,
+    ) -> list[Span]:
+        """Return secret-masked spans (up to ``limit`` when set) for offline/CLI join."""
+        _total, spans = self.query_spans(service=service, limit=limit)
+        return spans  # type: ignore[return-value]
 
     def summarize(self, *, service: str | None = None, limit: int = 20) -> dict[str, Any]:
         """Return aggregate counts, per-service breakdown, top spans, and recent exceptions."""
@@ -416,9 +445,10 @@ def listen_otlp(
     cache_dir: str | Path | None = None,
     ndjson_path: str | Path | None = None,
     once: bool = False,
+    max_spans: int = DEFAULT_MAX_SPANS,
 ) -> int:
     """Run passive local OTLP/HTTP collector and/or NDJSON ingestion."""
-    store = RuntimeSpanStore(repo_path, cache_dir=cache_dir)
+    store = RuntimeSpanStore(repo_path, cache_dir=cache_dir, max_spans=max_spans)
     try:
         if ndjson_path is not None:
             count = ingest_ndjson_file(ndjson_path, store)
