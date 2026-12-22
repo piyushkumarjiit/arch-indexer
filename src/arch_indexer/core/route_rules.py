@@ -13,7 +13,7 @@ import sqlite3
 import textwrap
 import tomllib
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -1866,6 +1866,12 @@ def _extract_fluent_routes_from_bytes(
                 )
 
     def _walk(node: Node) -> None:
+        if (
+            pack.language == "rust"
+            and node.type in ("mod_item", "function_item", "impl_item")
+            and _has_rust_cfg_test_attr(node, source_bytes)
+        ):
+            return
         if node.type == "decorated_definition" and pack.language == "python":
             _walk_py_decorated(node)
             return
@@ -2498,10 +2504,27 @@ def _ts_call_parts(node: Node, src: bytes) -> tuple[str | None, str | None, str 
     return None, None, (_ts_text(fn, src) if fn else None), args
 
 
-def _walk_ts_nodes(root: Node, types: tuple[str, ...]) -> list[Node]:
+def _has_rust_cfg_test_attr(node: Node, src: bytes) -> bool:
+    """Return True if *node* has a preceding ``#[cfg(test)]`` attribute."""
+    cur = node.prev_named_sibling
+    while cur is not None:
+        if cur.type == "attribute_item":
+            if "cfg(test)" in "".join(_ts_text(cur, src).split()):
+                return True
+        elif cur.type not in ("line_comment", "block_comment"):
+            break
+        cur = cur.prev_named_sibling
+    return False
+
+
+def _walk_ts_nodes(
+    root: Node, types: tuple[str, ...], skip: Callable[[Node], bool] | None = None
+) -> list[Node]:
     out, stack = [], [root]
     while stack:
         cur = stack.pop()
+        if skip is not None and skip(cur):
+            continue
         if cur.type in types:
             out.append(cur)
         stack.extend(reversed(cur.children))
@@ -2618,7 +2641,14 @@ def _scan_rust_source(
 ) -> list[dict[str, Any]]:
     tree = _ts_parser("rust").parse(src)
     routes: list[dict[str, Any]] = []
-    for impl in _walk_ts_nodes(tree.root_node, ("impl_item",)):
+    impls = _walk_ts_nodes(
+        tree.root_node,
+        ("impl_item",),
+        skip=lambda n: (
+            n.type in ("mod_item", "function_item", "impl_item") and _has_rust_cfg_test_attr(n, src)
+        ),
+    )
+    for impl in impls:
         tr_n, ty_n, body_n = (
             impl.child_by_field_name("trait"),
             impl.child_by_field_name("type"),
@@ -2637,6 +2667,7 @@ def _scan_rust_source(
         for child in body_n.named_children if methods else ():
             if (
                 child.type == "function_item"
+                and not _has_rust_cfg_test_attr(child, src)
                 and (mn := _ts_text(child.child_by_field_name("name"), src)) in methods
             ):
                 ln = child.start_point[0] + 1
