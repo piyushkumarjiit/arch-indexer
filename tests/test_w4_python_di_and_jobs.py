@@ -482,7 +482,7 @@ def call_local() -> None:
 
 
 def test_cross_file_imported_module_singleton_resolves_call_edges(tmp_path: Path) -> None:
-    """Module-level singletons imported across files (directly, via barrel, or module attr) resolve."""
+    """Module-level singletons imported across files (direct, barrel, module attr) resolve."""
     repo = tmp_path / "repo"
     (repo / "pkg").mkdir(parents=True)
     (repo / "pkg" / "__init__.py").write_text(
