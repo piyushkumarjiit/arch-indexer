@@ -803,4 +803,3 @@ func (s *APIService) ListMemos() {}
         "proto.gen.api.MemoServiceServer",
         "implements",
     ) in impls
-
