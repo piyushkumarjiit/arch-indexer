@@ -2261,6 +2261,64 @@ def _py_ident_names(node: ast.AST) -> list[str]:
     return []
 
 
+def _py_ident_targets(
+    node: ast.AST,
+    consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
+    cur_fp: str | None = None,
+) -> list[tuple[str, str | None]]:
+    if isinstance(node, ast.Name):
+        if consts is not None and node.id in consts:
+            return list(consts[node.id])
+        return [(node.id, cur_fp)]
+    if isinstance(node, ast.Attribute):
+        if consts is not None and isinstance(node.value, ast.Name):
+            key = f"{node.value.id}.{node.attr}"
+            if key in consts:
+                return list(consts[key])
+        return [(node.attr, cur_fp)]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return [t for elt in node.elts for t in _py_ident_targets(elt, consts, cur_fp)]
+    if isinstance(node, ast.Starred):
+        return _py_ident_targets(node.value, consts, cur_fp)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _py_ident_targets(node.left, consts, cur_fp) + _py_ident_targets(
+            node.right, consts, cur_fp
+        )
+    if isinstance(node, ast.Call):
+        _recv, callee = _py_call_name(node.func)
+        if callee == "CronJob":
+            for kw in node.keywords:
+                if kw.arg == "function":
+                    return _py_ident_targets(kw.value, consts, cur_fp)
+            if node.args:
+                return _py_ident_targets(node.args[0], consts, cur_fp)
+    return []
+
+
+def _collect_py_list_consts(
+    tree: ast.Module, fp: str | None
+) -> dict[str, list[tuple[str, str | None]]]:
+    consts: dict[str, list[tuple[str, str | None]]] = {}
+    for stmt in tree.body:
+        val: ast.AST | None = None
+        names: list[str] = []
+        if isinstance(stmt, ast.Assign):
+            val = stmt.value
+            names = [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            val = stmt.value
+            names = [stmt.target.id]
+        if val is None or not names:
+            continue
+        if isinstance(val, (ast.List, ast.Tuple, ast.Set)) or (
+            isinstance(val, ast.BinOp) and isinstance(val.op, ast.Add)
+        ):
+            targets = _py_ident_targets(val, consts, fp)
+            for name in names:
+                consts[name] = targets
+    return consts
+
+
 def _py_call_name(func: ast.AST) -> tuple[str | None, str | None]:
     if isinstance(func, ast.Name):
         return None, func.id
@@ -2298,7 +2356,12 @@ def _py_str(n: ast.AST) -> str | None:
     return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value else None
 
 
-def _match_py_call_spec(call: ast.Call, spec: Mapping[str, Any]) -> tuple[str, list[str]] | None:
+def _match_py_call_spec(
+    call: ast.Call,
+    spec: Mapping[str, Any],
+    consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
+    cur_fp: str | None = None,
+) -> tuple[str, list[tuple[str, str | None]]] | None:
     recv, callee = _py_call_name(call.func)
     hints = tuple(spec.get("receiver_hints") or ())
     if callee not in spec.get("callees", ()) or (hints and recv not in hints):
@@ -2306,18 +2369,18 @@ def _match_py_call_spec(call: ast.Call, spec: Mapping[str, Any]) -> tuple[str, l
     pos = {i: s for i, a in enumerate(call.args) if (s := _py_str(a)) is not None}
     kw = {k.arg: s for k in call.keywords if k.arg and (s := _py_str(k.value)) is not None}
     trig = _eval_trigger_spec(spec.get("trigger_arg"), pos, kw, callee)
-    handlers: list[str] = []
+    handlers: list[tuple[str, str | None]] = []
     h_raw = spec.get("handler_arg")
     for part in (p.strip() for p in str("" if h_raw is None else h_raw).split("|")):
         if part.startswith("kw:"):
             keys = set(part[3:].split(","))
             for k in call.keywords:
                 if k.arg in keys:
-                    handlers.extend(_py_ident_names(k.value))
+                    handlers.extend(_py_ident_targets(k.value, consts, cur_fp))
         elif part.isdigit() and int(part) < len(call.args):
-            handlers.extend(_py_ident_names(call.args[int(part)]))
+            handlers.extend(_py_ident_targets(call.args[int(part)], consts, cur_fp))
         elif part == "last" and call.args:
-            handlers.extend(_py_ident_names(call.args[-1]))
+            handlers.extend(_py_ident_targets(call.args[-1], consts, cur_fp))
     return (trig, handlers) if handlers else None
 
 
@@ -2336,12 +2399,20 @@ def _parse_py_event_decorator(dec: ast.AST, pack: RoutePack) -> str | None:
 
 
 def _scan_py_source(
-    pack: RoutePack, src: str, fp: str, res: _SymbolResolver | None
+    pack: RoutePack,
+    src: str,
+    fp: str,
+    res: _SymbolResolver | None,
+    *,
+    tree: ast.Module | None = None,
+    consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
 ) -> list[dict[str, Any]]:
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            return []
+    local_consts = _collect_py_list_consts(tree, fp) if consts is None else consts
     routes: list[dict[str, Any]] = []
     cls_tgts = set(pack.class_names)
     attr_tgts = set(pack.class_attrs)
@@ -2373,13 +2444,23 @@ def _scan_py_source(
                     if isinstance(s, ast.Assign) and any(
                         isinstance(t, ast.Name) and t.id in attr_tgts for t in s.targets
                     ):
-                        for h in _py_ident_names(s.value):
-                            emit(h, node.name, s.lineno, res.resolve(h, fp) if res else None)
+                        for h, target_fp in _py_ident_targets(s.value, local_consts, fp):
+                            emit(
+                                h,
+                                node.name,
+                                s.lineno,
+                                res.resolve(h, target_fp or fp) if res else None,
+                            )
         elif isinstance(node, ast.Call):
             for spec in pack.listener_calls:
-                if matched := _match_py_call_spec(node, spec):
-                    for h in matched[1]:
-                        emit(h, matched[0], node.lineno, res.resolve(h, fp) if res else None)
+                if matched := _match_py_call_spec(node, spec, local_consts, fp):
+                    for h, target_fp in matched[1]:
+                        emit(
+                            h,
+                            matched[0],
+                            node.lineno,
+                            res.resolve(h, target_fp or fp) if res else None,
+                        )
     return routes
 
 
@@ -2607,14 +2688,48 @@ def _extract_event_listener_pack(
         if (prefixes := tuple(spec.get("import_prefixes") or ())) and prefixes not in spec_imports:
             spec_imports[prefixes] = _files_importing_prefixes(pack.language, prefixes, conn)
     routes: list[dict[str, Any]] = []
+    if pack.language == "python":
+        py_trees: dict[str, ast.Module] = {}
+        py_consts_by_fp: dict[str, dict[str, list[tuple[str, str | None]]]] = {}
+        mod_to_fp = {mod: fp for fp, mod in rows if mod}
+        for fp, _mod in rows:
+            try:
+                raw_src = (repo_root / fp).read_text(encoding="utf-8", errors="replace")
+                tree = ast.parse(raw_src)
+            except (OSError, SyntaxError):
+                continue
+            py_trees[fp] = tree
+            py_consts_by_fp[fp] = _collect_py_list_consts(tree, fp)
+        for fp, _mod in rows:
+            tree = py_trees.get(fp)
+            if tree is None:
+                continue
+            merged_consts: dict[str, list[tuple[str, str | None]]] = {}
+            for stmt in tree.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                    tgt_fp = mod_to_fp.get(stmt.module)
+                    tgt_consts = py_consts_by_fp.get(tgt_fp) if tgt_fp else None
+                    if tgt_consts:
+                        for alias in stmt.names:
+                            if alias.name in tgt_consts:
+                                merged_consts[alias.asname or alias.name] = tgt_consts[alias.name]
+                elif isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        tgt_fp = mod_to_fp.get(alias.name)
+                        tgt_consts = py_consts_by_fp.get(tgt_fp) if tgt_fp else None
+                        if tgt_consts:
+                            local_mod = alias.asname or alias.name.split(".", 1)[0]
+                            for k, v in tgt_consts.items():
+                                merged_consts[f"{local_mod}.{k}"] = v
+            merged_consts.update(py_consts_by_fp.get(fp, {}))
+            routes.extend(_scan_py_source(pack, "", fp, res, tree=tree, consts=merged_consts))
+        return routes
     for fp, mod in rows:
         try:
             raw = (repo_root / fp).read_bytes()
         except OSError:
             continue
-        if pack.language == "python":
-            routes.extend(_scan_py_source(pack, raw.decode("utf-8", errors="replace"), fp, res))
-        elif pack.language in ("typescript", "go"):
+        if pack.language in ("typescript", "go"):
             routes.extend(
                 _scan_call_source(
                     pack,

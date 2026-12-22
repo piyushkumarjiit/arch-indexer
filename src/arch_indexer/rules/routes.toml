@@ -159,6 +159,19 @@ listener_calls = [{ callees = ["on", "once"], receiver_hints = ["io", "socket", 
 examples = { positive = ["socketio::socket.on('monitor:save', saveMonitor) -> EVENT monitor:save", "socketio::io.on('connection', onConnect) -> EVENT connection"], negative = ["socketio::process.on('SIGINT', shutdown) -> NONE", "socketio::app.get('/health', health) -> NONE"] }
 
 [[pack]]
+id = "builtin:routes.python-socketio"
+framework = "python-socketio"
+language = "python"
+primitive = "event_listener"
+kind = "event"
+manifest_packages = ["python-socketio"]
+import_prefixes = ["socketio"]
+function_decorators = true
+method_decorators = { event = "EVENT", on = "EVENT" }
+listener_calls = [{ callees = ["on"], receiver_hints = ["sio", "socketio"], trigger_arg = 0, handler_arg = 1 }]
+examples = { positive = ["python-socketio::@sio.event -> EVENT event", "python-socketio::@sio.on('add') -> EVENT add"], negative = ["python-socketio::@router.get('/health') -> NONE"] }
+
+[[pack]]
 id = "builtin:routes.saq"
 framework = "saq"
 language = "python"
@@ -166,7 +179,7 @@ primitive = "event_listener"
 kind = "job"
 manifest_packages = ["saq", "litestar-saq"]
 import_prefixes = ["saq", "litestar_saq"]
-listener_calls = [{ callees = ["Queue", "QueueConfig", "Worker", "from_url"], trigger_arg = "const:saq", handler_arg = "kw:functions,tasks" }, { callees = ["CronJob"], trigger_arg = "kw:cron|const:cron", handler_arg = "0|kw:function" }]
+listener_calls = [{ callees = ["Queue", "QueueConfig", "Worker", "from_url"], trigger_arg = "const:saq", handler_arg = "kw:functions,tasks,cron_jobs" }, { callees = ["CronJob"], trigger_arg = "kw:cron|const:cron", handler_arg = "0|kw:function" }]
 examples = { positive = ["saq::Queue.from_url('redis://localhost', functions=[send_digest]) -> JOB saq", "saq::CronJob(cleanup_sessions, cron='0 * * * *') -> JOB 0 * * * *"], negative = ["saq::print('hello') -> NONE"] }
 [[pack]]
 id = "builtin:routes.arq"
