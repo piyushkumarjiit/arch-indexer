@@ -112,7 +112,7 @@ def _norm_sym(sym: str | None) -> str:
 
 _CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
 _GO_FUNC_SUFFIX_RE = re.compile(r"\.func\d*$")
-_SYNTHETIC_HANDLER_RE = re.compile(r"(?:<module>#l(\d+)|^<block>:[^:]+:(\d+):)", re.I)
+_SYNTHETIC_HANDLER_RE = re.compile(r"(?:#l(\d+)(?:$|[^\d])|^<block>:[^:]+:(\d+):)", re.I)
 _ANON_KEY_HANDLER_RE = re.compile(
     r"(?:^|\.)anonymous(?:@([^:]+):(\d+))?$|<anonymous>|<inline>|<closure>|<lambda>",
     re.I,
@@ -171,7 +171,12 @@ def _files_match(kf: str | None, ef: str | None) -> bool:
 
 
 def _synthetic_handler_match(kr: dict[str, Any], er: dict[str, Any]) -> bool:
-    """Match synthetic ``<module>#L<n>`` / ``<block>:...`` handlers by file and line."""
+    """Match synthetic handlers by file and line.
+
+    Covers any symbol carrying a ``#L<n>`` line suffix (e.g. ``<module>#L<n>``,
+    ``<async IIFE>#L<n>``, ``Type.Method#L<n>``, ``mod#L<n>@scope``) and
+    ``<block>:<file>:<line>:...`` spans.
+    """
     e_sym = str(er.get("_s") or "")
     m_syn = _SYNTHETIC_HANDLER_RE.search(_norm_sym(e_sym))
     if m_syn is None:

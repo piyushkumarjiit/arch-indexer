@@ -641,3 +641,57 @@ def test_symbols_match_go_func_literal_suffix() -> None:
     assert not _symbols_match("mod.func", "other.mod")
     assert not _symbols_match("mod.func1", "other.mod")
     assert not _symbols_match("other.server.func1", "internal.glance.application.server")
+
+
+@pytest.mark.parametrize(
+    ("label", "emitted_sym", "emitted_file", "key_handler", "key_line"),
+    [
+        ("module_line", "app.routes.<module>#L42", "src/routes.ts", "<lambda>", 42),
+        ("async_iife_line", "src.boot.<async IIFE>#L42", "src/routes.ts", "<anonymous>", 43),
+        ("type_method_line", "Sockseek.Program.Main#L42", "src/routes.ts", "MapGet", 45),
+        ("mod_line_suffix", "app.jobs#L42@shared", "src/routes.ts", "cronHandler", 42),
+        ("block_span", "<block>:src/routes.ts:42:55:get:/users", "", "<inline>", 42),
+    ],
+)
+def test_synthetic_handler_match_all_five_emitter_formats(
+    label: str,
+    emitted_sym: str,
+    emitted_file: str,
+    key_handler: str,
+    key_line: int,
+) -> None:
+    """Contract test: all 5 plugin synthetic handler formats match by file+line."""
+    from arch_indexer.bench.score import _synthetic_handler_match
+
+    kr = {"handler_symbol": key_handler, "file": "src/routes.ts", "line": key_line}
+    er = {"_s": emitted_sym, "file_path": emitted_file}
+    assert _synthetic_handler_match(kr, er), f"failed for synthetic format {label}: {emitted_sym}"
+
+
+def test_synthetic_handler_match_negative_guards() -> None:
+    """Synthetic handler matching must respect file, line tolerance, and format bounds."""
+    from arch_indexer.bench.score import _synthetic_handler_match
+
+    er = {"_s": "Sockseek.Program.Main#L42", "file_path": "src/Program.cs"}
+    # Wrong file
+    assert not _synthetic_handler_match(
+        {"handler_symbol": "MapGet", "file": "src/Other.cs", "line": 42}, er
+    )
+    # Outside +/-8 tolerance for named key
+    assert not _synthetic_handler_match(
+        {"handler_symbol": "MapGet", "file": "src/Program.cs", "line": 55}, er
+    )
+    # Outside +/-1 tolerance for anonymous key
+    assert not _synthetic_handler_match(
+        {"handler_symbol": "<lambda>", "file": "src/Program.cs", "line": 45}, er
+    )
+    # Non-synthetic symbol must not match via _synthetic_handler_match
+    assert not _synthetic_handler_match(
+        {"handler_symbol": "MapGet", "file": "src/Program.cs", "line": 42},
+        {"_s": "Sockseek.Program.Main", "file_path": "src/Program.cs"},
+    )
+    # Malformed #L without digits must not match
+    assert not _synthetic_handler_match(
+        {"handler_symbol": "MapGet", "file": "src/Program.cs", "line": 42},
+        {"_s": "Sockseek.Program.Main#L", "file_path": "src/Program.cs"},
+    )
