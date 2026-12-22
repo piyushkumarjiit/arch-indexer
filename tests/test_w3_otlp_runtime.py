@@ -813,4 +813,3 @@ def test_cli_corrupt_or_incomplete_runtime_db_returns_exit_error(
         == 1
     )
     assert "Error ingesting traces:" in capsys.readouterr().err
-
