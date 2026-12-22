@@ -79,6 +79,13 @@ def _preceding_attributes(node: Node) -> list[Node]:
     return attrs
 
 
+def _unwrap_generic_fn(node: Node | None) -> Node | None:
+    """Unwrap tree-sitter ``generic_function`` turbofish wrappers to their inner callee."""
+    while node is not None and node.type == "generic_function":
+        node = node.child_by_field_name("function")
+    return node
+
+
 def _unwrap_call_chain(
     node: Node | None, source_bytes: bytes
 ) -> list[tuple[Node, str, list[Node]]]:
@@ -86,7 +93,7 @@ def _unwrap_call_chain(
     chain: list[tuple[Node, str, list[Node]]] = []
     cur = node
     while cur is not None and cur.type == "call_expression":
-        fn_node = cur.child_by_field_name("function")
+        fn_node = _unwrap_generic_fn(cur.child_by_field_name("function"))
         args_node = cur.child_by_field_name("arguments")
         args = (
             [c for c in args_node.named_children if c.type not in ("line_comment", "block_comment")]
@@ -581,7 +588,7 @@ class _RustRouteCollector:
         is_actix_app = base_fn.endswith("App::new")
         is_actix_scope = base_fn.endswith("web::scope") or base_fn == "scope"
         is_actix_res = base_fn.endswith("web::resource") or base_fn == "resource"
-        fn_0 = base_node.child_by_field_name("function")
+        fn_0 = _unwrap_generic_fn(base_node.child_by_field_name("function"))
         base_var: str | None = None
         if fn_0 is not None and fn_0.type == "field_expression":
             recv = fn_0.child_by_field_name("value")
@@ -698,10 +705,15 @@ class _RustRouteCollector:
                     mounts.extend(sub[1])
             elif mname == "service" and args:
                 svc = args[0]
-                if svc.type in ("identifier", "scoped_identifier") and not (
-                    svc.type == "identifier" and _node_text(svc, self._src) in self._locals
+                svc_fn = _unwrap_generic_fn(svc)
+                if (
+                    svc_fn is not None
+                    and svc_fn.type in ("identifier", "scoped_identifier")
+                    and not (
+                        svc_fn.type == "identifier" and _node_text(svc_fn, self._src) in self._locals
+                    )
                 ):
-                    _, tfq = self._resolve_handler(svc, mod)
+                    _, tfq = self._resolve_handler(svc_fn, mod)
                     if tfq:
                         mounts.append((tfq, cur_prefix))
                 elif (
@@ -1052,7 +1064,7 @@ class RustPlugin(LanguagePlugin):
         if is_root_ws:
             ws_member_tomls.add(root_toml)
             ws_cfg = root_data["workspace"]
-            ws_excludes: set[Path] = set()
+            ws_exclude_dirs: set[Path] = set()
             for ex_pat in ws_cfg.get("exclude") or ():
                 if isinstance(ex_pat, str) and ex_pat.strip() and not Path(ex_pat).is_absolute():
                     norm_ex = PurePosixPath(ex_pat.strip()).as_posix()
@@ -1060,7 +1072,7 @@ class RustPlugin(LanguagePlugin):
                         [root_toml.parent] if norm_ex == "." else root_toml.parent.glob(norm_ex)
                     )
                     for d in ex_dirs:
-                        ws_excludes.add((d / "Cargo.toml").resolve())
+                        ws_exclude_dirs.add(d.resolve())
             for pat in manifests[root_toml][1]:
                 if not pat or Path(pat).is_absolute():
                     continue
@@ -1068,12 +1080,22 @@ class RustPlugin(LanguagePlugin):
                 match_dirs = [root_toml.parent] if norm == "." else root_toml.parent.glob(norm)
                 for d in match_dirs:
                     mt = (d / "Cargo.toml").resolve()
-                    if mt.is_relative_to(repo_path) and mt.is_file() and mt not in ws_excludes:
+                    if (
+                        mt.is_relative_to(repo_path)
+                        and mt.is_file()
+                        and not any(mt.is_relative_to(ex_dir) for ex_dir in ws_exclude_dirs)
+                    ):
                         ws_member_tomls.add(mt)
-            _add_workspace_path_deps(root_toml, root_data, repo_path, ws_member_tomls)
-            for mt in list(ws_member_tomls):
-                if mt in manifests:
-                    _add_workspace_path_deps(mt, manifests[mt][2], repo_path, ws_member_tomls)
+            worklist = list(ws_member_tomls)
+            while worklist:
+                mt = worklist.pop()
+                mt_data = manifests[mt][2] if mt in manifests else _parse_cargo_manifest(mt)[2]
+                discovered: set[Path] = set()
+                _add_workspace_path_deps(mt, mt_data, repo_path, discovered)
+                new_deps = discovered - ws_member_tomls
+                if new_deps:
+                    ws_member_tomls.update(new_deps)
+                    worklist.extend(new_deps)
 
         custom_roots_by_toml = {
             ct: _custom_target_roots(ct.parent, manifests[ct][0], manifests[ct][2])

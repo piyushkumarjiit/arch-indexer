@@ -1131,7 +1131,9 @@ def _extract_controller_decorator_pack(
     excluded_files: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     controllers = _resolve_controller_classes(pack, repo_root, conn)
-    imported_files = _files_importing_pack(pack, conn) if pack.function_decorators else set()
+    imported_files = (
+        _files_importing_pack(pack, conn) - excluded_files if pack.function_decorators else set()
+    )
     if not controllers and not imported_files:
         return []
     class_auth = _extract_class_auth_map(controllers, pack, repo_root, conn)
@@ -2012,7 +2014,7 @@ def _extract_fluent_builder_pack(
     excluded_files: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     imported_files = (
-        _files_importing_pack(pack, conn)
+        _files_importing_pack(pack, conn) - excluded_files
         if pack.require_file_import and pack.import_prefixes
         else None
     )
