@@ -216,8 +216,7 @@ def test_impl_on_wrapper_type_preserves_wrapper_fqname(tmp_path: Path) -> None:
     )
     try:
         symbols = {
-            r[0]
-            for r in conn.execute("SELECT fqname FROM symbols WHERE fqname LIKE 'wrap_app.%'")
+            r[0] for r in conn.execute("SELECT fqname FROM symbols WHERE fqname LIKE 'wrap_app.%'")
         }
         assert "wrap_app.State.get" in symbols
         assert "wrap_app.T.get" not in symbols
@@ -226,7 +225,8 @@ def test_impl_on_wrapper_type_preserves_wrapper_fqname(tmp_path: Path) -> None:
         inherits = {
             (r[0], r[1])
             for r in conn.execute(
-                "SELECT source_fqname, target_fqname FROM symbol_relations WHERE kind = 'implements'"
+                "SELECT source_fqname, target_fqname FROM symbol_relations "
+                "WHERE kind = 'implements'"
             )
         }
         assert ("wrap_app.Box", "wrap_app.MyTrait") in inherits

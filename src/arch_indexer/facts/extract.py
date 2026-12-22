@@ -339,7 +339,10 @@ def _rust_unwrap_type(
     keep_scope: bool = False,
     unwrap_wrappers: bool = False,
 ) -> str:
-    """Extract the base type name from a Rust type node (stripping refs/dyn and optional wrappers)."""
+    """Extract the base type name from a Rust type node.
+
+    Strips refs/dyn and, optionally, wrappers.
+    """
     if node is None:
         return ""
     if node.type in ("reference_type", "pointer_type"):
