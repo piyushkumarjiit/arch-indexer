@@ -972,3 +972,135 @@ def test_poem_fluent_builder_routes_and_negative_controls(tmp_path: Path) -> Non
     hello_ep = next(ep for ep in eps if ep["route_or_trigger"] == "/hello/:name")
     assert hello_ep["symbol_fqname"] is not None
     assert hello_ep["symbol_fqname"].endswith("hello")
+
+
+def test_loco_fluent_routes_skip_cfg_test_blocks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        (
+            '[package]\nname = "demo-loco-cfg-test"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nloco-rs = "0.14"\n'
+        ),
+    )
+    _write(
+        repo / "src" / "lib.rs",
+        (
+            "use loco_rs::prelude::*;\n\n"
+            "pub fn prod_handler() {}\n"
+            "pub fn test_handler() {}\n\n"
+            "pub fn routes() -> Routes {\n"
+            '    Routes::new().add("/prod", get(prod_handler))\n'
+            "}\n\n"
+            "#[cfg( test )]\n"
+            "fn test_fn_routes() -> Routes {\n"
+            '    Routes::new().add("/test-fn", get(test_handler))\n'
+            "}\n\n"
+            "struct TestHelper;\n"
+            "#[cfg(test)]\n"
+            "impl TestHelper {\n"
+            "    fn routes() -> Routes {\n"
+            '        Routes::new().add("/test-impl", get(test_handler))\n'
+            "    }\n"
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "// comment between cfg(test) and mod tests\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "    #[test]\n"
+            "    fn can_build_routes() {\n"
+            '        let _r = Routes::new().add("/test-route", get(test_handler));\n'
+            "    }\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert got == {("GET", "/prod", "builtin:routes.loco")}
+
+
+def test_rust_trait_impl_events_skip_cfg_test_blocks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        (
+            '[package]\nname = "demo-loco-worker-cfg-test"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nloco-rs = "0.14"\n'
+        ),
+    )
+    _write(
+        repo / "src" / "lib.rs",
+        (
+            "pub struct ProdWorker;\n"
+            "impl BackgroundWorker<String> for ProdWorker {\n"
+            "    async fn perform(&self, _args: String) -> Result<(), ()> { Ok(()) }\n"
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "pub struct TestImplWorker;\n"
+            "#[cfg(test)]\n"
+            "impl BackgroundWorker<String> for TestImplWorker {\n"
+            "    async fn perform(&self, _args: String) -> Result<(), ()> { Ok(()) }\n"
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    pub struct TestModWorker;\n"
+            "    impl BackgroundWorker<String> for TestModWorker {\n"
+            "        async fn perform(&self, _args: String) -> Result<(), ()> { Ok(()) }\n"
+            "    }\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    worker_eps = [ep for ep in all_eps if ep.get("rule_id") == "builtin:routes.loco-workers"]
+    names = {ep["name"] for ep in worker_eps}
+    assert names == {"ProdWorker.perform"}
+
+
+def test_rust_rocket_skips_cfg_test_mounts_and_handlers(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "Cargo.toml",
+        (
+            '[package]\nname = "demo-rocket-cfg-test"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nrocket = "0.5"\n'
+        ),
+    )
+    _write(
+        repo / "src" / "main.rs",
+        (
+            "use rocket::{get, routes};\n\n"
+            '#[get("/users")]\n'
+            "fn list_users() {}\n\n"
+            "fn rocket() -> rocket::Rocket<rocket::Build> {\n"
+            '    rocket::build().mount("/api", routes![list_users])\n'
+            "}\n\n"
+            "#[cfg(test)]\n"
+            '#[get("/test-fn")]\n'
+            "fn test_fn_handler() {}\n\n"
+            "#[cfg(test)]\n"
+            "fn test_fn_mount() {\n"
+            '    let _r = rocket::build().mount("/dup", routes![list_users]);\n'
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            '    #[get("/test-mod")]\n'
+            "    fn test_mod_handler() {}\n"
+            "    #[test]\n"
+            "    fn test_rocket_client() {\n"
+            '        let _r = rocket::build().mount("/", routes![list_users]);\n'
+            "    }\n"
+            "}\n"
+        ),
+    )
+
+    _graph, all_eps = _index_entrypoints(repo, cache)
+    eps = [ep for ep in all_eps if ep["kind"] == "http"]
+    got = {(ep["method"], ep["route_or_trigger"], ep.get("rule_id")) for ep in eps}
+    assert got == {("GET", "/api/users", "builtin:routes.rocket")}
