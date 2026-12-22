@@ -2261,6 +2261,18 @@ def _py_ident_names(node: ast.AST) -> list[str]:
     return []
 
 
+def _py_dotted_attr(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return None
+
+
 def _py_ident_targets(
     node: ast.AST,
     consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
@@ -2271,9 +2283,9 @@ def _py_ident_targets(
             return list(consts[node.id])
         return [(node.id, cur_fp)]
     if isinstance(node, ast.Attribute):
-        if consts is not None and isinstance(node.value, ast.Name):
-            key = f"{node.value.id}.{node.attr}"
-            if key in consts:
+        if consts is not None:
+            key = _py_dotted_attr(node)
+            if key is not None and key in consts:
                 return list(consts[key])
         return [(node.attr, cur_fp)]
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
@@ -2700,25 +2712,55 @@ def _extract_event_listener_pack(
                 continue
             py_trees[fp] = tree
             py_consts_by_fp[fp] = _collect_py_list_consts(tree, fp)
-        for fp, _mod in rows:
+        def _resolve_py_from_module(
+            cur_fp: str, cur_mod: str, level: int, stmt_mod: str | None
+        ) -> str | None:
+            if level <= 0:
+                return stmt_mod
+            is_pkg = cur_fp.endswith("/__init__.py") or cur_fp == "__init__.py"
+            mod_parts = cur_mod.split(".") if cur_mod else []
+            pkg_parts = mod_parts if is_pkg else mod_parts[:-1]
+            drop = level - 1
+            if drop > len(pkg_parts):
+                return None
+            base_parts = pkg_parts[: len(pkg_parts) - drop]
+            if stmt_mod:
+                return ".".join([*base_parts, stmt_mod])
+            return ".".join(base_parts)
+
+        for fp, mod in rows:
             tree = py_trees.get(fp)
             if tree is None:
                 continue
             merged_consts: dict[str, list[tuple[str, str | None]]] = {}
             for stmt in tree.body:
-                if isinstance(stmt, ast.ImportFrom) and stmt.module:
-                    tgt_fp = mod_to_fp.get(stmt.module)
+                if isinstance(stmt, ast.ImportFrom):
+                    resolved_mod = _resolve_py_from_module(fp, mod, stmt.level, stmt.module)
+                    if resolved_mod is None:
+                        continue
+                    tgt_fp = mod_to_fp.get(resolved_mod) if resolved_mod else None
                     tgt_consts = py_consts_by_fp.get(tgt_fp) if tgt_fp else None
-                    if tgt_consts:
-                        for alias in stmt.names:
-                            if alias.name in tgt_consts:
-                                merged_consts[alias.asname or alias.name] = tgt_consts[alias.name]
+                    for alias in stmt.names:
+                        if alias.name == "*":
+                            if tgt_consts:
+                                merged_consts.update(tgt_consts)
+                            continue
+                        if tgt_consts and alias.name in tgt_consts:
+                            merged_consts[alias.asname or alias.name] = tgt_consts[alias.name]
+                            continue
+                        sub_mod = f"{resolved_mod}.{alias.name}" if resolved_mod else alias.name
+                        sub_fp = mod_to_fp.get(sub_mod)
+                        sub_consts = py_consts_by_fp.get(sub_fp) if sub_fp else None
+                        if sub_consts:
+                            local_mod = alias.asname or alias.name
+                            for k, v in sub_consts.items():
+                                merged_consts[f"{local_mod}.{k}"] = v
                 elif isinstance(stmt, ast.Import):
                     for alias in stmt.names:
                         tgt_fp = mod_to_fp.get(alias.name)
                         tgt_consts = py_consts_by_fp.get(tgt_fp) if tgt_fp else None
                         if tgt_consts:
-                            local_mod = alias.asname or alias.name.split(".", 1)[0]
+                            local_mod = alias.asname or alias.name
                             for k, v in tgt_consts.items():
                                 merged_consts[f"{local_mod}.{k}"] = v
             merged_consts.update(py_consts_by_fp.get(fp, {}))

@@ -4704,6 +4704,41 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
 
+        pre_stack: list[tuple[Node, bool]] = [(root, False)]
+        while pre_stack:
+            pn, in_class_body = pre_stack.pop()
+            if pn.type == "assignment" and not in_class_body:
+                sub_key = _extract_subscript_key(pn.child_by_field_name("left"))
+                right_n = pn.child_by_field_name("right")
+                if sub_key is not None and right_n is not None:
+                    if right_n.type == "await" and right_n.named_children:
+                        right_n = right_n.named_children[0]
+                    if right_n.type == "call":
+                        fn_n = right_n.child_by_field_name("function")
+                        if fn_n is not None and fn_n.type in ("identifier", "attribute"):
+                            callee_t = _get_node_text(fn_n, source_bytes).strip()
+                            tgt = resolver.resolve(module_name, callee_t)
+                            if tgt is not None and tgt[0] == "internal":
+                                callee_fq = f"{tgt[1]}.{tgt[2]}" if tgt[2] else tgt[1]
+                                if is_known_class(callee_fq):
+                                    app_key_types[sub_key] = callee_fq
+                                else:
+                                    ret = resolver.resolve_return_type(callee_fq, known_fqnames)
+                                    if ret is not None and not ret[0]:
+                                        app_key_types[sub_key] = ret[1]
+                    elif right_n.type in ("identifier", "attribute"):
+                        rhs_t = _get_node_text(right_n, source_bytes).strip()
+                        inst = resolver._resolve_instance_class(module_name, rhs_t)
+                        if inst is not None:
+                            app_key_types[sub_key] = f"{inst[0]}.{inst[1]}"
+            next_in_class = (
+                True
+                if pn.type == "class_definition"
+                else (False if pn.type == "function_definition" else in_class_body)
+            )
+            for c in reversed(pn.children):
+                pre_stack.append((c, next_in_class))
+
         stack: list[
             tuple[Node, str, tuple[str, ...], str | None, int, str | None, _VarScope | None]
         ] = [(root, module_name, (module_name,), None, 1, None, module_var_scope)]
@@ -4921,31 +4956,6 @@ class PythonPlugin(LanguagePlugin):
                             "ref_role": _python_ref_role(node, source_bytes, imported_pkgs),
                         }
                     )
-                    if called_attr in ("create_task", "ensure_future"):
-                        coro_n = _get_call_kwarg(
-                            node, source_bytes, ("coro",)
-                        ) or _nth_positional_arg(node, 0)
-                        if coro_n is not None and coro_n.type in ("identifier", "attribute"):
-                            coro_txt = _get_node_text(coro_n, source_bytes).strip()
-                            coro_fq = resolve_call_target(
-                                coro_txt,
-                                lookup_scopes,
-                                enclosing_class_fq,
-                                var_scope,
-                                node.start_byte,
-                            )
-                            references.append(
-                                {
-                                    "symbol_fqname": coro_fq,
-                                    "file_path": rel_path,
-                                    "line": coro_n.start_point[0] + 1,
-                                    "col": coro_n.start_point[1],
-                                    "ref_kind": "call",
-                                    "ref_role": _python_ref_role(
-                                        coro_n, source_bytes, imported_pkgs
-                                    ),
-                                }
-                            )
                     self._record_router_mount(
                         node,
                         fn_text,

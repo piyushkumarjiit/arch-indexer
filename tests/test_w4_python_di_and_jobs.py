@@ -239,3 +239,119 @@ def test_root_package_reexports_alias_resolution(tmp_path: Path) -> None:
         res = resolve_symbol(store.conn, "archivebox.api.auth.login")
         assert res.found
         assert "api.auth.login" in res.fqnames
+
+
+def test_create_task_coro_var_no_bogus_call_edge_and_app_key_after_handler(tmp_path: Path) -> None:
+    """create_task(coro_var) emits no bogus call edge and app['k'] resolves regardless of order."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "aio-app"\ndependencies = ["aiohttp"]\n',
+        encoding="utf-8",
+    )
+    (repo / "app.py").write_text(
+        """\
+import asyncio
+from aiohttp import web
+
+
+def coro() -> None:
+    pass
+
+
+class DownloadQueue:
+    def add(self, url: str) -> None:
+        coro = self.process()
+        asyncio.create_task(coro)
+
+    async def process(self) -> None:
+        pass
+
+
+async def http_add(request) -> None:
+    request.app["subqueue"].add("https://example.com")
+
+
+async def http_late(request) -> None:
+    request.app["latequeue"].add("https://example.com")
+
+
+def make_app():
+    app = web.Application()
+    app["latequeue"] = DownloadQueue()
+    return app
+
+
+app = web.Application()
+app["subqueue"] = DownloadQueue()
+app.add_routes([web.post("/add", http_add)])
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("app.DownloadQueue.add", "app.DownloadQueue.process") in edges
+    assert ("app.DownloadQueue.add", "app.coro") not in edges
+    assert ("app.http_add", "app.DownloadQueue.add") in edges
+    assert ("app.http_late", "app.DownloadQueue.add") in edges
+
+
+def test_saq_relative_and_dotted_module_list_const_imports(tmp_path: Path) -> None:
+    """SAQ list-constant expansion resolves relative imports and dotted module imports."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "saq-rel"\ndependencies = ["saq", "litestar-saq"]\n',
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "tasks.py").write_text(
+        """\
+from saq import CronJob
+
+
+async def rel_from_job(ctx) -> None:
+    pass
+
+
+async def rel_mod_job(ctx) -> None:
+    pass
+
+
+async def dotted_job(ctx) -> None:
+    pass
+
+
+REL_TASKS = [rel_from_job]
+REL_CRON = [CronJob(rel_mod_job, cron="0 * * * *")]
+DOTTED_TASKS = [dotted_job]
+""",
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "config.py").write_text(
+        """\
+from saq import QueueConfig
+from .tasks import REL_TASKS
+from . import tasks
+
+q1 = QueueConfig(tasks=REL_TASKS, cron_jobs=tasks.REL_CRON)
+""",
+        encoding="utf-8",
+    )
+    (repo / "runner.py").write_text(
+        """\
+import pkg.tasks
+from saq import QueueConfig
+
+q2 = QueueConfig(tasks=pkg.tasks.DOTTED_TASKS)
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    eps = _entrypoints(paths.index_db)
+    job_symbols = {fq for kind, _name, fq in eps if kind == "job"}
+    assert "pkg.tasks.rel_from_job" in job_symbols
+    assert "pkg.tasks.rel_mod_job" in job_symbols
+    assert "pkg.tasks.dotted_job" in job_symbols
