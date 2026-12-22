@@ -204,10 +204,7 @@ def test_optional_chaining_non_null_field_order_and_iife_catch(tmp_path: Path) -
     src.mkdir(parents=True)
     (repo / "package.json").write_text('{"name": "edge-cases"}\n')
     (src / "repo.ts").write_text(
-        "export class ItemRepo {\n"
-        "  save(): void {}\n"
-        "  remove(): void {}\n"
-        "}\n"
+        "export class ItemRepo {\n  save(): void {}\n  remove(): void {}\n}\n"
     )
     (src / "controller.ts").write_text(
         "import { Controller, Post } from '@nestjs/common';\n"
@@ -264,15 +261,11 @@ def test_optional_chaining_non_null_field_order_and_iife_catch(tmp_path: Path) -
     try:
         save_reach = query_reach(store.conn, "src.repo.ItemRepo.save")
         assert len(save_reach["chains"]) >= 1
-        assert any(
-            "/items" in c["entrypoint"]["route_or_trigger"] for c in save_reach["chains"]
-        )
+        assert any("/items" in c["entrypoint"]["route_or_trigger"] for c in save_reach["chains"])
 
         remove_reach = query_reach(store.conn, "src.repo.ItemRepo.remove")
         assert len(remove_reach["chains"]) >= 1
-        assert any(
-            "/items" in c["entrypoint"]["route_or_trigger"] for c in remove_reach["chains"]
-        )
+        assert any("/items" in c["entrypoint"]["route_or_trigger"] for c in remove_reach["chains"])
 
         helper_reach = query_reach(store.conn, "src.controller.ChildController.helper")
         assert len(helper_reach["chains"]) >= 1

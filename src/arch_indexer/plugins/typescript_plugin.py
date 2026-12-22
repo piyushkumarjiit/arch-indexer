@@ -2588,9 +2588,7 @@ def _collect_class_this_field_specs(
                                         f_name = _get_node_text(prop_n, source_bytes).strip()
                                         r_name = _get_node_text(rhs, source_bytes).strip()
                                         if f_name and r_name in ctor_param_raw:
-                                            specs.append(
-                                                (cls_fq, f_name, ctor_param_raw[r_name])
-                                            )
+                                            specs.append((cls_fq, f_name, ctor_param_raw[r_name]))
                             elif cur_b.type in (
                                 "class_declaration",
                                 "abstract_class_declaration",
@@ -4702,9 +4700,7 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         create_root_vars: set[str] = set()
         class_this_fields: dict[str, dict[str, str]] = {}
-        pending_class_field_specs = _collect_class_this_field_specs(
-            root, module_name, source_bytes
-        )
+        pending_class_field_specs = _collect_class_this_field_specs(root, module_name, source_bytes)
         iife_boot_count = 0
         fastify_decorated_vars: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
