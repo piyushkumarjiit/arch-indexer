@@ -1172,6 +1172,29 @@ def run_index(
     }
     symbols_by_language.clear()
 
+    csharp_member_types: dict[tuple[str, str], str] = {}
+    csharp_plugin = next(
+        (p.plugin for p in unit_plans if p.plugin.name == "csharp" and p.action != "skip"),
+        None,
+    )
+    if csharp_plugin is not None:
+        raw_member_entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        for plan in unit_plans:
+            if plan.plugin.name == "csharp":
+                raw_member_entries.extend(csharp_plugin.collect_member_types(plan.unit))  # type: ignore[attr-defined]
+        if raw_member_entries:
+            cs_fqs = fqnames_by_language.get("csharp", set())
+            cs_type_by_name_sets: dict[str, set[str]] = {}
+            for fq in cs_fqs:
+                if "." in fq and fq.rsplit(".", 1)[0] in cs_fqs:
+                    continue
+                cs_type_by_name_sets.setdefault(fq.rsplit(".", 1)[-1], set()).add(fq)
+            cs_type_by_name = {k: sorted(v) for k, v in cs_type_by_name_sets.items()}
+            for owner_fq, mname, raw_type, ns, imp, ali in raw_member_entries:
+                csharp_member_types[(owner_fq, mname)] = csharp_plugin._resolve_base(  # type: ignore[attr-defined]
+                    raw_type, ns, imp, ali, cs_fqs, cs_type_by_name
+                )
+
     symbol_context = {
         "fqnames": fqnames_by_language,
         "prefixes": {
@@ -1183,6 +1206,7 @@ def run_index(
         "files": repo_files,
         "file_records": files_by_language,
         "scope_options": scope_options,
+        "csharp_member_types": csharp_member_types,
         "unit_files": {
             plan.unit.unit_id: list(plan.unit.files)
             for plan in unit_plans
