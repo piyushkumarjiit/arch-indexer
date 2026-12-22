@@ -548,6 +548,59 @@ def _resolve_reexport(
     return None
 
 
+def _resolve_qualified_fallback(conn: sqlite3.Connection, normalised: str) -> list[sqlite3.Row]:
+    """Resolve a dotted qualified symbol via leading-root stripping or segment elision.
+
+    Runs only after exact, reexport, name, and suffix queries return empty and
+    ``normalised`` has at least 3 segments (2+ dots). Returns rows only when
+    exactly one distinct ``fqname`` matches so reach targets are never widened.
+    """
+    parts = normalised.split(".")
+    if len(parts) < 3 or any(not p for p in parts):
+        return []
+
+    short_name = parts[-1]
+
+    # Pass A: strip leading package/repo roots (stopping at >= 2 segments).
+    for start_idx in range(1, len(parts) - 1):
+        cand = ".".join(parts[start_idx:])
+        rows = conn.execute(f"{_SYMBOL_SELECT} WHERE fqname = ?{_SYMBOL_ORDER}", (cand,)).fetchall()
+        if not rows:
+            clause, params = _match_clause("fqname", cand)
+            rows = conn.execute(
+                f"{_SYMBOL_SELECT} WHERE name = ? AND {clause}{_SYMBOL_ORDER}",
+                [short_name, *params],
+            ).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    f"{_SYMBOL_SELECT} WHERE {clause}{_SYMBOL_ORDER}", params
+                ).fetchall()
+        if rows:
+            distinct_fqnames = {row["fqname"] for row in rows}
+            if len(distinct_fqnames) == 1:
+                return rows
+            # Ambiguous at this suffix length; fall through to Pass B if eligible.
+            break
+
+    # Pass B: intermediate namespace/folder elision (first + last two segments).
+    if len(parts) >= 4:
+        candidates = conn.execute(
+            f"{_SYMBOL_SELECT} WHERE name = ?{_SYMBOL_ORDER}", (short_name,)
+        ).fetchall()
+        prefix = f"{parts[0]}."
+        suffix = f".{parts[-2]}.{parts[-1]}"
+        matched = [
+            row
+            for row in candidates
+            if row["fqname"].startswith(prefix) and row["fqname"].endswith(suffix)
+        ]
+        distinct_fqnames = {row["fqname"] for row in matched}
+        if len(distinct_fqnames) == 1:
+            return matched
+
+    return []
+
+
 def resolve_symbol(
     conn: sqlite3.Connection, text: str, *, repo_root: Path | None = None
 ) -> Resolution:
@@ -625,6 +678,9 @@ def resolve_symbol(
             rows = conn.execute(
                 f"{_SYMBOL_SELECT} WHERE {clause}{_SYMBOL_ORDER}", params
             ).fetchall()
+    if not rows and normalised.count(".") >= 2:
+        match_kind = "qualified_fallback"
+        rows = _resolve_qualified_fallback(conn, normalised)
     if rows:
         defs = [_symbol_dict(row) for row in rows]
         fqnames = sorted({d["fqname"] for d in defs})
