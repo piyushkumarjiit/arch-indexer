@@ -3994,9 +3994,6 @@ class TypeScriptPlugin(LanguagePlugin):
                                 **extras(child),
                             }
                         )
-                        _collect_factory_object_methods(
-                            child, fqname, source_bytes, rel_path, symbols, extras
-                        )
 
                 elif child.type in ("lexical_declaration", "variable_declaration"):
                     # Handle `export const foo = () => ...` and module-level singleton
