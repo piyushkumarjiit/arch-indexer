@@ -124,6 +124,79 @@ export interface ChunkMeta {
   bytes: number;
 }
 
+export interface UnprotectedMutatingRoute {
+  id: string;
+  method: string;
+  route: string;
+  symbol_fqname: string;
+  file: string;
+  line: number;
+  protected_siblings: number;
+}
+
+export interface DeadFeRoute {
+  id: string;
+  method: string;
+  route: string;
+  file: string;
+  line: number;
+}
+
+export interface UnwiredHandler {
+  id: string;
+  method: string;
+  route: string;
+  symbol_fqname: string;
+  file: string;
+  line: number;
+}
+
+export interface PotentialSecret {
+  file: string;
+  line: number;
+  kind: string;
+  snippet?: string;
+}
+
+export interface SccSampleEvidence {
+  file: string;
+  line: number;
+  kind: string;
+}
+
+export interface SccSampleEdge {
+  source: string;
+  target: string;
+  kinds: string[];
+  evidence: SccSampleEvidence[];
+}
+
+export interface OverviewScc {
+  modules: string[];
+  size: number;
+  edge_count: number;
+  sample_edges: SccSampleEdge[];
+}
+
+export interface OverviewHealth {
+  unprotected_mutating_routes: UnprotectedMutatingRoute[];
+  dead_fe_routes: DeadFeRoute[];
+  unwired_handlers: UnwiredHandler[];
+  potential_secrets: PotentialSecret[];
+  sccs: OverviewScc[];
+}
+
+export interface CoverageDiagnostic {
+  unit_id: string;
+  reason: string;
+  framework?: string;
+  manifest_evidence?: { file: string; line: number };
+  candidate_route_files?: string[];
+  file?: string;
+  size_bytes?: number;
+  phase?: string;
+}
+
 export interface OverviewData {
   schema_version: string;
   repo_name: string;
@@ -138,6 +211,8 @@ export interface OverviewData {
   delta: DeltaInfo;
   chunks: Record<string, ChunkMeta>;
   editor_url?: string;
+  health?: OverviewHealth;
+  coverage_diagnostics?: CoverageDiagnostic[];
 }
 
 export interface ChunkFileSymbol {

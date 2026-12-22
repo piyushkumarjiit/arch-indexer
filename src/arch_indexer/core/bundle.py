@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from arch_indexer.core.entrypoints import list_entrypoints
+from arch_indexer.core.masking import mask_secrets
 from arch_indexer.core.parts import derive_parts
 from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.core.source_scope import filter_rows
@@ -670,6 +671,100 @@ def _synthesized_files_from_nodes(nodes: list[dict[str, Any]]) -> list[dict[str,
     return [by_path[p] for p in sorted(by_path)]
 
 
+_RAW_SECRET_FIELDS = frozenset(
+    {"match_text", "raw", "value", "secret", "token", "password", "credential"}
+)
+
+
+def _mask_potential_secret(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a masked secret finding dict with zero raw secret values."""
+    fp = str(entry.get("file") or "")
+    out: dict[str, Any] = {
+        "file": fp,
+        "line": int(entry.get("line") or 0),
+        "kind": str(entry.get("kind") or ""),
+    }
+    snippet = entry.get("snippet")
+    if isinstance(snippet, str) and snippet:
+        out["snippet"] = mask_secrets(snippet, file_path=fp)
+    for k, v in entry.items():
+        if k in out or k in _RAW_SECRET_FIELDS:
+            continue
+        if isinstance(v, str):
+            out[k] = mask_secrets(v, file_path=fp)
+    return out
+
+
+def _normalize_coverage_diagnostics(
+    raw_diags: Any,
+) -> list[dict[str, Any]]:
+    """Return deterministically sorted coverage_diagnostics records."""
+    if not isinstance(raw_diags, (list, tuple)):
+        return []
+    diags = [dict(d) for d in raw_diags if isinstance(d, Mapping)]
+    diags.sort(
+        key=lambda d: (
+            str(d.get("unit_id") or ""),
+            str(d.get("reason") or ""),
+            str(d.get("framework") or ""),
+            str(d.get("file") or ""),
+            str(d.get("phase") or ""),
+            int(d.get("size_bytes") or 0),
+        )
+    )
+    return diags
+
+
+def _finding_sort_key(row: Mapping[str, Any]) -> tuple[str, int, str, str, str]:
+    return (
+        str(row.get("file") or ""),
+        int(row.get("line") or 0),
+        str(row.get("method") or ""),
+        str(row.get("route") or ""),
+        str(row.get("symbol_fqname") or row.get("id") or ""),
+    )
+
+
+def _normalize_health(
+    health: Mapping[str, Any] | None,
+    sccs_fallback: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Normalize, mask secrets in, and deterministically sort overview health fields."""
+    src = health if isinstance(health, Mapping) else {}
+    unprotected = sorted(
+        (dict(r) for r in (src.get("unprotected_mutating_routes") or ()) if isinstance(r, Mapping)),
+        key=_finding_sort_key,
+    )
+    dead_fe = sorted(
+        (dict(r) for r in (src.get("dead_fe_routes") or ()) if isinstance(r, Mapping)),
+        key=_finding_sort_key,
+    )
+    unwired = sorted(
+        (dict(r) for r in (src.get("unwired_handlers") or ()) if isinstance(r, Mapping)),
+        key=_finding_sort_key,
+    )
+    secrets = sorted(
+        (
+            _mask_potential_secret(r)
+            for r in (src.get("potential_secrets") or ())
+            if isinstance(r, Mapping)
+        ),
+        key=lambda r: (r["file"], r["line"], r["kind"]),
+    )
+    raw_sccs = src.get("sccs") if "sccs" in src else sccs_fallback
+    sccs = sorted(
+        (dict(s) for s in (raw_sccs or ()) if isinstance(s, Mapping)),
+        key=lambda s: (int(s.get("size") or 0), list(s.get("modules") or ())),
+    )
+    return {
+        "unprotected_mutating_routes": unprotected,
+        "dead_fe_routes": dead_fe,
+        "unwired_handlers": unwired,
+        "potential_secrets": secrets,
+        "sccs": sccs,
+    }
+
+
 def build_bundle(
     graph: Mapping[str, Any],
     parts: list[dict[str, Any]],
@@ -677,6 +772,8 @@ def build_bundle(
     *,
     docstrings: Mapping[str, str] | None = None,
     editor_url: str | None = None,
+    health: Mapping[str, Any] | None = None,
+    coverage_diagnostics: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[list[Any]]]:
     """Build ``overview``, ``chunks_by_part_id``, and ``search_index`` from graph and parts."""
     mod_to_part = _mod_to_part_map(parts)
@@ -888,6 +985,25 @@ def build_bundle(
         "new_files": sorted(set((delta or {}).get("new_files") or ())),
     }
 
+    from arch_indexer.checks.ai_audit import _evaluate_audit
+    from arch_indexer.checks.arch import _detect_cycles
+
+    _, sccs, _ = _detect_cycles(raw_edges, nodes_by_id, graph.get("modules", ()))
+    audit_health = (
+        health if health is not None else _evaluate_audit(graph, None, False, repo_root=None)
+    )
+    norm_health = _normalize_health(audit_health, sccs)
+    raw_diags = (
+        coverage_diagnostics
+        if coverage_diagnostics is not None
+        else (
+            audit_health.get("coverage_diagnostics")
+            if isinstance(audit_health, Mapping) and "coverage_diagnostics" in audit_health
+            else graph.get("coverage_diagnostics")
+        )
+    )
+    norm_diags = _normalize_coverage_diagnostics(raw_diags)
+
     overview: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "repo_name": graph.get("repo_name") or "",
@@ -901,6 +1017,8 @@ def build_bundle(
         "flow_index": flow_index,
         "delta": norm_delta,
         "chunks": chunks_meta,
+        "health": norm_health,
+        "coverage_diagnostics": norm_diags,
     }
     if editor_url:
         overview["editor_url"] = editor_url
@@ -1020,12 +1138,32 @@ def export_bundle(
             symbols_by_file=sym_counts,
         )
 
+    from arch_indexer.checks.ai_audit import _evaluate_audit, run_ai_audit
+
+    if store is not None:
+        audit = _evaluate_audit(
+            graph,
+            store.conn,
+            False,
+            repo_root=repo,
+            include_tests=include_tests,
+        )
+    else:
+        audit = run_ai_audit(
+            graph,
+            repo,
+            include_infra=False,
+            include_tests=include_tests,
+        )
+
     overview, chunks, search_index = build_bundle(
         graph,
         parts,
         delta=delta,
         docstrings=docstrings,
         editor_url=repo_cfg.viewer_options.editor_url,
+        health=audit,
+        coverage_diagnostics=audit.get("coverage_diagnostics"),
     )
 
     overview_path = arch_dir / "overview.json"

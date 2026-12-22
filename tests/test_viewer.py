@@ -202,3 +202,114 @@ def test_node_js_viewer_suite() -> None:
     msg = f"Node.js tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert proc.returncode == 0, msg
     assert "All viewer logic tests passed successfully!" in proc.stdout
+
+
+def test_overview_health_and_coverage_diagnostics_schema_and_determinism(tmp_path: Path) -> None:
+    """overview.json deterministically embeds masked health and coverage_diagnostics."""
+    from arch_indexer.cli import EXIT_DELTA_DETECTED, main
+    from arch_indexer.core.bundle import export_bundle
+
+    repo = tmp_path / "repo"
+    (repo / "src" / "a").mkdir(parents=True)
+    (repo / "src" / "b").mkdir(parents=True)
+    raw_secret = "sk-" + "proj-" + "testsecret" + "1234567890abcdef1234"
+    (repo / "src" / "a" / "cfg.py").write_text(
+        f'OPENAI_API_KEY = "{raw_secret}"\n', encoding="utf-8"
+    )
+    (repo / "src" / "b" / "fe.ts").write_text(
+        'export function callDead() { return fetch("/api/nonexistent"); }\n', encoding="utf-8"
+    )
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["modules"] = [
+        {
+            "id": "mod:a",
+            "name": "a",
+            "path": "src/a",
+            "language": "python",
+            "depends_on": ["mod:b"],
+        },
+        {
+            "id": "mod:b",
+            "name": "b",
+            "path": "src/b",
+            "language": "typescript",
+            "depends_on": ["mod:a"],
+        },
+    ]
+    graph["coverage_diagnostics"] = [
+        {"unit_id": "unit:b", "reason": "unsupported_framework", "framework": "svelte"},
+        {
+            "unit_id": "unit:a",
+            "reason": "file_scan_skipped",
+            "file": "src/a/big.py",
+            "size_bytes": 999999,
+        },
+    ]
+
+    r1 = export_bundle(repo, repo / "docs", graph)
+    bytes1 = r1["overview_path"].read_bytes()
+    graph["coverage_diagnostics"].reverse()
+    r2 = export_bundle(repo, repo / "docs", graph)
+    bytes2 = r2["overview_path"].read_bytes()
+    assert bytes1 == bytes2
+
+    raw_text = bytes1.decode("utf-8")
+    assert raw_secret not in raw_text
+    overview = json.loads(raw_text)
+    health = overview["health"]
+    assert set(health.keys()) == {
+        "unprotected_mutating_routes",
+        "dead_fe_routes",
+        "unwired_handlers",
+        "potential_secrets",
+        "sccs",
+    }
+    assert len(health["sccs"]) == 1
+    assert health["sccs"][0]["modules"] == ["mod:a", "mod:b"]
+    assert any(d["route"] == "/api/nonexistent" for d in health["dead_fe_routes"])
+    assert [d["unit_id"] for d in overview["coverage_diagnostics"]] == ["unit:a", "unit:b"]
+
+
+def test_overview_secret_masking_regression() -> None:
+    """Raw secret fields are stripped and secret snippets are masked in overview.health."""
+    from arch_indexer.core.bundle import build_bundle
+
+    raw_secret = "sk-" + "raw-leak-" + "9876543210abcdef"
+    graph: dict[str, Any] = {"repo_name": "sec", "modules": [], "nodes": [], "edges": []}
+    parts = [
+        {
+            "id": "part:root",
+            "name": "root",
+            "kind": "service",
+            "root": ".",
+            "group_ids": [],
+            "counts": {"files": 0, "loc": 0, "entrypoints": 0, "symbols": 0},
+            "evidence": [],
+        }
+    ]
+    overview, _, _ = build_bundle(
+        graph,
+        parts,
+        health={
+            "potential_secrets": [
+                {
+                    "file": "cfg.py",
+                    "line": 4,
+                    "kind": "hardcoded_secret",
+                    "match_text": raw_secret,
+                    "snippet": f'API_KEY = "{raw_secret}"',
+                }
+            ]
+        },
+    )
+    serialized = json.dumps(overview)
+    assert raw_secret not in serialized
+    sec = overview["health"]["potential_secrets"][0]
+    assert "match_text" not in sec
+    assert "[REDACTED]" in sec["snippet"]
