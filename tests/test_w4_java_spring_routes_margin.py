@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from arch_indexer.plugins.base import IndexUnit
@@ -280,4 +281,206 @@ public class OverrideController extends BaseController {
     assert got == {
         ("GET", "/api/v1/orders", "com.example.ChildController.listOrders"),
         ("GET", "/api/v2/orders", "com.example.OverrideController.listOrdersV2"),
+    }
+
+
+def test_empty_string_paths_preserved_and_equivalent_routes_deduplicated(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/BaseController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+
+@RequestMapping("/api/v1")
+public abstract class BaseController {
+}
+""",
+            "src/main/java/com/example/ItemController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping({"", "/v1"})
+public class ItemController {
+    @GetMapping({"", "/list"})
+    public void listItems() {}
+
+    @GetMapping({"", "/"})
+    public void rootAlias() {}
+
+    @GetMapping({"/a", "/a/"})
+    public void trailingSlashAlias() {}
+}
+""",
+            "src/main/java/com/example/RootOverrideController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("")
+public class RootOverrideController extends BaseController {
+    @GetMapping("/health")
+    public void health() {}
+}
+""",
+        },
+    )
+    pairs = [(ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]) for ep in eps]
+    assert len(pairs) == len(set(pairs))
+    assert set(pairs) == {
+        ("GET", "/", "com.example.ItemController.listItems"),
+        ("GET", "/list", "com.example.ItemController.listItems"),
+        ("GET", "/v1", "com.example.ItemController.listItems"),
+        ("GET", "/v1/list", "com.example.ItemController.listItems"),
+        ("GET", "/", "com.example.ItemController.rootAlias"),
+        ("GET", "/v1", "com.example.ItemController.rootAlias"),
+        ("GET", "/a", "com.example.ItemController.trailingSlashAlias"),
+        ("GET", "/v1/a", "com.example.ItemController.trailingSlashAlias"),
+        ("GET", "/health", "com.example.RootOverrideController.health"),
+    }
+
+
+def test_spring_cloud_gateway_dict_path_predicate_skips_flags_and_handles_lists(
+    tmp_path: Path,
+) -> None:
+    yml = tmp_path / "gateway/src/main/resources/application.yml"
+    yml.parent.mkdir(parents=True, exist_ok=True)
+    yml.write_text(
+        """
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: vets-service
+          uri: lb://vets-service
+          predicates:
+            - name: Path
+              args:
+                patterns:
+                  - /api/vet/**
+                  - /api/vets/**
+                matchTrailingSlash: false
+        - id: owners-service
+          uri: lb://owners-service
+          predicates:
+            - name: Path
+              args:
+                patterns: /api/owner/**
+                matchOptionalTrailingSeparator: true
+""",
+        encoding="utf-8",
+    )
+    unit = IndexUnit(
+        unit_id="infra:root",
+        name="root",
+        language="infra",
+        root_dir=tmp_path,
+        files=[yml],
+    )
+    res = InfraScanner().index_unit_tier2(unit, include_tests=False)
+    http_eps = [ep for ep in res.entrypoints if ep["kind"] == "http"]
+    got_eps = {(ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]) for ep in http_eps}
+    assert got_eps == {
+        ("ANY", "/api/vet/**", "spring.cloud.gateway.route:vets-service"),
+        ("ANY", "/api/vets/**", "spring.cloud.gateway.route:vets-service"),
+        ("ANY", "/api/owner/**", "spring.cloud.gateway.route:owners-service"),
+    }
+    gw_prefixes = {
+        json.loads(a["summary_json"])["prefix"]
+        for a in res.infra_artifacts
+        if a.get("kind") == "gateway_route"
+    }
+    assert gw_prefixes == {"/api/vet", "/api/vets", "/api/owner"}
+
+
+def test_inherited_controller_multiline_generic_and_nested_superclass(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/GenericBaseController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+
+@RequestMapping("/api/generic")
+public abstract class GenericBaseController<T, ID> {
+}
+""",
+            "src/main/java/com/example/OrderController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class OrderController extends GenericBaseController<
+    String,
+    Long
+> {
+    @GetMapping("/orders")
+    public void listOrders() {}
+}
+""",
+            "src/main/java/com/example/Outer.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+
+public class Outer {
+    @RequestMapping("/api/nested")
+    public abstract static class BaseController {
+    }
+}
+""",
+            "src/main/java/com/example/NestedChildController.java": """
+package com.example;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class NestedChildController extends Outer.BaseController {
+    @GetMapping("/items")
+    public void listItems() {}
+}
+""",
+            "src/main/java/com/other/ImportedOuter.java": """
+package com.other;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+
+public class ImportedOuter {
+    @RequestMapping("/api/imported")
+    public abstract static class BaseController {
+    }
+}
+""",
+            "src/main/java/com/example/ImportedNestedChildController.java": """
+package com.example;
+
+import com.other.ImportedOuter;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class ImportedNestedChildController extends ImportedOuter.BaseController {
+    @GetMapping("/entries")
+    public void listEntries() {}
+}
+""",
+        },
+    )
+    got = {(ep["method"], ep["route_or_trigger"], ep["symbol_fqname"]) for ep in eps}
+    assert got == {
+        ("GET", "/api/generic/orders", "com.example.OrderController.listOrders"),
+        ("GET", "/api/nested/items", "com.example.NestedChildController.listItems"),
+        ("GET", "/api/imported/entries", "com.example.ImportedNestedChildController.listEntries"),
     }

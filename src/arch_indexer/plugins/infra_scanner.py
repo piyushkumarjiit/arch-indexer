@@ -568,11 +568,22 @@ def _extract_spring_gateway_and_context_paths(
                         elif isinstance(pred, dict) and str(pred.get("name", "")).lower() == "path":
                             args = pred.get("args")
                             if isinstance(args, dict):
-                                for v in args.values():
-                                    for p in str(v).split(","):
-                                        if p.strip():
-                                            paths.append(_norm_prefix(p))
-                                            raw_paths.append(_raw_gateway_path(p))
+                                for k, v in args.items():
+                                    if str(k).strip().lower() in (
+                                        "matchtrailingslash",
+                                        "matchoptionaltrailingseparator",
+                                    ):
+                                        continue
+                                    raw_items: list[str] = []
+                                    if isinstance(v, str):
+                                        raw_items = [v]
+                                    elif isinstance(v, list):
+                                        raw_items = [item for item in v if isinstance(item, str)]
+                                    for item in raw_items:
+                                        for p in item.split(","):
+                                            if p.strip():
+                                                paths.append(_norm_prefix(p))
+                                                raw_paths.append(_raw_gateway_path(p))
                     strip_prefix = 0
                     rewrite_regex: str | None = None
                     replacement: str | None = None

@@ -887,7 +887,7 @@ def _extract_webflux_routes(
                         pkg_name=pkg_name,
                         current_class=current_class,
                     )
-                    if not resolved:
+                    if resolved is None:
                         continue
                     norm_path = resolved if resolved.startswith("/") else f"/{resolved}"
                     dedup_key = (http_method, norm_path, sym_fqname, line)
@@ -923,13 +923,6 @@ def _collect_unit_controller_hierarchy(
 
     for _, source_bytes, root, pkg_name in parsed_files:
         const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
-        simple_imports: dict[str, str] = {}
-        for child in root.children:
-            if child.type == "import_declaration":
-                for c in child.children:
-                    if c.type in ("scoped_identifier", "identifier"):
-                        raw = _get_node_text(c, source_bytes).strip()
-                        simple_imports[raw.rsplit(".", 1)[-1]] = raw
 
         stack: list[tuple[Node, str]] = [(root, "")]
         while stack:
@@ -945,16 +938,47 @@ def _collect_unit_controller_hierarchy(
                     if ch.type == "superclass":
                         raw_sup = _get_node_text(ch, source_bytes).strip()
                         raw_sup = re.sub(r"^extends\s+", "", raw_sup).strip()
-                        raw_sup = re.sub(r"<.*>$", "", raw_sup).strip()
+                        raw_sup = re.sub(r"<.*>$", "", raw_sup, flags=re.DOTALL).strip()
                         if raw_sup:
                             if "." in raw_sup:
-                                resolved_sup = raw_sup
-                            elif raw_sup in simple_imports:
-                                resolved_sup = simple_imports[raw_sup]
+                                head, rest = raw_sup.split(".", 1)
+                                if raw_sup in known_fqnames:
+                                    resolved_sup = raw_sup
+                                elif (
+                                    current_class
+                                    and f"{current_class}.{raw_sup}" in known_fqnames
+                                ):
+                                    resolved_sup = f"{current_class}.{raw_sup}"
+                                elif head in const_imports:
+                                    resolved_sup = f"{const_imports[head]}.{rest}"
+                                elif pkg_name and f"{pkg_name}.{raw_sup}" in known_fqnames:
+                                    resolved_sup = f"{pkg_name}.{raw_sup}"
+                                else:
+                                    wc_match = next(
+                                        (
+                                            f"{wc}.{raw_sup}"
+                                            for wc in wildcard_imports
+                                            if f"{wc}.{raw_sup}" in known_fqnames
+                                        ),
+                                        None,
+                                    )
+                                    resolved_sup = wc_match or raw_sup
+                            elif current_class and f"{current_class}.{raw_sup}" in known_fqnames:
+                                resolved_sup = f"{current_class}.{raw_sup}"
+                            elif raw_sup in const_imports:
+                                resolved_sup = const_imports[raw_sup]
                             elif pkg_name and f"{pkg_name}.{raw_sup}" in known_fqnames:
                                 resolved_sup = f"{pkg_name}.{raw_sup}"
                             else:
-                                resolved_sup = known_names.get(
+                                wc_match = next(
+                                    (
+                                        f"{wc}.{raw_sup}"
+                                        for wc in wildcard_imports
+                                        if f"{wc}.{raw_sup}" in known_fqnames
+                                    ),
+                                    None,
+                                )
+                                resolved_sup = wc_match or known_names.get(
                                     raw_sup, f"{pkg_name}.{raw_sup}" if pkg_name else raw_sup
                                 )
                             class_superclass[next_class] = resolved_sup
@@ -1295,7 +1319,7 @@ def _annotation_paths(
             pkg_name=pkg_name,
             current_class=current_class,
         )
-        if resolved and resolved not in out:
+        if resolved is not None and resolved not in out:
             out.append(resolved)
     return out
 
@@ -3292,6 +3316,7 @@ class JavaPlugin(LanguagePlugin):
                     *method_guards,
                 ]
 
+                seen_method_routes: set[tuple[str, str]] = set()
                 for ann in annotations:
                     spring_match = re.search(
                         r"@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b(?:\((.*)\))?",
@@ -3336,6 +3361,10 @@ class JavaPlugin(LanguagePlugin):
                             for route_path in route_paths:
                                 full_route = _join_route(base_path, route_path)
                                 for http_method in http_methods:
+                                    route_key = (http_method, full_route)
+                                    if route_key in seen_method_routes:
+                                        continue
+                                    seen_method_routes.add(route_key)
                                     entrypoints.append(
                                         {
                                             "kind": "http",
