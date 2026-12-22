@@ -38,7 +38,7 @@ from arch_indexer.core.maven import (
     discover_maven_roots,
     parse_maven_version,
 )
-from arch_indexer.core.source_scope import is_fixture_path, is_vendor_path
+from arch_indexer.core.source_scope import is_fixture_path, is_test_path, is_vendor_path
 
 DB_MIGRATION_DIR_NAMES = frozenset({"flyway", "liquibase"})
 MIGRATION_DIR_NAMES = frozenset(
@@ -237,7 +237,7 @@ def is_config_binding_file(rel_path: str) -> bool:
 
 def is_python_config_file(rel_path: str) -> bool:
     """Return True if ``rel_path`` is a non-test Python settings/config file."""
-    if is_fixture_path(rel_path):
+    if is_test_path(rel_path) or is_fixture_path(rel_path):
         return False
     basename = os.path.basename(rel_path).lower()
     return fnmatch.fnmatch(basename, "*settings*.py") or fnmatch.fnmatch(basename, "*config*.py")

@@ -401,6 +401,20 @@ def _needs_strict_recheck(
     return force_strict_check and reason == "tool_unavailable"
 
 
+def _prev_file_matches_unit(
+    plugin_name: str,
+    unit_id: str,
+    rel: str,
+    pf: dict[str, Any] | None,
+    expected_sha: str | None,
+) -> bool:
+    if pf is None or pf.get("sha256") != expected_sha:
+        return False
+    if plugin_name == "infra" and is_python_config_file(rel):
+        return True
+    return pf.get("unit_id") == unit_id
+
+
 def _build_unit_plans(
     all_units: list[tuple[Any, IndexUnit]],
     *,
@@ -441,9 +455,9 @@ def _build_unit_plans(
             continue
 
         all_files_match = all(
-            (pf := prev_files.get(rel)) is not None
-            and pf.get("unit_id") == unit.unit_id
-            and pf.get("sha256") == f_hashes.get(rel)
+            _prev_file_matches_unit(
+                plugin.name, unit.unit_id, rel, prev_files.get(rel), f_hashes.get(rel)
+            )
             for rel in path_by_rel
         )
         if (
@@ -452,8 +466,13 @@ def _build_unit_plans(
             and all_files_match
             and not _needs_strict_recheck(plugin, prev_u, force_strict_check, strict_any)
         ):
-            file_recs = [_hydrated_file_record(prev_files[rel]) for rel in sorted(path_by_rel)]
-            sym_recs = [dict(s) for rel in sorted(path_by_rel) for s in prev_symbols.get(rel, ())]
+            owned_rels = [
+                rel
+                for rel in sorted(path_by_rel)
+                if not (plugin.name == "infra" and is_python_config_file(rel))
+            ]
+            file_recs = [_hydrated_file_record(prev_files[rel]) for rel in owned_rels]
+            sym_recs = [dict(s) for rel in owned_rels for s in prev_symbols.get(rel, ())]
             plans.append(
                 _UnitPlan(
                     plugin=plugin,
@@ -497,9 +516,9 @@ def _build_unit_plans(
         changed_rels = [
             rel
             for rel in sorted(path_by_rel)
-            if (pf := prev_files.get(rel)) is None
-            or pf.get("sha256") != f_hashes.get(rel)
-            or pf.get("unit_id") != unit.unit_id
+            if not _prev_file_matches_unit(
+                plugin.name, unit.unit_id, rel, prev_files.get(rel), f_hashes.get(rel)
+            )
         ]
         if changed_rels:
             changed_rels = plugin.partial_reindex_paths(path_by_rel, changed_rels)
@@ -552,7 +571,11 @@ def _build_unit_plans(
         all_file_recs = list(changed_file_recs)
         all_sym_recs = list(changed_sym_recs)
         for rel in sorted(plan.path_by_rel):
-            if rel not in changed_set and rel in prev_files:
+            if (
+                rel not in changed_set
+                and rel in prev_files
+                and not (plan.plugin.name == "infra" and is_python_config_file(rel))
+            ):
                 all_file_recs.append(_hydrated_file_record(prev_files[rel]))
                 all_sym_recs.extend(dict(s) for s in prev_symbols.get(rel, ()))
         all_file_recs.sort(key=lambda f: f["path"])
@@ -644,6 +667,8 @@ def _promote_impacted_dependents(
             if sym["file_path"] in reindexed_set:
                 new_by_file.setdefault(sym["file_path"], set()).add(sym["fqname"])
         for rel in reindexed_set:
+            if plan.plugin.name == "infra" and is_python_config_file(rel):
+                continue
             old_fqs = {s["fqname"] for s in prev_symbols.get(rel, ())}
             new_fqs = new_by_file.get(rel, set())
             removed_fqs.update(old_fqs - new_fqs)
@@ -1261,12 +1286,14 @@ def run_index(
                 plan.file_records = []
                 plan.symbol_records = []
                 continue
-            purge_paths = (
-                [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
-                if plan.plugin.name == "infra"
-                else plan.changed_rel_paths
-            )
-            store.purge_files(purge_paths)
+            non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
+            py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
+            if plan.plugin.name == "infra":
+                store.purge_files(non_py_purge)
+                store.purge_infra_artifacts(py_purge)
+            else:
+                store.purge_files(non_py_purge)
+                store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
 
             if plan.action == "partial_tier2":
                 prev_u = prev_units[plan.unit.unit_id]

@@ -116,11 +116,12 @@ def _extract_url_host(raw_value: str) -> tuple[str | None, str | None]:
         return None, None
     resolved = _unwrap_env_default(cleaned)
     is_ds_url = bool(_DS_LITERAL_URL_RE.match(resolved))
-    for_parse = resolved[5:] if resolved.startswith("jdbc:") else resolved
+    is_jdbc = resolved.lower().startswith("jdbc:")
+    for_parse = resolved[5:] if is_jdbc else resolved
     if _URL_SCHEME_RE.match(for_parse):
         parsed = urlparse(for_parse)
         if parsed.hostname:
-            return for_parse, parsed.hostname.lower()
+            return (resolved if is_jdbc else for_parse), parsed.hostname.lower()
         if is_ds_url:
             return resolved, None
         return None, None
@@ -189,6 +190,19 @@ def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[st
             return node.args[0].value
         return None
 
+    def _target_key(target: ast.AST) -> str | None:
+        if isinstance(target, ast.Name):
+            return target.id
+        if isinstance(target, ast.Attribute):
+            return target.attr
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.slice, ast.Constant)
+            and isinstance(target.slice.value, str)
+        ):
+            return target.slice.value
+        return None
+
     def _walk(
         node: ast.AST,
         *,
@@ -197,15 +211,15 @@ def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[st
         env_var: str | None = None,
     ) -> None:
         if isinstance(node, ast.Assign):
-            target_name: str | None = None
-            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                target_name = node.targets[0].id
+            target_names = [k for t in node.targets if (k := _target_key(t))]
+            secret_target = next((k for k in target_names if _is_secret_key(k)), None)
+            target_name = secret_target or (target_names[0] if target_names else None)
             _walk(
                 node.value, assign_key=target_name or assign_key, dict_key=dict_key, env_var=env_var
             )
             return
         if isinstance(node, ast.AnnAssign):
-            target_name = node.target.id if isinstance(node.target, ast.Name) else assign_key
+            target_name = _target_key(node.target) or assign_key
             if node.value is not None:
                 _walk(node.value, assign_key=target_name, dict_key=dict_key, env_var=env_var)
             return
@@ -224,7 +238,8 @@ def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[st
             for arg in node.args:
                 _walk(arg, assign_key=assign_key, dict_key=dict_key, env_var=call_env)
             for kw in node.keywords:
-                _walk(kw.value, assign_key=assign_key, dict_key=dict_key, env_var=call_env)
+                kw_dict_key = kw.arg if (kw.arg and _is_secret_key(kw.arg)) else dict_key
+                _walk(kw.value, assign_key=assign_key, dict_key=kw_dict_key, env_var=call_env)
             return
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             raw_val = node.value.strip()
@@ -234,7 +249,11 @@ def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[st
             if not is_ds:
                 return
             key = dict_key or assign_key or env_var or "python_config"
-            if _is_secret_key(key) or (assign_key and _is_secret_key(assign_key)):
+            if (
+                _is_secret_key(key)
+                or (assign_key and _is_secret_key(assign_key))
+                or (env_var and _is_secret_key(env_var))
+            ):
                 _emit(assign_key or key, node.lineno, None, None, env_var)
                 return
             if _DJANGO_DB_BACKEND_RE.match(raw_val):
@@ -1018,7 +1037,8 @@ class InfraScanner(LanguagePlugin):
                 def _append_binding(
                     key: str, raw_val: str, line_no: int, prof: str | None, fpath: str = rel_path
                 ) -> None:
-                    if _is_secret_key(key):
+                    env_var = _extract_env_var(raw_val)
+                    if _is_secret_key(key) or (env_var and _is_secret_key(env_var)):
                         infra_artifacts.append(
                             {
                                 "kind": "config",
@@ -1037,7 +1057,6 @@ class InfraScanner(LanguagePlugin):
                         )
                         return
                     norm_val, host = _extract_url_host(raw_val)
-                    env_var = _extract_env_var(raw_val)
                     if (
                         host
                         or _URL_CONFIG_KEY_RE.search(key)

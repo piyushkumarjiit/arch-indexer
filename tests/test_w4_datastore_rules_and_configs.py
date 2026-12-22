@@ -219,3 +219,159 @@ def test_manifest_concrete_sql_drivers_emit_and_ignore_generic_deps(tmp_path: Pa
         },
     )
     assert _ds_ids(g_neg) == set()
+
+
+def test_incremental_python_config_reindex_skips_and_does_not_duplicate_infra_rows(
+    tmp_path: Path,
+) -> None:
+    """Incremental re-index with Python config files preserves exact infra_artifacts count."""
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "inc_py_cfg"
+    repo.mkdir()
+    (repo / "app").mkdir()
+    settings_path = repo / "app" / "settings.py"
+    settings_path.write_text('REDIS_URL = "redis://localhost:6379/0"\n', encoding="utf-8")
+    (repo / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    cache_dir = tmp_path / "inc_py_cfg_cache"
+
+    rc1 = main(["index", str(repo), "--offline", "--cache-dir", str(cache_dir)])
+    assert rc1 in (0, 2)
+    db_path = next(cache_dir.rglob("index.db"))
+    with IndexStore(db_path) as store:
+        rows_after_1 = store.conn.execute(
+            "SELECT file_path, line, summary_json FROM infra_artifacts WHERE file_path = ?",
+            ("app/settings.py",),
+        ).fetchall()
+    assert len(rows_after_1) == 1
+
+    # Second incremental run with no changes: must skip and not duplicate rows.
+    rc2 = main(["index", str(repo), "--offline", "--cache-dir", str(cache_dir)])
+    assert rc2 in (0, 2)
+    with IndexStore(db_path) as store:
+        rows_after_2 = store.conn.execute(
+            "SELECT file_path, line, summary_json FROM infra_artifacts WHERE file_path = ?",
+            ("app/settings.py",),
+        ).fetchall()
+    assert len(rows_after_2) == 1
+
+    # Third incremental run after modifying settings.py: must replace, not append.
+    settings_path.write_text('DB_URL = "postgresql://localhost:5432/app"\n', encoding="utf-8")
+    rc3 = main(["index", str(repo), "--offline", "--cache-dir", str(cache_dir)])
+    assert rc3 in (0, 2)
+    with IndexStore(db_path) as store:
+        rows_after_3 = store.conn.execute(
+            "SELECT file_path, line, summary_json FROM infra_artifacts WHERE file_path = ?",
+            ("app/settings.py",),
+        ).fetchall()
+    assert len(rows_after_3) == 1
+    assert json.loads(rows_after_3[0][2])["key"] == "DB_URL"
+
+
+def test_host_bearing_jdbc_urls_emit_datastore_boundaries(tmp_path: Path) -> None:
+    """Host-bearing JDBC URLs for sqlserver, oracle, h2, and hsqldb emit ds:* boundaries."""
+    graph = _index_repo(
+        tmp_path,
+        "jdbc_hosts",
+        {
+            "src/main/resources/application.properties": (
+                "ds.mssql.url=jdbc:sqlserver://localhost:1433;databaseName=app\n"
+                "ds.oracle.url=jdbc:oracle://localhost:1521/xe\n"
+                "ds.h2.url=jdbc:h2://localhost:9092/~/test\n"
+                "ds.hsqldb.url=jdbc:hsqldb://localhost/xdb\n"
+            ),
+            "src/App.java": "public class App {}\n",
+        },
+    )
+    ds = _ds_ids(graph)
+    assert {"ds:sqlserver", "ds:oracle", "ds:h2", "ds:hsqldb"} <= ds
+
+
+def test_python_config_file_skips_test_paths_even_with_include_tests(tmp_path: Path) -> None:
+    """Test settings/config files are excluded from InfraScanner even with --include-tests."""
+    from arch_indexer.core.toolchain import is_python_config_file
+
+    assert not is_python_config_file("tests/test_settings.py")
+    assert not is_python_config_file("app/test_config.py")
+    assert is_python_config_file("app/settings.py")
+
+    repo = tmp_path / "inc_tests_py_cfg"
+    repo.mkdir()
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_settings.py").write_text(
+        'TEST_DB = "mysql+pymysql://localhost/testdb"\n', encoding="utf-8"
+    )
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    cache_dir = tmp_path / "inc_tests_py_cfg_cache"
+    rc = main(
+        [
+            "index",
+            str(repo),
+            "--offline",
+            "--force-full",
+            "--include-tests",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc in (0, 2)
+    graph = load_graph(repo / "docs" / "graph.json")
+    assert "ds:mysql" not in _ds_ids(graph)
+
+
+def test_manifest_sql_drivers_respect_scope_and_skip_test_dev_deps(tmp_path: Path) -> None:
+    """Test/excluded manifests and test/dev dependency scopes must not emit ds:* boundaries."""
+    graph = _index_repo(
+        tmp_path,
+        "manifest_scope_and_dev",
+        {
+            "pom.xml": (
+                "<project><dependencies>\n"
+                "  <dependency><groupId>com.h2database</groupId>"
+                "<artifactId>h2</artifactId><scope>test</scope></dependency>\n"
+                "</dependencies></project>\n"
+            ),
+            "package.json": json.dumps({"devDependencies": {"better-sqlite3": "^9.0.0"}}),
+            "build.gradle": 'testImplementation("org.postgresql:postgresql:42.7.0")\n',
+            "tests/package.json": json.dumps({"dependencies": {"mysql2": "^3.0.0"}}),
+            "vendor/package.json": json.dumps({"dependencies": {"pg": "^8.11.0"}}),
+            "src/Main.java": "public class Main {}\n",
+        },
+    )
+    assert _ds_ids(graph) == set()
+
+
+def test_python_config_secret_redaction_covers_attributes_and_env_vars(tmp_path: Path) -> None:
+    """Attribute assignments and secret env vars in Python config files must be redacted."""
+    repo = tmp_path / "py_secret_patterns"
+    repo.mkdir()
+    py_cfg = repo / "settings.py"
+    py_cfg.write_text(
+        "import os\n"
+        "class Cfg:\n"
+        "    def __init__(self):\n"
+        '        self.db_password = "postgresql://user:pass@secret-db/prod"\n'
+        '        self.api_token: str = "redis://:secret@redis-host:6379/0"\n'
+        'dsn = os.getenv("DB_PASSWORD", "postgresql://user:pass@secret-db/prod")\n'
+        'PUBLIC_REDIS = os.getenv("REDIS_URL", "redis://localhost:6379/0")\n',
+        encoding="utf-8",
+    )
+    plugin = InfraScanner()
+    unit = IndexUnit(
+        unit_id="infra:root",
+        name="infra",
+        language="infra",
+        root_dir=repo,
+        files=[py_cfg],
+    )
+    result = plugin.index_unit_tier2(unit)
+    bindings = [
+        json.loads(art["summary_json"])
+        for art in result.infra_artifacts
+        if json.loads(art["summary_json"]).get("type") == "config_binding"
+    ]
+    by_key = {b["key"]: b for b in bindings}
+    assert by_key["db_password"]["value"] is None
+    assert by_key["api_token"]["value"] is None
+    assert by_key["dsn"]["value"] is None
+    assert by_key["PUBLIC_REDIS"]["value"] == "redis://localhost:6379/0"

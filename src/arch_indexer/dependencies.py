@@ -33,10 +33,14 @@ _GRADLE_COORD_RE = re.compile(
 _GRADLE_NAMED_RE = re.compile(
     r"""\bgroup\s*[:=]\s*['"]([A-Za-z0-9_.-]+)['"]\s*,\s*name\s*[:=]\s*['"]([A-Za-z0-9_.-]+)['"]"""
 )
+_GRADLE_TEST_CONFIG_RE = re.compile(r"^\s*\w*[Tt]est\w*\s*[(\s'\"]")
+_DEV_TEST_GROUP_RE = re.compile(
+    r"(?:^|[-_.])(?:dev|test|tests|testing|lint|docs?|ci)(?:$|[-_.])", re.I
+)
 
 
 def _parse_package_json(
-    path: Path, rel_path: str, *, raw: bool = False
+    path: Path, rel_path: str, *, raw: bool = False, include_dev: bool = True
 ) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     try:
@@ -45,7 +49,12 @@ def _parse_package_json(
         return out
     if not isinstance(data, dict):
         return out
-    for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+    sections = (
+        ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+        if include_dev
+        else ("dependencies", "peerDependencies", "optionalDependencies")
+    )
+    for section in sections:
         deps = data.get(section)
         if not isinstance(deps, dict):
             continue
@@ -57,7 +66,7 @@ def _parse_package_json(
 
 
 def _parse_pyproject_toml(
-    path: Path, rel_path: str, *, raw: bool = False
+    path: Path, rel_path: str, *, raw: bool = False, include_dev: bool = True
 ) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     try:
@@ -70,7 +79,9 @@ def _parse_pyproject_toml(
         deps.extend(str(d) for d in project["dependencies"] if isinstance(d, str))
     opt = project.get("optional-dependencies") if isinstance(project, dict) else None
     if isinstance(opt, dict):
-        for group in opt.values():
+        for group_name, group in opt.items():
+            if not include_dev and _DEV_TEST_GROUP_RE.search(str(group_name)):
+                continue
             if isinstance(group, list):
                 deps.extend(str(d) for d in group if isinstance(d, str))
     for spec in deps:
@@ -84,9 +95,11 @@ def _parse_pyproject_toml(
 
 
 def _parse_requirements_txt(
-    path: Path, rel_path: str, *, raw: bool = False
+    path: Path, rel_path: str, *, raw: bool = False, include_dev: bool = True
 ) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
+    if not include_dev and _DEV_TEST_GROUP_RE.search(path.stem):
+        return out
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -104,7 +117,9 @@ def _parse_requirements_txt(
     return out
 
 
-def _parse_pom_xml(path: Path, rel_path: str, *, raw: bool = False) -> list[tuple[str, str, int]]:
+def _parse_pom_xml(
+    path: Path, rel_path: str, *, raw: bool = False, include_dev: bool = True
+) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     try:
         tree = ET.parse(path)
@@ -115,12 +130,17 @@ def _parse_pom_xml(path: Path, rel_path: str, *, raw: bool = False) -> list[tupl
         if dep.tag.endswith("}dependency") or dep.tag == "dependency":
             gid = ""
             aid = ""
+            scope = ""
             for child in dep:
                 tag = child.tag.rsplit("}", 1)[-1]
                 if tag == "groupId" and child.text:
                     gid = child.text.strip()
                 elif tag == "artifactId" and child.text:
                     aid = child.text.strip()
+                elif tag == "scope" and child.text:
+                    scope = child.text.strip().lower()
+            if not include_dev and scope == "test":
+                continue
             if gid and not gid.startswith("${"):
                 coord = (
                     (f"{gid}:{aid}" if aid else gid)
@@ -165,7 +185,7 @@ def _parse_go_mod(path: Path, rel_path: str, *, raw: bool = False) -> list[tuple
 
 
 def _parse_gradle_build(
-    path: Path, rel_path: str, *, raw: bool = False
+    path: Path, rel_path: str, *, raw: bool = False, include_dev: bool = True
 ) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     try:
@@ -181,6 +201,8 @@ def _parse_gradle_build(
     for idx, line in enumerate(cleaned.splitlines(), start=1):
         code = line.split("//", 1)[0]
         if not code.strip():
+            continue
+        if not include_dev and _GRADLE_TEST_CONFIG_RE.match(code):
             continue
         for m in _GRADLE_COORD_RE.finditer(code):
             prefix = code[: m.start()]
@@ -231,14 +253,21 @@ def _parse_gradle_catalog(
     return out
 
 
-def _parse_cargo_toml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
+def _parse_cargo_toml(
+    path: Path, rel_path: str, *, include_dev: bool = True
+) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return out
+    dep_keys = (
+        ("dependencies", "dev-dependencies", "build-dependencies")
+        if include_dev
+        else ("dependencies",)
+    )
     tables: list[dict[str, Any]] = []
-    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+    for key in dep_keys:
         if isinstance(data.get(key), dict):
             tables.append(data[key])
     ws = data.get("workspace")
@@ -248,7 +277,7 @@ def _parse_cargo_toml(path: Path, rel_path: str) -> list[tuple[str, str, int]]:
     if isinstance(target, dict):
         for cfg in target.values():
             if isinstance(cfg, dict):
-                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for key in dep_keys:
                     if isinstance(cfg.get(key), dict):
                         tables.append(cfg[key])
     for tbl in tables:
@@ -347,28 +376,28 @@ def discover_manifests(repo_path: Path, rel_paths: list[str]) -> list[tuple[str,
 
 
 def _manifest_entries(
-    manifests: list[tuple[str, Path]], *, raw: bool = False
+    manifests: list[tuple[str, Path]], *, raw: bool = False, include_dev: bool = True
 ) -> list[tuple[str, str, str, int]]:
     """Return ``(ecosystem, package, rel_path, line)`` tuples from manifest files."""
     entries: list[tuple[str, str, str, int]] = []
     for rel, full in manifests:
         name = full.name
         if name == "package.json":
-            rows = _parse_package_json(full, rel, raw=raw)
+            rows = _parse_package_json(full, rel, raw=raw, include_dev=include_dev)
         elif name == "pyproject.toml":
-            rows = _parse_pyproject_toml(full, rel, raw=raw)
+            rows = _parse_pyproject_toml(full, rel, raw=raw, include_dev=include_dev)
         elif name == "pom.xml":
-            rows = _parse_pom_xml(full, rel, raw=raw)
+            rows = _parse_pom_xml(full, rel, raw=raw, include_dev=include_dev)
         elif name == "go.mod":
             rows = _parse_go_mod(full, rel, raw=raw)
         elif name == "Cargo.toml":
-            rows = _parse_cargo_toml(full, rel)
+            rows = _parse_cargo_toml(full, rel, include_dev=include_dev)
         elif name in ("build.gradle", "build.gradle.kts"):
-            rows = _parse_gradle_build(full, rel, raw=raw)
+            rows = _parse_gradle_build(full, rel, raw=raw, include_dev=include_dev)
         elif name == "libs.versions.toml":
             rows = _parse_gradle_catalog(full, rel, raw=raw)
         elif name.startswith("requirements") and name.endswith(".txt"):
-            rows = _parse_requirements_txt(full, rel, raw=raw)
+            rows = _parse_requirements_txt(full, rel, raw=raw, include_dev=include_dev)
         elif name.lower().endswith(".csproj") or name in (
             "Directory.Packages.props",
             "packages.config",
@@ -381,9 +410,11 @@ def _manifest_entries(
     return entries
 
 
-def manifest_raw_entries(manifests: list[tuple[str, Path]]) -> list[tuple[str, str, str, int]]:
+def manifest_raw_entries(
+    manifests: list[tuple[str, Path]], *, include_dev: bool = True
+) -> list[tuple[str, str, str, int]]:
     """Return ``(ecosystem, raw_coordinate, rel_path, line)`` tuples before canonical truncation."""
-    return _manifest_entries(manifests, raw=True)
+    return _manifest_entries(manifests, raw=True, include_dev=include_dev)
 
 
 def _go_mod_module_paths(manifests: list[tuple[str, Path]]) -> tuple[str, ...]:

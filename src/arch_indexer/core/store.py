@@ -1156,17 +1156,24 @@ class IndexStore:
     def _unit_keyed_tables(self) -> list[TableSpec]:
         return [spec for spec in self._registered_tables().values() if spec.unit_column]
 
-    def _purge_files_in_tx(self, purged: list[str]) -> None:
+    def _purge_files_in_tx(
+        self, purged: list[str], *, exclude_tables: Iterable[str] = ()
+    ) -> None:
         if not purged:
             return
+        excluded = set(exclude_tables)
         params = [(path,) for path in purged]
         for spec in self._file_keyed_tables():
+            if spec.name in excluded:
+                continue
             self.conn.executemany(
                 f'DELETE FROM "{spec.name}" WHERE "{spec.file_column}" = ?',
                 params,
             )
 
-    def purge_files(self, paths: Iterable[str]) -> list[str]:
+    def purge_files(
+        self, paths: Iterable[str], *, exclude_tables: Iterable[str] = ()
+    ) -> list[str]:
         """Delete every row referencing the given file paths from all registered tables.
 
         Returns the sorted list of purged paths. Safe to call with an empty list and
@@ -1176,7 +1183,19 @@ class IndexStore:
         if not purged:
             return []
         with self.conn:
-            self._purge_files_in_tx(purged)
+            self._purge_files_in_tx(purged, exclude_tables=exclude_tables)
+        return purged
+
+    def purge_infra_artifacts(self, paths: Iterable[str]) -> list[str]:
+        """Delete only ``infra_artifacts`` rows for the given file paths."""
+        purged = sorted({str(path) for path in paths if path})
+        if not purged:
+            return []
+        with self.conn:
+            self.conn.executemany(
+                'DELETE FROM "infra_artifacts" WHERE "file_path" = ?',
+                [(path,) for path in purged],
+            )
         return purged
 
     def purge_unit(self, unit_id: str, *, remove_unit: bool = True) -> list[str]:

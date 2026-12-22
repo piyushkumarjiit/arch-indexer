@@ -71,7 +71,7 @@ from arch_indexer.rule_engine import (
     merge_boundary_rules,
     merge_entrypoint_rules,
 )
-from arch_indexer.source_scope import filter_rows
+from arch_indexer.source_scope import filter_rows, in_scope
 from arch_indexer.store import IndexStore
 from arch_indexer.synthetic import module_boot_edges
 from arch_indexer.toolchain import get_repo_files
@@ -1030,6 +1030,8 @@ def _collect_infra_boundaries(
     repo: Path,
     part_names: set[str],
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
+    include_tests: bool = False,
+    scope_options: ScopeOptions | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -1203,9 +1205,12 @@ def _collect_infra_boundaries(
     candidate_paths: set[str] = {r["path"] for r in file_rows if r.get("path")}
     if repo.is_dir():
         with contextlib.suppress(Exception):
-            candidate_paths.update(get_repo_files(repo))
+            candidate_paths.update(get_repo_files(repo, include_tests=include_tests))
+    scoped_paths = sorted(
+        p for p in candidate_paths if in_scope(p, include_tests, scope_options=scope_options)
+    )
     for eco, raw_coord, rel_path, line in manifest_raw_entries(
-        discover_manifests(repo, sorted(candidate_paths))
+        discover_manifests(repo, scoped_paths), include_dev=False
     ):
         if driver_spec := _match_manifest_sql_driver(eco, raw_coord):
             dialect, label = driver_spec
@@ -2328,6 +2333,8 @@ def build_graph(
             repo=repo,
             part_names=sidecar_part_names,
             rules=active_boundary_rules,
+            include_tests=include_tests,
+            scope_options=scope_options,
         )
     )
     config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
