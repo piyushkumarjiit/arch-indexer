@@ -39,6 +39,28 @@ _CANONICAL_ALIASES: dict[str, frozenset[str]] = {
     "vector_store": frozenset(
         {"faiss", "chroma", "qdrant", "pinecone", "weaviate", "lancedb", "pgvector", "vector_store"}
     ),
+    "sql": frozenset(
+        {
+            "sql",
+            "sqlalchemy",
+            "django-orm",
+            "gorm",
+            "jpa",
+            "jdbc",
+            "knex",
+            "typeorm",
+            "prisma",
+            "mybatis",
+            "sqlx",
+            "diesel",
+            "efcore",
+            "dapper",
+            "sea_orm",
+            "seaorm",
+        }
+    ),
+    "redbean-node": frozenset({"redbean", "redbean-node"}),
+    "seaorm": frozenset({"sea_orm", "seaorm"}),
 }
 
 
@@ -90,6 +112,11 @@ def _norm_sym(sym: str | None) -> str:
 
 _CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
 _GO_FUNC_SUFFIX_RE = re.compile(r"\.func\d*$")
+_SYNTHETIC_HANDLER_RE = re.compile(r"(?:<module>#l(\d+)|^<block>:[^:]+:(\d+):)", re.I)
+_ANON_KEY_HANDLER_RE = re.compile(
+    r"(?:^|\.)anonymous(?:@([^:]+):(\d+))?$|<anonymous>|<inline>|<closure>|<lambda>",
+    re.I,
+)
 _DIR_INDEX_SEGMENTS = frozenset({"index", "__init__", "mod"})
 
 
@@ -134,6 +161,47 @@ def _symbols_match(k_sym: str | None, e_sym: str | None) -> bool:
 
 def _norm_file(path: str | None) -> str:
     return (path or "").replace("\\", "/").lstrip("./").lower()
+
+
+def _files_match(kf: str | None, ef: str | None) -> bool:
+    kn, en = _norm_file(kf), _norm_file(ef)
+    if not kn or not en:
+        return False
+    return kn == en or en.endswith("/" + kn) or kn.endswith("/" + en)
+
+
+def _synthetic_handler_match(kr: dict[str, Any], er: dict[str, Any]) -> bool:
+    """Match synthetic ``<module>#L<n>`` / ``<block>:...`` handlers by file and line."""
+    e_sym = str(er.get("_s") or "")
+    m_syn = _SYNTHETIC_HANDLER_RE.search(_norm_sym(e_sym))
+    if m_syn is None:
+        return False
+    emitted_line = int(m_syn.group(1) or m_syn.group(2))
+    e_file = er.get("file_path") or er.get("file")
+    if not e_file and e_sym.startswith("<block>:"):
+        parts = e_sym.split(":", 2)
+        if len(parts) >= 2:
+            e_file = parts[1]
+    k_sym = str(kr.get("handler_symbol") or "").strip()
+    m_anon = _ANON_KEY_HANDLER_RE.search(k_sym)
+    if m_anon is not None:
+        if m_anon.group(1) and m_anon.group(2):
+            return (
+                _files_match(m_anon.group(1), e_file)
+                and abs(int(m_anon.group(2)) - emitted_line) <= 1
+            )
+        key_file = kr.get("file")
+        key_line = kr.get("line")
+        if key_file and not _files_match(key_file, e_file):
+            return False
+        if key_line is not None and abs(int(key_line) - emitted_line) > 1:
+            return False
+        return bool(key_file or key_line is not None)
+    key_file = kr.get("file")
+    key_line = kr.get("line")
+    if not key_file or key_line is None:
+        return False
+    return _files_match(key_file, e_file) and abs(int(key_line) - emitted_line) <= 8
 
 
 def _is_example_path(path: str | None) -> bool:
@@ -221,7 +289,9 @@ def _score_http_routes(
             if exact
             else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
         )
-        return m_ok and _symbols_match(kr.get("handler_symbol"), er["_s"])
+        return m_ok and (
+            _symbols_match(kr.get("handler_symbol"), er["_s"]) or _synthetic_handler_match(kr, er)
+        )
 
     mk: set[int] = set()
     me: set[int] = set()
