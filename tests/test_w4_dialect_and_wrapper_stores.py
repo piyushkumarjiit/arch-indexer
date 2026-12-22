@@ -333,3 +333,96 @@ def test_ts_exported_singletons_propagate_to_consumers(tmp_path: Path) -> None:
         assert any("queries/saveEvent.ts:" in item for item in ev), (
             f"Expected queries/saveEvent.ts in {ds_id}: {ev}"
         )
+
+
+def test_shared_interface_implementers_do_not_cross_contaminate_stores(tmp_path: Path) -> None:
+    """Two classes implementing a shared interface must not inherit each other's datastores."""
+    graph = _index_repo(
+        tmp_path,
+        "shared_iface_stores",
+        {
+            "package.json": (
+                '{"name": "app", "dependencies": {"ioredis": "5.0.0", "better-sqlite3": "9.0.0"}}\n'
+            ),
+            "stores/cache_store.ts": (
+                "export interface CacheStore {\n"
+                "    get(key: string): string | null;\n"
+                "}\n"
+            ),
+            "stores/redis_repo.ts": (
+                'import Redis from "ioredis";\n'
+                'import { CacheStore } from "./cache_store";\n\n'
+                "export class RedisCacheRepository implements CacheStore {\n"
+                "    private client = new Redis();\n"
+                "    get(key: string): string | null { return String(this.client.get(key)); }\n"
+                "}\n"
+            ),
+            "stores/sqlite_repo.ts": (
+                'import Database from "better-sqlite3";\n'
+                'import { CacheStore } from "./cache_store";\n\n'
+                "export class SqliteCacheRepository implements CacheStore {\n"
+                '    private db = new Database("app.db");\n'
+                '    get(key: string): string | null { return String(this.db.prepare("SELECT ?").get(key)); }\n'
+                "}\n"
+            ),
+            "services/redis_consumer.ts": (
+                'import { RedisCacheRepository } from "../stores/redis_repo";\n\n'
+                "export function readRedis() {\n"
+                "    const repo = new RedisCacheRepository();\n"
+                '    return repo.get("k");\n'
+                "}\n"
+            ),
+            "services/sqlite_consumer.ts": (
+                'import { SqliteCacheRepository } from "../stores/sqlite_repo";\n\n'
+                "export function readSqlite() {\n"
+                "    const repo = new SqliteCacheRepository();\n"
+                '    return repo.get("k");\n'
+                "}\n"
+            ),
+        },
+    )
+    redis_ev = _ds_evidence(graph, "ds:redis")
+    sqlite_ev = _ds_evidence(graph, "ds:sqlite")
+    assert any("services/redis_consumer.ts:" in item for item in redis_ev), (
+        f"Expected services/redis_consumer.ts in ds:redis: {redis_ev}"
+    )
+    assert not any("services/sqlite_consumer.ts:" in item for item in redis_ev), (
+        f"services/sqlite_consumer.ts must not inherit ds:redis via CacheStore: {redis_ev}"
+    )
+    assert any("services/sqlite_consumer.ts:" in item for item in sqlite_ev), (
+        f"Expected services/sqlite_consumer.ts in ds:sqlite: {sqlite_ev}"
+    )
+    assert not any("services/redis_consumer.ts:" in item for item in sqlite_ev), (
+        f"services/redis_consumer.ts must not inherit ds:sqlite via CacheStore: {sqlite_ev}"
+    )
+
+
+def test_java_fqn_annotations_accepted_without_import(tmp_path: Path) -> None:
+    """Fully-qualified @Mapper and @Cacheable annotations are accepted without an import."""
+    graph = _index_repo(
+        tmp_path,
+        "java_fqn_annotations",
+        {
+            "src/main/java/com/acme/repo/UserMapper.java": (
+                "package com.acme.repo;\n\n"
+                "@org.apache.ibatis.annotations.Mapper\n"
+                "public interface UserMapper {\n"
+                "    Object findAll();\n"
+                "}\n"
+            ),
+            "src/main/java/com/acme/VetResource.java": (
+                "package com.acme;\n\n"
+                "public class VetResource {\n"
+                '    @org.springframework.cache.annotation.Cacheable("vets")\n'
+                "    public Object listVets() {\n"
+                "        return null;\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    )
+    ds = _ds_map(graph)
+    assert "ds:mybatis" in ds
+    assert "ds:cache" in ds
+    assert "src/main/java/com/acme/repo/UserMapper.java:3" in _ds_evidence(graph, "ds:mybatis")
+    assert "src/main/java/com/acme/VetResource.java:4" in _ds_evidence(graph, "ds:cache")

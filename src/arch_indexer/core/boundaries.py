@@ -1127,13 +1127,15 @@ def _repository_stores(
         fp = sym["file_path"]
         line_no = int(sym["start_line"])
         file_imports = imports_by_file.get(fp, ())
-        if (
-            sym.get("kind") in ("interface", "class")
-            and ann_names & {"Mapper", "org.apache.ibatis.annotations.Mapper"}
-            and any(
-                imp.startswith(("org.apache.ibatis.", "org.mybatis."))
-                or imp in ("org.apache.ibatis", "org.mybatis")
-                for imp in file_imports
+        if sym.get("kind") in ("interface", "class") and (
+            "org.apache.ibatis.annotations.Mapper" in ann_names
+            or (
+                "Mapper" in ann_names
+                and any(
+                    imp.startswith(("org.apache.ibatis.", "org.mybatis."))
+                    or imp in ("org.apache.ibatis", "org.mybatis")
+                    for imp in file_imports
+                )
             )
         ):
             mybatis_cls = ("datastore", "sql", "mybatis", "MyBatis", "builtin:maven.mybatis")
@@ -1142,20 +1144,22 @@ def _repository_stores(
                 repo_stores.setdefault(fq, []).append(mybatis_cls)
             _record_boundary_evidence(boundaries, mybatis_cls, fp, line_no)
 
-        if (
-            sym.get("kind") in ("method", "class", "interface")
-            and ann_names
-            & {
-                "Cacheable",
-                "CachePut",
-                "CacheEvict",
-                "org.springframework.cache.annotation.Cacheable",
-                "org.springframework.cache.annotation.CachePut",
-                "org.springframework.cache.annotation.CacheEvict",
-            }
-            and any(
-                imp.startswith("org.springframework.cache.") or imp == "org.springframework.cache"
-                for imp in file_imports
+        if sym.get("kind") in ("method", "class", "interface") and (
+            bool(
+                ann_names
+                & {
+                    "org.springframework.cache.annotation.Cacheable",
+                    "org.springframework.cache.annotation.CachePut",
+                    "org.springframework.cache.annotation.CacheEvict",
+                }
+            )
+            or (
+                bool(ann_names & {"Cacheable", "CachePut", "CacheEvict"})
+                and any(
+                    imp.startswith("org.springframework.cache.")
+                    or imp == "org.springframework.cache"
+                    for imp in file_imports
+                )
             )
         ):
             cache_cls = (
@@ -1521,19 +1525,20 @@ def _in_repo_store_wrappers(
         for _hop in range(2):
             changed = False
             for rel in symbol_relations:
-                if rel.get("kind") not in ("embeds", "extends", "implements"):
+                kind = rel.get("kind")
+                if kind not in ("embeds", "extends", "implements"):
                     continue
                 src = rel.get("source_fqname") or ""
                 tgt = rel.get("target_fqname") or ""
                 if src not in symbols_by_fqname or tgt not in symbols_by_fqname:
                     continue
-                if tgt in stores_by_symbol:
+                if kind in ("embeds", "extends") and tgt in stores_by_symbol:
                     before = len(stores_by_symbol.get(src, ()))
                     _merge_store_items(stores_by_symbol.setdefault(src, []), stores_by_symbol[tgt])
                     if len(stores_by_symbol[src]) > before:
                         changed = True
                 if (
-                    rel.get("kind") == "implements"
+                    kind == "implements"
                     and symbols_by_fqname[tgt].get("kind") == "interface"
                     and src in stores_by_symbol
                 ):
