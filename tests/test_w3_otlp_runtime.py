@@ -762,3 +762,55 @@ def test_exact_join_excludes_service_tier(tmp_path: Path) -> None:
         cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
         == 3
     )
+
+
+def test_cli_corrupt_or_incomplete_runtime_db_returns_exit_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    cache_dir.mkdir()
+    db_path = runtime_db_path(repo, cache_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Corrupt non-SQLite file in runtime.db
+    db_path.write_bytes(b"not a valid sqlite database")
+    assert (
+        cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
+        == 1
+    )
+    assert "Error ingesting traces:" in capsys.readouterr().err
+
+    ndjson_file = tmp_path / "traces.ndjson"
+    ndjson_file.write_text(json.dumps(_otlp_json_payload()) + "\n", encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "debug",
+                "listen",
+                str(repo),
+                "--ndjson",
+                str(ndjson_file),
+                "--once",
+                "--cache-dir",
+                str(cache_dir),
+            ]
+        )
+        == 1
+    )
+    assert "Error in debug listen:" in capsys.readouterr().err
+
+    # 2. Valid SQLite file missing the runtime_spans table
+    db_path.unlink()
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE other (id INTEGER)")
+        conn.commit()
+    finally:
+        conn.close()
+    assert (
+        cli_main(["trace", "ingest", str(repo), "--from-runtime-db", "--cache-dir", str(cache_dir)])
+        == 1
+    )
+    assert "Error ingesting traces:" in capsys.readouterr().err
+

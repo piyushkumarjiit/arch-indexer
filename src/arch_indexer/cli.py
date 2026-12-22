@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -1842,8 +1843,6 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     sys.stdout.write(f"{d.get('unit_id')}\t{d.get('reason')}\t{col3}\t{col4}\n")
             return EXIT_OK
         if args.query_action == "inventory":
-            import sqlite3
-
             from arch_indexer.graph import load_graph
             from arch_indexer.inventory import (
                 build_inventory,
@@ -2080,7 +2079,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     f"exact spans matched): {json_path}, {js_path}"
                 )
                 return EXIT_OK
-            except (OSError, RuntimeError, ValueError) as e:
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as e:
                 sys.stderr.write(f"Error ingesting traces: {e}\n")
                 return EXIT_ERROR
 
@@ -2096,7 +2095,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                     once=args.once,
                     max_spans=args.max_spans,
                 )
-            except (OSError, RuntimeError, ValueError) as e:
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as e:
                 sys.stderr.write(f"Error in debug listen: {e}\n")
                 return EXIT_ERROR
 
@@ -2315,8 +2314,6 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return EXIT_ERROR
 
     elif args.command == "export" and args.export_action == "openapi":
-        import sqlite3
-
         from arch_indexer.export_openapi import build_openapi_spec, format_openapi
         from arch_indexer.graph import load_graph
         from arch_indexer.query import _resolve_repo_index
