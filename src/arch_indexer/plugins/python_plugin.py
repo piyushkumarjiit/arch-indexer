@@ -1145,6 +1145,118 @@ def _annotation_names(params: Node | None, source_bytes: bytes) -> list[tuple[st
     return names
 
 
+_DJANGO_DECORATOR_METHODS: dict[str, tuple[str, ...]] = {
+    "require_GET": ("GET",),
+    "require_POST": ("POST",),
+    "require_safe": ("GET", "HEAD"),
+}
+
+
+def _extract_django_decorator_methods(expr: Node, source_bytes: bytes) -> list[str]:
+    """Extract HTTP methods from a Django decorator expression or URLconf wrapper."""
+    if expr.type == "call":
+        fn = expr.child_by_field_name("function")
+        short = _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] if fn else ""
+        if short in _DJANGO_DECORATOR_METHODS:
+            return list(_DJANGO_DECORATOR_METHODS[short])
+        if short == "require_http_methods":
+            arg0 = _get_call_kwarg(
+                expr, source_bytes, ("request_method_list",)
+            ) or _nth_positional_arg(expr, 0)
+            if arg0 is not None and arg0.type in ("list", "tuple", "set"):
+                methods: list[str] = []
+                for elem in arg0.named_children:
+                    lit = _extract_string_literal(elem, source_bytes)
+                    if lit and lit.strip().lower() in HTTP_VERB_ATTRS:
+                        up = lit.strip().upper()
+                        if up not in methods:
+                            methods.append(up)
+                return methods
+        return []
+    short = _get_node_text(expr, source_bytes).rsplit(".", 1)[-1]
+    if short in _DJANGO_DECORATOR_METHODS:
+        return list(_DJANGO_DECORATOR_METHODS[short])
+    return []
+
+
+def _extract_django_fbv_methods(func_node: Node, source_bytes: bytes) -> list[str]:
+    """Infer handled HTTP methods for a Django FBV from decorators or ``request.method``."""
+    parent = func_node.parent
+    if parent is not None and parent.type == "decorated_definition":
+        for dec in parent.children:
+            if dec.type != "decorator":
+                continue
+            dec_expr = next((c for c in dec.named_children if c.type != "comment"), None)
+            if dec_expr is None:
+                continue
+            dec_methods = _extract_django_decorator_methods(dec_expr, source_bytes)
+            if dec_methods:
+                return dec_methods
+
+    req_names = {"request"}
+    params = func_node.child_by_field_name("parameters")
+    if params is not None:
+        for p in params.named_children:
+            if p.type == "comment":
+                continue
+            if p.type == "identifier":
+                req_names.add(_get_node_text(p, source_bytes))
+            elif p.type in ("typed_parameter", "default_parameter", "typed_default_parameter"):
+                pname = p.child_by_field_name("name") or next(
+                    (c for c in p.named_children if c.type == "identifier"), None
+                )
+                if pname is not None:
+                    req_names.add(_get_node_text(pname, source_bytes))
+            break
+
+    checked_verbs: list[str] = []
+    has_405 = False
+    body = func_node.child_by_field_name("body")
+    stack: list[Node] = [body] if body is not None else []
+    while stack:
+        curr = stack.pop()
+        if curr.type in ("function_definition", "class_definition"):
+            continue
+        if (
+            curr.type == "identifier"
+            and _get_node_text(curr, source_bytes) == "HttpResponseNotAllowed"
+        ):
+            has_405 = True
+        elif curr.type == "keyword_argument":
+            kname = curr.child_by_field_name("name")
+            kval = curr.child_by_field_name("value")
+            if (
+                kname is not None
+                and kval is not None
+                and _get_node_text(kname, source_bytes) in ("status", "status_code")
+                and _get_node_text(kval, source_bytes).strip() == "405"
+            ):
+                has_405 = True
+        elif curr.type == "comparison_operator":
+            is_req_method = any(
+                c.type == "attribute"
+                and re.sub(r"\s+", "", _get_node_text(c, source_bytes))
+                in {f"{r}.method" for r in req_names}
+                for c in curr.named_children
+            )
+            if is_req_method:
+                for c in curr.named_children:
+                    nodes = c.named_children if c.type in ("list", "tuple", "set") else [c]
+                    for item in nodes:
+                        lit = _extract_string_literal(item, source_bytes)
+                        if lit and lit.strip().lower() in HTTP_VERB_ATTRS:
+                            up = lit.strip().upper()
+                            if up not in checked_verbs:
+                                checked_verbs.append(up)
+        stack.extend(reversed(curr.children))
+
+    if not checked_verbs:
+        return []
+    if not has_405 and "GET" not in checked_verbs:
+        return ["GET", *checked_verbs]
+    return checked_verbs
+
+
 def _function_dependencies(
     func_node: Node, source_bytes: bytes
 ) -> tuple[list[tuple[str, str]], list[str]]:
@@ -1165,6 +1277,8 @@ class _FunctionFacts:
     annotations: list[str] = field(default_factory=list)
     # callee texts of calls in the body; used to follow parser builder functions
     calls: list[str] = field(default_factory=list)
+    # HTTP methods handled by a Django FBV (from @require_* decorators or request.method)
+    http_methods: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1711,6 +1825,7 @@ def _gather_module_facts(
                     ffacts.dependencies, ffacts.annotations = _function_dependencies(
                         node, source_bytes
                     )
+                    ffacts.http_methods = _extract_django_fbv_methods(node, source_bytes)
                     seen_calls: set[str] = set()
                     f_stack = [node]
                     while f_stack:
@@ -3106,6 +3221,7 @@ def _resolve_django_view(
     """Resolve a Django view function or CBV to ``(name, fqname, auth_symbols, methods)``."""
     curr = view_node
     auth_symbols: list[str] = []
+    wrapper_methods: list[str] = []
     for _ in range(6):
         if curr.type != "call":
             break
@@ -3128,6 +3244,8 @@ def _resolve_django_view(
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
             auth_symbols.append(fn_short)
+        if not wrapper_methods:
+            wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
 
     as_view_actions: list[str] = []
@@ -3150,7 +3268,12 @@ def _resolve_django_view(
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
         if as_view_target is not None and short in _DJANGO_CBV_DEFAULT_VERBS:
-            return short, target[1], auth_symbols, list(_DJANGO_CBV_DEFAULT_VERBS[short])
+            return (
+                short,
+                target[1],
+                auth_symbols,
+                wrapper_methods or list(_DJANGO_CBV_DEFAULT_VERBS[short]),
+            )
     if target is None or target[0] != "internal":
         return None
     target_mod, target_name = target[1], target[2]
@@ -3186,8 +3309,16 @@ def _resolve_django_view(
                 class_stack.append((base_target[1], base_target[2]))
     if as_view_actions:
         methods = as_view_actions
+    elif wrapper_methods:
+        methods = wrapper_methods
     elif is_cbv:
         methods = _cbv_class_verbs(target_mod, target_name, resolver)
+    elif (
+        target_facts is not None
+        and (target_fn := target_facts.functions.get(target_name)) is not None
+        and target_fn.http_methods
+    ):
+        methods = list(target_fn.http_methods)
     else:
         methods = ["ANY"]
     return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols, methods
