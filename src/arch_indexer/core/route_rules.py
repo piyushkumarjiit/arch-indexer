@@ -1125,10 +1125,15 @@ def _collect_rust_mount_prefixes(
 
 
 def _extract_controller_decorator_pack(
-    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+    pack: RoutePack,
+    repo_root: Path,
+    conn: sqlite3.Connection,
+    excluded_files: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     controllers = _resolve_controller_classes(pack, repo_root, conn)
-    imported_files = _files_importing_pack(pack, conn) if pack.function_decorators else set()
+    imported_files = (
+        _files_importing_pack(pack, conn) - excluded_files if pack.function_decorators else set()
+    )
     if not controllers and not imported_files:
         return []
     class_auth = _extract_class_auth_map(controllers, pack, repo_root, conn)
@@ -1144,7 +1149,7 @@ def _extract_controller_decorator_pack(
         (pack.language,),
     ):
         fp_s = str(fp)
-        if is_test_path(fp_s) or is_vendor_path(fp_s):
+        if fp_s in excluded_files or is_test_path(fp_s) or is_vendor_path(fp_s):
             continue
         owner = ""
         if kind == "method":
@@ -2003,10 +2008,13 @@ def _extract_object_router_routes(
 
 
 def _extract_fluent_builder_pack(
-    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+    pack: RoutePack,
+    repo_root: Path,
+    conn: sqlite3.Connection,
+    excluded_files: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     imported_files = (
-        _files_importing_pack(pack, conn)
+        _files_importing_pack(pack, conn) - excluded_files
         if pack.require_file_import and pack.import_prefixes
         else None
     )
@@ -2030,7 +2038,7 @@ def _extract_fluent_builder_pack(
         fp_s = str(fp)
         if imported_files is not None and fp_s not in imported_files:
             continue
-        if _is_excluded_path(fp_s, pack.exclude_dir_segments):
+        if fp_s in excluded_files or _is_excluded_path(fp_s, pack.exclude_dir_segments):
             continue
         full_path = repo_root / fp_s
         if not full_path.is_file():
@@ -2797,7 +2805,10 @@ def _extract_file_router_from_bytes(
 
 
 def _extract_file_router_pack(
-    pack: RoutePack, repo_root: Path, conn: sqlite3.Connection
+    pack: RoutePack,
+    repo_root: Path,
+    conn: sqlite3.Connection,
+    excluded_files: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     file_symbols: dict[str, dict[str, str]] = {}
     for fq, name, fp in conn.execute(
@@ -2814,7 +2825,7 @@ def _extract_file_router_pack(
         (pack.language,),
     ):
         fp_s = str(fp)
-        if _is_excluded_path(fp_s, pack.exclude_dir_segments):
+        if fp_s in excluded_files or _is_excluded_path(fp_s, pack.exclude_dir_segments):
             continue
         if _file_path_to_route(pack, fp_s) is None:
             continue
@@ -2840,16 +2851,27 @@ class DeclarativeRouteSource:
     def extract_routes(
         self, repo_root: Path, conn: sqlite3.Connection, units: list[IndexUnit]
     ) -> list[dict[str, Any]]:
+        resolved_root = repo_root.resolve()
+        excluded_unit_files: set[str] = set()
+        for unit in units:
+            if unit.metadata.get("non_workspace_nested_pkg"):
+                for f in unit.files:
+                    try:
+                        excluded_unit_files.add(f.resolve().relative_to(resolved_root).as_posix())
+                    except ValueError:
+                        excluded_unit_files.add(f.as_posix())
+
         routes: list[dict[str, Any]] = []
         for pack in self._packs:
             if not _is_pack_active(pack, repo_root, conn, units):
                 continue
+            excluded = excluded_unit_files if pack.kind == "http" else frozenset()
             if pack.primitive == "controller_decorator":
-                routes.extend(_extract_controller_decorator_pack(pack, repo_root, conn))
+                routes.extend(_extract_controller_decorator_pack(pack, repo_root, conn, excluded))
             elif pack.primitive == "fluent_builder":
-                routes.extend(_extract_fluent_builder_pack(pack, repo_root, conn))
+                routes.extend(_extract_fluent_builder_pack(pack, repo_root, conn, excluded))
             elif pack.primitive == "event_listener":
                 routes.extend(_extract_event_listener_pack(pack, repo_root, conn))
             elif pack.primitive == "file_router":
-                routes.extend(_extract_file_router_pack(pack, repo_root, conn))
+                routes.extend(_extract_file_router_pack(pack, repo_root, conn, excluded))
         return routes

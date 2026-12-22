@@ -79,6 +79,13 @@ def _preceding_attributes(node: Node) -> list[Node]:
     return attrs
 
 
+def _unwrap_generic_fn(node: Node | None) -> Node | None:
+    """Unwrap tree-sitter ``generic_function`` turbofish wrappers to their inner callee."""
+    while node is not None and node.type == "generic_function":
+        node = node.child_by_field_name("function")
+    return node
+
+
 def _unwrap_call_chain(
     node: Node | None, source_bytes: bytes
 ) -> list[tuple[Node, str, list[Node]]]:
@@ -86,7 +93,7 @@ def _unwrap_call_chain(
     chain: list[tuple[Node, str, list[Node]]] = []
     cur = node
     while cur is not None and cur.type == "call_expression":
-        fn_node = cur.child_by_field_name("function")
+        fn_node = _unwrap_generic_fn(cur.child_by_field_name("function"))
         args_node = cur.child_by_field_name("arguments")
         args = (
             [c for c in args_node.named_children if c.type not in ("line_comment", "block_comment")]
@@ -103,6 +110,60 @@ def _unwrap_call_chain(
             break
     chain.reverse()
     return chain
+
+
+def _strip_turbofish(text: str) -> str:
+    """Strip Rust ``::<...>`` turbofish type arguments from a function/method path."""
+    if "::<" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("::<", i):
+            depth = 1
+            j = i + 3
+            while j < n and depth > 0:
+                ch = text[j]
+                if ch == "<":
+                    depth += 1
+                elif ch == ">":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                i = j
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _add_workspace_path_deps(
+    cargo_toml: Path,
+    data: dict[str, Any],
+    repo_path: Path,
+    out: set[Path],
+) -> None:
+    """Add any in-repo ``path = "..."`` Cargo dependencies of ``cargo_toml`` to ``out``."""
+    tables: list[Any] = []
+    ws = data.get("workspace")
+    if isinstance(ws, dict):
+        tables.append(ws.get("dependencies"))
+    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    tables.extend(data.get(sec) for sec in sections)
+    target = data.get("target")
+    if isinstance(target, dict):
+        for cfg in target.values():
+            if isinstance(cfg, dict):
+                tables.extend(cfg.get(sec) for sec in sections)
+    for table in tables:
+        if not isinstance(table, dict):
+            continue
+        for spec in table.values():
+            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                dep_toml = (cargo_toml.parent / spec["path"].strip() / "Cargo.toml").resolve()
+                if dep_toml.is_relative_to(repo_path) and dep_toml.is_file():
+                    out.add(dep_toml)
 
 
 def _node_text(node: Node | None, source_bytes: bytes) -> str:
@@ -328,30 +389,93 @@ class _RustRouteCollector:
         ws_crates: dict[str, str],
         known_fqnames: set[str],
         known_names: dict[str, str],
+        *,
+        emit_http: bool = True,
     ) -> None:
         self.crate_name = crate_name
         self.ws_crates = ws_crates
         self.known_fqnames = known_fqnames
         self.known_names = known_names
+        self.emit_http = emit_http
         self.direct_entrypoints: list[dict[str, Any]] = []
         self.fn_router_routes: dict[str, list[_RawRoute]] = {}
         self.fn_router_mounts: dict[str, list[tuple[str, str]]] = {}
         self.mounted_router_fns: set[str] = set()
+        self.const_strs: dict[str, str] = {}
         self._src: bytes = b""
         self._rel: str = ""
         self._imp: dict[str, str] = {}
         self._file_crates: set[str] = set()
+        self._impl_type: str | None = None
         self._locals: dict[str, tuple[list[_RawRoute], list[tuple[str, str]]]] = {}
         self._mounted_locals: set[str] = set()
 
+    def collect_consts(self, container: Node, mod: str, source_bytes: bytes) -> None:
+        """Collect ``const NAME: &str = "...";`` string bindings in ``container``."""
+        for child in container.named_children:
+            ctype = child.type
+            if ctype == "const_item":
+                cname = _node_text(child.child_by_field_name("name"), source_bytes)
+                val = _unquote_rust_str(child.child_by_field_name("value"), source_bytes)
+                if cname and val is not None:
+                    self.const_strs[f"{mod}.{cname}"] = val
+            elif ctype == "impl_item":
+                tname = _rust_unwrap_type(child.child_by_field_name("type"), source_bytes)
+                if tname and (body := child.child_by_field_name("body")):
+                    for elem in body.named_children:
+                        if elem.type == "const_item":
+                            cname = _node_text(elem.child_by_field_name("name"), source_bytes)
+                            val = _unquote_rust_str(elem.child_by_field_name("value"), source_bytes)
+                            if cname and val is not None:
+                                self.const_strs[f"{mod}.{tname}.{cname}"] = val
+            elif (
+                ctype == "mod_item"
+                and (body := child.child_by_field_name("body"))
+                and (submod := _node_text(child.child_by_field_name("name"), source_bytes))
+            ):
+                self.collect_consts(body, f"{mod}.{submod}", source_bytes)
+
+    def _resolve_path_str(self, node: Node | None, mod: str) -> str | None:
+        lit = _unquote_rust_str(node, self._src)
+        if lit is not None:
+            return lit
+        if node is None or node.type not in ("identifier", "scoped_identifier"):
+            return None
+        raw = _node_text(node, self._src).strip()
+        if not raw:
+            return None
+        cands: list[str] = []
+        if "::" in raw:
+            head, tail = raw.split("::", 1)
+            if head == "Self" and self._impl_type:
+                cands.append(f"{mod}.{self._impl_type}.{tail.replace('::', '.')}")
+            if head in self._imp:
+                cands.append(f"{self._imp[head]}.{tail.replace('::', '.')}")
+            resolved, _ = _resolve_rust_use(raw, mod, self.crate_name, self.ws_crates)
+            if resolved:
+                cands.append(resolved)
+            cands.extend(
+                (f"{mod}.{raw.replace('::', '.')}", f"{self.crate_name}.{raw.replace('::', '.')}")
+            )
+        else:
+            cands.append(f"{mod}.{raw}")
+            if raw in self._imp:
+                cands.append(self._imp[raw])
+        for cand in cands:
+            if cand in self.const_strs:
+                return self.const_strs[cand]
+        return None
+
     def _resolve_handler(self, expr: Node, mod: str) -> tuple[str, str | None]:
-        raw = _node_text(expr, self._src).strip()
+        raw = _strip_turbofish(_node_text(expr, self._src).strip())
         if not raw or expr.type == "closure_expression":
             return "", None
         short = raw.rsplit("::", 1)[-1]
         cands: list[str] = []
         if "::" in raw:
             head, tail = raw.split("::", 1)
+            if head == "Self" and self._impl_type:
+                cands.append(f"{mod}.{self._impl_type}.{tail.replace('::', '.')}")
             if head in self._imp:
                 cands.append(f"{self._imp[head]}.{tail.replace('::', '.')}")
             resolved, _ = _resolve_rust_use(raw, mod, self.crate_name, self.ws_crates)
@@ -426,6 +550,19 @@ class _RustRouteCollector:
                     (m, first_str, fn_name, fn_fq, self._rel, ln, cl)
                 )
 
+    def _local_var_from_arg(self, arg: Node) -> str | None:
+        cur = arg
+        while cur.type == "reference_expression":
+            inner = cur.child_by_field_name("value")
+            if inner is None:
+                return None
+            cur = inner
+        if cur.type == "identifier":
+            name = _node_text(cur, self._src)
+            if name in self._locals:
+                return name
+        return None
+
     def _collect_router_expr(
         self, expr: Node, prefix: str, mod: str, unconsumed: list[Node]
     ) -> tuple[list[_RawRoute], list[tuple[str, str]]] | None:
@@ -445,12 +582,13 @@ class _RustRouteCollector:
         chain = _unwrap_call_chain(expr, self._src)
         if not chain:
             return None
-        base_node, base_fn, base_args = chain[0]
+        base_node, raw_base_fn, base_args = chain[0]
+        base_fn = _strip_turbofish(raw_base_fn)
         is_axum_new = base_fn.endswith(("Router::new", "Router::default"))
         is_actix_app = base_fn.endswith("App::new")
         is_actix_scope = base_fn.endswith("web::scope") or base_fn == "scope"
         is_actix_res = base_fn.endswith("web::resource") or base_fn == "resource"
-        fn_0 = base_node.child_by_field_name("function")
+        fn_0 = _unwrap_generic_fn(base_node.child_by_field_name("function"))
         base_var: str | None = None
         if fn_0 is not None and fn_0.type == "field_expression":
             recv = fn_0.child_by_field_name("value")
@@ -463,7 +601,7 @@ class _RustRouteCollector:
         cur_prefix = prefix
         base_fn_fq: str | None = None
         if (is_actix_scope or is_actix_res) and base_args:
-            if p := _unquote_rust_str(base_args[0], self._src):
+            if p := self._resolve_path_str(base_args[0], mod):
                 cur_prefix = _join_rust_route(prefix, p)
         elif not (is_axum_new or is_actix_app or base_var):
             if (
@@ -474,6 +612,16 @@ class _RustRouteCollector:
                 _, tfq = self._resolve_handler(fn_0, mod)
                 if tfq and tfq in self.known_fqnames:
                     base_fn_fq = tfq
+            elif (
+                fn_0 is not None
+                and fn_0.type == "field_expression"
+                and self._impl_type
+                and _node_text(fn_0.child_by_field_name("value"), self._src) == "self"
+            ):
+                method_name = _node_text(fn_0.child_by_field_name("field"), self._src)
+                m_cand = f"{mod}.{self._impl_type}.{method_name}"
+                if m_cand in self.known_fqnames:
+                    base_fn_fq = m_cand
             if base_fn_fq is None:
                 return None
             unconsumed.extend(base_args)
@@ -489,13 +637,22 @@ class _RustRouteCollector:
             self._mounted_locals.add(base_var)
         elif base_fn_fq:
             mounts.append((base_fn_fq, cur_prefix))
+            for arg in base_args:
+                if (arg_var := self._local_var_from_arg(arg)) is not None:
+                    rts, mnts = self._locals[arg_var]
+                    routes.extend(
+                        (m, _join_rust_route(cur_prefix, p), hn, hfq, fp, ln, cl)
+                        for m, p, hn, hfq, fp, ln, cl in rts
+                    )
+                    mounts.extend((tfq, _join_rust_route(cur_prefix, mp)) for tfq, mp in mnts)
+                    self._mounted_locals.add(arg_var)
         for _call, mname, args in chain if base_var else chain[1:]:
             if mname == "route":
                 route_str, spec = (
                     ("", args[0])
                     if is_actix_res and len(args) == 1
                     else (
-                        (_unquote_rust_str(args[0], self._src), args[1])
+                        (self._resolve_path_str(args[0], mod), args[1])
                         if len(args) >= 2
                         else (None, None)
                     )
@@ -525,7 +682,7 @@ class _RustRouteCollector:
                         actix_m = None
             elif mname in ("nest", "merge"):
                 sub_p = (
-                    _unquote_rust_str(args[0], self._src)
+                    self._resolve_path_str(args[0], mod)
                     if mname == "nest" and len(args) >= 2
                     else ("" if mname == "merge" and args else None)
                 )
@@ -548,10 +705,16 @@ class _RustRouteCollector:
                     mounts.extend(sub[1])
             elif mname == "service" and args:
                 svc = args[0]
-                if svc.type in ("identifier", "scoped_identifier") and not (
-                    svc.type == "identifier" and _node_text(svc, self._src) in self._locals
+                svc_fn = _unwrap_generic_fn(svc)
+                if (
+                    svc_fn is not None
+                    and svc_fn.type in ("identifier", "scoped_identifier")
+                    and not (
+                        svc_fn.type == "identifier"
+                        and _node_text(svc_fn, self._src) in self._locals
+                    )
                 ):
-                    _, tfq = self._resolve_handler(svc, mod)
+                    _, tfq = self._resolve_handler(svc_fn, mod)
                     if tfq:
                         mounts.append((tfq, cur_prefix))
                 elif (
@@ -563,8 +726,30 @@ class _RustRouteCollector:
                 unconsumed.extend(args)
         return routes, mounts
 
-    def _scan_block(self, block: Node, fn_fq: str, mod: str) -> None:
+    def _seed_router_params(self, fn_node: Node | None) -> None:
+        if fn_node is None:
+            return
+        params = fn_node.child_by_field_name("parameters")
+        if params is None:
+            return
+        for param in params.named_children:
+            if param.type != "parameter":
+                continue
+            if _rust_unwrap_type(param.child_by_field_name("type"), self._src) != "Router":
+                continue
+            pat = param.child_by_field_name("pattern")
+            if pat is not None and pat.type == "mut_pattern":
+                pat = next((c for c in pat.named_children if c.type == "identifier"), None)
+            if (
+                pat is not None
+                and pat.type == "identifier"
+                and (pname := _node_text(pat, self._src))
+            ):
+                self._locals[pname] = ([], [])
+
+    def _scan_block(self, block: Node, fn_fq: str, mod: str, fn_node: Node | None = None) -> None:
         self._locals, self._mounted_locals = {}, set()
+        self._seed_router_params(fn_node)
         direct_routes: list[_RawRoute] = []
         fn_mounts: list[tuple[str, str]] = []
 
@@ -577,8 +762,24 @@ class _RustRouteCollector:
                 self._locals[target_var] = res
                 self._mounted_locals.discard(target_var)
             else:
-                direct_routes.extend(res[0])
-                fn_mounts.extend(res[1])
+                mut_arg_vars = [
+                    v
+                    for node in unconsumed
+                    if node.type == "reference_expression"
+                    and (v := self._local_var_from_arg(node)) is not None
+                ]
+                if (
+                    expr.type == "call_expression"
+                    and expr.parent is not None
+                    and expr.parent.type == "expression_statement"
+                    and len(mut_arg_vars) == 1
+                ):
+                    arg_var = mut_arg_vars[0]
+                    self._locals[arg_var] = res
+                    self._mounted_locals.discard(arg_var)
+                else:
+                    direct_routes.extend(res[0])
+                    fn_mounts.extend(res[1])
             for node in unconsumed:
                 visit(node)
             return True
@@ -689,9 +890,32 @@ class _RustRouteCollector:
                             "confidence": "exact",
                         }
                     )
-                self._collect_actix_attrs(child, fn_name, fn_fq)
-                if body := child.child_by_field_name("body"):
-                    self._scan_block(body, fn_fq, mod)
+                if self.emit_http:
+                    self._collect_actix_attrs(child, fn_name, fn_fq)
+                    if body := child.child_by_field_name("body"):
+                        self._scan_block(body, fn_fq, mod, fn_node=child)
+            elif self.emit_http and child.type == "impl_item":
+                tname = _rust_unwrap_type(child.child_by_field_name("type"), self._src)
+                if tname and (body := child.child_by_field_name("body")):
+                    prev_impl = self._impl_type
+                    self._impl_type = tname
+                    try:
+                        for elem in body.named_children:
+                            if any(
+                                "cfg(test)" in _node_text(a, self._src).replace(" ", "")
+                                for a in _preceding_attributes(elem)
+                            ):
+                                continue
+                            if elem.type == "function_item":
+                                mname = _node_text(elem.child_by_field_name("name"), self._src)
+                                if not mname:
+                                    continue
+                                m_fq = f"{mod}.{tname}.{mname}"
+                                self._collect_actix_attrs(elem, mname, m_fq)
+                                if m_body := elem.child_by_field_name("body"):
+                                    self._scan_block(m_body, m_fq, mod, fn_node=elem)
+                    finally:
+                        self._impl_type = prev_impl
             elif (
                 child.type == "mod_item"
                 and (body := child.child_by_field_name("body"))
@@ -834,6 +1058,46 @@ class RustPlugin(LanguagePlugin):
             [ct for ct, (cname, _, _) in manifests.items() if cname],
             key=lambda p: (-len(p.parts), p.as_posix()),
         )
+        root_toml = (repo_path / "Cargo.toml").resolve()
+        root_data = manifests.get(root_toml, ("", [], {}))[2]
+        is_root_ws = isinstance(root_data.get("workspace"), dict)
+        ws_member_tomls: set[Path] = set()
+        if is_root_ws:
+            ws_member_tomls.add(root_toml)
+            ws_cfg = root_data["workspace"]
+            ws_exclude_dirs: set[Path] = set()
+            for ex_pat in ws_cfg.get("exclude") or ():
+                if isinstance(ex_pat, str) and ex_pat.strip() and not Path(ex_pat).is_absolute():
+                    norm_ex = PurePosixPath(ex_pat.strip()).as_posix()
+                    ex_dirs = (
+                        [root_toml.parent] if norm_ex == "." else root_toml.parent.glob(norm_ex)
+                    )
+                    for d in ex_dirs:
+                        ws_exclude_dirs.add(d.resolve())
+            for pat in manifests[root_toml][1]:
+                if not pat or Path(pat).is_absolute():
+                    continue
+                norm = PurePosixPath(pat).as_posix()
+                match_dirs = [root_toml.parent] if norm == "." else root_toml.parent.glob(norm)
+                for d in match_dirs:
+                    mt = (d / "Cargo.toml").resolve()
+                    if (
+                        mt.is_relative_to(repo_path)
+                        and mt.is_file()
+                        and not any(mt.is_relative_to(ex_dir) for ex_dir in ws_exclude_dirs)
+                    ):
+                        ws_member_tomls.add(mt)
+            worklist = list(ws_member_tomls)
+            while worklist:
+                mt = worklist.pop()
+                mt_data = manifests[mt][2] if mt in manifests else _parse_cargo_manifest(mt)[2]
+                discovered: set[Path] = set()
+                _add_workspace_path_deps(mt, mt_data, repo_path, discovered)
+                new_deps = discovered - ws_member_tomls
+                if new_deps:
+                    ws_member_tomls.update(new_deps)
+                    worklist.extend(new_deps)
+
         custom_roots_by_toml = {
             ct: _custom_target_roots(ct.parent, manifests[ct][0], manifests[ct][2])
             for ct in pkg_tomls
@@ -863,13 +1127,15 @@ class RustPlugin(LanguagePlugin):
                 assigned.update(unit_files)
                 rel_dir = target_dir.relative_to(repo_path).as_posix()
                 unit_key = rel_dir if rel_dir != "." else "root"
-                meta = {
+                meta: dict[str, Any] = {
                     "cargo_toml": cargo_rel,
                     "unit_dir": rel_dir,
                     "crate_name": target_ident,
                     "workspace_crates": ws_crates,
                     "cargo_dependencies": cargo_deps,
                 }
+                if is_root_ws and ct.resolve() not in ws_member_tomls:
+                    meta["non_workspace_nested_pkg"] = True
                 units.append(
                     IndexUnit(
                         unit_id=f"rust:{unit_key}",
@@ -1205,7 +1471,14 @@ class RustPlugin(LanguagePlugin):
         unresolved_refs: list[dict[str, Any]] = []
         reexports: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
-        route_collector = _RustRouteCollector(crate_name, ws_crates, known_fqnames, known_names)
+        route_collector = _RustRouteCollector(
+            crate_name,
+            ws_crates,
+            known_fqnames,
+            known_names,
+            emit_http=not bool(unit.metadata.get("non_workspace_nested_pkg")),
+        )
+        pending_route_files: list[tuple[Node, str, str, bytes, dict[str, str], set[str]]] = []
 
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
@@ -1285,14 +1558,22 @@ class RustPlugin(LanguagePlugin):
                 unresolved_refs,
             )
             if include_tests or not is_test_path(rel_path):
-                route_collector.collect_file(
-                    tree.root_node,
-                    module_name,
-                    rel_path,
-                    source_bytes,
-                    explicit_imports,
-                    file_crates,
+                route_collector.collect_consts(tree.root_node, module_name, source_bytes)
+                pending_route_files.append(
+                    (
+                        tree.root_node,
+                        module_name,
+                        rel_path,
+                        source_bytes,
+                        explicit_imports,
+                        file_crates,
+                    )
                 )
+
+        for root_node, mod_name, rel_path, src_bytes, exp_imps, f_crates in pending_route_files:
+            route_collector.collect_file(
+                root_node, mod_name, rel_path, src_bytes, exp_imps, f_crates
+            )
 
         relations = relations_from_inherits_facts(facts) + reexports
         seen_rels: set[tuple[str, str, str]] = set()
