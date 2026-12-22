@@ -1583,21 +1583,18 @@ def _in_repo_store_wrappers(
             mod_to_store_file.setdefault(sym["fqname"].rsplit(".", 1)[0], fp)
 
     store_vars: dict[str, tuple[str, list[tuple[str, str, str, str, str]]]] = {}
-    store_factories: dict[str, tuple[str, list[tuple[str, str, str, str, str]]]] = {}
     for sym in symbol_rows:
         fp = sym["file_path"]
-        kind = sym["kind"]
-        if kind in ("variable", "field", "constant"):
-            if fp not in stores_by_file:
-                continue
-            file_stores = stores_by_file[fp]
-            if not _is_store_var_for_files(sym["name"], file_stores):
-                continue
-            store_vars[sym["fqname"]] = (fp, file_stores)
-        elif kind == "function" and sym["fqname"] in stores_by_symbol:
-            store_factories[sym["fqname"]] = (fp, stores_by_symbol[sym["fqname"]])
+        if sym["kind"] not in ("variable", "field", "constant"):
+            continue
+        if fp not in stores_by_file:
+            continue
+        file_stores = stores_by_file[fp]
+        if not _is_store_var_for_files(sym["name"], file_stores):
+            continue
+        store_vars[sym["fqname"]] = (fp, file_stores)
 
-    if not store_types and not store_vars and not store_factories and not mod_to_store_file:
+    if not store_types and not store_vars and not mod_to_store_file:
         return []
 
     imported_by_file: dict[str, dict[str, list[str]]] = {}
@@ -1621,8 +1618,6 @@ def _in_repo_store_wrappers(
             # ``app.todo_store.TodoStore(...)``, whose fqname is dotted).
             if symbols_by_fqname[target_fq]["file_path"] != fp:
                 matched_stores = store_types[target_fq]
-        elif target_fq in store_factories and store_factories[target_fq][0] != fp:
-            matched_stores = store_factories[target_fq][1]
         elif "." in target_fq:
             owner = target_fq.rsplit(".", 1)[0]
             if owner in store_vars and store_vars[owner][0] != fp:

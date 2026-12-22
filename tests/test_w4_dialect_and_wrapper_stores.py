@@ -426,3 +426,37 @@ def test_java_fqn_annotations_accepted_without_import(tmp_path: Path) -> None:
     assert "ds:cache" in ds
     assert "src/main/java/com/acme/repo/UserMapper.java:3" in _ds_evidence(graph, "ds:mybatis")
     assert "src/main/java/com/acme/VetResource.java:4" in _ds_evidence(graph, "ds:cache")
+
+
+def test_ordinary_helper_function_does_not_propagate_stores_to_callers(tmp_path: Path) -> None:
+    """Ordinary helper functions touching a datastore must not attribute stores to cross-file callers."""
+    graph = _index_repo(
+        tmp_path,
+        "helper_fn_no_propagate",
+        {
+            "package.json": '{"name": "app", "dependencies": {"@prisma/client": "5.0.0"}}\n',
+            "lib/prisma.ts": (
+                'import { PrismaClient } from "@prisma/client";\n'
+                "export const prisma = new PrismaClient();\n"
+            ),
+            "services/user_helper.ts": (
+                'import { prisma } from "../lib/prisma";\n\n'
+                "export async function getUser(id: string) {\n"
+                "    return prisma.user.findUnique({ where: { id } });\n"
+                "}\n"
+            ),
+            "routes/user_controller.ts": (
+                'import { getUser } from "../services/user_helper";\n\n'
+                "export async function handleGetUser(id: string) {\n"
+                "    return getUser(id);\n"
+                "}\n"
+            ),
+        },
+    )
+    prisma_ev = _ds_evidence(graph, "ds:prisma")
+    assert any("services/user_helper.ts:" in item for item in prisma_ev), (
+        f"Expected services/user_helper.ts in ds:prisma: {prisma_ev}"
+    )
+    assert not any("routes/user_controller.ts:" in item for item in prisma_ev), (
+        f"routes/user_controller.ts must not receive direct ds:prisma evidence from getUser(): {prisma_ev}"
+    )
