@@ -25,6 +25,7 @@ from arch_indexer.core.config import (
     get_cache_dir,
 )
 from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.spec_proto import _is_generated_or_excluded_file
 from arch_indexer.core.toolchain import (
     EXCLUDED_DIR_NAMES,
     check_host_runtimes,
@@ -66,6 +67,7 @@ _HTTP_METHOD_CONSTS = {
     "MethodOptions": "OPTIONS",
     "MethodTrace": "TRACE",
 }
+_HTTP_METHOD_VALUES = frozenset(_HTTP_METHOD_CONSTS.values())
 Router = tuple[str, tuple[str, ...]]  # (framework, route prefixes)
 _GO_SCOPE_NODES = frozenset(
     {
@@ -434,6 +436,12 @@ def _decode_route_call(
     n = len(args)
     if kind == "net_http":
         if method_name not in ("HandleFunc", "Handle") or n < 2:
+            return None
+        if (
+            method_name == "Handle"
+            and n >= 3
+            and _resolve_http_method_token(args[0], src, raw_imps) in _HTTP_METHOD_VALUES
+        ):
             return None
         override: str | None = None
         parent = node.parent
@@ -1649,6 +1657,10 @@ class GoPlugin(LanguagePlugin):
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
+            if _is_generated_or_excluded_file(rel_path) and not (
+                include_tests and is_test_path(rel_path)
+            ):
+                continue
             is_mock = _is_mock_go_file(rel_path, src)
             for child in root.named_children:
                 if child.type == "type_declaration":
@@ -1742,6 +1754,10 @@ class GoPlugin(LanguagePlugin):
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
+            if _is_generated_or_excluded_file(rel_path) and not (
+                include_tests and is_test_path(rel_path)
+            ):
+                continue
             imports: dict[str, str] = {}
             for child in root.named_children:
                 if child.type == "import_declaration":
@@ -1795,6 +1811,10 @@ class GoPlugin(LanguagePlugin):
         ret_types: dict[str, str] = {}
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
+                continue
+            if _is_generated_or_excluded_file(rel_path) and not (
+                include_tests and is_test_path(rel_path)
+            ):
                 continue
             imports: dict[str, str] = {}
             raw_imps: dict[str, str] = {}
@@ -2110,6 +2130,10 @@ class GoPlugin(LanguagePlugin):
         cands: list[tuple[Any, ...]] = []
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
+                continue
+            if _is_generated_or_excluded_file(rel_path) and not (
+                include_tests and is_test_path(rel_path)
+            ):
                 continue
             imps: dict[str, str] = {}
             raw_imps: dict[str, str] = {}
@@ -2539,6 +2563,9 @@ class GoPlugin(LanguagePlugin):
         pkg_name = _extract_go_package(root, source_bytes)
         imported_pkgs = collect_imported_packages(root, "go", source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
+        skip_http_routes = _is_generated_or_excluded_file(rel_path) and not (
+            include_tests and is_test_path(rel_path)
+        )
         file_imports: dict[str, str] = {}
         raw_imports_by_local: dict[str, str] = {}
         imported_paths: set[str] = set()
@@ -2653,6 +2680,8 @@ class GoPlugin(LanguagePlugin):
 
         def add_ep(ep: dict[str, Any]) -> None:
             if is_test:
+                return
+            if ep.get("kind") == "http" and skip_http_routes:
                 return
             key = (
                 ep["kind"],
