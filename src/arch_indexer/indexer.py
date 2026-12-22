@@ -40,6 +40,7 @@ from arch_indexer.core.spec_openapi import (
     OpenAPIRouteSource,
     RouteSource,
     deduplicate_route_entrypoints,
+    delete_superseded_handlerless_entrypoints,
 )
 from arch_indexer.core.spec_proto import ProtoRouteSource
 from arch_indexer.core.symbol_roles import classify_symbol_roles
@@ -838,6 +839,12 @@ def _run_route_sources(
     )
     new_routes = filter_rows(new_routes, True, scope_options=scope_options)
     if new_routes:
+        delete_superseded_handlerless_entrypoints(
+            store.conn,
+            new_routes,
+            repo_root=repo_root,
+            units=units,
+        )
         store.insert_unit_data(entrypoints=new_routes)
         return filter_rows(
             store.get_entrypoint_records(),
