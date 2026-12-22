@@ -2251,16 +2251,6 @@ def _eval_trigger_spec(
     return default
 
 
-def _py_ident_names(node: ast.AST) -> list[str]:
-    if isinstance(node, ast.Name):
-        return [node.id]
-    if isinstance(node, ast.Attribute):
-        return [node.attr]
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return [n for elt in node.elts for n in _py_ident_names(elt)]
-    return []
-
-
 def _py_dotted_attr(node: ast.AST) -> str | None:
     parts: list[str] = []
     cur: ast.AST = node
@@ -2308,9 +2298,13 @@ def _py_ident_targets(
 
 
 def _collect_py_list_consts(
-    tree: ast.Module, fp: str | None
+    tree: ast.Module,
+    fp: str | None,
+    initial_consts: Mapping[str, list[tuple[str, str | None]]] | None = None,
 ) -> dict[str, list[tuple[str, str | None]]]:
-    consts: dict[str, list[tuple[str, str | None]]] = {}
+    consts: dict[str, list[tuple[str, str | None]]] = (
+        dict(initial_consts) if initial_consts else {}
+    )
     for stmt in tree.body:
         val: ast.AST | None = None
         names: list[str] = []
@@ -2764,7 +2758,7 @@ def _extract_event_listener_pack(
                             local_mod = alias.asname or alias.name
                             for k, v in tgt_consts.items():
                                 merged_consts[f"{local_mod}.{k}"] = v
-            merged_consts.update(py_consts_by_fp.get(fp, {}))
+            merged_consts = _collect_py_list_consts(tree, fp, initial_consts=merged_consts)
             routes.extend(_scan_py_source(pack, "", fp, res, tree=tree, consts=merged_consts))
         return routes
     for fp, mod in rows:

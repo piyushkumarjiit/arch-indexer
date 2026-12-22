@@ -355,3 +355,94 @@ q2 = QueueConfig(tasks=pkg.tasks.DOTTED_TASKS)
     assert "pkg.tasks.rel_from_job" in job_symbols
     assert "pkg.tasks.rel_mod_job" in job_symbols
     assert "pkg.tasks.dotted_job" in job_symbols
+
+
+def test_saq_composed_imported_list_consts(tmp_path: Path) -> None:
+    """Local list constants composed from imported SAQ list constants expand all jobs."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "saq-comp"\ndependencies = ["saq", "litestar-saq"]\n',
+        encoding="utf-8",
+    )
+    (repo / "tasks.py").write_text(
+        """\
+async def remote_job(ctx) -> None:
+    pass
+
+
+TASKS = [remote_job]
+""",
+        encoding="utf-8",
+    )
+    (repo / "config.py").write_text(
+        """\
+from saq import QueueConfig
+from tasks import TASKS
+
+
+async def local_star_job(ctx) -> None:
+    pass
+
+
+async def local_add_job(ctx) -> None:
+    pass
+
+
+STAR_TASKS = [*TASKS, local_star_job]
+ADD_TASKS = TASKS + [local_add_job]
+q1 = QueueConfig(tasks=STAR_TASKS)
+q2 = QueueConfig(tasks=ADD_TASKS)
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    eps = _entrypoints(paths.index_db)
+    job_names = {name for kind, name, _fq in eps if kind == "job"}
+    job_symbols = {fq for kind, _name, fq in eps if kind == "job"}
+    assert "TASKS" not in job_names
+    assert "tasks.remote_job" in job_symbols
+    assert "config.local_star_job" in job_symbols
+    assert "config.local_add_job" in job_symbols
+
+
+def test_root_package_prefixed_import_resolves_call_edges(tmp_path: Path) -> None:
+    """Root-package-prefixed imports resolve via local_name in a stripped-root Django layout."""
+    repo = tmp_path / "repo"
+    (repo / "archivebox" / "api").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "archivebox"\n\n[tool.setuptools.packages.find]\nwhere = ["archivebox"]\n',
+        encoding="utf-8",
+    )
+    (repo / "archivebox" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "archivebox" / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "archivebox" / "api" / "auth.py").write_text(
+        "def login() -> None:\n    pass\n",
+        encoding="utf-8",
+    )
+    (repo / "archivebox" / "views.py").write_text(
+        """\
+import archivebox.api.auth as auth_mod
+from archivebox.api.auth import login
+
+
+def handle() -> None:
+    login()
+    auth_mod.login()
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("views.handle", "api.auth.login") in edges
+    with IndexStore(paths.index_db) as store:
+        imp_targets = {
+            r[0]
+            for r in store.conn.execute(
+                'SELECT symbol_fqname FROM "references" WHERE ref_kind = \'import\''
+            ).fetchall()
+        }
+    assert "api.auth.login" in imp_targets
+    assert "api.auth" in imp_targets
