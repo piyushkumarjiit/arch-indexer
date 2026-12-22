@@ -14,6 +14,7 @@ import yaml
 
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
+from arch_indexer.core.store import stash_superseded_entrypoints
 
 logger = logging.getLogger(__name__)
 
@@ -288,17 +289,8 @@ def delete_superseded_handlerless_entrypoints(
             superseded_ids.append(int(row_id))
 
     if superseded_ids:
-        cols = (
-            "kind, name, method, route_or_trigger, file_path, line, symbol_fqname, "
-            "auth_symbols_json, col, block_end_line, confidence, rule_id"
-        )
         with conn:
-            conn.executemany(
-                f"INSERT INTO superseded_entrypoints ({cols}) "
-                f"SELECT {cols} FROM entrypoints "
-                "WHERE id = ? AND (rule_id IS NULL OR rule_id LIKE 'scip:%')",
-                [(rid,) for rid in superseded_ids],
-            )
+            stash_superseded_entrypoints(conn, superseded_ids)
             conn.executemany(
                 "DELETE FROM entrypoints WHERE id = ?",
                 [(rid,) for rid in superseded_ids],

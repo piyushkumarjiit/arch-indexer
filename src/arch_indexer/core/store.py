@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -154,27 +155,6 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
     ),
     "entrypoints": TableSpec(
         name="entrypoints",
-        file_column="file_path",
-        columns=(
-            "kind",
-            "name",
-            "method",
-            "route_or_trigger",
-            "file_path",
-            "line",
-            "symbol_fqname",
-            "auth_symbols_json",
-            "col",
-            "block_end_line",
-            "confidence",
-            "rule_id",
-        ),
-        required_columns=frozenset({"kind", "name", "route_or_trigger", "file_path", "line"}),
-        upsert_mode="insert",
-        sort_key=lambda e: (e["file_path"], e["line"], e["kind"], e["name"]),
-    ),
-    "superseded_entrypoints": TableSpec(
-        name="superseded_entrypoints",
         file_column="file_path",
         columns=(
             "kind",
@@ -378,6 +358,50 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
 }
 
 
+SUPERSEDED_ENTRYPOINTS_META_KEY = "superseded_entrypoints_json"
+
+
+def _load_superseded_entrypoints(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Read handlerless plugin entrypoints stashed in ``meta`` when a route source upgraded them."""
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,)
+    ).fetchone()
+    if row is None or not row[0]:
+        return []
+    return [dict(item) for item in json.loads(row[0])]
+
+
+def _save_superseded_entrypoints(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Persist (or clear, when empty) the superseded-entrypoint stash in ``meta``."""
+    if rows:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (SUPERSEDED_ENTRYPOINTS_META_KEY, json.dumps(rows, sort_keys=True)),
+        )
+    else:
+        conn.execute("DELETE FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,))
+
+
+def stash_superseded_entrypoints(conn: sqlite3.Connection, row_ids: list[int]) -> None:
+    """Move plugin entrypoint rows ``row_ids`` (non-recomputed rule ids) into the ``meta`` stash.
+
+    Must be called inside the caller's transaction, before the rows are deleted, so
+    :meth:`IndexStore.purge_rule_entrypoints` can restore them on the next incremental run.
+    """
+    cols = TABLE_REGISTRY["entrypoints"].columns
+    col_sql = ", ".join(cols)
+    stashed = _load_superseded_entrypoints(conn)
+    for rid in row_ids:
+        row = conn.execute(
+            f"SELECT {col_sql} FROM entrypoints "
+            "WHERE id = ? AND (rule_id IS NULL OR rule_id LIKE 'scip:%')",
+            (rid,),
+        ).fetchone()
+        if row is not None:
+            stashed.append(dict(zip(cols, tuple(row), strict=True)))
+    _save_superseded_entrypoints(conn, stashed)
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -423,22 +447,6 @@ CREATE TABLE IF NOT EXISTS "references" (
 );
 
 CREATE TABLE IF NOT EXISTS entrypoints (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,
-    name TEXT NOT NULL,
-    method TEXT,
-    route_or_trigger TEXT NOT NULL,
-    file_path TEXT NOT NULL,
-    line INTEGER NOT NULL,
-    symbol_fqname TEXT,
-    auth_symbols_json TEXT,
-    col INTEGER,
-    block_end_line INTEGER,
-    confidence TEXT,
-    rule_id TEXT
-);
-
-CREATE TABLE IF NOT EXISTS superseded_entrypoints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -570,8 +578,6 @@ CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
 CREATE INDEX IF NOT EXISTS idx_refs_symbol_fqname ON "references"(symbol_fqname);
 CREATE INDEX IF NOT EXISTS idx_refs_file_path ON "references"(file_path);
 CREATE INDEX IF NOT EXISTS idx_entrypoints_file_path ON entrypoints(file_path);
-CREATE INDEX IF NOT EXISTS idx_superseded_entrypoints_file_path
-    ON superseded_entrypoints(file_path);
 CREATE INDEX IF NOT EXISTS idx_infra_artifacts_file_path ON infra_artifacts(file_path);
 CREATE INDEX IF NOT EXISTS idx_unresolved_refs_file_path ON unresolved_refs(file_path);
 CREATE INDEX IF NOT EXISTS idx_facts_file_path ON facts(file_path);
@@ -1207,6 +1213,12 @@ class IndexStore:
                 f'DELETE FROM "{spec.name}" WHERE "{spec.file_column}" = ?',
                 params,
             )
+        stashed = _load_superseded_entrypoints(self.conn)
+        if stashed:
+            gone = set(purged)
+            _save_superseded_entrypoints(
+                self.conn, [row for row in stashed if row.get("file_path") not in gone]
+            )
 
     def purge_files(self, paths: Iterable[str], *, exclude_tables: Iterable[str] = ()) -> list[str]:
         """Delete every row referencing the given file paths from all registered tables.
@@ -1268,10 +1280,17 @@ class IndexStore:
             cursor = self.conn.execute(
                 "DELETE FROM entrypoints WHERE rule_id IS NOT NULL AND rule_id NOT LIKE 'scip:%'"
             )
-            self.conn.execute(
-                f"INSERT INTO entrypoints ({cols}) SELECT {cols} FROM superseded_entrypoints"
-            )
-            self.conn.execute("DELETE FROM superseded_entrypoints")
+            stashed = _load_superseded_entrypoints(self.conn)
+            if stashed:
+                placeholders = ", ".join("?" for _ in TABLE_REGISTRY["entrypoints"].columns)
+                self.conn.executemany(
+                    f"INSERT INTO entrypoints ({cols}) VALUES ({placeholders})",
+                    [
+                        tuple(row.get(c) for c in TABLE_REGISTRY["entrypoints"].columns)
+                        for row in stashed
+                    ],
+                )
+            self.conn.execute("DELETE FROM meta WHERE key = ?", (SUPERSEDED_ENTRYPOINTS_META_KEY,))
         return int(cursor.rowcount or 0)
 
     def get_summary(
