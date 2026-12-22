@@ -8,6 +8,7 @@ import {
 } from "./ui/ChangeBadges";
 import { DataFlowLayer } from "./ui/DataFlowLayer";
 import { FlowBanner } from "./ui/FlowBanner";
+import { FlowsDrawer } from "./ui/FlowsDrawer";
 import { Inspector } from "./ui/Inspector";
 import { LayerToggles } from "./ui/LayerToggles";
 import { RuntimeLayerControls, isRuntimeOverlayPayload } from "./ui/RuntimeLayer";
@@ -82,6 +83,7 @@ export function App() {
   const traceSpanIndex = useViewerStore((s) => s.traceSpanIndex);
   const searchOpen = useViewerStore((s) => s.searchOpen);
   const recentBoardOpen = useViewerStore((s) => s.recentBoardOpen);
+  const flowsDrawerOpen = useViewerStore((s) => s.flowsDrawerOpen);
   const chunkError = useViewerStore((s) => s.chunkError);
 
   const initFromOverview = useViewerStore((s) => s.initFromOverview);
@@ -93,6 +95,7 @@ export function App() {
   const closeSearch = useViewerStore((s) => s.closeSearch);
   const ensureSearchIndex = useViewerStore((s) => s.ensureSearchIndex);
   const toggleRecentBoard = useViewerStore((s) => s.toggleRecentBoard);
+  const toggleFlowsDrawer = useViewerStore((s) => s.toggleFlowsDrawer);
   const goToBreadcrumb = useViewerStore((s) => s.goToBreadcrumb);
   const goUp = useViewerStore((s) => s.goUp);
   const drillToPart = useViewerStore((s) => s.drillToPart);
@@ -116,10 +119,10 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Cross-part callee rows resolve entrypoint labels and parts from the search
-  // index, so load it as soon as the Inspector is shown.
+  // index, so load it as soon as the Inspector or FlowsDrawer is shown.
   useEffect(() => {
-    if (inspectorOpen && overview) void ensureSearchIndex();
-  }, [inspectorOpen, overview, ensureSearchIndex]);
+    if ((inspectorOpen || flowsDrawerOpen) && overview) void ensureSearchIndex();
+  }, [inspectorOpen, flowsDrawerOpen, overview, ensureSearchIndex]);
 
   useEffect(() => {
     const initial = readEmbeddedOverview();
@@ -249,6 +252,8 @@ export function App() {
           exitFlow();
         } else if (activeTrace) {
           exitTrace();
+        } else if (flowsDrawerOpen) {
+          toggleFlowsDrawer(false);
         } else if (inspectorOpen) {
           closeInspector();
         }
@@ -313,6 +318,8 @@ export function App() {
     prevTraceSpan,
     searchOpen,
     selectedNode,
+    flowsDrawerOpen,
+    toggleFlowsDrawer,
   ]);
 
   const handleLoadJsonFile = async (file: File) => {
@@ -387,6 +394,16 @@ export function App() {
         </div>
 
         <div className="arch-topbar-right">
+          {overview && (
+            <button
+              type="button"
+              className={flowsDrawerOpen ? "arch-btn arch-btn--active" : "arch-btn"}
+              data-testid="flows-drawer-toggle"
+              onClick={() => toggleFlowsDrawer()}
+            >
+              Flows ({overview.flow_index.length})
+            </button>
+          )}
           <ChangeOverlayButton
             count={changeItems.length}
             active={recentBoardOpen}
@@ -493,6 +510,17 @@ export function App() {
             onClose={() => toggleRecentBoard(false)}
           />
         )}
+
+        <FlowsDrawer
+          open={flowsDrawerOpen}
+          overview={overview}
+          chunks={chunks}
+          searchIndex={searchIndex}
+          descriptions={descriptions}
+          onStartFlow={(fid, pid) => void startFlow(fid, pid)}
+          onSelectNode={(id) => void navigateToNodeId(id)}
+          onClose={() => toggleFlowsDrawer(false)}
+        />
 
         <FlowBanner
           flow={activeFlow}
