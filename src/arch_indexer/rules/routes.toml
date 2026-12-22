@@ -245,7 +245,7 @@ primitive = "event_listener"
 kind = "job"
 manifest_packages = ["loco-rs"]
 import_prefixes = ["loco_rs"]
-trait_impls = [{ traits = ["BackgroundWorker", "Worker", "Task"], methods = ["perform", "run"] }]
+trait_impls = [{ traits = ["BackgroundWorker", "Worker", "Task", "QueueProvider"], methods = ["perform", "run"] }]
 examples = { positive = ["loco-workers::impl BackgroundWorker for EmailWorker::perform -> JOB EmailWorker.perform"], negative = ["loco-workers::impl Display for EmailWorker::fmt -> NONE"] }
 
 [[pack]]
