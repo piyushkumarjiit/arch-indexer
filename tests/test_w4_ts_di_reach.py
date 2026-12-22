@@ -105,14 +105,14 @@ def test_per_class_this_fields_no_cross_class_collision_and_ctor_assign(
         "import { OrderService, BillingService, Repo } from './services';\n"
         "@Controller('orders')\n"
         "export class OrderController {\n"
-        "  private readonly repo: Repo<string> | null;\n"
-        "  constructor(private readonly service: OrderService, repo: Repo<string>) {\n"
+        "  private readonly repo;\n"
+        "  constructor(private readonly service: OrderService, repo: Repo<string> | null) {\n"
         "    this.repo = repo;\n"
         "  }\n"
         "  @Post()\n"
         "  handle(): void {\n"
         "    this.service.placeOrder();\n"
-        "    this.repo.save('x');\n"
+        "    this.repo?.save('x');\n"
         "  }\n"
         "}\n"
         "@Controller('billing')\n"
@@ -193,5 +193,92 @@ def test_async_iife_boot_caller_reach_and_no_raw_body_ref(tmp_path: Path) -> Non
         assert len(reach_res["chains"]) >= 1
         ep_kinds = {c["entrypoint"]["kind"] for c in reach_res["chains"]}
         assert "main" in ep_kinds
+    finally:
+        store.close()
+
+
+def test_optional_chaining_non_null_field_order_and_iife_catch(tmp_path: Path) -> None:
+    """Optional chaining/non-null, out-of-order fields/bases, and .catch() IIFEs resolve."""
+    repo = tmp_path / "repo"
+    src = repo / "src"
+    src.mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "edge-cases"}\n')
+    (src / "repo.ts").write_text(
+        "export class ItemRepo {\n"
+        "  save(): void {}\n"
+        "  remove(): void {}\n"
+        "}\n"
+    )
+    (src / "controller.ts").write_text(
+        "import { Controller, Post } from '@nestjs/common';\n"
+        "import { ItemRepo } from './repo';\n"
+        "@Controller('items')\n"
+        "export class ChildController extends BaseController {\n"
+        "  @Post()\n"
+        "  run(): void {\n"
+        "    this.helper?.();\n"
+        "    this.repo?.save();\n"
+        "    this.strictRepo!.remove();\n"
+        "  }\n"
+        "  private helper(): void {}\n"
+        "  private readonly strictRepo: ItemRepo;\n"
+        "  constructor(strictRepo: ItemRepo) {\n"
+        "    super();\n"
+        "    this.strictRepo = strictRepo;\n"
+        "  }\n"
+        "}\n"
+        "export class BaseController {\n"
+        "  protected readonly repo: ItemRepo | null = null;\n"
+        "}\n"
+    )
+    (src / "jobs.ts").write_text(
+        "export function startWorker(): void {\n  work();\n}\nexport function work(): void {}\n"
+    )
+    server_file = src / "server.ts"
+    server_file.write_text(
+        "import { startWorker } from './jobs';\n"
+        "const app = { listen: (_port: number) => {} };\n"
+        "(async () => {\n"
+        "  await startWorker();\n"
+        "  app.listen(3000);\n"
+        "})().catch(console.error);\n"
+    )
+
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:edge",
+        name="edge",
+        language="typescript",
+        root_dir=repo,
+        files=[src / "jobs.ts", server_file],
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    call_fqnames = [r["symbol_fqname"] for r in res.references if r["ref_kind"] == "call"]
+    assert not any("=>" in fq or fq.startswith("(async () =>") for fq in call_fqnames)
+
+    cache_dir = tmp_path / "cache"
+    run_index(
+        repo, offline=True, force_full=True, cache_dir=cache_dir, docs_dir=str(tmp_path / "docs")
+    )
+    store = IndexStore.from_repo(repo, cache_dir_override=cache_dir)
+    try:
+        save_reach = query_reach(store.conn, "src.repo.ItemRepo.save")
+        assert len(save_reach["chains"]) >= 1
+        assert any(
+            "/items" in c["entrypoint"]["route_or_trigger"] for c in save_reach["chains"]
+        )
+
+        remove_reach = query_reach(store.conn, "src.repo.ItemRepo.remove")
+        assert len(remove_reach["chains"]) >= 1
+        assert any(
+            "/items" in c["entrypoint"]["route_or_trigger"] for c in remove_reach["chains"]
+        )
+
+        helper_reach = query_reach(store.conn, "src.controller.ChildController.helper")
+        assert len(helper_reach["chains"]) >= 1
+
+        work_reach = query_reach(store.conn, "src.jobs.work")
+        assert len(work_reach["chains"]) >= 1
+        assert any(c["entrypoint"]["kind"] == "main" for c in work_reach["chains"])
     finally:
         store.close()

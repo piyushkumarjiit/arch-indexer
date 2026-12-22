@@ -2480,6 +2480,7 @@ def _unwrap_inline_iife_fn(fn_node: Node) -> Node | None:
 
 def _is_top_level_iife(call_node: Node) -> bool:
     """Return True if ``call_node`` is executed directly at module top level."""
+    prev = call_node
     cur = call_node.parent
     while cur is not None:
         if cur.type == "program":
@@ -2490,10 +2491,117 @@ def _is_top_level_iife(call_node: Node) -> bool:
             "unary_expression",
             "parenthesized_expression",
         ):
+            prev = cur
             cur = cur.parent
             continue
+        if cur.type == "member_expression":
+            obj_n = cur.child_by_field_name("object")
+            if obj_n is not None and obj_n.id == prev.id:
+                prev = cur
+                cur = cur.parent
+                continue
+        if cur.type == "call_expression" and prev.type == "member_expression":
+            fn_n = cur.child_by_field_name("function")
+            if fn_n is not None and fn_n.id == prev.id:
+                prev = cur
+                cur = cur.parent
+                continue
         return False
     return False
+
+
+def _collect_class_this_field_specs(
+    root: Node,
+    module_name: str,
+    source_bytes: bytes,
+) -> list[tuple[str, str, str]]:
+    """Collect (class_fqname, field_name, raw_type_text) specs for all classes in a file."""
+    specs: list[tuple[str, str, str]] = []
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "public_field_definition":
+            fname_node = node.child_by_field_name("name")
+            ftype_node = node.child_by_field_name("type")
+            if fname_node is not None and ftype_node is not None:
+                cls_fq = _enclosing_class_fqname(fname_node, module_name, source_bytes)
+                fname = _get_node_text(fname_node, source_bytes).strip()
+                ftext = _get_node_text(ftype_node, source_bytes)
+                if cls_fq is not None and fname and ftext:
+                    specs.append((cls_fq, fname, ftext))
+        elif node.type == "method_definition":
+            mname_node = node.child_by_field_name("name")
+            if (
+                mname_node is not None
+                and _get_node_text(mname_node, source_bytes).strip() == "constructor"
+            ):
+                cls_fq = _enclosing_class_fqname(mname_node, module_name, source_bytes)
+                if cls_fq is not None:
+                    ctor_param_raw: dict[str, str] = {}
+                    params_node = node.child_by_field_name("parameters")
+                    if params_node is not None:
+                        for param in params_node.named_children:
+                            if param.type not in ("required_parameter", "optional_parameter"):
+                                continue
+                            p_pat = param.child_by_field_name("pattern")
+                            if p_pat is None:
+                                p_pat = next(
+                                    (c for c in param.named_children if c.type == "identifier"),
+                                    None,
+                                )
+                            p_type = param.child_by_field_name("type")
+                            if (
+                                p_pat is not None
+                                and p_pat.type == "identifier"
+                                and p_type is not None
+                            ):
+                                pname = _get_node_text(p_pat, source_bytes).strip()
+                                ptext = _get_node_text(p_type, source_bytes)
+                                if pname and ptext:
+                                    ctor_param_raw[pname] = ptext
+                                    if any(
+                                        c.type in ("accessibility_modifier", "readonly")
+                                        for c in param.children
+                                    ):
+                                        specs.append((cls_fq, pname, ptext))
+                    ctor_body = node.child_by_field_name("body")
+                    if ctor_body is not None and ctor_param_raw:
+                        b_stack: list[Node] = [ctor_body]
+                        while b_stack:
+                            cur_b = b_stack.pop()
+                            if cur_b.type == "assignment_expression":
+                                lhs = cur_b.child_by_field_name("left")
+                                rhs = _unwrap_ts_value(cur_b.child_by_field_name("right"))
+                                if (
+                                    lhs is not None
+                                    and lhs.type == "member_expression"
+                                    and rhs is not None
+                                    and rhs.type == "identifier"
+                                ):
+                                    obj_n = lhs.child_by_field_name("object")
+                                    prop_n = lhs.child_by_field_name("property")
+                                    if (
+                                        obj_n is not None
+                                        and _get_node_text(obj_n, source_bytes).strip() == "this"
+                                        and prop_n is not None
+                                    ):
+                                        f_name = _get_node_text(prop_n, source_bytes).strip()
+                                        r_name = _get_node_text(rhs, source_bytes).strip()
+                                        if f_name and r_name in ctor_param_raw:
+                                            specs.append(
+                                                (cls_fq, f_name, ctor_param_raw[r_name])
+                                            )
+                            elif cur_b.type in (
+                                "class_declaration",
+                                "abstract_class_declaration",
+                                "function_declaration",
+                                "function_expression",
+                                "arrow_function",
+                            ):
+                                continue
+                            b_stack.extend(reversed(cur_b.children))
+        stack.extend(reversed(node.children))
+    return specs
 
 
 def _iife_is_boot_caller(
@@ -4594,6 +4702,9 @@ class TypeScriptPlugin(LanguagePlugin):
         express_receivers: set[str] = set()
         create_root_vars: set[str] = set()
         class_this_fields: dict[str, dict[str, str]] = {}
+        pending_class_field_specs = _collect_class_this_field_specs(
+            root, module_name, source_bytes
+        )
         iife_boot_count = 0
         fastify_decorated_vars: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
@@ -4651,6 +4762,17 @@ class TypeScriptPlugin(LanguagePlugin):
         def record_ts_call(call_site: Node, fn_node: Node) -> str:
             if _unwrap_inline_iife_fn(fn_node) is not None:
                 return ""
+            cur_fn = fn_node
+            while cur_fn.type == "member_expression":
+                obj_n = cur_fn.child_by_field_name("object")
+                if obj_n is None or obj_n.type != "call_expression":
+                    break
+                inner_fn = obj_n.child_by_field_name("function")
+                if inner_fn is None:
+                    break
+                if _unwrap_inline_iife_fn(inner_fn) is not None:
+                    return ""
+                cur_fn = inner_fn
             fn_text = _get_node_text(fn_node, source_bytes).strip()
             head = fn_text.split(".", 1)[0]
             shadowed = head != "this" and _is_locally_shadowed(
@@ -4674,25 +4796,44 @@ class TypeScriptPlugin(LanguagePlugin):
                         break
 
             if target_fqname == fn_text and fn_text.startswith("this."):
+                if pending_class_field_specs:
+                    for spec_cls_fq, spec_fname, spec_ftext in pending_class_field_specs:
+                        resolved_field = _resolve_ts_field_type(
+                            spec_ftext,
+                            module_name,
+                            file_imports,
+                            external_type_imports,
+                            known_fqnames,
+                        )
+                        if resolved_field:
+                            class_this_fields.setdefault(spec_cls_fq, {})[spec_fname] = (
+                                resolved_field
+                            )
+                    pending_class_field_specs.clear()
                 parts = fn_text.split(".", 2)
                 cls_fq = _enclosing_class_fqname(call_site, module_name, source_bytes)
-                if len(parts) == 2 and cls_fq is not None:
-                    cand = f"{cls_fq}.{parts[1]}"
+                member_name = parts[1].rstrip("?!") if len(parts) >= 2 else ""
+                if len(parts) == 2 and cls_fq is not None and member_name:
+                    cand = f"{cls_fq}.{member_name}"
                     if cand in known_fqnames:
                         target_fqname = cand
                     elif class_bases:
                         for anc_fq in _ancestor_classes(cls_fq, class_bases):
-                            anc_cand = f"{anc_fq}.{parts[1]}"
+                            anc_cand = f"{anc_fq}.{member_name}"
                             if anc_cand in known_fqnames:
                                 target_fqname = anc_cand
                                 break
-                if target_fqname == fn_text and len(parts) >= 2 and cls_fq is not None:
-                    field_name = parts[1]
-                    rest = f".{parts[2]}" if len(parts) > 2 else ""
-                    field_type = class_this_fields.get(cls_fq, {}).get(field_name)
+                if (
+                    target_fqname == fn_text
+                    and len(parts) >= 2
+                    and cls_fq is not None
+                    and member_name
+                ):
+                    rest = f".{parts[2].rstrip('?!')}" if len(parts) > 2 else ""
+                    field_type = class_this_fields.get(cls_fq, {}).get(member_name)
                     if field_type is None and class_bases:
                         for anc_fq in _ancestor_classes(cls_fq, class_bases):
-                            field_type = class_this_fields.get(anc_fq, {}).get(field_name)
+                            field_type = class_this_fields.get(anc_fq, {}).get(member_name)
                             if field_type is not None:
                                 break
                     if field_type is not None:
@@ -4889,104 +5030,6 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "ref_role": RefRole.IMPORT.value,
                             }
                         )
-
-            elif node.type == "public_field_definition":
-                fname_node = node.child_by_field_name("name")
-                ftype_node = node.child_by_field_name("type")
-                if fname_node is not None and ftype_node is not None:
-                    cls_fq = _enclosing_class_fqname(fname_node, module_name, source_bytes)
-                    fname = _get_node_text(fname_node, source_bytes).strip()
-                    ftext = _get_node_text(ftype_node, source_bytes)
-                    resolved_field = _resolve_ts_field_type(
-                        ftext,
-                        module_name,
-                        file_imports,
-                        external_type_imports,
-                        known_fqnames,
-                    )
-                    if cls_fq is not None and fname and resolved_field:
-                        class_this_fields.setdefault(cls_fq, {})[fname] = resolved_field
-
-            elif node.type == "method_definition":
-                mname_node = node.child_by_field_name("name")
-                if (
-                    mname_node is not None
-                    and _get_node_text(mname_node, source_bytes).strip() == "constructor"
-                ):
-                    cls_fq = _enclosing_class_fqname(mname_node, module_name, source_bytes)
-                    if cls_fq is not None:
-                        ctor_param_types: dict[str, str] = {}
-                        params_node = node.child_by_field_name("parameters")
-                        if params_node is not None:
-                            for param in params_node.named_children:
-                                if param.type not in ("required_parameter", "optional_parameter"):
-                                    continue
-                                p_pat = param.child_by_field_name("pattern")
-                                if p_pat is None:
-                                    p_pat = next(
-                                        (c for c in param.named_children if c.type == "identifier"),
-                                        None,
-                                    )
-                                p_type = param.child_by_field_name("type")
-                                if (
-                                    p_pat is not None
-                                    and p_pat.type == "identifier"
-                                    and p_type is not None
-                                ):
-                                    pname = _get_node_text(p_pat, source_bytes).strip()
-                                    resolved_p = _resolve_ts_field_type(
-                                        _get_node_text(p_type, source_bytes),
-                                        module_name,
-                                        file_imports,
-                                        external_type_imports,
-                                        known_fqnames,
-                                    )
-                                    if pname and resolved_p:
-                                        ctor_param_types[pname] = resolved_p
-                                        if any(
-                                            c.type in ("accessibility_modifier", "readonly")
-                                            for c in param.children
-                                        ):
-                                            class_this_fields.setdefault(cls_fq, {})[pname] = (
-                                                resolved_p
-                                            )
-                        ctor_body = node.child_by_field_name("body")
-                        if ctor_body is not None and ctor_param_types:
-                            b_stack: list[Node] = [ctor_body]
-                            while b_stack:
-                                cur_b = b_stack.pop()
-                                if cur_b.type == "assignment_expression":
-                                    lhs = cur_b.child_by_field_name("left")
-                                    rhs = _unwrap_ts_value(cur_b.child_by_field_name("right"))
-                                    if (
-                                        lhs is not None
-                                        and lhs.type == "member_expression"
-                                        and rhs is not None
-                                        and rhs.type == "identifier"
-                                    ):
-                                        obj_n = lhs.child_by_field_name("object")
-                                        prop_n = lhs.child_by_field_name("property")
-                                        if (
-                                            obj_n is not None
-                                            and _get_node_text(obj_n, source_bytes).strip()
-                                            == "this"
-                                            and prop_n is not None
-                                        ):
-                                            f_name = _get_node_text(prop_n, source_bytes).strip()
-                                            r_name = _get_node_text(rhs, source_bytes).strip()
-                                            if f_name and r_name in ctor_param_types:
-                                                class_this_fields.setdefault(cls_fq, {})[f_name] = (
-                                                    ctor_param_types[r_name]
-                                                )
-                                elif cur_b.type in (
-                                    "class_declaration",
-                                    "abstract_class_declaration",
-                                    "function_declaration",
-                                    "function_expression",
-                                    "arrow_function",
-                                ):
-                                    continue
-                                b_stack.extend(reversed(cur_b.children))
 
             elif node.type == "variable_declarator":
                 # CommonJS bindings shadow repo-level names just like ES imports.
