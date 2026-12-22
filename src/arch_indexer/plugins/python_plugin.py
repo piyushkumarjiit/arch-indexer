@@ -634,25 +634,38 @@ class _ImportMap:
         for i in range(len(parts), 0, -1):
             targets = own.get(".".join(parts[:i]))
             if targets:
-                target, _ = max(
-                    targets,
-                    key=lambda t: (
-                        t[1] == importer_root,
-                        _common_prefix_len(t[0].split("."), importer_parts),
-                        -len(t[1]),
-                    ),
+                return ".".join(
+                    [_pick_import_target(targets, importer_root, importer_parts), *parts[i:]]
                 )
-                return ".".join([target, *parts[i:]])
-        for i in range(len(parts), 0, -1):
-            target = self.unique.get(".".join(parts[:i]))
-            if target is not None:
-                return ".".join([target, *parts[i:]])
         for rel_dir in self.extra_pythonpaths.get(project, ()):
             for i in range(len(parts), 0, -1):
                 targets = own.get(".".join([*rel_dir, *parts[:i]]))
                 if targets:
-                    return ".".join([targets[0][0], *parts[i:]])
+                    return ".".join(
+                        [_pick_import_target(targets, importer_root, importer_parts), *parts[i:]]
+                    )
+        for i in range(len(parts), 0, -1):
+            target = self.unique.get(".".join(parts[:i]))
+            if target is not None:
+                return ".".join([target, *parts[i:]])
         return dotted
+
+
+def _pick_import_target(
+    targets: list[tuple[str, tuple[str, ...]]],
+    importer_root: tuple[str, ...] | None,
+    importer_parts: list[str],
+) -> str:
+    """Pick the best matching target module using source-root and prefix tie-breakers."""
+    target, _ = max(
+        targets,
+        key=lambda t: (
+            t[1] == importer_root,
+            _common_prefix_len(t[0].split("."), importer_parts),
+            -len(t[1]),
+        ),
+    )
+    return target
 
 
 def _common_prefix_len(a: list[str], b: list[str]) -> int:

@@ -212,3 +212,38 @@ async def connect(sid: str, environ: dict) -> None:
         c["entrypoint"]["route_or_trigger"] == "/add" and len(c["edges"]) >= 2
         for c in res["chains"]
     )
+
+
+def test_extra_pythonpath_precedence_over_other_project(tmp_path: Path) -> None:
+    """Own project's extra pythonpath wins over another project's unique top-level module."""
+    repo = tmp_path / "repo"
+    (repo / "proj_a" / "app").mkdir(parents=True)
+    (repo / "proj_a" / "pyproject.toml").write_text(
+        "[project]\nname = 'proj-a'\nversion = '0.1.0'\n"
+        "[tool.pytest.ini_options]\npythonpath = ['app']\n",
+        encoding="utf-8",
+    )
+    (repo / "proj_a" / "app" / "config.py").write_text(
+        "def get_setting() -> str:\n    return 'a'\n",
+        encoding="utf-8",
+    )
+    (repo / "proj_a" / "app" / "main.py").write_text(
+        "from config import get_setting\n\ndef run() -> str:\n    return get_setting()\n",
+        encoding="utf-8",
+    )
+
+    (repo / "proj_b").mkdir(parents=True)
+    (repo / "proj_b" / "pyproject.toml").write_text(
+        "[project]\nname = 'proj-b'\nversion = '0.1.0'\n",
+        encoding="utf-8",
+    )
+    (repo / "proj_b" / "config.py").write_text(
+        "def get_setting() -> str:\n    return 'b'\n",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("proj_a.app.main.run", "proj_a.app.config.get_setting") in edges
+    assert ("proj_a.app.main.run", "proj_b.config.get_setting") not in edges
+
