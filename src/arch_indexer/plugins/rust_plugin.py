@@ -1435,6 +1435,89 @@ class RustPlugin(LanguagePlugin):
                         }
                     )
 
+    @staticmethod
+    def _resolve_rust_type_fq(
+        raw_type: str,
+        module_name: str,
+        explicit_imports: dict[str, str],
+        crate_name: str,
+        ws_crates: dict[str, str],
+        known_fqnames: set[str],
+        known_names: dict[str, str],
+    ) -> str | None:
+        head, _, rest = raw_type.partition(".")
+        suffix = f".{rest}" if rest else ""
+        candidates: list[str] = []
+        if head in explicit_imports:
+            candidates.append(explicit_imports[head] + suffix)
+        if head == "crate" and rest:
+            candidates.append(f"{crate_name}.{rest}")
+        if head in ws_crates and rest:
+            candidates.append(f"{ws_crates[head]}.{rest}")
+        candidates.append(f"{module_name}.{raw_type}")
+        if head in known_names:
+            candidates.append(known_names[head] + suffix)
+        for cand in candidates:
+            if cand in known_fqnames:
+                return cand
+        return None
+
+    def _collect_struct_fields(
+        self,
+        container: Node,
+        module_name: str,
+        source_bytes: bytes,
+        explicit_imports: dict[str, str],
+        crate_name: str,
+        ws_crates: dict[str, str],
+        known_fqnames: set[str],
+        known_names: dict[str, str],
+        out: dict[tuple[str, str], str],
+    ) -> None:
+        for child in container.named_children:
+            if child.type == "struct_item":
+                sname = _node_text(child.child_by_field_name("name"), source_bytes)
+                body = child.child_by_field_name("body")
+                if not sname or body is None or body.type != "field_declaration_list":
+                    continue
+                struct_fq = f"{module_name}.{sname}"
+                for fdecl in body.named_children:
+                    if fdecl.type != "field_declaration":
+                        continue
+                    fname = _node_text(fdecl.child_by_field_name("name"), source_bytes)
+                    raw_type = _rust_unwrap_type(
+                        fdecl.child_by_field_name("type"), source_bytes, keep_scope=True
+                    )
+                    if not fname or not raw_type:
+                        continue
+                    resolved = self._resolve_rust_type_fq(
+                        raw_type,
+                        module_name,
+                        explicit_imports,
+                        crate_name,
+                        ws_crates,
+                        known_fqnames,
+                        known_names,
+                    )
+                    if resolved:
+                        out[(struct_fq, fname)] = resolved
+            elif (
+                child.type == "mod_item"
+                and (body := child.child_by_field_name("body"))
+                and (submod := _node_text(child.child_by_field_name("name"), source_bytes))
+            ):
+                self._collect_struct_fields(
+                    body,
+                    f"{module_name}.{submod}",
+                    source_bytes,
+                    explicit_imports,
+                    crate_name,
+                    ws_crates,
+                    known_fqnames,
+                    known_names,
+                    out,
+                )
+
     def index_unit_tier2(
         self,
         unit: IndexUnit,
@@ -1480,6 +1563,8 @@ class RustPlugin(LanguagePlugin):
         )
         pending_route_files: list[tuple[Node, str, str, bytes, dict[str, str], set[str]]] = []
 
+        parsed_files: list[tuple[str, bytes, Any, str, dict[str, str], set[str]]] = []
+        struct_fields: dict[tuple[str, str], str] = {}
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
             try:
@@ -1507,7 +1592,29 @@ class RustPlugin(LanguagePlugin):
                 for r in unresolved_refs[ref_start:]
                 if r.get("ref_kind") == "import"
             }
+            self._collect_struct_fields(
+                tree.root_node,
+                module_name,
+                source_bytes,
+                explicit_imports,
+                crate_name,
+                ws_crates,
+                known_fqnames,
+                known_names,
+                struct_fields,
+            )
+            parsed_files.append(
+                (rel_path, source_bytes, tree, module_name, explicit_imports, file_crates)
+            )
 
+        for (
+            rel_path,
+            source_bytes,
+            tree,
+            module_name,
+            explicit_imports,
+            file_crates,
+        ) in parsed_files:
             file_facts = extract_facts(
                 "rust",
                 rel_path,
@@ -1517,6 +1624,9 @@ class RustPlugin(LanguagePlugin):
                 imports=explicit_imports,
                 known_fqnames=known_fqnames,
                 known_names=known_names,
+                crate_name=crate_name,
+                workspace_crates=ws_crates,
+                field_types=struct_fields,
             )
             facts.extend(file_facts)
             for fact in file_facts:

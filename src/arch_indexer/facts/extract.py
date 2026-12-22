@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from functools import cache
 from pathlib import Path
@@ -300,12 +300,69 @@ def _regex_literal_value(node: Node | None, source: bytes) -> str | None:
     return _text(node, source)
 
 
+_RUST_TRANSPARENT_WRAPPERS = frozenset(
+    {
+        "Arc",
+        "Box",
+        "Rc",
+        "State",
+        "Extension",
+        "Data",
+        "Option",
+        "Result",
+        "Mutex",
+        "RwLock",
+        "Pin",
+        "Cow",
+        "Weak",
+    }
+)
+_RUST_CHAIN_WRAPPERS = frozenset(
+    {
+        "as_ref()",
+        "as_mut()",
+        "as_deref()",
+        "lock()",
+        "read()",
+        "write()",
+        "await",
+        "clone()",
+        "unwrap()",
+    }
+)
+
+
 def _rust_unwrap_type(node: Node | None, source: bytes, *, keep_scope: bool = False) -> str:
-    """Extract the base type name from a Rust type node (stripping generics/refs)."""
+    """Extract the base type name from a Rust type node (stripping wrappers/refs/dyn)."""
     if node is None:
         return ""
-    if node.type in ("generic_type", "reference_type", "pointer_type"):
+    if node.type in ("reference_type", "pointer_type"):
         inner = node.child_by_field_name("type")
+        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+    if node.type == "generic_type":
+        inner = node.child_by_field_name("type")
+        outer_name = _rust_unwrap_type(inner, source, keep_scope=False)
+        if outer_name in _RUST_TRANSPARENT_WRAPPERS:
+            type_args = node.child_by_field_name("type_arguments") or next(
+                (c for c in node.named_children if c.type == "type_arguments"), None
+            )
+            if type_args is not None:
+                first_arg = next(
+                    (c for c in type_args.named_children if c.type != "lifetime"), None
+                )
+                if first_arg is not None:
+                    return _rust_unwrap_type(first_arg, source, keep_scope=keep_scope)
+        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+    if node.type == "dynamic_type":
+        trait_node = node.child_by_field_name("trait") or next(
+            (c for c in node.named_children if c.type != "lifetime"), None
+        )
+        return _rust_unwrap_type(trait_node, source, keep_scope=keep_scope)
+    if node.type == "bounded_type":
+        primary = next((c for c in node.named_children if c.type != "lifetime"), None)
+        return _rust_unwrap_type(primary, source, keep_scope=keep_scope)
+    if node.type == "parenthesized_type":
+        inner = next(iter(node.named_children), None)
         return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
     if node.type == "scoped_type_identifier":
         if keep_scope:
@@ -359,6 +416,9 @@ class _Extractor:
         known_fqnames: set[str] | frozenset[str] | None,
         known_names: dict[str, str] | None,
         internal_specifiers: frozenset[str] = frozenset(),
+        crate_name: str | None = None,
+        workspace_crates: Mapping[str, str] | None = None,
+        field_types: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         self.language = language
         self.rel_path = rel_path
@@ -373,6 +433,9 @@ class _Extractor:
         self._local_vars: dict[int, frozenset[str]] = {}
         self._explicit_imports = imports or {}
         self._internal_specifiers = internal_specifiers
+        self.crate_name = crate_name
+        self.workspace_crates = dict(workspace_crates or {})
+        self.field_types = dict(field_types or {})
 
     # ----------------------------------------------------------------- imports
     def _nested_import_nodes(
@@ -528,6 +591,34 @@ class _Extractor:
     def _is_known(self, fqname: str) -> bool:
         return self.known is None or fqname in self.known
 
+    def _rust_rewrite_path(self, text: str, mod_fq: str | None) -> str | None:
+        """Rewrite leading ``crate.``, ``super.``, ``self.`` or workspace crate segments."""
+        segs = text.split(".")
+        head = segs[0]
+        rest = segs[1:]
+        if head == "crate" and rest:
+            crate_root = self.crate_name or (
+                self.module.split(".", 1)[0] if self.module else "crate"
+            )
+            return ".".join([crate_root, *rest])
+        if head == "super":
+            base_mod = mod_fq or self.module
+            n_super = 0
+            while n_super < len(segs) and segs[n_super] == "super":
+                n_super += 1
+            rem = segs[n_super:]
+            mod_parts = base_mod.split(".") if base_mod else []
+            min_len = 1 if self.crate_name and mod_parts and mod_parts[0] == self.crate_name else 0
+            popped = min(n_super, max(0, len(mod_parts) - min_len))
+            parent_mod = ".".join(mod_parts[: len(mod_parts) - popped])
+            return ".".join([parent_mod, *rem] if parent_mod else rem) or None
+        if head == "self" and rest:
+            base_mod = mod_fq or self.module
+            return ".".join([base_mod, *rest] if base_mod else rest)
+        if head in self.workspace_crates and rest:
+            return ".".join([self.workspace_crates[head], *rest])
+        return None
+
     def resolve_internal(
         self,
         text: str,
@@ -543,8 +634,17 @@ class _Extractor:
         candidates: list[str] = []
         if head in _SELF_NAMES and class_fq:
             candidates.append(class_fq + suffix)
+        if self.language == "rust":
+            rewritten = self._rust_rewrite_path(text, mod_fq)
+            if rewritten:
+                candidates.append(rewritten)
         if head in self.imports:
-            candidates.append(self.imports[head] + suffix)
+            imp_target = self.imports[head] + suffix
+            if self.language == "rust":
+                imp_rewritten = self._rust_rewrite_path(imp_target, mod_fq)
+                if imp_rewritten:
+                    candidates.append(imp_rewritten)
+            candidates.append(imp_target)
         if mod_fq:
             candidates.append(f"{mod_fq}.{text}")
         candidates.append(f"{self.module}.{text}" if self.module else text)
@@ -1178,6 +1278,36 @@ class _Extractor:
             return "ref"
         return "other"
 
+    def _strip_rust_chain_wrappers(self, rest: str) -> str:
+        if not rest or "." not in rest:
+            return rest
+        parts = rest.split(".")
+        kept = [p for p in parts[:-1] if p not in _RUST_CHAIN_WRAPPERS]
+        kept.append(parts[-1])
+        return ".".join(kept)
+
+    def _resolve_rust_field_chain(
+        self,
+        base_type: str,
+        clean_rest: str,
+        class_fq: str | None,
+        mod_fq: str | None,
+    ) -> str | None:
+        if not self.field_types or "." not in clean_rest:
+            return None
+        field_name, _, tail_rest = clean_rest.partition(".")
+        base_fq = (
+            base_type
+            if (self.known is None or base_type in self.known)
+            else self.resolve_internal(base_type, class_fq, mod_fq=mod_fq)
+        )
+        if not base_fq:
+            return None
+        field_fq = self.field_types.get((base_fq, field_name))
+        if not field_fq:
+            return None
+        return self.resolve_internal(f"{field_fq}.{tail_rest}", class_fq, mod_fq=mod_fq)
+
     def _resolve_ref(
         self,
         text: str,
@@ -1189,14 +1319,23 @@ class _Extractor:
         mod_fq: str | None = None,
     ) -> tuple[str | None, bool]:
         head, _, rest = text.replace("::", ".").partition(".")
+        clean_rest = self._strip_rust_chain_wrappers(rest) if self.language == "rust" else rest
         if head not in _SELF_NAMES:
             bound = [callee for name, r, callee in aliases if name == head and r <= row]
             if bound:
                 callee = bound[-1]
                 resolved = self.resolve_internal(
-                    callee + (f".{rest}" if rest else ""), class_fq, mod_fq=mod_fq
+                    callee + (f".{clean_rest}" if clean_rest else ""), class_fq, mod_fq=mod_fq
                 )
+                if resolved is None and self.language == "rust" and clean_rest:
+                    resolved = self._resolve_rust_field_chain(callee, clean_rest, class_fq, mod_fq)
                 return resolved, resolved is not None
+        elif self.language == "rust" and class_fq and clean_rest:
+            resolved = self.resolve_internal(f"{class_fq}.{clean_rest}", class_fq, mod_fq=mod_fq)
+            if resolved is None:
+                resolved = self._resolve_rust_field_chain(class_fq, clean_rest, class_fq, mod_fq)
+            if resolved is not None:
+                return resolved, False
         return self.resolve_internal(text, class_fq, local_names=local_names, mod_fq=mod_fq), False
 
     # ------------------------------------------------------------------- facts
@@ -1925,6 +2064,14 @@ def _pattern_identifiers(node: Node | None, source: bytes) -> list[str]:
     if node.type == "identifier":
         name = _text(node, source)
         return [name] if name and name != "_" else []
+    if node.type == "tuple_struct_pattern":
+        type_node = node.child_by_field_name("type")
+        out: list[str] = []
+        for child in node.named_children:
+            if child == type_node:
+                continue
+            out.extend(_pattern_identifiers(child, source))
+        return out
     if node.type in (
         "pattern_list",
         "tuple_pattern",
@@ -1960,6 +2107,9 @@ def extract_facts(
     known_fqnames: Iterable[str] | None = None,
     known_names: dict[str, str] | None = None,
     internal_specifiers: Iterable[str] | None = None,
+    crate_name: str | None = None,
+    workspace_crates: Mapping[str, str] | None = None,
+    field_types: Mapping[tuple[str, str], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract ``call``, ``decorator``, ``register``, ``compare``, ``import``, ``literal_const``,
     and ``inherits`` fact rows.
@@ -1987,5 +2137,8 @@ def extract_facts(
         known,
         known_names,
         internal_specifiers=frozenset(internal_specifiers or ()),
+        crate_name=crate_name,
+        workspace_crates=workspace_crates,
+        field_types=field_types,
     )
     return extractor.run(root, key)
