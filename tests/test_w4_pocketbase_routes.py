@@ -266,4 +266,3 @@ func main() {
     assert ("GET", "/direct") in by_route
     assert "apis.RequireAuth" in json.loads(by_route[("GET", "/admin/list")]["auth_symbols_json"])
     assert "apis.RequireAuth" in json.loads(by_route[("GET", "/direct")]["auth_symbols_json"])
-

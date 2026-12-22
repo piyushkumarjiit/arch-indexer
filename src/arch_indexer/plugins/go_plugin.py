@@ -1764,12 +1764,9 @@ class GoPlugin(LanguagePlugin):
                     op_gp = group_prefix(op_node)
                     args = _arg_nodes(node.child_by_field_name("arguments"))
                     if (
-                        (
-                            (mname == "Route" and len(args) == 2)
-                            or (mname == "Group" and len(args) == 1)
-                        )
-                        and args[-1].type == "func_literal"
-                    ):
+                        (mname == "Route" and len(args) == 2)
+                        or (mname == "Group" and len(args) == 1)
+                    ) and args[-1].type == "func_literal":
                         sub = ev(args[0]) if mname == "Route" else ""
                         sub_p = _join_route(op_gp, sub or "") if op_gp else (sub or "")
                         params = args[-1].child_by_field_name("parameters")
