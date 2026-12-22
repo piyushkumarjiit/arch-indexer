@@ -7,8 +7,12 @@ from pathlib import Path
 
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.plugin_types import IndexUnit
-from arch_indexer.core.spec_openapi import canonical_route_path, deduplicate_route_entrypoints
-from arch_indexer.core.spec_proto import ProtoRouteSource
+from arch_indexer.core.spec_openapi import (
+    _UnitScopeResolver,
+    canonical_route_path,
+    deduplicate_route_entrypoints,
+)
+from arch_indexer.core.spec_proto import ProtoRouteSource, _dedup_proto_routes
 from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import _run_route_sources, run_index
 
@@ -375,3 +379,157 @@ def test_distinct_microservice_units_preserve_both_routes(tmp_path: Path) -> Non
     assert len(_http_eps(eps, "POST", "/orders")) == 1
     assert len(_http_eps(eps, "GET", "/users")) == 1
     assert len(_http_eps(eps, "GET", "/health")) == 2
+
+
+def test_dedup_proto_routes_preserves_distinct_microservice_units(tmp_path: Path) -> None:
+    """Distinct non-root units with different handlers or RPC names must not over-merge."""
+    _write(tmp_path / "svc_a/go.mod", "module example.com/svca\n\ngo 1.22\n")
+    _write(
+        tmp_path / "svc_a/health.go",
+        "package svc_a\ntype HealthServer struct{}\nfunc (h *HealthServer) Check() {}\n",
+    )
+    _write(tmp_path / "svc_b/go.mod", "module example.com/svcb\n\ngo 1.22\n")
+    _write(
+        tmp_path / "svc_b/health.go",
+        "package svc_b\ntype HealthServer struct{}\nfunc (h *HealthServer) Check() {}\n",
+    )
+
+    store = IndexStore(tmp_path / "index.db")
+    try:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "svc_a/health.go",
+                    "language": "go",
+                    "sha256": "a" * 64,
+                    "line_count": 3,
+                    "module": "svc_a",
+                    "tier": "tree-sitter",
+                    "unit_id": "go:svc_a",
+                },
+                {
+                    "path": "svc_b/health.go",
+                    "language": "go",
+                    "sha256": "b" * 64,
+                    "line_count": 3,
+                    "module": "svc_b",
+                    "tier": "tree-sitter",
+                    "unit_id": "go:svc_b",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "svc_a.HealthServer.Check",
+                    "name": "Check",
+                    "kind": "method",
+                    "file_path": "svc_a/health.go",
+                    "start_line": 3,
+                    "end_line": 3,
+                    "body_sha256": "c" * 64,
+                },
+                {
+                    "fqname": "svc_b.HealthServer.Check",
+                    "name": "Check",
+                    "kind": "method",
+                    "file_path": "svc_b/health.go",
+                    "start_line": 3,
+                    "end_line": 3,
+                    "body_sha256": "d" * 64,
+                },
+            ],
+        )
+        units = [
+            IndexUnit(
+                unit_id="go:svc_a",
+                name="svc_a",
+                language="go",
+                root_dir=tmp_path / "svc_a",
+                files=[tmp_path / "svc_a/health.go"],
+            ),
+            IndexUnit(
+                unit_id="go:svc_b",
+                name="svc_b",
+                language="go",
+                root_dir=tmp_path / "svc_b",
+                files=[tmp_path / "svc_b/health.go"],
+            ),
+        ]
+        resolver = _UnitScopeResolver(tmp_path, store.conn, units)
+
+        # Case 1: same RPC name on same path, distinct handlers in distinct units -> keep both.
+        same_rpc_routes = [
+            {
+                "kind": "http",
+                "name": "HealthService.Check",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_a/health.proto",
+                "line": 10,
+                "symbol_fqname": "svc_a.HealthServer.Check",
+            },
+            {
+                "kind": "http",
+                "name": "HealthService.Check",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_b/health.proto",
+                "line": 10,
+                "symbol_fqname": "svc_b.HealthServer.Check",
+            },
+        ]
+        kept_same_rpc = _dedup_proto_routes(same_rpc_routes, resolver, store.conn)
+        assert {ep["symbol_fqname"] for ep in kept_same_rpc} == {
+            "svc_a.HealthServer.Check",
+            "svc_b.HealthServer.Check",
+        }
+
+        # Case 2: distinct RPC names on same path where one is handlerless -> keep both.
+        mixed_rpc_routes = [
+            {
+                "kind": "http",
+                "name": "SvcA.Status",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_a/status.proto",
+                "line": 5,
+                "symbol_fqname": "svc_a.HealthServer.Check",
+            },
+            {
+                "kind": "http",
+                "name": "SvcB.Ping",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_b/ping.proto",
+                "line": 5,
+                "symbol_fqname": None,
+            },
+        ]
+        kept_mixed_rpc = _dedup_proto_routes(mixed_rpc_routes, resolver, store.conn)
+        assert {ep["name"] for ep in kept_mixed_rpc} == {"SvcA.Status", "SvcB.Ping"}
+
+        # Case 3: mirrored copy of the same RPC where one is handlerless -> still deduplicates.
+        mirrored_routes = [
+            {
+                "kind": "http",
+                "name": "HealthService.Check",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_a/health.proto",
+                "line": 10,
+                "symbol_fqname": "svc_a.HealthServer.Check",
+            },
+            {
+                "kind": "http",
+                "name": "HealthService.Check",
+                "method": "GET",
+                "route_or_trigger": "/health",
+                "file_path": "svc_b/gen/health.proto",
+                "line": 10,
+                "symbol_fqname": None,
+            },
+        ]
+        kept_mirrored = _dedup_proto_routes(mirrored_routes, resolver, store.conn)
+        assert len(kept_mirrored) == 1
+        assert kept_mirrored[0]["symbol_fqname"] == "svc_a.HealthServer.Check"
+    finally:
+        store.close()

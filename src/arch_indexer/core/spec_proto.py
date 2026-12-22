@@ -630,7 +630,7 @@ def _dedup_proto_routes(
                 "symbol_fqname"
             ) == ex_ep.get("symbol_fqname")
             same_rpc = ep.get("name") == ex_ep.get("name")
-            if same_or_shared_unit or either_handlerless or same_handler or same_rpc:
+            if same_or_shared_unit or same_handler or (either_handlerless and same_rpc):
                 if _proto_route_rank(ep) < _proto_route_rank(ex_ep):
                     bucket[idx] = (unit_scope, ep)
                 merged = True
