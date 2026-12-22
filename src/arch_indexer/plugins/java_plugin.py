@@ -762,6 +762,269 @@ def _extract_vertx_routes(
             emit_router(rkey, "", set())
 
 
+_WEBFLUX_SERVER_MARKER = "org.springframework.web.reactive.function.server"
+_WEBFLUX_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
+
+
+def _has_webflux_server_import(root: Node, source_bytes: bytes) -> bool:
+    """Return True if the file imports Spring WebFlux functional server types."""
+    for child in root.children:
+        if child.type == "import_declaration":
+            text = _get_node_text(child, source_bytes)
+            if _WEBFLUX_SERVER_MARKER in text:
+                return True
+    return False
+
+
+def _is_webflux_builder_chain(node: Node, source_bytes: bytes) -> bool:
+    """Return True if ``node`` is chained on ``RouterFunctions.route()`` / ``route()``."""
+    cur = _unwrapped_java_node(node.child_by_field_name("object"))
+    while cur is not None and cur.type == "method_invocation":
+        mn = cur.child_by_field_name("name")
+        if (
+            mn is not None
+            and _get_node_text(mn, source_bytes).strip() == "route"
+            and not _arg_nodes(cur)
+        ):
+            obj = cur.child_by_field_name("object")
+            obj_txt = _get_node_text(obj, source_bytes).strip() if obj else ""
+            if obj_txt in ("", "RouterFunctions") or obj_txt.endswith(".RouterFunctions"):
+                return True
+        cur = _unwrapped_java_node(cur.child_by_field_name("object"))
+    return False
+
+
+def _extract_webflux_predicate_routes(
+    pred_node: Node, source_bytes: bytes
+) -> list[tuple[str, Node]]:
+    """Extract ``(HTTP_METHOD, path_expr_node)`` pairs from a WebFlux RequestPredicate."""
+    pairs: list[tuple[str, Node]] = []
+    path_nodes: list[Node] = []
+    http_methods: list[str] = []
+    stack: list[Node] = [pred_node]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "method_invocation":
+            mn = cur.child_by_field_name("name")
+            mname = _get_node_text(mn, source_bytes).strip() if mn is not None else ""
+            args = _arg_nodes(cur)
+            if mname in _WEBFLUX_HTTP_VERBS and args:
+                pairs.append((mname, args[0]))
+            elif mname == "path" and args:
+                path_nodes.append(args[0])
+            elif mname == "method" and args:
+                verb = _parse_vertx_http_method(args[0], source_bytes)
+                if verb:
+                    http_methods.append(verb)
+        stack.extend(reversed(cur.named_children))
+    for pnode in path_nodes:
+        if http_methods:
+            for verb in http_methods:
+                pairs.append((verb, pnode))
+        else:
+            pairs.append(("ANY", pnode))
+    return pairs
+
+
+def _extract_webflux_routes(
+    root: Node,
+    source_bytes: bytes,
+    rel_path: str,
+    pkg_name: str,
+    *,
+    const_imports: dict[str, str],
+    wildcard_imports: list[str],
+    string_consts: dict[str, str],
+    columns: LineColumns,
+    entrypoints: list[dict[str, Any]],
+) -> None:
+    """Extract Spring WebFlux ``RouterFunctions.route(...)`` functional HTTP routes."""
+    seen: set[tuple[str, str, str, int]] = set()
+    stack: list[tuple[Node, str, str]] = [(root, "", "")]
+    while stack:
+        node, current_class, current_method = stack.pop()
+        next_class = current_class
+        next_method = current_method
+
+        if node.type in DECLARATION_KINDS:
+            name_node = node.child_by_field_name("name")
+            c_name = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+            prefix = current_class or pkg_name
+            next_class = f"{prefix}.{c_name}" if prefix else c_name
+        elif node.type == "method_declaration":
+            name_node = node.child_by_field_name("name")
+            m_name = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+            next_method = m_name
+        elif node.type == "method_invocation":
+            mn = node.child_by_field_name("name")
+            mname = _get_node_text(mn, source_bytes).strip() if mn is not None else ""
+            args = _arg_nodes(node)
+            extracted: list[tuple[str, Node]] = []
+            if mname in ("route", "andRoute") and len(args) >= 2:
+                extracted = _extract_webflux_predicate_routes(args[0], source_bytes)
+            elif (
+                mname in _WEBFLUX_HTTP_VERBS
+                and len(args) >= 2
+                and _is_webflux_builder_chain(node, source_bytes)
+            ):
+                extracted = [(mname, args[0])]
+
+            if extracted:
+                line = node.start_point[0] + 1
+                col = columns.col(node.start_point[0], node.start_point[1])
+                sym_fqname = (
+                    f"{current_class}.{current_method}"
+                    if (current_class and current_method)
+                    else (current_class or current_method)
+                )
+                for http_method, path_node in extracted:
+                    raw_expr = _get_node_text(path_node, source_bytes).strip()
+                    resolved = _eval_string_expr(
+                        raw_expr,
+                        string_consts=string_consts,
+                        file_imports=const_imports,
+                        wildcard_imports=wildcard_imports,
+                        pkg_name=pkg_name,
+                        current_class=current_class,
+                    )
+                    if resolved is None:
+                        continue
+                    norm_path = resolved if resolved.startswith("/") else f"/{resolved}"
+                    dedup_key = (http_method, norm_path, sym_fqname, line)
+                    if dedup_key in seen:
+                        continue
+                    seen.add(dedup_key)
+                    entrypoints.append(
+                        {
+                            "kind": "http",
+                            "name": current_method or "routerFunction",
+                            "method": http_method,
+                            "route_or_trigger": norm_path,
+                            "file_path": rel_path,
+                            "line": line,
+                            "col": col,
+                            "symbol_fqname": sym_fqname,
+                            "auth_symbols_json": "[]",
+                        }
+                    )
+
+        stack.extend((child, next_class, next_method) for child in reversed(node.children))
+
+
+def _collect_unit_controller_hierarchy(
+    parsed_files: list[tuple[str, bytes, Node, str]],
+    string_consts: dict[str, str],
+    known_fqnames: set[str],
+    known_names: dict[str, str],
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Collect class-level ``@RequestMapping`` base paths and superclass links across a unit."""
+    class_base_paths: dict[str, list[str]] = {}
+    class_superclass: dict[str, str] = {}
+
+    for _, source_bytes, root, pkg_name in parsed_files:
+        const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
+
+        stack: list[tuple[Node, str]] = [(root, "")]
+        while stack:
+            node, current_class = stack.pop()
+            next_class = current_class
+            if node.type in DECLARATION_KINDS:
+                name_node = node.child_by_field_name("name")
+                c_name = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+                prefix = current_class or pkg_name
+                next_class = f"{prefix}.{c_name}" if prefix else c_name
+
+                for ch in node.children:
+                    if ch.type == "superclass":
+                        raw_sup = _get_node_text(ch, source_bytes).strip()
+                        raw_sup = re.sub(r"^extends\s+", "", raw_sup).strip()
+                        raw_sup = re.sub(r"<.*>$", "", raw_sup, flags=re.DOTALL).strip()
+                        if raw_sup:
+                            if "." in raw_sup:
+                                head, rest = raw_sup.split(".", 1)
+                                if raw_sup in known_fqnames:
+                                    resolved_sup = raw_sup
+                                elif (
+                                    current_class and f"{current_class}.{raw_sup}" in known_fqnames
+                                ):
+                                    resolved_sup = f"{current_class}.{raw_sup}"
+                                elif head in const_imports:
+                                    resolved_sup = f"{const_imports[head]}.{rest}"
+                                elif pkg_name and f"{pkg_name}.{raw_sup}" in known_fqnames:
+                                    resolved_sup = f"{pkg_name}.{raw_sup}"
+                                else:
+                                    wc_match = next(
+                                        (
+                                            f"{wc}.{raw_sup}"
+                                            for wc in wildcard_imports
+                                            if f"{wc}.{raw_sup}" in known_fqnames
+                                        ),
+                                        None,
+                                    )
+                                    resolved_sup = wc_match or raw_sup
+                            elif current_class and f"{current_class}.{raw_sup}" in known_fqnames:
+                                resolved_sup = f"{current_class}.{raw_sup}"
+                            elif raw_sup in const_imports:
+                                resolved_sup = const_imports[raw_sup]
+                            elif pkg_name and f"{pkg_name}.{raw_sup}" in known_fqnames:
+                                resolved_sup = f"{pkg_name}.{raw_sup}"
+                            else:
+                                wc_match = next(
+                                    (
+                                        f"{wc}.{raw_sup}"
+                                        for wc in wildcard_imports
+                                        if f"{wc}.{raw_sup}" in known_fqnames
+                                    ),
+                                    None,
+                                )
+                                resolved_sup = wc_match or known_names.get(
+                                    raw_sup, f"{pkg_name}.{raw_sup}" if pkg_name else raw_sup
+                                )
+                            class_superclass[next_class] = resolved_sup
+
+                _, declarations = _get_modifiers_and_annotations(node, source_bytes)
+                paths_for_class: list[str] = []
+                for ann in declarations:
+                    ann_match = re.search(
+                        r"@RequestMapping\b(?:\s*\((.*)\))?", ann, flags=re.DOTALL
+                    )
+                    if ann_match:
+                        paths = _annotation_paths(
+                            ann_match.group(1) or "",
+                            string_consts=string_consts,
+                            file_imports=const_imports,
+                            wildcard_imports=wildcard_imports,
+                            pkg_name=pkg_name,
+                            current_class=next_class,
+                        )
+                        for p in paths:
+                            norm = p.rstrip("/")
+                            if norm not in paths_for_class:
+                                paths_for_class.append(norm)
+                if paths_for_class:
+                    class_base_paths[next_class] = paths_for_class
+
+            stack.extend((child, next_class) for child in reversed(node.children))
+
+    return class_base_paths, class_superclass
+
+
+def _resolve_class_base_paths(
+    class_fqname: str,
+    class_base_paths: dict[str, list[str]],
+    class_superclass: dict[str, str],
+) -> list[str]:
+    """Return own or inherited ``@RequestMapping`` base paths for ``class_fqname``."""
+    cur: str | None = class_fqname
+    visited: set[str] = set()
+    while cur and cur not in visited:
+        visited.add(cur)
+        if cur in class_base_paths:
+            return class_base_paths[cur]
+        cur = class_superclass.get(cur)
+    return [""]
+
+
 def _split_top_level(text: str, sep: str) -> list[str]:
     """Split ``text`` on ``sep`` outside string/char literals and brackets."""
     parts: list[str] = []
@@ -792,11 +1055,11 @@ def _split_top_level(text: str, sep: str) -> list[str]:
     return parts
 
 
-def _extract_path_expr(annotation_args: str) -> str:
-    """Extract the value/path/positional expression from Spring annotation args."""
+def _extract_path_exprs(annotation_args: str) -> list[str]:
+    """Extract all value/path/positional expressions from Spring annotation args."""
     args = annotation_args.strip()
     if not args:
-        return ""
+        return []
     parts = _split_top_level(args, ",")
     expr = ""
     for part in parts:
@@ -807,12 +1070,18 @@ def _extract_path_expr(annotation_args: str) -> str:
     if not expr:
         first = parts[0].strip()
         if not first or _split_top_level(first, "=") != [first]:
-            return ""
+            return []
         expr = first
     if expr.startswith("{") and expr.endswith("}"):
         inner = _split_top_level(expr[1:-1], ",")
-        expr = inner[0].strip() if inner else ""
-    return expr
+        return [item.strip() for item in inner if item.strip()]
+    return [expr] if expr else []
+
+
+def _extract_path_expr(annotation_args: str) -> str:
+    """Extract the first value/path/positional expression from Spring annotation args."""
+    exprs = _extract_path_exprs(annotation_args)
+    return exprs[0] if exprs else ""
 
 
 def _unquote_java_string(token: str) -> str | None:
@@ -1026,6 +1295,34 @@ def _collect_unit_string_consts(
     return string_consts
 
 
+def _annotation_paths(
+    annotation_args: str,
+    *,
+    string_consts: dict[str, str] | None = None,
+    file_imports: dict[str, str] | None = None,
+    wildcard_imports: list[str] | tuple[str, ...] = (),
+    pkg_name: str = "",
+    current_class: str = "",
+) -> list[str]:
+    """Read all route paths from literal, array, constant reference, or '+' concatenation."""
+    exprs = _extract_path_exprs(annotation_args)
+    if not exprs:
+        return []
+    out: list[str] = []
+    for expr in exprs:
+        resolved = _eval_string_expr(
+            expr,
+            string_consts=string_consts or {},
+            file_imports=file_imports or {},
+            wildcard_imports=wildcard_imports,
+            pkg_name=pkg_name,
+            current_class=current_class,
+        )
+        if resolved is not None and resolved not in out:
+            out.append(resolved)
+    return out
+
+
 def _annotation_path(
     annotation_args: str,
     *,
@@ -1036,18 +1333,15 @@ def _annotation_path(
     current_class: str = "",
 ) -> str:
     """Read a route path from a literal, constant reference, or '+' concatenation."""
-    expr = _extract_path_expr(annotation_args)
-    if not expr:
-        return ""
-    resolved = _eval_string_expr(
-        expr,
-        string_consts=string_consts or {},
-        file_imports=file_imports or {},
+    paths = _annotation_paths(
+        annotation_args,
+        string_consts=string_consts,
+        file_imports=file_imports,
         wildcard_imports=wildcard_imports,
         pkg_name=pkg_name,
         current_class=current_class,
     )
-    return resolved or ""
+    return paths[0] if paths else ""
 
 
 def _annotation_methods(annotation_args: str) -> list[str]:
@@ -2682,6 +2976,12 @@ class JavaPlugin(LanguagePlugin):
             parsed_files.append((rel_path, source_bytes, tree.root_node, pkg_name))
 
         string_consts = _collect_unit_string_consts(parsed_files)
+        class_base_paths, class_superclass = _collect_unit_controller_hierarchy(
+            parsed_files,
+            string_consts,
+            known_fqnames,
+            known_names,
+        )
         method_return_types, method_return_elem_types = _collect_unit_method_return_types(
             parsed_files,
             known_fqnames,
@@ -2710,6 +3010,8 @@ class JavaPlugin(LanguagePlugin):
                 string_consts=string_consts,
                 method_return_types=method_return_types,
                 method_return_elem_types=method_return_elem_types,
+                class_base_paths=class_base_paths,
+                class_superclass=class_superclass,
             )
 
         return IndexResult(
@@ -2824,6 +3126,8 @@ class JavaPlugin(LanguagePlugin):
         string_consts: dict[str, str] | None = None,
         method_return_types: dict[str, str] | None = None,
         method_return_elem_types: dict[str, str] | None = None,
+        class_base_paths: dict[str, list[str]] | None = None,
+        class_superclass: dict[str, str] | None = None,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
@@ -2884,13 +3188,13 @@ class JavaPlugin(LanguagePlugin):
             source_bytes=source_bytes,
         )
 
-        walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
-            (root, "", "", [], {})
+        walk_stack: list[tuple[Node, str, list[str], list[str], dict[str, Any]]] = [
+            (root, "", [""], [], {})
         ]
         while walk_stack:
-            node, current_class, current_base_path, current_auth, class_ctx = walk_stack.pop()
+            node, current_class, current_base_paths, current_auth, class_ctx = walk_stack.pop()
             child_class = current_class
-            child_base_path = current_base_path
+            child_base_paths = current_base_paths
             child_auth = current_auth
             child_ctx = class_ctx
 
@@ -2901,24 +3205,35 @@ class JavaPlugin(LanguagePlugin):
                 prefix = current_class or pkg_name
                 child_class = f"{prefix}.{c_name}" if prefix else c_name
                 _, declarations = _get_modifiers_and_annotations(node, source_bytes)
-                child_base_path = ""
+                child_base_paths = [""]
                 child_auth = []
                 child_ctx = _class_entry_context(node, source_bytes, declarations, child_class)
-                for ann in declarations:
-                    ann_match = re.search(
-                        r"@RequestMapping\b(?:\s*\((.*)\))?", ann, flags=re.DOTALL
+                if class_base_paths is not None:
+                    child_base_paths = _resolve_class_base_paths(
+                        child_class, class_base_paths, class_superclass or {}
                     )
-                    if ann_match:
-                        path = _annotation_path(
-                            ann_match.group(1) or "",
-                            string_consts=string_consts,
-                            file_imports=const_imports,
-                            wildcard_imports=wildcard_imports,
-                            pkg_name=pkg_name,
-                            current_class=child_class,
+                else:
+                    local_base_paths: list[str] = []
+                    for ann in declarations:
+                        ann_match = re.search(
+                            r"@RequestMapping\b(?:\s*\((.*)\))?", ann, flags=re.DOTALL
                         )
-                        if path:
-                            child_base_path = path.rstrip("/")
+                        if ann_match:
+                            paths = _annotation_paths(
+                                ann_match.group(1) or "",
+                                string_consts=string_consts,
+                                file_imports=const_imports,
+                                wildcard_imports=wildcard_imports,
+                                pkg_name=pkg_name,
+                                current_class=child_class,
+                            )
+                            for p in paths:
+                                norm = p.rstrip("/")
+                                if norm not in local_base_paths:
+                                    local_base_paths.append(norm)
+                    if local_base_paths:
+                        child_base_paths = local_base_paths
+                for ann in declarations:
                     if _is_guard_annotation(ann):
                         child_auth.append(ann)
 
@@ -3000,6 +3315,7 @@ class JavaPlugin(LanguagePlugin):
                     *method_guards,
                 ]
 
+                seen_method_routes: set[tuple[str, str]] = set()
                 for ann in annotations:
                     spring_match = re.search(
                         r"@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b(?:\((.*)\))?",
@@ -3010,7 +3326,7 @@ class JavaPlugin(LanguagePlugin):
                         ann_type = spring_match.group(1)
                         ann_args = spring_match.group(2) or ""
 
-                        # Determine HTTP method
+                        # Determine HTTP methods
                         method_map = {
                             "GetMapping": "GET",
                             "PostMapping": "POST",
@@ -3018,14 +3334,18 @@ class JavaPlugin(LanguagePlugin):
                             "DeleteMapping": "DELETE",
                             "PatchMapping": "PATCH",
                         }
-                        http_method = method_map.get(ann_type, "ALL")
                         if ann_type == "RequestMapping":
                             declared_methods = _annotation_methods(ann_args)
-                            if declared_methods:
-                                http_method = ",".join(declared_methods)
+                            http_methods = (
+                                list(dict.fromkeys(declared_methods))
+                                if declared_methods
+                                else ["ALL"]
+                            )
+                        else:
+                            http_methods = [method_map[ann_type]]
 
-                        # Extract route path
-                        route_path = _annotation_path(
+                        # Extract route paths
+                        route_paths = _annotation_paths(
                             ann_args,
                             string_consts=string_consts,
                             file_imports=const_imports,
@@ -3033,22 +3353,30 @@ class JavaPlugin(LanguagePlugin):
                             pkg_name=pkg_name,
                             current_class=current_class,
                         )
+                        if not route_paths:
+                            route_paths = [""]
 
-                        full_route = _join_route(current_base_path, route_path)
-
-                        entrypoints.append(
-                            {
-                                "kind": "http",
-                                "name": m_name,
-                                "method": http_method,
-                                "route_or_trigger": full_route,
-                                "file_path": rel_path,
-                                "line": m_line,
-                                "col": m_col,
-                                "symbol_fqname": m_fqname,
-                                "auth_symbols_json": json.dumps(auth_symbols),
-                            }
-                        )
+                        for base_path in current_base_paths:
+                            for route_path in route_paths:
+                                full_route = _join_route(base_path, route_path)
+                                for http_method in http_methods:
+                                    route_key = (http_method, full_route)
+                                    if route_key in seen_method_routes:
+                                        continue
+                                    seen_method_routes.add(route_key)
+                                    entrypoints.append(
+                                        {
+                                            "kind": "http",
+                                            "name": m_name,
+                                            "method": http_method,
+                                            "route_or_trigger": full_route,
+                                            "file_path": rel_path,
+                                            "line": m_line,
+                                            "col": m_col,
+                                            "symbol_fqname": m_fqname,
+                                            "auth_symbols_json": json.dumps(auth_symbols),
+                                        }
+                                    )
 
                 if not is_test:
                     self._collect_non_spring_entrypoints(
@@ -3063,8 +3391,21 @@ class JavaPlugin(LanguagePlugin):
                     )
 
             walk_stack.extend(
-                (child, child_class, child_base_path, child_auth, child_ctx)
+                (child, child_class, child_base_paths, child_auth, child_ctx)
                 for child in reversed(node.children)
+            )
+
+        if not is_test and _has_webflux_server_import(root, source_bytes):
+            _extract_webflux_routes(
+                root,
+                source_bytes,
+                rel_path,
+                pkg_name,
+                const_imports=const_imports,
+                wildcard_imports=wildcard_imports,
+                string_consts=string_consts or {},
+                columns=columns,
+                entrypoints=entrypoints,
             )
 
         if not is_test and _has_vertx_web_import(root, source_bytes):
