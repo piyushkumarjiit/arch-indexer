@@ -300,3 +300,67 @@ def test_ts_fastify_interface_return_type_reach(tmp_path: Path) -> None:
         )
     finally:
         store.close()
+
+
+def test_ts_fastify_decorate_test_file_does_not_overwrite_prod(tmp_path: Path) -> None:
+    """Test-file fastify.decorate mocks must not overwrite production factory mappings."""
+    repo = tmp_path / "repo"
+    (repo / "src" / "repositories").mkdir(parents=True)
+    (repo / "src" / "plugins").mkdir(parents=True)
+    (repo / "src" / "routes").mkdir(parents=True)
+    (repo / "test" / "routes").mkdir(parents=True)
+
+    (repo / "package.json").write_text(
+        '{"name": "fastify-app", "dependencies": {"fastify": "^4.0.0"}}\n'
+    )
+    (repo / "src" / "repositories" / "tasks.ts").write_text(
+        "export function createRepository() {\n"
+        "  return {\n"
+        "    async getAll() {\n"
+        "      return [];\n"
+        "    },\n"
+        "  };\n"
+        "}\n"
+    )
+    (repo / "src" / "plugins" / "di.ts").write_text(
+        "import fp from 'fastify-plugin';\n"
+        "import { createRepository } from '../repositories/tasks';\n"
+        "export default fp(async (fastify: any) => {\n"
+        "  fastify.decorate('tasksRepository', createRepository());\n"
+        "});\n"
+    )
+    (repo / "src" / "routes" / "tasks.ts").write_text(
+        "import { FastifyInstance } from 'fastify';\n"
+        "export default async function tasksRoutes(fastify: FastifyInstance) {\n"
+        "  fastify.get('/tasks', async () => {\n"
+        "    return fastify.tasksRepository.getAll();\n"
+        "  });\n"
+        "}\n"
+    )
+    (repo / "test" / "routes" / "tasks.test.ts").write_text(
+        "function createMockRepository() {\n"
+        "  return {\n"
+        "    async getAll() {\n"
+        "      return ['mock'];\n"
+        "    },\n"
+        "  };\n"
+        "}\n"
+        "export function setupTest(fastify: any) {\n"
+        "  fastify.decorate('tasksRepository', createMockRepository());\n"
+        "}\n"
+    )
+
+    cache_dir = tmp_path / "cache"
+    docs_dir = tmp_path / "docs"
+    rc = run_index(repo, offline=True, force_full=True, cache_dir=cache_dir, docs_dir=str(docs_dir))
+    assert rc in (0, 2)
+
+    store = IndexStore.from_repo(repo, cache_dir_override=cache_dir)
+    try:
+        reach = query_reach(store.conn, "src.repositories.tasks.createRepository.getAll")
+        assert any(
+            ch["entrypoint"]["route_or_trigger"] == "/tasks" and ch["entrypoint"]["method"] == "GET"
+            for ch in reach["chains"]
+        )
+    finally:
+        store.close()

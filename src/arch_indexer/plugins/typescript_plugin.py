@@ -1325,12 +1325,16 @@ def _collect_fastify_decorated_factories(
     barrel_resolver: Callable[[str, str, str], str | None] | None,
     cjs_defaults: _CjsDefaultResolver | None,
     singleton_classes: dict[str, str] | None,
+    *,
+    include_tests: bool = False,
 ) -> dict[str, str]:
     """Scan unit files for ``fastify.decorate('<prop>', factoryFn(...))`` and
     ``interface FastifyInstance { <prop>: ReturnType<typeof factoryFn>; }``.
     """
     decorated: dict[str, str] = {}
     for rel_path, module_name, source_bytes, tree in parsed_files:
+        if not include_tests and is_test_path_for_entrypoints(rel_path):
+            continue
         if b"decorate" not in source_bytes and b"FastifyInstance" not in source_bytes:
             continue
         curr_dir = os.path.dirname(rel_path)
@@ -3912,9 +3916,6 @@ class TypeScriptPlugin(LanguagePlugin):
                                 **extras(child),
                             }
                         )
-                        _collect_factory_object_methods(
-                            child, fqname, source_bytes, rel_path, symbols, extras
-                        )
                         if body is not None:
                             stack.append((body, fqname, False))
 
@@ -3940,9 +3941,6 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "decorators_json": "[]",
                                 **extras(child),
                             }
-                        )
-                        _collect_factory_object_methods(
-                            child, fqname, source_bytes, rel_path, symbols, extras
                         )
 
                 elif child.type in ("function_declaration", "generator_function_declaration"):
@@ -4415,6 +4413,7 @@ class TypeScriptPlugin(LanguagePlugin):
             _barrel_resolver,
             cjs_defaults,
             singleton_classes,
+            include_tests=include_tests,
         )
         express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
         express_export_aliases: dict[tuple[str, str], str] = {}
