@@ -131,6 +131,36 @@ ROUTER_MOUNT_ATTRS = frozenset(
         "add_subapp",
     }
 )
+_SERVICE_HOOK_MAP: dict[str, tuple[str, ...]] = {
+    "create": ("to_model_on_create",),
+    "create_many": ("to_model_on_create",),
+    "update": ("to_model_on_update",),
+    "update_many": ("to_model_on_update",),
+    "upsert": ("to_model_on_upsert",),
+    "upsert_many": ("to_model_on_upsert",),
+}
+
+
+def _is_repository_service_class(class_fq: str, resolver: _Resolver) -> bool:
+    """Return True when ``class_fq`` inherits from an advanced_alchemy RepositoryService."""
+    visited: set[str] = set()
+    queue = [class_fq]
+    for _ in range(6):
+        if not queue:
+            break
+        next_q: list[str] = []
+        for cur in queue:
+            if cur in visited:
+                continue
+            visited.add(cur)
+            leaf = cur.rsplit(".", 1)[-1]
+            if leaf.endswith(("RepositoryService", "RepositoryReadService")):
+                return True
+            next_q.extend(b for b in resolver.class_bases(cur) if b not in visited)
+        queue = next_q
+    return False
+
+
 _FLASK_RESTX_RESOURCE_TARGETS = frozenset(
     {
         "flask_restx.Resource",
@@ -521,6 +551,7 @@ class _ImportMap:
         self.by_project: dict[str, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
         self.unique: dict[str, str] = {}
         self.src_root_by_path: dict[str, tuple[str, ...]] = {}
+        self.extra_pythonpaths: dict[str, list[tuple[str, ...]]] = {}
 
     @classmethod
     def build(
@@ -545,6 +576,35 @@ class _ImportMap:
             root_len = len(project.split("/")) if project else 0
             src_root = tuple(path_parts[root_len : len(path_parts) - len(imp_parts)])
             result.src_root_by_path[record["path"]] = src_root
+            if project not in result.extra_pythonpaths:
+                extra_paths: list[tuple[str, ...]] = []
+                proj_dir = repo_root / project if project else repo_root
+                pyproject = proj_dir / "pyproject.toml"
+                if pyproject.is_file():
+                    try:
+                        pdata = tomllib.loads(
+                            pyproject.read_text(encoding="utf-8", errors="replace")
+                        )
+                    except (OSError, tomllib.TOMLDecodeError):
+                        pdata = {}
+                    tool = pdata.get("tool") if isinstance(pdata, dict) else None
+                    if isinstance(tool, dict):
+                        pytest_ini = (
+                            tool.get("pytest", {}).get("ini_options")
+                            if isinstance(tool.get("pytest"), dict)
+                            else None
+                        )
+                        raw_pp = (
+                            pytest_ini.get("pythonpath") if isinstance(pytest_ini, dict) else None
+                        )
+                        if isinstance(raw_pp, str):
+                            raw_pp = [raw_pp]
+                        if isinstance(raw_pp, list):
+                            for entry in raw_pp:
+                                norm = _norm_src_root(entry)
+                                if norm and norm not in extra_paths:
+                                    extra_paths.append(norm)
+                result.extra_pythonpaths[project] = extra_paths
             for i in range(1, len(imp_parts) + 1):
                 name = ".".join(imp_parts[:i])
                 target = ".".join(stored_parts[: offset + i])
@@ -587,6 +647,11 @@ class _ImportMap:
             target = self.unique.get(".".join(parts[:i]))
             if target is not None:
                 return ".".join([target, *parts[i:]])
+        for rel_dir in self.extra_pythonpaths.get(project, ()):
+            for i in range(len(parts), 0, -1):
+                targets = own.get(".".join([*rel_dir, *parts[:i]]))
+                if targets:
+                    return ".".join([targets[0][0], *parts[i:]])
         return dotted
 
 
@@ -1867,6 +1932,10 @@ def _gather_module_facts(
                     for c in superclasses_node.named_children:
                         if c.type in ("identifier", "attribute"):
                             bases.append(_get_node_text(c, source_bytes))
+                        elif c.type == "subscript":
+                            val = c.child_by_field_name("value")
+                            if val is not None and val.type in ("identifier", "attribute"):
+                                bases.append(_get_node_text(val, source_bytes))
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
                 cls_decs = _decorator_wrapper_names(node, source_bytes, class_level=True)
@@ -4786,6 +4855,21 @@ class PythonPlugin(LanguagePlugin):
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:
                         return member_fq
+                    for hook_name in _SERVICE_HOOK_MAP.get(attr_name, ()):
+                        if _is_repository_service_class(recv_cls, resolver):
+                            hook_fq = resolver.resolve_class_member(
+                                recv_cls, hook_name, known_fqnames
+                            )
+                            if hook_fq is not None:
+                                return hook_fq
+                elif recv_text == "super()" and class_fq is not None:
+                    for hook_name in _SERVICE_HOOK_MAP.get(attr_name, ()):
+                        if _is_repository_service_class(class_fq, resolver):
+                            hook_fq = resolver.resolve_class_member(
+                                class_fq, hook_name, known_fqnames
+                            )
+                            if hook_fq is not None:
+                                return hook_fq
             return resolve_symbol_fqname(fn_text, scopes, default=fn_text)
 
         def record_import(raw_symbol: str, local_name: str, line: int, col: int) -> None:
@@ -5286,6 +5370,61 @@ class PythonPlugin(LanguagePlugin):
                     dependency_refs: set[tuple[int, int, str]] = set()
 
                     for dec_node in decorator_nodes:
+                        dec_expr = next(
+                            (c for c in dec_node.named_children if c.type != "comment"), None
+                        )
+                        dec_call = (
+                            dec_expr if dec_expr is not None and dec_expr.type == "call" else None
+                        )
+                        dec_fn = (
+                            dec_call.child_by_field_name("function")
+                            if dec_call is not None
+                            else dec_expr
+                        )
+                        if dec_fn is not None:
+                            dec_fn_text = re.sub(r"\s+", "", _get_node_text(dec_fn, source_bytes))
+                            dec_head, dec_sep, dec_tail = dec_fn_text.partition(".")
+                            dec_mod_facts = resolver.facts(module_name)
+                            dec_bindings = dec_mod_facts.bindings if dec_mod_facts else {}
+                            if dec_sep:
+                                bound_head = dec_bindings.get(dec_head) or file_imports.get(
+                                    dec_head, ""
+                                )
+                                resolved_dec = f"{bound_head}.{dec_tail}" if bound_head else ""
+                            else:
+                                resolved_dec = dec_bindings.get(dec_fn_text) or file_imports.get(
+                                    dec_fn_text, ""
+                                )
+                            if resolved_dec == "litestar_queues.task" or (
+                                resolved_dec.startswith("litestar_queues.")
+                                and resolved_dec.endswith(".task")
+                            ):
+                                task_name = (
+                                    (
+                                        _first_positional_string_arg(dec_call, source_bytes)
+                                        or _get_call_kwarg_string(dec_call, source_bytes, ("name",))
+                                    )
+                                    if dec_call is not None
+                                    else None
+                                ) or func_name
+                                cron_expr = (
+                                    _get_call_kwarg_string(dec_call, source_bytes, ("cron",))
+                                    if dec_call is not None
+                                    else None
+                                )
+                                add_entrypoint(
+                                    {
+                                        "kind": "cron" if cron_expr else "queue_consumer",
+                                        "name": func_name,
+                                        "method": None,
+                                        "route_or_trigger": cron_expr or task_name,
+                                        "file_path": rel_path,
+                                        "line": func_line,
+                                        "symbol_fqname": func_fqname,
+                                        "auth_symbols_json": "[]",
+                                    }
+                                )
+                                continue
                         split = _split_decorator(dec_node, source_bytes)
                         if split is None or split[1] not in ROUTE_LIKE_ATTRS:
                             continue
