@@ -112,6 +112,8 @@ export function FlowsDrawer({
   chunks,
   searchIndex,
   descriptions,
+  loadingChunks = false,
+  chunkError = null,
   onStartFlow,
   onSelectNode,
   onClose,
@@ -121,6 +123,8 @@ export function FlowsDrawer({
   chunks: Record<string, PartChunk>;
   searchIndex: SearchTuple[] | null;
   descriptions: DescriptionsData | null;
+  loadingChunks?: boolean;
+  chunkError?: string | null;
   onStartFlow: (flowId: string, partId: string) => void;
   onSelectNode: (nodeId: string) => void;
   onClose: () => void;
@@ -132,10 +136,6 @@ export function FlowsDrawer({
   const [minHops, setMinHops] = useState(0);
 
   const items = useMemo(() => buildExplorerItems(overview, chunks, searchIndex, descriptions), [overview, chunks, searchIndex, descriptions]);
-  const loadingChunks = useMemo(
-    () => Boolean(overview?.parts.some((p) => overview.chunks?.[p.id] && !chunks[p.id])),
-    [overview, chunks],
-  );
   const methods = useMemo(() => Array.from(new Set(items.map((i) => i.method).filter(Boolean))).sort(), [items]);
   const dataStores = useMemo(() => Array.from(new Set(items.map((i) => i.dataStore).filter(Boolean))).sort(), [items]);
   const filtered = useMemo(() => {
@@ -186,10 +186,17 @@ export function FlowsDrawer({
         </div>
       </div>
       <div className="arch-flows-drawer-list" data-testid="flows-drawer-list">
-        {filtered.length === 0 ? (
-          <div className="arch-flows-drawer-empty">
-            {loadingChunks ? "Loading part details..." : "No matching routes or flows."}
+        {chunkError && (
+          <div className="arch-flows-drawer-empty" role="alert" data-testid="flows-drawer-error">
+            Failed to load part details: {chunkError}
           </div>
+        )}
+        {filtered.length === 0 ? (
+          !chunkError && (
+            <div className="arch-flows-drawer-empty">
+              {loadingChunks ? "Loading part details..." : "No matching routes or flows."}
+            </div>
+          )
         ) : (
           filtered.map((item) => (
             <button key={item.key} type="button" className="arch-flows-drawer-item" data-testid="flows-drawer-item" onClick={() => (item.flowId ? onStartFlow(item.flowId, item.partId) : onSelectNode(item.entryId))}>

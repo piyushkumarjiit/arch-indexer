@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useViewerStore } from "./state/store";
 import type { OverviewData, PartChunk } from "./types/bundle";
 import {
@@ -118,6 +118,8 @@ export function App() {
   const navigateToNodeId = useViewerStore((s) => s.navigateToNodeId);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [drawerLoadingChunks, setDrawerLoadingChunks] = useState(false);
+  const [drawerChunkError, setDrawerChunkError] = useState<string | null>(null);
 
   // Cross-part callee rows resolve entrypoint labels and parts from the search
   // index, so load it as soon as the Inspector or FlowsDrawer is shown.
@@ -127,13 +129,39 @@ export function App() {
   }, [inspectorOpen, flowsDrawerOpen, overview, ensureSearchIndex]);
 
   useEffect(() => {
-    if (!flowsDrawerOpen || !overview) return;
-    const loaded = useViewerStore.getState().chunks;
-    for (const part of overview.parts) {
-      if (!loaded[part.id] && overview.chunks?.[part.id]) {
-        void ensurePartLoaded(part.id);
-      }
+    if (!flowsDrawerOpen || !overview) {
+      setDrawerLoadingChunks(false);
+      return;
     }
+    const loaded = useViewerStore.getState().chunks;
+    const pendingParts = overview.parts.filter(
+      (part) => !loaded[part.id] && overview.chunks?.[part.id],
+    );
+    if (pendingParts.length === 0) {
+      setDrawerLoadingChunks(false);
+      setDrawerChunkError(null);
+      return;
+    }
+    let cancelled = false;
+    setDrawerLoadingChunks(true);
+    setDrawerChunkError(null);
+    void Promise.allSettled(pendingParts.map((part) => ensurePartLoaded(part.id))).then(
+      (results) => {
+        if (cancelled) return;
+        setDrawerLoadingChunks(false);
+        const failed = results.some(
+          (r) => r.status === "rejected" || (r.status === "fulfilled" && r.value === null),
+        );
+        if (failed) {
+          setDrawerChunkError(
+            useViewerStore.getState().chunkError ?? "Failed to load part details.",
+          );
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [flowsDrawerOpen, overview, ensurePartLoaded]);
 
   useEffect(() => {
@@ -529,6 +557,8 @@ export function App() {
           chunks={chunks}
           searchIndex={searchIndex}
           descriptions={descriptions}
+          loadingChunks={drawerLoadingChunks}
+          chunkError={drawerChunkError}
           onStartFlow={(fid, pid) => void startFlow(fid, pid)}
           onSelectNode={(id) => void navigateToNodeId(id)}
           onClose={() => toggleFlowsDrawer(false)}

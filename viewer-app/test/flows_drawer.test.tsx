@@ -138,4 +138,44 @@ describe("FlowsDrawer (U-3)", () => {
     expect(items()).toHaveLength(1);
     expect(items()[0].textContent).toContain("/health");
   });
+
+  it("leaves loading state and shows an error when chunk loading fails", async () => {
+    const overviewWithChunks: OverviewData = {
+      ...overview,
+      chunks: { "part:api": { file: "part_api.js", bytes: 100, sha256: "" } },
+    };
+    useViewerStore.getState().initFromOverview(overviewWithChunks);
+    useViewerStore.setState({ searchIndex });
+
+    const originalCreateElement = document.createElement.bind(document);
+    const createElSpy = vi.spyOn(document, "createElement").mockImplementation((tagName: string) => {
+      const el = originalCreateElement(tagName);
+      if (tagName.toLowerCase() === "script") {
+        queueMicrotask(() => {
+          el.onerror?.(new Event("error"));
+        });
+      }
+      return el;
+    });
+
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => { root!.render(<App />); });
+
+      await act(async () => { container!.querySelector<HTMLButtonElement>('[data-testid="overview-explore-flows"]')!.click(); });
+
+      const authSel = container.querySelector<HTMLSelectElement>('[data-testid="flows-filter-auth"]')!;
+      await act(async () => { setVal(authSel, "auth"); });
+
+      const drawer = container.querySelector('[data-testid="flows-drawer"]')!;
+      expect(drawer.textContent).not.toContain("Loading part details...");
+      const errEl = container.querySelector('[data-testid="flows-drawer-error"]');
+      expect(errEl).not.toBeNull();
+      expect(errEl!.textContent).toContain("Failed to load");
+    } finally {
+      createElSpy.mockRestore();
+    }
+  });
 });
