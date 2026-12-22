@@ -4667,7 +4667,9 @@ class PythonPlugin(LanguagePlugin):
             else:
                 res = resolver.resolve_dotted(target)
                 if res is None or res[0] not in ("internal", "module"):
-                    res = resolver.resolve_django_symbol(module_name, local_name)
+                    mod_facts = resolver.facts(module_name)
+                    if mod_facts is not None:
+                        res = resolver.resolve_django_module(raw_symbol, mod_facts)
                 if res is not None and res[0] == "internal":
                     cand = f"{res[1]}.{res[2]}" if res[2] else res[1]
                     if cand not in known_fqnames and res[2]:

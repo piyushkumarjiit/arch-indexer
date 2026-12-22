@@ -408,7 +408,7 @@ q2 = QueueConfig(tasks=ADD_TASKS)
 
 
 def test_root_package_prefixed_import_resolves_call_edges(tmp_path: Path) -> None:
-    """Root-package-prefixed imports resolve via local_name in a stripped-root Django layout."""
+    """Root-package-prefixed imports resolve via resolve_django_module without shadowing external refs."""
     repo = tmp_path / "repo"
     (repo / "archivebox" / "api").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
@@ -425,6 +425,11 @@ def test_root_package_prefixed_import_resolves_call_edges(tmp_path: Path) -> Non
         """\
 import archivebox.api.auth as auth_mod
 from archivebox.api.auth import login
+from third_party import helper
+
+
+def helper() -> None:
+    pass
 
 
 def handle() -> None:
@@ -433,10 +438,25 @@ def handle() -> None:
 """,
         encoding="utf-8",
     )
+    (repo / "archivebox" / "consumer.py").write_text(
+        """\
+import archivebox.views as v
+
+
+def call_local() -> None:
+    from archivebox.api.auth import login
+
+    login()
+    v.handle()
+""",
+        encoding="utf-8",
+    )
 
     paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
     edges = _call_edges(paths.index_db)
     assert ("views.handle", "api.auth.login") in edges
+    assert ("consumer.call_local", "api.auth.login") in edges
+    assert ("consumer.call_local", "views.handle") in edges
     with IndexStore(paths.index_db) as store:
         imp_targets = {
             r[0]
@@ -444,5 +464,14 @@ def handle() -> None:
                 'SELECT symbol_fqname FROM "references" WHERE ref_kind = \'import\''
             ).fetchall()
         }
+        unresolved_imports = {
+            r[0]
+            for r in store.conn.execute(
+                "SELECT raw_symbol FROM unresolved_refs WHERE ref_kind = 'import'"
+            ).fetchall()
+        }
     assert "api.auth.login" in imp_targets
     assert "api.auth" in imp_targets
+    assert "views" in imp_targets
+    assert "views.helper" not in imp_targets
+    assert "third_party.helper" in unresolved_imports
