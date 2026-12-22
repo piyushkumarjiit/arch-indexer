@@ -266,3 +266,64 @@ func main() {
     assert ("GET", "/direct") in by_route
     assert "apis.RequireAuth" in json.loads(by_route[("GET", "/admin/list")]["auth_symbols_json"])
     assert "apis.RequireAuth" in json.loads(by_route[("GET", "/direct")]["auth_symbols_json"])
+
+
+def test_non_pocketbase_internal_router_package_not_misclassified(tmp_path: Path) -> None:
+    repo = tmp_path / "chi_internal_router"
+    repo.mkdir()
+    (repo / "go.mod").write_text(
+        "module example.com/chiapp\n\ngo 1.23\n\nrequire github.com/go-chi/chi/v5 v5.1.0\n",
+        encoding="utf-8",
+    )
+    (repo / "router").mkdir()
+    (repo / "router" / "router.go").write_text(
+        """package router
+
+import "github.com/go-chi/chi/v5"
+
+type Router struct {
+\tchi.Router
+}
+
+func NewRouter() *Router {
+\treturn &Router{Router: chi.NewRouter()}
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+\t"net/http"
+
+\t"example.com/chiapp/router"
+\t"github.com/go-chi/chi/v5"
+)
+
+func getHealth(w http.ResponseWriter, r *http.Request) {}
+func getUsers(w http.ResponseWriter, r *http.Request)  {}
+func postItem(w http.ResponseWriter, r *http.Request)  {}
+
+func mountExtra(r *router.Router) {
+\tr.Post("/items", postItem)
+}
+
+func main() {
+\tr := router.NewRouter()
+\tr.Get("/health", getHealth)
+\tr.Route("/api", func(sub chi.Router) {
+\t\tsub.Get("/users", getUsers)
+\t})
+\tmountExtra(r)
+}
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_go_repo(repo)
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("GET", "/health") in by_route
+    assert ("GET", "/api/users") in by_route
+    assert ("POST", "/items") in by_route
+
