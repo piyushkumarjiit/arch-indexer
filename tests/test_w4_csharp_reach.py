@@ -6,6 +6,7 @@ from pathlib import Path
 
 from arch_indexer.cli import main
 from arch_indexer.reach import query_reach
+from arch_indexer.synthetic import build_synthetic_symbols
 
 
 def _index_repo(repo: Path, cache: Path) -> sqlite3.Connection:
@@ -190,3 +191,94 @@ def test_minimal_api_static_endpoints_class_and_multi_program_no_collision(tmp_p
         routes = {c["entrypoint"]["route_or_trigger"] for c in reach.get("chains", [])}
         assert "/orders/{id}" in routes
         assert "/orders/noop" not in routes
+
+
+def test_synthetic_blocks_skip_named_non_module_handlers() -> None:
+    files = [
+        {"path": "src/routes.rs", "module": "routes", "language": "rust", "line_count": 20},
+        {"path": "API/Endpoints.cs", "module": "API", "language": "csharp", "line_count": 30},
+    ]
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "list_users",
+            "file_path": "src/routes.rs",
+            "line": 3,
+            "col": 4,
+            "symbol_fqname": "crate.handlers.list_users",
+            "block_end_line": 3,
+        },
+        {
+            "kind": "http",
+            "name": "GET /items",
+            "file_path": "API/Endpoints.cs",
+            "line": 10,
+            "col": 8,
+            "symbol_fqname": "API.Endpoints.Map#L10",
+            "block_end_line": 14,
+        },
+    ]
+    synth = build_synthetic_symbols(files, entrypoints)
+    fqs = {row["fqname"] for row in synth}
+    assert "crate.handlers.list_users" not in fqs
+    assert "API.Endpoints.Map#L10" in fqs
+
+
+def test_csharp_untyped_lambda_param_shadows_field_without_false_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    api = repo / "API"
+    api.mkdir(parents=True)
+
+    (repo / "Shadow.sln").write_text(
+        _sln_entry("API", "API/API.csproj", "{11111111-1111-1111-1111-111111111111}"),
+        encoding="utf-8",
+    )
+    (api / "API.csproj").write_text(_csproj("Microsoft.NET.Sdk.Web", "API"), encoding="utf-8")
+    (api / "AccountsController.cs").write_text(
+        "using System;\n"
+        "using System.Collections.Generic;\n"
+        "using System.Linq;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace API;\n"
+        "public interface IAccountService\n"
+        "{\n"
+        "    string Get(Guid id);\n"
+        "}\n"
+        "public class AccountService : IAccountService\n"
+        "{\n"
+        "    public string Get(Guid id) => id.ToString();\n"
+        "}\n"
+        "[ApiController]\n"
+        '[Route("api/accounts")]\n'
+        "public class AccountsController : ControllerBase\n"
+        "{\n"
+        "    private readonly IAccountService account;\n"
+        "    public AccountsController(IAccountService account)\n"
+        "    {\n"
+        "        this.account = account;\n"
+        "    }\n"
+        '    [HttpGet("shadow-bare")]\n'
+        "    public IEnumerable<object> ShadowBare(IEnumerable<dynamic> items, Guid id)\n"
+        "    {\n"
+        "        return items.Select(account => account.Get(id));\n"
+        "    }\n"
+        '    [HttpGet("shadow-paren")]\n'
+        "    public IEnumerable<object> ShadowParen(IEnumerable<dynamic> items, Guid id)\n"
+        "    {\n"
+        "        return items.Select((account) => account.Get(id));\n"
+        "    }\n"
+        '    [HttpGet("real")]\n'
+        "    public IEnumerable<string> Real(IEnumerable<int> items, Guid id)\n"
+        "    {\n"
+        "        return items.Select(_ => account.Get(id));\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    with _index_repo(repo, tmp_path / "cache") as conn:
+        reach = query_reach(conn, "API.AccountService.Get")
+        routes = {c["entrypoint"]["route_or_trigger"] for c in reach.get("chains", [])}
+        assert "/api/accounts/real" in routes
+        assert "/api/accounts/shadow-bare" not in routes
+        assert "/api/accounts/shadow-paren" not in routes

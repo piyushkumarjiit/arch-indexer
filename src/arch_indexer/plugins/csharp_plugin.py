@@ -1003,12 +1003,27 @@ class CSharpPlugin(LanguagePlugin):
 
     @staticmethod
     def _bind_params(plist: Node | None, src: bytes, res_type: Any, env: dict[str, str]) -> None:
-        for p in plist.named_children if plist is not None else ():
+        if plist is None:
+            return
+        if plist.type in ("implicit_parameter", "identifier"):
+            pname = _text(plist, src).strip()
+            if pname:
+                env.pop(pname, None)
+            return
+        for p in plist.named_children:
             if p.type == "parameter":
                 pname = _text(p.child_by_field_name("name"), src).strip()
+                if not pname:
+                    continue
                 ptype = res_type(_text(p.child_by_field_name("type"), src))
-                if pname and ptype:
+                if ptype:
                     env[pname] = ptype
+                else:
+                    env.pop(pname, None)
+            elif p.type in ("implicit_parameter", "identifier"):
+                pname = _text(p, src).strip()
+                if pname:
+                    env.pop(pname, None)
 
     @staticmethod
     def _bind_var_decl(
@@ -1226,8 +1241,17 @@ class CSharpPlugin(LanguagePlugin):
             cur, cur_env = stack.pop()
             if cur.type in ("lambda_expression", "parenthesized_lambda_expression"):
                 child_env = dict(cur_env)
-                plist = cur.child_by_field_name("parameters") or next(
-                    (c for c in cur.named_children if c.type == "parameter_list"), None
+                plist = (
+                    cur.child_by_field_name("parameters")
+                    or cur.child_by_field_name("parameter")
+                    or next(
+                        (
+                            c
+                            for c in cur.named_children
+                            if c.type in ("parameter_list", "implicit_parameter")
+                        ),
+                        None,
+                    )
                 )
                 self._bind_params(plist, src, res_type, child_env)
                 stack.extend((ch, child_env) for ch in reversed(cur.children))
