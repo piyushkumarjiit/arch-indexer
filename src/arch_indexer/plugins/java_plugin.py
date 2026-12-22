@@ -1331,10 +1331,23 @@ _JAVA_LOCAL_CONTAINER_KINDS = (
 )
 
 
-def _match_java_binding(
+@dataclass(frozen=True, slots=True)
+class _JavaTypeCtx:
+    """Shared resolution context for Java expression, local, and field types."""
+
+    file_imports: dict[str, str]
+    pkg_name: str
+    known_fqnames: set[str]
+    known_prefixes: set[str]
+    known_names: dict[str, str]
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]]
+    method_return_types: dict[str, str]
+    method_return_elem_types: dict[str, str]
+    source_bytes: bytes
+
+
+def _extract_generic_elem_type(
     type_node: Node | None,
-    name_node: Node | None,
-    obj_key: str,
     file_imports: dict[str, str],
     pkg_name: str,
     known_fqnames: set[str],
@@ -1342,10 +1355,17 @@ def _match_java_binding(
     known_names: dict[str, str],
     source_bytes: bytes,
 ) -> str | None:
-    if name_node is None or _get_node_text(name_node, source_bytes).strip() != obj_key:
+    """Return the resolved first generic type argument of ``type_node`` if present."""
+    if type_node is None or type_node.type != "generic_type":
+        return None
+    type_args = next((c for c in type_node.named_children if c.type == "type_arguments"), None)
+    if type_args is None:
+        return None
+    first_arg = next((c for c in type_args.named_children), None)
+    if first_arg is None:
         return None
     resolved = _resolve_java_type(
-        type_node,
+        first_arg,
         file_imports,
         pkg_name,
         known_fqnames,
@@ -1355,32 +1375,202 @@ def _match_java_binding(
     )
     if resolved is not None:
         return resolved
-    declared = _strip_java_type_name(type_node, source_bytes)
-    return declared if declared and declared != "var" else None
+    return _strip_java_type_name(first_arg, source_bytes) or None
+
+
+def _collect_unit_method_return_types(
+    parsed_files: list[tuple[str, bytes, Node, str]],
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Collect declared method return types and generic element types across a unit."""
+    return_types: dict[str, str] = {}
+    return_elem_types: dict[str, str] = {}
+
+    for _rel_path, source_bytes, root, pkg_name in parsed_files:
+        file_imports: dict[str, str] = {}
+        for child in root.children:
+            if child.type == "import_declaration":
+                for c in child.children:
+                    if c.type in ("scoped_identifier", "identifier"):
+                        raw_sym = _get_node_text(c, source_bytes).strip()
+                        if raw_sym in known_fqnames or raw_sym in known_prefixes:
+                            file_imports[raw_sym.split(".")[-1]] = raw_sym
+
+        stack: list[tuple[Node, str]] = [(root, pkg_name)]
+        while stack:
+            current, scope = stack.pop()
+            for child in current.children:
+                if child.type in DECLARATION_KINDS:
+                    name_node = child.child_by_field_name("name")
+                    if name_node is None:
+                        continue
+                    c_name = _get_node_text(name_node, source_bytes).strip()
+                    child_scope = f"{scope}.{c_name}" if scope else c_name
+                    body_node = child.child_by_field_name("body")
+                    if body_node is not None:
+                        stack.append((body_node, child_scope))
+                elif child.type == "method_declaration":
+                    name_node = child.child_by_field_name("name")
+                    type_node = child.child_by_field_name("type")
+                    if name_node is None or type_node is None or type_node.type == "void_type":
+                        continue
+                    m_name = _get_node_text(name_node, source_bytes).strip()
+                    if not m_name:
+                        continue
+                    fq = f"{scope}.{m_name}" if scope else m_name
+                    ret_type = _resolve_java_type(
+                        type_node,
+                        file_imports,
+                        pkg_name,
+                        known_fqnames,
+                        known_prefixes,
+                        known_names,
+                        source_bytes,
+                    )
+                    if ret_type is None:
+                        stripped = _strip_java_type_name(type_node, source_bytes)
+                        if stripped and stripped != "void":
+                            ret_type = stripped
+                    if ret_type:
+                        return_types[fq] = ret_type
+                    elem_type = _extract_generic_elem_type(
+                        type_node,
+                        file_imports,
+                        pkg_name,
+                        known_fqnames,
+                        known_prefixes,
+                        known_names,
+                        source_bytes,
+                    )
+                    if elem_type:
+                        return_elem_types[fq] = elem_type
+    return return_types, return_elem_types
+
+
+def _collect_file_field_types(
+    root: Node,
+    pkg_name: str,
+    file_imports: dict[str, str],
+    known_fqnames: set[str],
+    known_prefixes: set[str],
+    known_names: dict[str, str],
+    source_bytes: bytes,
+) -> dict[str, dict[str, tuple[str | None, str | None]]]:
+    """Collect ``(field_type, elem_type)`` pairs scoped per declaring class."""
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]] = {}
+    stack: list[tuple[Node, str]] = [(root, "")]
+    while stack:
+        current, current_class = stack.pop()
+        for child in current.children:
+            if child.type in DECLARATION_KINDS:
+                name_node = child.child_by_field_name("name")
+                c_name = _get_node_text(name_node, source_bytes).strip() if name_node else ""
+                prefix = current_class or pkg_name
+                child_class = f"{prefix}.{c_name}" if prefix else c_name
+                body_node = child.child_by_field_name("body")
+                if body_node is not None:
+                    stack.append((body_node, child_class))
+            elif child.type == "field_declaration" and current_class:
+                type_node = child.child_by_field_name("type")
+                resolved_type = _resolve_java_type(
+                    type_node,
+                    file_imports,
+                    pkg_name,
+                    known_fqnames,
+                    known_prefixes,
+                    known_names,
+                    source_bytes,
+                )
+                if resolved_type is None:
+                    resolved_type = _strip_java_type_name(type_node, source_bytes)
+                elem_type = _extract_generic_elem_type(
+                    type_node,
+                    file_imports,
+                    pkg_name,
+                    known_fqnames,
+                    known_prefixes,
+                    known_names,
+                    source_bytes,
+                )
+                if resolved_type or elem_type:
+                    cls_fields = fields_by_class.setdefault(current_class, {})
+                    for decl in child.named_children:
+                        if decl.type == "variable_declarator":
+                            vname_node = decl.child_by_field_name("name")
+                            if vname_node is not None:
+                                vname = _get_node_text(vname_node, source_bytes).strip()
+                                if vname:
+                                    cls_fields[vname] = (resolved_type or None, elem_type)
+    return fields_by_class
+
+
+def _lookup_scoped_field_type(
+    fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]],
+    current_class: str,
+    pkg_name: str,
+    field_name: str,
+) -> tuple[str | None, str | None]:
+    """Look up ``(field_type, elem_type)`` in ``current_class`` or its enclosing classes."""
+    cls = current_class
+    while cls:
+        cls_fields = fields_by_class.get(cls)
+        if cls_fields is not None and field_name in cls_fields:
+            return cls_fields[field_name]
+        if "." not in cls:
+            break
+        cls = cls.rsplit(".", 1)[0]
+        if pkg_name and cls == pkg_name:
+            break
+    return None, None
+
+
+def _match_java_binding(
+    type_node: Node | None,
+    name_node: Node | None,
+    obj_key: str,
+    ctx: _JavaTypeCtx,
+) -> tuple[str | None, str | None, bool]:
+    if name_node is None or _get_node_text(name_node, ctx.source_bytes).strip() != obj_key:
+        return None, None, False
+    resolved = _resolve_java_type(
+        type_node,
+        ctx.file_imports,
+        ctx.pkg_name,
+        ctx.known_fqnames,
+        ctx.known_prefixes,
+        ctx.known_names,
+        ctx.source_bytes,
+    )
+    elem_type = _extract_generic_elem_type(
+        type_node,
+        ctx.file_imports,
+        ctx.pkg_name,
+        ctx.known_fqnames,
+        ctx.known_prefixes,
+        ctx.known_names,
+        ctx.source_bytes,
+    )
+    if resolved is not None:
+        return resolved, elem_type, True
+    declared = _strip_java_type_name(type_node, ctx.source_bytes)
+    if declared and declared != "var":
+        return declared, elem_type, True
+    return None, elem_type, True
 
 
 def _resolve_local_receiver_type(
     call_node: Node,
     obj_key: str,
-    file_imports: dict[str, str],
-    pkg_name: str,
-    known_fqnames: set[str],
-    known_prefixes: set[str],
-    known_names: dict[str, str],
-    source_bytes: bytes,
-) -> str | None:
-    def match(type_node: Node | None, name_node: Node | None) -> str | None:
-        return _match_java_binding(
-            type_node,
-            name_node,
-            obj_key,
-            file_imports,
-            pkg_name,
-            known_fqnames,
-            known_prefixes,
-            known_names,
-            source_bytes,
-        )
+    current_class: str,
+    ctx: _JavaTypeCtx,
+    depth: int = 0,
+) -> tuple[str | None, str | None, bool]:
+    def resolve_var_init(val_node: Node | None) -> tuple[str | None, str | None]:
+        if val_node is None or depth >= 6:
+            return None, None
+        return _resolve_expr_type(val_node, current_class, ctx, depth=depth + 1)
 
     def contains(container: Node | None) -> bool:
         return (
@@ -1398,16 +1588,25 @@ def _resolve_local_receiver_type(
                     and child.end_byte <= call_node.start_byte
                 ):
                     type_node = child.child_by_field_name("type")
+                    is_var = _strip_java_type_name(type_node, ctx.source_bytes) == "var"
                     for decl in reversed(child.named_children):
                         if decl.type == "variable_declarator":
-                            matched = match(type_node, decl.child_by_field_name("name"))
-                            if matched is not None:
-                                return matched
+                            matched_t, matched_elem, found = _match_java_binding(
+                                type_node, decl.child_by_field_name("name"), obj_key, ctx
+                            )
+                            if found:
+                                if matched_t is None and is_var:
+                                    matched_t, matched_elem = resolve_var_init(
+                                        decl.child_by_field_name("value")
+                                    )
+                                return matched_t, matched_elem, True
         elif cur.type == "enhanced_for_statement":
             if contains(cur.child_by_field_name("body")):
-                matched = match(cur.child_by_field_name("type"), cur.child_by_field_name("name"))
-                if matched is not None:
-                    return matched
+                matched_t, matched_elem, found = _match_java_binding(
+                    cur.child_by_field_name("type"), cur.child_by_field_name("name"), obj_key, ctx
+                )
+                if found:
+                    return matched_t, matched_elem, True
         elif cur.type == "try_with_resources_statement":
             resources = cur.child_by_field_name("resources")
             if resources is not None and (
@@ -1415,23 +1614,186 @@ def _resolve_local_receiver_type(
             ):
                 for res in reversed(resources.named_children):
                     if res.type == "resource" and res.end_byte <= call_node.start_byte:
-                        matched = match(
-                            res.child_by_field_name("type"), res.child_by_field_name("name")
+                        type_node = res.child_by_field_name("type")
+                        matched_t, matched_elem, found = _match_java_binding(
+                            type_node, res.child_by_field_name("name"), obj_key, ctx
                         )
-                        if matched is not None:
-                            return matched
+                        if found:
+                            if (
+                                matched_t is None
+                                and _strip_java_type_name(type_node, ctx.source_bytes) == "var"
+                            ):
+                                matched_t, matched_elem = resolve_var_init(
+                                    res.child_by_field_name("value")
+                                )
+                            return matched_t, matched_elem, True
         elif cur.type in _JAVA_METHOD_SCOPE_KINDS:
             params = cur.child_by_field_name("parameters")
             if params is not None:
-                for param in params.named_children:
-                    if param.type == "formal_parameter":
-                        matched = match(
-                            param.child_by_field_name("type"), param.child_by_field_name("name")
+                if params.type == "identifier":
+                    if _get_node_text(params, ctx.source_bytes).strip() == obj_key:
+                        inferred = _infer_lambda_param_type(
+                            cur, current_class, ctx, depth=depth + 1
                         )
-                        if matched is not None:
-                            return matched
+                        return inferred, None, True
+                elif params.type == "inferred_parameters":
+                    for param in params.named_children:
+                        if _get_node_text(param, ctx.source_bytes).strip() == obj_key:
+                            return None, None, True
+                else:
+                    for param in params.named_children:
+                        if param.type == "formal_parameter":
+                            matched_t, matched_elem, found = _match_java_binding(
+                                param.child_by_field_name("type"),
+                                param.child_by_field_name("name"),
+                                obj_key,
+                                ctx,
+                            )
+                            if found:
+                                return matched_t, matched_elem, True
         cur = cur.parent
-    return None
+    return None, None, False
+
+
+def _infer_lambda_param_type(
+    lambda_node: Node,
+    current_class: str,
+    ctx: _JavaTypeCtx,
+    depth: int,
+) -> str | None:
+    """Infer single-parameter lambda type from its enclosing stream/Optional receiver."""
+    if depth >= 6:
+        return None
+    arg_list = lambda_node.parent
+    if arg_list is None or arg_list.type != "argument_list":
+        return None
+    outer_call = arg_list.parent
+    if outer_call is None or outer_call.type != "method_invocation":
+        return None
+    recv = outer_call.child_by_field_name("object")
+    if recv is None:
+        return None
+    _, elem_t = _resolve_expr_type(recv, current_class, ctx, depth=depth + 1)
+    return elem_t
+
+
+def _resolve_expr_type(
+    expr_node: Node | None,
+    current_class: str,
+    ctx: _JavaTypeCtx,
+    depth: int = 0,
+) -> tuple[str | None, str | None]:
+    """Resolve ``(type_fqname, generic_elem_fqname)`` for a Java receiver or initializer."""
+    if expr_node is None or depth > 6:
+        return None, None
+    node = _unwrapped_java_node(expr_node)
+    if node is None:
+        return None, None
+
+    if node.type in ("cast_expression", "object_creation_expression"):
+        t_node = node.child_by_field_name("type")
+        resolved = _resolve_java_type(
+            t_node,
+            ctx.file_imports,
+            ctx.pkg_name,
+            ctx.known_fqnames,
+            ctx.known_prefixes,
+            ctx.known_names,
+            ctx.source_bytes,
+        )
+        if resolved is None and node.type == "object_creation_expression":
+            resolved = _strip_java_type_name(t_node, ctx.source_bytes) or None
+        elem_t = _extract_generic_elem_type(
+            t_node,
+            ctx.file_imports,
+            ctx.pkg_name,
+            ctx.known_fqnames,
+            ctx.known_prefixes,
+            ctx.known_names,
+            ctx.source_bytes,
+        )
+        return resolved, elem_t
+
+    if node.type == "this":
+        return (current_class or None), None
+
+    if node.type == "identifier":
+        ident = _get_node_text(node, ctx.source_bytes).strip()
+        if not ident:
+            return None, None
+        local_t, local_elem, found_local = _resolve_local_receiver_type(
+            node, ident, current_class, ctx, depth=depth + 1
+        )
+        if found_local:
+            return local_t, local_elem
+        field_t, field_elem = _lookup_scoped_field_type(
+            ctx.fields_by_class, current_class, ctx.pkg_name, ident
+        )
+        if field_t is not None or field_elem is not None:
+            return field_t, field_elem
+        if ident in ctx.file_imports:
+            return ctx.file_imports[ident], None
+        if ctx.pkg_name:
+            cand = f"{ctx.pkg_name}.{ident}"
+            if cand in ctx.known_fqnames or cand in ctx.known_prefixes:
+                return cand, None
+        if ident[:1].isupper() and ident in ctx.known_names:
+            return ctx.known_names[ident], None
+        return None, None
+
+    if node.type == "field_access":
+        text = _get_node_text(node, ctx.source_bytes).strip()
+        if text.startswith("this."):
+            f_name = text[5:]
+            return _lookup_scoped_field_type(
+                ctx.fields_by_class, current_class, ctx.pkg_name, f_name
+            )
+        if text in ctx.known_fqnames or text in ctx.known_prefixes:
+            return text, None
+        return None, None
+
+    if node.type == "scoped_identifier":
+        text = _get_node_text(node, ctx.source_bytes).strip()
+        if text in ctx.known_fqnames or text in ctx.known_prefixes:
+            return text, None
+        return None, None
+
+    if node.type == "method_invocation":
+        m_name_node = node.child_by_field_name("name")
+        m_name = _get_node_text(m_name_node, ctx.source_bytes).strip() if m_name_node else ""
+        obj_node = node.child_by_field_name("object")
+        if m_name in ("stream", "parallelStream") and obj_node is not None:
+            _, obj_elem = _resolve_expr_type(obj_node, current_class, ctx, depth=depth + 1)
+            return None, obj_elem
+        target_fq = _resolve_invocation_fqname(node, current_class, ctx, depth=depth + 1)
+        return ctx.method_return_types.get(target_fq), ctx.method_return_elem_types.get(target_fq)
+
+    return None, None
+
+
+def _resolve_invocation_fqname(
+    node: Node,
+    current_class: str,
+    ctx: _JavaTypeCtx,
+    depth: int = 0,
+) -> str:
+    """Resolve the target ``symbol_fqname`` for a ``method_invocation`` node."""
+    name_node = node.child_by_field_name("name")
+    m_name = _get_node_text(name_node, ctx.source_bytes).strip() if name_node else ""
+    if not m_name:
+        return ""
+    obj_node = node.child_by_field_name("object")
+    if obj_node is not None:
+        recv_type, _ = _resolve_expr_type(obj_node, current_class, ctx, depth=depth)
+        if recv_type:
+            return f"{recv_type}.{m_name}"
+        obj_text = _get_node_text(obj_node, ctx.source_bytes).strip()
+        return f"{obj_text}.{m_name}"
+    if current_class:
+        return f"{current_class}.{m_name}"
+    if m_name in ctx.known_names:
+        return ctx.known_names[m_name]
+    return m_name
 
 
 class JavaPlugin(LanguagePlugin):
@@ -2320,6 +2682,12 @@ class JavaPlugin(LanguagePlugin):
             parsed_files.append((rel_path, source_bytes, tree.root_node, pkg_name))
 
         string_consts = _collect_unit_string_consts(parsed_files)
+        method_return_types, method_return_elem_types = _collect_unit_method_return_types(
+            parsed_files,
+            known_fqnames,
+            known_prefixes,
+            known_names,
+        )
 
         for rel_path, source_bytes, root, pkg_name in parsed_files:
             spans = _annotation_spans(root, LineColumns(source_bytes))
@@ -2340,6 +2708,8 @@ class JavaPlugin(LanguagePlugin):
                 facts,
                 include_tests=include_tests,
                 string_consts=string_consts,
+                method_return_types=method_return_types,
+                method_return_elem_types=method_return_elem_types,
             )
 
         return IndexResult(
@@ -2452,29 +2822,22 @@ class JavaPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
         string_consts: dict[str, str] | None = None,
+        method_return_types: dict[str, str] | None = None,
+        method_return_elem_types: dict[str, str] | None = None,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
         const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
-        field_types: dict[str, str] = {}
         columns = LineColumns(source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
+        ret_types = method_return_types or {}
+        ret_elem_types = method_return_elem_types or {}
 
-        walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
-            (root, "", "", [], {})
-        ]
-        while walk_stack:
-            node, current_class, current_base_path, current_auth, class_ctx = walk_stack.pop()
-            child_class = current_class
-            child_base_path = current_base_path
-            child_auth = current_auth
-            child_ctx = class_ctx
-
-            # 1. Imports
-            if node.type == "import_declaration":
-                line = node.start_point[0] + 1
-                col = node.start_point[1]
-                for c in node.children:
+        for child in root.children:
+            if child.type == "import_declaration":
+                line = child.start_point[0] + 1
+                col = child.start_point[1]
+                for c in child.children:
                     if c.type in ("scoped_identifier", "identifier"):
                         raw_sym = _get_node_text(c, source_bytes).strip()
                         simple_name = raw_sym.split(".")[-1]
@@ -2500,8 +2863,39 @@ class JavaPlugin(LanguagePlugin):
                                 }
                             )
 
-            # 2. Class tracking
-            elif node.type in DECLARATION_KINDS:
+        fields_by_class = _collect_file_field_types(
+            root,
+            pkg_name,
+            file_imports,
+            known_fqnames,
+            known_prefixes,
+            known_names,
+            source_bytes,
+        )
+        type_ctx = _JavaTypeCtx(
+            file_imports=file_imports,
+            pkg_name=pkg_name,
+            known_fqnames=known_fqnames,
+            known_prefixes=known_prefixes,
+            known_names=known_names,
+            fields_by_class=fields_by_class,
+            method_return_types=ret_types,
+            method_return_elem_types=ret_elem_types,
+            source_bytes=source_bytes,
+        )
+
+        walk_stack: list[tuple[Node, str, str, list[str], dict[str, Any]]] = [
+            (root, "", "", [], {})
+        ]
+        while walk_stack:
+            node, current_class, current_base_path, current_auth, class_ctx = walk_stack.pop()
+            child_class = current_class
+            child_base_path = current_base_path
+            child_auth = current_auth
+            child_ctx = class_ctx
+
+            # 1. Class tracking
+            if node.type in DECLARATION_KINDS:
                 name_node = node.child_by_field_name("name")
                 c_name = _get_node_text(name_node, source_bytes) if name_node else ""
                 prefix = current_class or pkg_name
@@ -2528,89 +2922,50 @@ class JavaPlugin(LanguagePlugin):
                     if _is_guard_annotation(ann):
                         child_auth.append(ann)
 
-            elif node.type == "field_declaration":
-                type_node = node.child_by_field_name("type")
-                resolved_type = _resolve_java_type(
-                    type_node,
-                    file_imports,
-                    pkg_name,
-                    known_fqnames,
-                    known_prefixes,
-                    known_names,
-                    source_bytes,
-                )
-                if resolved_type is None:
-                    resolved_type = _strip_java_type_name(type_node, source_bytes)
-                if resolved_type:
-                    for decl in node.named_children:
-                        if decl.type == "variable_declarator":
-                            vname_node = decl.child_by_field_name("name")
-                            if vname_node is not None:
-                                vname = _get_node_text(vname_node, source_bytes).strip()
-                                if vname:
-                                    field_types[vname] = resolved_type
-
-            # 3. Method Calls
+            # 3. Method Calls & Method References
             elif node.type == "method_invocation":
                 name_node = node.child_by_field_name("name")
                 line = node.start_point[0] + 1
                 col = node.start_point[1]
                 if name_node:
-                    m_name = _get_node_text(name_node, source_bytes).strip()
-                    target_fqname = m_name
+                    target_fqname = _resolve_invocation_fqname(node, current_class, type_ctx)
+                    references.append(
+                        {
+                            "symbol_fqname": target_fqname,
+                            "file_path": rel_path,
+                            "line": line,
+                            "col": col,
+                            "ref_kind": "call",
+                        }
+                    )
 
-                    obj_node = node.child_by_field_name("object")
-                    if obj_node:
-                        unwrapped = obj_node
-                        while unwrapped.type == "parenthesized_expression":
-                            inner = next((c for c in unwrapped.named_children), None)
-                            if inner is None:
-                                break
-                            unwrapped = inner
-                        cast_type = (
-                            _resolve_java_type(
-                                unwrapped.child_by_field_name("type"),
-                                file_imports,
-                                pkg_name,
-                                known_fqnames,
-                                known_prefixes,
-                                known_names,
-                                source_bytes,
-                            )
-                            if unwrapped.type == "cast_expression"
-                            else None
-                        )
-                        obj_text = _get_node_text(obj_node, source_bytes).strip()
-                        obj_key = obj_text[5:] if obj_text.startswith("this.") else obj_text
-                        local_type = (
-                            None
-                            if obj_text.startswith("this.")
-                            else _resolve_local_receiver_type(
-                                node,
-                                obj_key,
-                                file_imports,
-                                pkg_name,
-                                known_fqnames,
-                                known_prefixes,
-                                known_names,
-                                source_bytes,
-                            )
-                        )
-                        if cast_type is not None:
-                            target_fqname = f"{cast_type}.{m_name}"
-                        elif obj_text in file_imports:
-                            target_fqname = f"{file_imports[obj_text]}.{m_name}"
-                        elif local_type is not None:
-                            target_fqname = f"{local_type}.{m_name}"
-                        elif obj_key in field_types:
-                            target_fqname = f"{field_types[obj_key]}.{m_name}"
+            elif node.type == "method_reference":
+                line = node.start_point[0] + 1
+                col = node.start_point[1]
+                recv_node: Node | None = None
+                method_node: Node | None = None
+                seen_sep = False
+                for ch in node.children:
+                    if ch.type == "::":
+                        seen_sep = True
+                        continue
+                    if not seen_sep:
+                        if ch.type in ("this", "super") or ch.is_named:
+                            recv_node = ch
+                    elif method_node is None and ch.type == "identifier":
+                        method_node = ch
+                        break
+                if method_node is not None and recv_node is not None and recv_node.type != "super":
+                    m_name = _get_node_text(method_node, source_bytes).strip()
+                    if recv_node.type == "this":
+                        target_fqname = f"{current_class}.{m_name}" if current_class else m_name
+                    else:
+                        recv_type, _ = _resolve_expr_type(recv_node, current_class, type_ctx)
+                        if recv_type:
+                            target_fqname = f"{recv_type}.{m_name}"
                         else:
-                            target_fqname = f"{obj_text}.{m_name}"
-                    elif current_class:
-                        target_fqname = f"{current_class}.{m_name}"
-                    elif m_name in known_names:
-                        target_fqname = known_names[m_name]
-
+                            recv_text = _get_node_text(recv_node, source_bytes).strip()
+                            target_fqname = f"{recv_text}.{m_name}"
                     references.append(
                         {
                             "symbol_fqname": target_fqname,
