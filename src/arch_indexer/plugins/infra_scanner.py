@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import yaml
 
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
+from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import (
     get_repo_files,
     is_config_binding_file,
@@ -479,11 +480,35 @@ def _yaml_get(doc: dict[str, Any], path: tuple[str, ...]) -> Any:
     return cur
 
 
+def _raw_gateway_path(raw: str) -> str:
+    """Normalize a Spring Cloud Gateway Path predicate while preserving ``/**`` globs."""
+    cleaned = _unwrap_spring_env(raw).strip().strip("\"'")
+    if not cleaned or cleaned == "/":
+        return "/"
+    return "/" + cleaned.lstrip("/")
+
+
+def _find_gateway_route_line(lines: list[str], route_id: str, raw_path: str) -> int:
+    """Best-effort 1-based line lookup for a Spring Cloud Gateway route in YAML."""
+    if route_id:
+        id_pat = re.compile(rf"\bid\s*:\s*['\"]?{re.escape(route_id)}['\"]?(?:\s|$)")
+        for idx, line in enumerate(lines, start=1):
+            if id_pat.search(line):
+                return idx
+    if raw_path:
+        for idx, line in enumerate(lines, start=1):
+            if raw_path in line:
+                return idx
+    return 1
+
+
 def _extract_spring_gateway_and_context_paths(
     rel_path: str,
     basename: str,
     content: str,
     lines: list[str],
+    *,
+    entrypoints_out: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
     lower = basename.lower()
@@ -526,22 +551,28 @@ def _extract_spring_gateway_and_context_paths(
                 for route in routes:
                     if not isinstance(route, dict):
                         continue
+                    route_id = str(route.get("id") or "").strip()
                     target_service = (
                         _target_service_from_uri(str(route["uri"])) if route.get("uri") else None
                     )
                     paths: list[str] = []
+                    raw_paths: list[str] = []
                     for pred in route.get("predicates") or []:
                         if isinstance(pred, str) and "=" in pred:
                             pname, parg = pred.split("=", 1)
                             if pname.strip().lower() == "path":
-                                paths.extend(_norm_prefix(p) for p in parg.split(",") if p.strip())
+                                for p in parg.split(","):
+                                    if p.strip():
+                                        paths.append(_norm_prefix(p))
+                                        raw_paths.append(_raw_gateway_path(p))
                         elif isinstance(pred, dict) and str(pred.get("name", "")).lower() == "path":
                             args = pred.get("args")
                             if isinstance(args, dict):
                                 for v in args.values():
-                                    paths.extend(
-                                        _norm_prefix(p) for p in str(v).split(",") if p.strip()
-                                    )
+                                    for p in str(v).split(","):
+                                        if p.strip():
+                                            paths.append(_norm_prefix(p))
+                                            raw_paths.append(_raw_gateway_path(p))
                     strip_prefix = 0
                     rewrite_regex: str | None = None
                     replacement: str | None = None
@@ -568,6 +599,7 @@ def _extract_spring_gateway_and_context_paths(
                                     rewrite_regex, replacement = rx, rep
                     if not paths and rewrite_regex:
                         paths = [_prefix_from_regex(rewrite_regex)]
+                        raw_paths = list(paths)
                     for pfx in paths:
                         artifacts.append(
                             _gateway_artifact(
@@ -582,6 +614,24 @@ def _extract_spring_gateway_and_context_paths(
                                 target_service=target_service,
                             )
                         )
+                    if entrypoints_out is not None:
+                        sym_suffix = route_id or target_service or ""
+                        for raw_p in dict.fromkeys(raw_paths):
+                            line_no = _find_gateway_route_line(lines, route_id, raw_p)
+                            gw_fqname = f"spring.cloud.gateway.route:{sym_suffix or raw_p}"
+                            entrypoints_out.append(
+                                {
+                                    "kind": "http",
+                                    "name": route_id or raw_p,
+                                    "method": "ANY",
+                                    "route_or_trigger": raw_p,
+                                    "file_path": rel_path,
+                                    "line": line_no,
+                                    "col": 0,
+                                    "symbol_fqname": gw_fqname,
+                                    "auth_symbols_json": "[]",
+                                }
+                            )
     elif lower.endswith(".properties"):
         flat_keys = {".".join(k) for k in _CONTEXT_PATH_KEYS}
         for idx, raw_line in enumerate(lines, start=1):
@@ -791,9 +841,10 @@ class InfraScanner(LanguagePlugin):
         include_tests: bool = False,
     ) -> IndexResult:
         """Extract infra artifacts from detected files."""
-        del symbol_context, definitions, include_tests
+        del symbol_context, definitions
         repo_root = unit.root_dir
         file_records: list[dict[str, Any]] = []
+        entrypoints: list[dict[str, Any]] = []
         infra_artifacts: list[dict[str, Any]] = []
 
         for full_path in unit.files:
@@ -1030,8 +1081,13 @@ class InfraScanner(LanguagePlugin):
 
             # 2c. Config scan (application*.{yml,yaml,properties}, .env.example, *.env.sample)
             elif is_config_binding_file(rel_path):
+                gw_entrypoints = (
+                    entrypoints if (include_tests or not is_test_path(rel_path)) else None
+                )
                 infra_artifacts.extend(
-                    _extract_spring_gateway_and_context_paths(rel_path, basename, content, lines)
+                    _extract_spring_gateway_and_context_paths(
+                        rel_path, basename, content, lines, entrypoints_out=gw_entrypoints
+                    )
                 )
 
                 def _append_binding(
@@ -1254,6 +1310,6 @@ class InfraScanner(LanguagePlugin):
             files=file_records,
             symbols=[],
             references=[],
-            entrypoints=[],
+            entrypoints=entrypoints,
             infra_artifacts=infra_artifacts,
         )

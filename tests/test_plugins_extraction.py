@@ -739,9 +739,13 @@ public class ArrayController {
             files=[p / "ArrayController.java"],
         )
         res = plugin.index_unit_tier2(unit)
-        eps = {e["name"]: e for e in res.entrypoints if e["kind"] == "http"}
-        assert eps["first"]["route_or_trigger"] == "/api/x"
-        assert eps["second"]["route_or_trigger"] == "/api/multi"
+        routes_by_name: dict[str, list[str]] = {}
+        for e in res.entrypoints:
+            if e["kind"] == "http":
+                routes_by_name.setdefault(e["name"], []).append(e["route_or_trigger"])
+        assert len(routes_by_name["first"]) == 2
+        assert set(routes_by_name["first"]) == {"/api/x", "/api/y"}
+        assert routes_by_name["second"] == ["/api/multi"]
 
 
 def test_typescript_express_and_axios_filtering():
@@ -1029,12 +1033,15 @@ public class Controller {
 }
 """,
     )
-    methods = {e["name"]: e["method"] for e in res.entrypoints if e["kind"] == "http"}
-    assert methods == {
-        "allMethods": "ALL",
-        "multiMethods": "POST,PUT",
-        "singleMethod": "PATCH",
-        "staticImportMethod": "POST",
+    methods_by_name: dict[str, list[str]] = {}
+    for e in res.entrypoints:
+        if e["kind"] == "http":
+            methods_by_name.setdefault(e["name"], []).append(e["method"])
+    assert methods_by_name == {
+        "allMethods": ["ALL"],
+        "multiMethods": ["POST", "PUT"],
+        "singleMethod": ["PATCH"],
+        "staticImportMethod": ["POST"],
     }
 
 
