@@ -173,3 +173,63 @@ urlpatterns = [
 
     eps = _index_django_files(tmp_path, [app_dir / "__init__.py", views_py, urls_py])
     assert [(e["route_or_trigger"], e["method"]) for e in eps] == [("/plain/", "ANY")]
+
+
+def test_django_fbv_urlconf_require_wrappers(tmp_path: Path) -> None:
+    """URLconf require_* wrappers override body heuristics and ANY fallback."""
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+
+    views_py = app_dir / "views.py"
+    views_py.write_text(
+        """\
+from django.http import HttpResponse
+
+
+def plain_handler(request):
+    return HttpResponse("ok")
+
+
+def branched_handler(request):
+    if request.method == "POST":
+        return HttpResponse("posted")
+    return HttpResponse("fallback")
+""",
+        encoding="utf-8",
+    )
+
+    urls_py = app_dir / "urls.py"
+    urls_py.write_text(
+        """\
+from django.contrib.auth.decorators import login_required
+from django.urls import path
+from django.views.decorators.http import (
+    require_GET,
+    require_POST,
+    require_http_methods,
+    require_safe,
+)
+from app import views
+
+urlpatterns = [
+    path("wrapped-post/", require_POST(views.plain_handler)),
+    path("wrapped-get/", require_GET(views.plain_handler)),
+    path("wrapped-safe/", require_safe(views.plain_handler)),
+    path("wrapped-multi/", require_http_methods(["POST", "PUT"])(views.plain_handler)),
+    path("wrapped-auth-post/", login_required(require_POST(views.branched_handler))),
+]
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_django_files(tmp_path, [app_dir / "__init__.py", views_py, urls_py])
+    by_route: dict[str, set[str]] = {}
+    for e in eps:
+        by_route.setdefault(e["route_or_trigger"], set()).add(e["method"])
+
+    assert by_route["/wrapped-post/"] == {"POST"}
+    assert by_route["/wrapped-get/"] == {"GET"}
+    assert by_route["/wrapped-safe/"] == {"GET", "HEAD"}
+    assert by_route["/wrapped-multi/"] == {"POST", "PUT"}
+    assert by_route["/wrapped-auth-post/"] == {"POST"}

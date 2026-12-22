@@ -1152,6 +1152,33 @@ _DJANGO_DECORATOR_METHODS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _extract_django_decorator_methods(expr: Node, source_bytes: bytes) -> list[str]:
+    """Extract HTTP methods from a Django decorator expression or URLconf wrapper."""
+    if expr.type == "call":
+        fn = expr.child_by_field_name("function")
+        short = _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] if fn else ""
+        if short in _DJANGO_DECORATOR_METHODS:
+            return list(_DJANGO_DECORATOR_METHODS[short])
+        if short == "require_http_methods":
+            arg0 = _get_call_kwarg(
+                expr, source_bytes, ("request_method_list",)
+            ) or _nth_positional_arg(expr, 0)
+            if arg0 is not None and arg0.type in ("list", "tuple", "set"):
+                methods: list[str] = []
+                for elem in arg0.named_children:
+                    lit = _extract_string_literal(elem, source_bytes)
+                    if lit and lit.strip().lower() in HTTP_VERB_ATTRS:
+                        up = lit.strip().upper()
+                        if up not in methods:
+                            methods.append(up)
+                return methods
+        return []
+    short = _get_node_text(expr, source_bytes).rsplit(".", 1)[-1]
+    if short in _DJANGO_DECORATOR_METHODS:
+        return list(_DJANGO_DECORATOR_METHODS[short])
+    return []
+
+
 def _extract_django_fbv_methods(func_node: Node, source_bytes: bytes) -> list[str]:
     """Infer handled HTTP methods for a Django FBV from decorators or ``request.method``."""
     parent = func_node.parent
@@ -1162,29 +1189,9 @@ def _extract_django_fbv_methods(func_node: Node, source_bytes: bytes) -> list[st
             dec_expr = next((c for c in dec.named_children if c.type != "comment"), None)
             if dec_expr is None:
                 continue
-            if dec_expr.type == "call":
-                fn = dec_expr.child_by_field_name("function")
-                short = _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] if fn else ""
-                if short in _DJANGO_DECORATOR_METHODS:
-                    return list(_DJANGO_DECORATOR_METHODS[short])
-                if short == "require_http_methods":
-                    arg0 = _get_call_kwarg(
-                        dec_expr, source_bytes, ("request_method_list",)
-                    ) or _nth_positional_arg(dec_expr, 0)
-                    if arg0 is not None and arg0.type in ("list", "tuple", "set"):
-                        methods: list[str] = []
-                        for elem in arg0.named_children:
-                            lit = _extract_string_literal(elem, source_bytes)
-                            if lit and lit.strip().lower() in HTTP_VERB_ATTRS:
-                                up = lit.strip().upper()
-                                if up not in methods:
-                                    methods.append(up)
-                        if methods:
-                            return methods
-            else:
-                short = _get_node_text(dec_expr, source_bytes).rsplit(".", 1)[-1]
-                if short in _DJANGO_DECORATOR_METHODS:
-                    return list(_DJANGO_DECORATOR_METHODS[short])
+            dec_methods = _extract_django_decorator_methods(dec_expr, source_bytes)
+            if dec_methods:
+                return dec_methods
 
     req_names = {"request"}
     params = func_node.child_by_field_name("parameters")
@@ -3214,6 +3221,7 @@ def _resolve_django_view(
     """Resolve a Django view function or CBV to ``(name, fqname, auth_symbols, methods)``."""
     curr = view_node
     auth_symbols: list[str] = []
+    wrapper_methods: list[str] = []
     for _ in range(6):
         if curr.type != "call":
             break
@@ -3236,6 +3244,8 @@ def _resolve_django_view(
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
             auth_symbols.append(fn_short)
+        if not wrapper_methods:
+            wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
 
     as_view_actions: list[str] = []
@@ -3258,7 +3268,12 @@ def _resolve_django_view(
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
         if as_view_target is not None and short in _DJANGO_CBV_DEFAULT_VERBS:
-            return short, target[1], auth_symbols, list(_DJANGO_CBV_DEFAULT_VERBS[short])
+            return (
+                short,
+                target[1],
+                auth_symbols,
+                wrapper_methods or list(_DJANGO_CBV_DEFAULT_VERBS[short]),
+            )
     if target is None or target[0] != "internal":
         return None
     target_mod, target_name = target[1], target[2]
@@ -3294,6 +3309,8 @@ def _resolve_django_view(
                 class_stack.append((base_target[1], base_target[2]))
     if as_view_actions:
         methods = as_view_actions
+    elif wrapper_methods:
+        methods = wrapper_methods
     elif is_cbv:
         methods = _cbv_class_verbs(target_mod, target_name, resolver)
     elif (
