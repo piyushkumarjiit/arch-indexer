@@ -549,9 +549,5 @@ func main() {
         definitions=(file_records, symbol_records),
     )
     assert ref_res.success
-    ep_map = {
-        (ep.get("method"), ep["route_or_trigger"]): ep["name"]
-        for ep in ref_res.entrypoints
-    }
+    ep_map = {(ep.get("method"), ep["route_or_trigger"]): ep["name"] for ep in ref_res.entrypoints}
     assert ep_map.get(("GET", "/ping")) == "Ping"
-
