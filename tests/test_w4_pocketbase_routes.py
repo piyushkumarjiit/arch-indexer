@@ -326,4 +326,3 @@ func main() {
     assert ("GET", "/health") in by_route
     assert ("GET", "/api/users") in by_route
     assert ("POST", "/items") in by_route
-
