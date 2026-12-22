@@ -112,7 +112,7 @@ def _norm_sym(sym: str | None) -> str:
 
 _CALL_WRAPPED = re.compile(r"^([\w.]*\w)\(([^()]*)\)$")
 _GO_FUNC_SUFFIX_RE = re.compile(r"\.func\d*$")
-_SYNTHETIC_HANDLER_RE = re.compile(r"(?:<module>#l(\d+)|^<block>:[^:]+:(\d+):)", re.I)
+_SYNTHETIC_HANDLER_RE = re.compile(r"(?:#l(\d+)(?:$|[^\d])|^<block>:[^:]+:(\d+):)", re.I)
 _ANON_KEY_HANDLER_RE = re.compile(
     r"(?:^|\.)anonymous(?:@([^:]+):(\d+))?$|<anonymous>|<inline>|<closure>|<lambda>",
     re.I,
