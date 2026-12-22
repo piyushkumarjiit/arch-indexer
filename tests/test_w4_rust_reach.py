@@ -194,3 +194,110 @@ def test_vec_is_not_transparent_wrapper() -> None:
     calls = [f for f in facts if f["kind"] == "call" and f["name_text"] == "items.run"]
     assert len(calls) == 1
     assert calls[0]["name_fqname"] is None
+
+
+def test_impl_on_wrapper_type_preserves_wrapper_fqname(tmp_path: Path) -> None:
+    conn = _index_repo(
+        tmp_path,
+        {
+            "Cargo.toml": '[package]\nname = "wrap_app"\nversion = "0.1.0"\n',
+            "src/lib.rs": (
+                "pub trait MyTrait { fn tag(&self); }\n"
+                "pub struct State<T>(pub T);\n"
+                "impl<T> State<T> {\n"
+                "    pub fn get(&self) -> &T { &self.0 }\n"
+                "}\n"
+                "pub struct Box<T>(pub T);\n"
+                "impl<T> MyTrait for Box<T> {\n"
+                "    fn tag(&self) {}\n"
+                "}\n"
+            ),
+        },
+    )
+    try:
+        symbols = {
+            r[0]
+            for r in conn.execute("SELECT fqname FROM symbols WHERE fqname LIKE 'wrap_app.%'")
+        }
+        assert "wrap_app.State.get" in symbols
+        assert "wrap_app.T.get" not in symbols
+        assert "wrap_app.Box.tag" in symbols
+        assert "wrap_app.T.tag" not in symbols
+        inherits = {
+            (r[0], r[1])
+            for r in conn.execute(
+                "SELECT source_fqname, target_fqname FROM symbol_relations WHERE kind = 'implements'"
+            )
+        }
+        assert ("wrap_app.Box", "wrap_app.MyTrait") in inherits
+        assert ("wrap_app.T", "wrap_app.MyTrait") not in inherits
+    finally:
+        conn.close()
+
+
+def test_field_chain_and_self_chain_without_workspace_crates() -> None:
+    import tree_sitter_rust as tsrust
+    from tree_sitter import Language, Parser
+
+    source = (
+        b"pub struct App { pub q: Queue }\n"
+        b"impl App {\n"
+        b"    pub fn run(&self) {}\n"
+        b"    pub fn handle(&self) {\n"
+        b"        self.lock().await.run();\n"
+        b"        self.q.ping();\n"
+        b"    }\n"
+        b"}\n"
+    )
+    tree = Parser(Language(tsrust.language())).parse(source)
+    facts = extract_facts(
+        "rust",
+        "src/health.rs",
+        source,
+        tree,
+        "demo.health",
+        known_fqnames={
+            "demo.health.App",
+            "demo.health.App.run",
+            "demo.health.App.handle",
+            "demo.bg.Queue",
+            "demo.bg.Queue.ping",
+        },
+        known_names={"App": "demo.health.App"},
+        field_types={("demo.health.App", "q"): "demo.bg.Queue"},
+    )
+    calls = {f["name_text"]: f["name_fqname"] for f in facts if f["kind"] == "call"}
+    assert calls["self.lock().await.run"] == "demo.health.App.run"
+    assert calls["self.q.ping"] == "demo.bg.Queue.ping"
+
+
+def test_struct_field_super_and_self_relative_paths(tmp_path: Path) -> None:
+    conn = _index_repo(
+        tmp_path,
+        {
+            "Cargo.toml": '[package]\nname = "rel_app"\nversion = "0.1.0"\n',
+            "src/lib.rs": "pub mod bg;\npub mod health;\n",
+            "src/bg.rs": "pub trait QueueProvider { fn ping(&self); }\n",
+            "src/health.rs": (
+                "use std::sync::Arc;\n"
+                "pub mod sub {\n"
+                "    pub struct Inner;\n"
+                "    impl Inner { pub fn poke(&self) {} }\n"
+                "}\n"
+                "pub struct App {\n"
+                "    pub q: Option<Arc<dyn super::bg::QueueProvider>>,\n"
+                "    pub inner: self::sub::Inner,\n"
+                "}\n"
+                "pub fn check(app: &App) {\n"
+                "    app.q.ping();\n"
+                "    app.inner.poke();\n"
+                "}\n"
+            ),
+        },
+    )
+    try:
+        edges = _call_edges(conn)
+        assert ("rel_app.health.check", "rel_app.bg.QueueProvider.ping") in edges
+        assert ("rel_app.health.check", "rel_app.health.sub.Inner.poke") in edges
+    finally:
+        conn.close()

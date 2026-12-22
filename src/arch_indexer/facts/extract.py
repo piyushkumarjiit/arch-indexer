@@ -332,44 +332,96 @@ _RUST_CHAIN_WRAPPERS = frozenset(
 )
 
 
-def _rust_unwrap_type(node: Node | None, source: bytes, *, keep_scope: bool = False) -> str:
-    """Extract the base type name from a Rust type node (stripping wrappers/refs/dyn)."""
+def _rust_unwrap_type(
+    node: Node | None,
+    source: bytes,
+    *,
+    keep_scope: bool = False,
+    unwrap_wrappers: bool = False,
+) -> str:
+    """Extract the base type name from a Rust type node (stripping refs/dyn and optional wrappers)."""
     if node is None:
         return ""
     if node.type in ("reference_type", "pointer_type"):
         inner = node.child_by_field_name("type")
-        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+        return _rust_unwrap_type(
+            inner, source, keep_scope=keep_scope, unwrap_wrappers=unwrap_wrappers
+        )
     if node.type == "generic_type":
         inner = node.child_by_field_name("type")
-        outer_name = _rust_unwrap_type(inner, source, keep_scope=False)
-        if outer_name in _RUST_TRANSPARENT_WRAPPERS:
-            type_args = node.child_by_field_name("type_arguments") or next(
-                (c for c in node.named_children if c.type == "type_arguments"), None
-            )
-            if type_args is not None:
-                first_arg = next(
-                    (c for c in type_args.named_children if c.type != "lifetime"), None
+        if unwrap_wrappers:
+            outer_name = _rust_unwrap_type(inner, source, keep_scope=False)
+            if outer_name in _RUST_TRANSPARENT_WRAPPERS:
+                type_args = node.child_by_field_name("type_arguments") or next(
+                    (c for c in node.named_children if c.type == "type_arguments"), None
                 )
-                if first_arg is not None:
-                    return _rust_unwrap_type(first_arg, source, keep_scope=keep_scope)
-        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+                if type_args is not None:
+                    first_arg = next(
+                        (c for c in type_args.named_children if c.type != "lifetime"), None
+                    )
+                    if first_arg is not None:
+                        return _rust_unwrap_type(
+                            first_arg,
+                            source,
+                            keep_scope=keep_scope,
+                            unwrap_wrappers=unwrap_wrappers,
+                        )
+        return _rust_unwrap_type(
+            inner, source, keep_scope=keep_scope, unwrap_wrappers=unwrap_wrappers
+        )
     if node.type == "dynamic_type":
         trait_node = node.child_by_field_name("trait") or next(
             (c for c in node.named_children if c.type != "lifetime"), None
         )
-        return _rust_unwrap_type(trait_node, source, keep_scope=keep_scope)
+        return _rust_unwrap_type(
+            trait_node, source, keep_scope=keep_scope, unwrap_wrappers=unwrap_wrappers
+        )
     if node.type == "bounded_type":
         primary = next((c for c in node.named_children if c.type != "lifetime"), None)
-        return _rust_unwrap_type(primary, source, keep_scope=keep_scope)
+        return _rust_unwrap_type(
+            primary, source, keep_scope=keep_scope, unwrap_wrappers=unwrap_wrappers
+        )
     if node.type == "parenthesized_type":
         inner = next(iter(node.named_children), None)
-        return _rust_unwrap_type(inner, source, keep_scope=keep_scope)
+        return _rust_unwrap_type(
+            inner, source, keep_scope=keep_scope, unwrap_wrappers=unwrap_wrappers
+        )
     if node.type == "scoped_type_identifier":
         if keep_scope:
             return _strip_generics(_compact(_text(node, source))).replace("::", ".").lstrip(".")
         name = node.child_by_field_name("name")
         return _text(name, source) if name is not None else _text(node, source).rsplit("::", 1)[-1]
     return _strip_generics(_compact(_text(node, source))).lstrip("&*")
+
+
+def _rust_rewrite_path(
+    text: str,
+    base_mod: str,
+    crate_name: str = "",
+    workspace_crates: Mapping[str, str] | None = None,
+) -> str | None:
+    """Rewrite leading ``crate.``, ``super.``, ``self.`` or workspace crate segments."""
+    segs = text.split(".")
+    head = segs[0]
+    rest = segs[1:]
+    if head == "crate" and rest:
+        crate_root = crate_name or (base_mod.split(".", 1)[0] if base_mod else "crate")
+        return ".".join([crate_root, *rest])
+    if head == "super":
+        n_super = 0
+        while n_super < len(segs) and segs[n_super] == "super":
+            n_super += 1
+        rem = segs[n_super:]
+        mod_parts = base_mod.split(".") if base_mod else []
+        min_len = 1 if crate_name and mod_parts and mod_parts[0] == crate_name else 0
+        popped = min(n_super, max(0, len(mod_parts) - min_len))
+        parent_mod = ".".join(mod_parts[: len(mod_parts) - popped])
+        return ".".join([parent_mod, *rem] if parent_mod else rem) or None
+    if head == "self" and rest:
+        return ".".join([base_mod, *rest] if base_mod else rest)
+    if workspace_crates and head in workspace_crates and rest:
+        return ".".join([workspace_crates[head], *rest])
+    return None
 
 
 def _rust_use_paths(node: Node, source: bytes, prefix: str = "") -> list[tuple[str, str | None]]:
@@ -592,32 +644,9 @@ class _Extractor:
         return self.known is None or fqname in self.known
 
     def _rust_rewrite_path(self, text: str, mod_fq: str | None) -> str | None:
-        """Rewrite leading ``crate.``, ``super.``, ``self.`` or workspace crate segments."""
-        segs = text.split(".")
-        head = segs[0]
-        rest = segs[1:]
-        if head == "crate" and rest:
-            crate_root = self.crate_name or (
-                self.module.split(".", 1)[0] if self.module else "crate"
-            )
-            return ".".join([crate_root, *rest])
-        if head == "super":
-            base_mod = mod_fq or self.module
-            n_super = 0
-            while n_super < len(segs) and segs[n_super] == "super":
-                n_super += 1
-            rem = segs[n_super:]
-            mod_parts = base_mod.split(".") if base_mod else []
-            min_len = 1 if self.crate_name and mod_parts and mod_parts[0] == self.crate_name else 0
-            popped = min(n_super, max(0, len(mod_parts) - min_len))
-            parent_mod = ".".join(mod_parts[: len(mod_parts) - popped])
-            return ".".join([parent_mod, *rem] if parent_mod else rem) or None
-        if head == "self" and rest:
-            base_mod = mod_fq or self.module
-            return ".".join([base_mod, *rest] if base_mod else rest)
-        if head in self.workspace_crates and rest:
-            return ".".join([self.workspace_crates[head], *rest])
-        return None
+        return _rust_rewrite_path(
+            text, mod_fq or self.module, self.crate_name, self.workspace_crates
+        )
 
     def resolve_internal(
         self,
@@ -1044,7 +1073,10 @@ class _Extractor:
                 pat = pats[0] if len(pats) == 1 else ""
                 val = node.child_by_field_name("value")
                 typ = _rust_unwrap_type(
-                    node.child_by_field_name("type"), self.source, keep_scope=True
+                    node.child_by_field_name("type"),
+                    self.source,
+                    keep_scope=True,
+                    unwrap_wrappers=True,
                 )
                 callee = ""
                 if val is not None and val.type == "call_expression":
@@ -1063,7 +1095,10 @@ class _Extractor:
                 pats = _pattern_identifiers(node.child_by_field_name("pattern"), self.source)
                 pat = pats[0] if len(pats) == 1 else ""
                 typ = _rust_unwrap_type(
-                    node.child_by_field_name("type"), self.source, keep_scope=True
+                    node.child_by_field_name("type"),
+                    self.source,
+                    keep_scope=True,
+                    unwrap_wrappers=True,
                 )
                 if pat and typ:
                     found.append((pat, row, typ))
@@ -1306,7 +1341,10 @@ class _Extractor:
         field_fq = self.field_types.get((base_fq, field_name))
         if not field_fq:
             return None
-        return self.resolve_internal(f"{field_fq}.{tail_rest}", class_fq, mod_fq=mod_fq)
+        cand = f"{field_fq}.{tail_rest}"
+        if self._is_known(cand):
+            return cand
+        return self.resolve_internal(cand, class_fq, mod_fq=mod_fq)
 
     def _resolve_ref(
         self,
@@ -1331,7 +1369,8 @@ class _Extractor:
                     resolved = self._resolve_rust_field_chain(callee, clean_rest, class_fq, mod_fq)
                 return resolved, resolved is not None
         elif self.language == "rust" and class_fq and clean_rest:
-            resolved = self.resolve_internal(f"{class_fq}.{clean_rest}", class_fq, mod_fq=mod_fq)
+            cand = f"{class_fq}.{clean_rest}"
+            resolved = cand if self._is_known(cand) else None
             if resolved is None:
                 resolved = self._resolve_rust_field_chain(class_fq, clean_rest, class_fq, mod_fq)
             if resolved is not None:

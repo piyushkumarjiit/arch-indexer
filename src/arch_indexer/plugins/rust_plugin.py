@@ -19,7 +19,7 @@ from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
-from arch_indexer.facts.extract import _rust_unwrap_type, _rust_use_paths
+from arch_indexer.facts.extract import _rust_rewrite_path, _rust_unwrap_type, _rust_use_paths
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -1448,12 +1448,15 @@ class RustPlugin(LanguagePlugin):
         head, _, rest = raw_type.partition(".")
         suffix = f".{rest}" if rest else ""
         candidates: list[str] = []
+        rewritten = _rust_rewrite_path(raw_type, module_name, crate_name, ws_crates)
+        if rewritten:
+            candidates.append(rewritten)
         if head in explicit_imports:
-            candidates.append(explicit_imports[head] + suffix)
-        if head == "crate" and rest:
-            candidates.append(f"{crate_name}.{rest}")
-        if head in ws_crates and rest:
-            candidates.append(f"{ws_crates[head]}.{rest}")
+            imp_target = explicit_imports[head] + suffix
+            imp_rewritten = _rust_rewrite_path(imp_target, module_name, crate_name, ws_crates)
+            if imp_rewritten:
+                candidates.append(imp_rewritten)
+            candidates.append(imp_target)
         candidates.append(f"{module_name}.{raw_type}")
         if head in known_names:
             candidates.append(known_names[head] + suffix)
@@ -1486,7 +1489,10 @@ class RustPlugin(LanguagePlugin):
                         continue
                     fname = _node_text(fdecl.child_by_field_name("name"), source_bytes)
                     raw_type = _rust_unwrap_type(
-                        fdecl.child_by_field_name("type"), source_bytes, keep_scope=True
+                        fdecl.child_by_field_name("type"),
+                        source_bytes,
+                        keep_scope=True,
+                        unwrap_wrappers=True,
                     )
                     if not fname or not raw_type:
                         continue
