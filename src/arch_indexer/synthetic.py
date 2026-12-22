@@ -69,9 +69,11 @@ def build_synthetic_symbols(
     for entry in sorted(entrypoints, key=lambda e: (e["file_path"], e["line"], e["name"])):
         end_line = entry.get("block_end_line")
         path = entry["file_path"]
-        if not end_line or path not in module_fq_by_path:
+        if not end_line:
             continue
         fqname = entry.get("symbol_fqname")
+        if path not in module_fq_by_path and (not fqname or "#L" not in fqname):
+            continue
         if fqname and path in shared_paths and not fqname.endswith(f"@{path}"):
             fqname = f"{fqname}@{path}"
         elif not fqname:

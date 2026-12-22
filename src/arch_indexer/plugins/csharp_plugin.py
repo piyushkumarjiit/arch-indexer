@@ -239,6 +239,13 @@ def _walk_types(
                 yield from _walk_types(body, src, current_ns, fq)
 
 
+def _program_fqnames(unit: IndexUnit) -> tuple[str, str]:
+    """Return `(type_fq, main_fq)` for top-level statements, unit-qualified when available."""
+    root_ns = str(unit.metadata.get("root_namespace") or "").strip()
+    prog_type_fq = f"{root_ns}.Program" if root_ns else "Program"
+    return prog_type_fq, f"{prog_type_fq}.<Main>$"
+
+
 class CSharpPlugin(LanguagePlugin):
     """Tier-2 Tree-sitter C# language plugin."""
 
@@ -413,9 +420,10 @@ class CSharpPlugin(LanguagePlugin):
             global_stmts = [c for c in tree.root_node.children if c.type == "global_statement"]
             if global_stmts:
                 first_gs, last_gs = global_stmts[0], global_stmts[-1]
+                _prog_type_fq, prog_main_fq = _program_fqnames(unit)
                 symbol_records.append(
                     {
-                        "fqname": "Program.<Main>$",
+                        "fqname": prog_main_fq,
                         "name": "<Main>$",
                         "kind": "function",
                         "file_path": rel_path,
@@ -454,6 +462,74 @@ class CSharpPlugin(LanguagePlugin):
             "decorators_json": _attributes_json(node, src),
             **definition_extras("csharp", node, src, cols),
         }
+
+    def _collect_tree_member_types(
+        self, root_node: Node, src: bytes
+    ) -> list[tuple[str, str, str, str, list[str], dict[str, str]]]:
+        """Collect `(owner_fq, member, raw_type, ns, imports, aliases)` for accessible members."""
+        entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        imported_ns, aliases = self._collect_usings_only(root_node, src)
+        for tnode, tfq, _tname, current_ns in _walk_types(root_node, src):
+            is_iface = tnode.type == "interface_declaration"
+            if tnode.type == "record_declaration":
+                for ch in tnode.children:
+                    if ch.type == "parameter_list":
+                        for p in ch.named_children:
+                            if p.type == "parameter":
+                                pname = _text(p.child_by_field_name("name"), src).strip()
+                                raw_pt = _strip_generics(
+                                    _text(p.child_by_field_name("type"), src)
+                                ).rstrip("?")
+                                if pname and raw_pt:
+                                    entries.append(
+                                        (tfq, pname, raw_pt, current_ns, imported_ns, aliases)
+                                    )
+            body = tnode.child_by_field_name("body")
+            for member in body.children if body is not None else ():
+                if not is_iface:
+                    mods = {_text(c, src).strip() for c in member.children if c.type == "modifier"}
+                    if "public" not in mods and "internal" not in mods:
+                        continue
+                if member.type == "property_declaration":
+                    pname = _text(member.child_by_field_name("name"), src).strip()
+                    raw_pt = _strip_generics(_text(member.child_by_field_name("type"), src)).rstrip(
+                        "?"
+                    )
+                    if pname and raw_pt and raw_pt != "var":
+                        entries.append((tfq, pname, raw_pt, current_ns, imported_ns, aliases))
+                elif member.type == "field_declaration":
+                    vdecl = next(
+                        (c for c in member.named_children if c.type == "variable_declaration"), None
+                    )
+                    if vdecl is None:
+                        continue
+                    raw_ft = _strip_generics(_text(vdecl.child_by_field_name("type"), src)).rstrip(
+                        "?"
+                    )
+                    if not raw_ft or raw_ft == "var":
+                        continue
+                    for decl in vdecl.named_children:
+                        if decl.type == "variable_declarator":
+                            fname = _text(decl.child_by_field_name("name"), src).strip()
+                            if fname:
+                                entries.append(
+                                    (tfq, fname, raw_ft, current_ns, imported_ns, aliases)
+                                )
+        return entries
+
+    def collect_member_types(
+        self, unit: IndexUnit
+    ) -> list[tuple[str, str, str, str, list[str], dict[str, str]]]:
+        """Extract accessible property/field raw type entries across all files in ``unit``."""
+        entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        for full_path in unit.files:
+            try:
+                src = full_path.read_bytes()
+            except OSError:
+                continue
+            tree = self._parser.parse(src)
+            entries.extend(self._collect_tree_member_types(tree.root_node, src))
+        return entries
 
     def index_unit_tier1(
         self, unit: IndexUnit, limits: dict[str, Any], *args: Any, **kwargs: Any
@@ -593,9 +669,14 @@ class CSharpPlugin(LanguagePlugin):
         seen_rels: set[tuple[str, str, str]] = set()
         base_map: dict[str, list[str]] = {}
         class_meta: dict[str, dict[str, Any]] = {}
+        member_types: dict[tuple[str, str], str] = {}
+        if symbol_context and symbol_context.get("csharp_member_types"):
+            member_types.update(symbol_context["csharp_member_types"])
+        raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
 
         for _srel, sib_src, sib_root in sibling_trees:
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
+            raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, sib_src)
@@ -620,6 +701,7 @@ class CSharpPlugin(LanguagePlugin):
                 tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
             )
             parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
+            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
             for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, src)
@@ -659,6 +741,12 @@ class CSharpPlugin(LanguagePlugin):
                             }
                         )
 
+        for owner_fq, mname, raw_t, m_ns, m_imp, m_ali in raw_local_members:
+            member_types.setdefault(
+                (owner_fq, mname),
+                self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
+            )
+
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(rel_path)
@@ -675,6 +763,7 @@ class CSharpPlugin(LanguagePlugin):
                     type_by_name,
                     methods_by_type,
                     base_map,
+                    member_types,
                     references,
                 )
                 if not is_test and tnode.type == "class_declaration":
@@ -746,19 +835,21 @@ class CSharpPlugin(LanguagePlugin):
                         return ""
                     return self._resolve_base(cleaned, _ns, _imp, _ali, known_fqs, type_by_name)
 
+                prog_type_fq, prog_main_fq = _program_fqnames(unit)
                 gs_env: dict[str, str] = {}
                 for gs in global_stmts:
                     self._walk_method_calls(
                         gs,
                         src,
                         rel_path,
-                        "Program",
-                        "Program.<Main>$",
+                        prog_type_fq,
+                        prog_main_fq,
                         gs_env,
                         _res_gs_type,
                         known_fqs,
                         methods_by_type,
                         base_map,
+                        member_types,
                         references,
                     )
                 if not is_test:
@@ -772,7 +863,7 @@ class CSharpPlugin(LanguagePlugin):
                             "file_path": rel_path,
                             "line": first_gs.start_point[0] + 1,
                             "col": cols.col(first_gs.start_point[0], first_gs.start_point[1]),
-                            "symbol_fqname": "Program.<Main>$",
+                            "symbol_fqname": prog_main_fq,
                             "auth_symbols_json": "[]",
                         }
                     )
@@ -782,8 +873,8 @@ class CSharpPlugin(LanguagePlugin):
                         src,
                         rel_path,
                         cols,
-                        "Program",
-                        "Program.<Main>$",
+                        prog_type_fq,
+                        prog_main_fq,
                         primary_ns_gs,
                         imported_ns,
                         aliases,
@@ -912,15 +1003,39 @@ class CSharpPlugin(LanguagePlugin):
 
     @staticmethod
     def _bind_params(plist: Node | None, src: bytes, res_type: Any, env: dict[str, str]) -> None:
-        for p in plist.named_children if plist is not None else ():
+        if plist is None:
+            return
+        if plist.type in ("implicit_parameter", "identifier"):
+            pname = _text(plist, src).strip()
+            if pname:
+                env.pop(pname, None)
+            return
+        for p in plist.named_children:
             if p.type == "parameter":
                 pname = _text(p.child_by_field_name("name"), src).strip()
+                if not pname:
+                    continue
                 ptype = res_type(_text(p.child_by_field_name("type"), src))
-                if pname and ptype:
+                if ptype:
                     env[pname] = ptype
+                else:
+                    env.pop(pname, None)
+            elif p.type in ("implicit_parameter", "identifier"):
+                pname = _text(p, src).strip()
+                if pname:
+                    env.pop(pname, None)
 
     @staticmethod
-    def _bind_var_decl(vdecl: Node | None, src: bytes, res_type: Any, env: dict[str, str]) -> None:
+    def _bind_var_decl(
+        vdecl: Node | None,
+        src: bytes,
+        res_type: Any,
+        env: dict[str, str],
+        *,
+        member_types: dict[tuple[str, str], str] | None = None,
+        base_map: dict[str, list[str]] | None = None,
+        known_fqs: set[str] | None = None,
+    ) -> None:
         if vdecl is None:
             return
         declared = res_type(_text(vdecl.child_by_field_name("type"), src))
@@ -929,15 +1044,88 @@ class CSharpPlugin(LanguagePlugin):
                 continue
             vname = _text(decl.child_by_field_name("name"), src).strip()
             val = decl.child_by_field_name("value") or next(
-                (c for c in decl.named_children if c.type == "object_creation_expression"), None
+                (
+                    c
+                    for c in decl.named_children
+                    if c.type
+                    in (
+                        "object_creation_expression",
+                        "member_access_expression",
+                        "conditional_access_expression",
+                    )
+                ),
+                None,
             )
-            vtype = (
-                res_type(_text(val.child_by_field_name("type"), src))
-                if val is not None and val.type == "object_creation_expression"
-                else declared
-            )
+            if val is not None and val.type == "object_creation_expression":
+                vtype = res_type(_text(val.child_by_field_name("type"), src))
+            elif (
+                not declared
+                and val is not None
+                and val.type in ("member_access_expression", "conditional_access_expression")
+                and member_types is not None
+                and base_map is not None
+                and known_fqs is not None
+            ):
+                vtype = CSharpPlugin._resolve_receiver_chain(
+                    _text(val, src), env, member_types, base_map, res_type, known_fqs
+                )
+            else:
+                vtype = declared
             if vname and vtype:
                 env[vname] = vtype
+
+    @staticmethod
+    def _resolve_receiver_chain(
+        recv_txt: str,
+        env: dict[str, str],
+        member_types: dict[tuple[str, str], str],
+        base_map: dict[str, list[str]],
+        res_type: Any,
+        known_fqs: set[str],
+    ) -> str:
+        """Resolve a dotted receiver chain across ``env``, ``member_types``, and ``base_map``."""
+        cleaned = recv_txt.strip().replace("?.", ".")
+        if cleaned.startswith("this."):
+            cleaned = cleaned[5:].strip()
+        if not cleaned:
+            return ""
+        parts = [p.strip() for p in cleaned.split(".") if p.strip()]
+        if not parts:
+            return ""
+        if len(parts) == 1:
+            seg = parts[0]
+            if seg in env:
+                return env[seg]
+            cand = res_type(seg)
+            return cand if cand in known_fqs else ""
+
+        cur_type = env.get(parts[0], "")
+        start_idx = 1
+        if not cur_type:
+            cand = res_type(parts[0])
+            if cand in known_fqs:
+                cur_type = cand
+        if not cur_type:
+            for idx in range(len(parts), 1, -1):
+                cand = res_type(".".join(parts[:idx]))
+                if cand in known_fqs:
+                    cur_type = cand
+                    start_idx = idx
+                    break
+        if not cur_type:
+            return ""
+
+        for seg in parts[start_idx:]:
+            next_type = ""
+            for anc in _ancestors_bfs(cur_type, base_map):
+                hit = member_types.get((anc, seg))
+                if hit:
+                    next_type = hit if hit in known_fqs else res_type(hit)
+                    break
+            if not next_type:
+                return ""
+            cur_type = next_type
+        return cur_type
 
     def _extract_type_calls(
         self,
@@ -952,6 +1140,7 @@ class CSharpPlugin(LanguagePlugin):
         type_by_name: dict[str, list[str]],
         methods_by_type: dict[str, dict[str, str]],
         base_map: dict[str, list[str]],
+        member_types: dict[tuple[str, str], str],
         references: list[dict[str, Any]],
     ) -> None:
         def _res_type(raw: str) -> str:
@@ -1028,6 +1217,7 @@ class CSharpPlugin(LanguagePlugin):
                     known_fqs,
                     methods_by_type,
                     base_map,
+                    member_types,
                     references,
                 )
 
@@ -1043,13 +1233,39 @@ class CSharpPlugin(LanguagePlugin):
         known_fqs: set[str],
         methods_by_type: dict[str, dict[str, str]],
         base_map: dict[str, list[str]],
+        member_types: dict[tuple[str, str], str],
         references: list[dict[str, Any]],
     ) -> None:
-        stack = [mbody]
+        stack: list[tuple[Node, dict[str, str]]] = [(mbody, env)]
         while stack:
-            cur = stack.pop()
+            cur, cur_env = stack.pop()
+            if cur.type in ("lambda_expression", "parenthesized_lambda_expression"):
+                child_env = dict(cur_env)
+                plist = (
+                    cur.child_by_field_name("parameters")
+                    or cur.child_by_field_name("parameter")
+                    or next(
+                        (
+                            c
+                            for c in cur.named_children
+                            if c.type in ("parameter_list", "implicit_parameter")
+                        ),
+                        None,
+                    )
+                )
+                self._bind_params(plist, src, res_type, child_env)
+                stack.extend((ch, child_env) for ch in reversed(cur.children))
+                continue
             if cur.type == "variable_declaration":
-                self._bind_var_decl(cur, src, res_type, env)
+                self._bind_var_decl(
+                    cur,
+                    src,
+                    res_type,
+                    cur_env,
+                    member_types=member_types,
+                    base_map=base_map,
+                    known_fqs=known_fqs,
+                )
             elif cur.type == "object_creation_expression":
                 tname = res_type(_text(cur.child_by_field_name("type"), src))
                 if tname and tname in known_fqs:
@@ -1092,13 +1308,14 @@ class CSharpPlugin(LanguagePlugin):
                             if bind
                             else ""
                         )
-                    recv_clean = recv_txt.removeprefix("this.").strip()
                     if recv_txt == "base":
                         start_types: str | list[str] = base_map.get(type_fq, [])
                     elif recv_txt == "this":
                         start_types = type_fq
                     else:
-                        start_types = env.get(recv_clean) or res_type(recv_clean)
+                        start_types = self._resolve_receiver_chain(
+                            recv_txt, cur_env, member_types, base_map, res_type, known_fqs
+                        )
                     if start_types and m_name:
                         target_fq = self._resolve_method_on_type(
                             start_types, m_name, methods_by_type, base_map
@@ -1115,7 +1332,7 @@ class CSharpPlugin(LanguagePlugin):
                             "ref_role": "method_call",
                         }
                     )
-            stack.extend(reversed(cur.children))
+            stack.extend((ch, cur_env) for ch in reversed(cur.children))
 
 
 def _unquote_cs(raw: str) -> str:
@@ -1492,14 +1709,18 @@ def _extract_minimal_api_entrypoints(
     """Extract Minimal API routes (`MapGet`..`MapMethods`, `MapGroup`, `RequireAuthorization`)."""
     groups: dict[str, tuple[str, list[str], bool]] = {}
 
-    def _resolve_handler(arg_node: Node | None, fallback_name: str) -> tuple[str, str]:
+    def _resolve_handler(
+        arg_node: Node | None, fallback_name: str, line: int
+    ) -> tuple[str, str, int | None]:
         if arg_node is None:
-            return fallback_name, enclosing_fq
+            return fallback_name, enclosing_fq, None
+        if arg_node.type in ("lambda_expression", "parenthesized_lambda_expression"):
+            return fallback_name, f"{enclosing_fq}#L{line}", arg_node.end_point[0] + 1
         if arg_node.type == "identifier":
             hname = _text(arg_node, src).strip()
             if hname:
                 resolved = plugin._resolve_method_on_type(type_fq, hname, methods_by_type, base_map)
-                return hname, resolved or enclosing_fq
+                return hname, resolved or enclosing_fq, None
         elif arg_node.type == "member_access_expression":
             recv_raw = _text(arg_node.child_by_field_name("expression"), src).strip()
             mname = _strip_generics(_text(arg_node.child_by_field_name("name"), src))
@@ -1510,8 +1731,8 @@ def _extract_minimal_api_entrypoints(
                 resolved = methods_by_type.get(target_type, {}).get(mname)
                 if not resolved and f"{target_type}.{mname}" in known_fqs:
                     resolved = f"{target_type}.{mname}"
-                return mname, resolved or enclosing_fq
-        return fallback_name, enclosing_fq
+                return mname, resolved or enclosing_fq, None
+        return fallback_name, enclosing_fq, None
 
     def _eval_chain(
         inv: Node,
@@ -1580,20 +1801,23 @@ def _extract_minimal_api_entrypoints(
                 line = call_node.start_point[0] + 1
                 col = cols.col(call_node.start_point[0], call_node.start_point[1])
                 for verb in verbs:
-                    ep_name, sym_fq = _resolve_handler(handler_arg, f"{verb} {route}")
-                    pending_routes.append(
-                        {
-                            "kind": "http",
-                            "name": ep_name,
-                            "method": verb,
-                            "route_or_trigger": route,
-                            "file_path": rel_path,
-                            "line": line,
-                            "col": col,
-                            "symbol_fqname": sym_fq,
-                            "auth_symbols_json": "[]",
-                        }
+                    ep_name, sym_fq, block_end_line = _resolve_handler(
+                        handler_arg, f"{verb} {route}", line
                     )
+                    ep_row: dict[str, Any] = {
+                        "kind": "http",
+                        "name": ep_name,
+                        "method": verb,
+                        "route_or_trigger": route,
+                        "file_path": rel_path,
+                        "line": line,
+                        "col": col,
+                        "symbol_fqname": sym_fq,
+                        "auth_symbols_json": "[]",
+                    }
+                    if block_end_line is not None:
+                        ep_row["block_end_line"] = block_end_line
+                    pending_routes.append(ep_row)
         final_auth = [] if allow_anon else list(dict.fromkeys(auth))
         auth_json = json.dumps(final_auth)
         for ep in pending_routes:
