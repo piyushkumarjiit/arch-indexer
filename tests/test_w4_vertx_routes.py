@@ -244,3 +244,170 @@ def test_vertx_framework_detect_supported_true(tmp_path: Path) -> None:
     by_fw = {d["framework"]: d for d in diags}
     assert "vertx-web" in by_fw
     assert by_fw["vertx-web"]["reason"] == "framework_detected_no_routes"
+
+
+def test_vertx_chained_handlers_emit_single_outermost_route(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/UploadApp.java": """
+package com.example;
+
+import io.vertx.core.Vertx;
+import io.vertx.ext.web.Router;
+import io.vertx.ext.web.RoutingContext;
+import io.vertx.ext.web.handler.BodyHandler;
+
+public class UploadApp {
+    public void configure(Vertx vertx) {
+        Router router = Router.router(vertx);
+        router.post("/api/files")
+            .handler(BodyHandler.create())
+            .handler(this::uploadFile);
+        router.put("/api/files/:id")
+            .handler(BodyHandler.create())
+            .blockingHandler(this::replaceFile);
+    }
+
+    private void uploadFile(RoutingContext ctx) {}
+    private void replaceFile(RoutingContext ctx) {}
+}
+"""
+        },
+    )
+    routes = _http_routes(eps)
+    assert len(routes) == 2
+    got = {(r["method"], r["route_or_trigger"], r["symbol_fqname"]) for r in routes}
+    assert got == {
+        ("POST", "/api/files", "com.example.UploadApp.uploadFile"),
+        ("PUT", "/api/files/:id", "com.example.UploadApp.replaceFile"),
+    }
+
+
+def test_vertx_var_locals_no_var_type_leak_and_field_shadowing(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/VarRouter.java": """
+package com.example;
+
+import io.vertx.core.Vertx;
+import io.vertx.ext.web.Router;
+import io.vertx.ext.web.RoutingContext;
+
+public class VarRouter {
+    private Router router;
+
+    public Router build(Vertx vertx) {
+        this.router = Router.router(vertx);
+        this.router.get("/field").handler(this::fieldRoute);
+
+        var fileHandler = createHandler();
+        var router = Router.router(vertx);
+        router.get("/local-ref").handler(fileHandler::getFile);
+        router.get("/local-ident").handler(fileHandler);
+
+        this.router.route("/v2/*").subRouter(router);
+        return this.router;
+    }
+
+    private Object createHandler() { return null; }
+    private void fieldRoute(RoutingContext ctx) {}
+}
+"""
+        },
+    )
+    routes = _http_routes(eps)
+    by_path = {r["route_or_trigger"]: r for r in routes}
+    assert set(by_path) == {"/field", "/v2/local-ref", "/v2/local-ident"}
+    assert not by_path["/v2/local-ref"]["symbol_fqname"].startswith("var.")
+    assert by_path["/v2/local-ident"]["symbol_fqname"] == "com.example.VarRouter.build"
+
+
+def test_vertx_anonymous_handler_class_and_concrete_handler_creation(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/CustomHandler.java": """
+package com.example;
+
+import io.vertx.core.Handler;
+import io.vertx.ext.web.RoutingContext;
+
+public class CustomHandler implements Handler<RoutingContext> {
+    @Override
+    public void handle(RoutingContext ctx) {}
+}
+""",
+            "src/main/java/com/example/InlineApp.java": """
+package com.example;
+
+import io.vertx.core.Handler;
+import io.vertx.core.Vertx;
+import io.vertx.ext.web.Router;
+import io.vertx.ext.web.RoutingContext;
+
+public class InlineApp {
+    public void setup(Vertx vertx) {
+        Router router = Router.router(vertx);
+        router.get("/inline").handler(new Handler<RoutingContext>() {
+            @Override
+            public void handle(RoutingContext ctx) {
+                ctx.end("ok");
+            }
+        });
+        router.get("/custom").handler(new CustomHandler());
+    }
+}
+""",
+        },
+    )
+    routes = _http_routes(eps)
+    by_path = {r["route_or_trigger"]: r for r in routes}
+    inline = by_path["/inline"]
+    assert inline["symbol_fqname"].startswith("com.example.InlineApp.setup#L")
+    assert inline["block_end_line"] is not None
+    assert inline["block_end_line"] > inline["line"]
+
+    custom = by_path["/custom"]
+    assert custom["symbol_fqname"] == "com.example.CustomHandler.handle"
+    assert "block_end_line" not in custom
+
+
+def test_vertx_this_field_assignment_links_subrouter_mount(tmp_path: Path) -> None:
+    eps = _index_java(
+        tmp_path,
+        {
+            "src/main/java/com/example/FieldMountApp.java": """
+package com.example;
+
+import io.vertx.core.Vertx;
+import io.vertx.ext.web.Router;
+import io.vertx.ext.web.RoutingContext;
+
+public class FieldMountApp {
+    private Router apiSub;
+
+    public Router start(Vertx vertx) {
+        this.apiSub = buildSub(vertx);
+        Router main = Router.router(vertx);
+        main.route("/api/*").subRouter(this.apiSub);
+        return main;
+    }
+
+    private Router buildSub(Vertx vertx) {
+        Router sub = Router.router(vertx);
+        sub.get("/users").handler(this::listUsers);
+        return sub;
+    }
+
+    private void listUsers(RoutingContext ctx) {}
+}
+"""
+        },
+    )
+    routes = _http_routes(eps)
+    assert len(routes) == 1
+    assert routes[0]["method"] == "GET"
+    assert routes[0]["route_or_trigger"] == "/api/users"
+    assert routes[0]["symbol_fqname"] == "com.example.FieldMountApp.listUsers"

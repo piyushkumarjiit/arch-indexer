@@ -368,6 +368,9 @@ def _extract_vertx_routes(
         return f"{pkg_name}.{raw_name}" if pkg_name and "." not in raw_name else raw_name
 
     def resolve_type_node(type_node: Node | None) -> str | None:
+        stripped = _strip_java_type_name(type_node, source_bytes)
+        if not stripped or stripped == "var":
+            return None
         resolved = _resolve_java_type(
             type_node,
             file_imports,
@@ -377,7 +380,7 @@ def _extract_vertx_routes(
             known_names,
             source_bytes,
         )
-        return resolved if resolved is not None else _strip_java_type_name(type_node, source_bytes)
+        return resolved if resolved is not None else stripped
 
     def eval_str(node: Node | None, current_class: str) -> str | None:
         if node is None:
@@ -398,6 +401,7 @@ def _extract_vertx_routes(
         enclosing_fq: str,
         enclosing_name: str,
         local_types: dict[str, str],
+        local_vars: set[str],
         field_types: dict[str, str],
     ) -> tuple[str, str, int, int, int | None]:
         h_node = _unwrapped_java_node(arg_node) or arg_node
@@ -421,7 +425,9 @@ def _extract_vertx_routes(
                 recv_key = recv_text[5:] if recv_text.startswith("this.") else recv_text
                 if not recv_text.startswith("this.") and recv_key in local_types:
                     target_cls = local_types[recv_key]
-                elif recv_key in field_types:
+                elif (
+                    recv_text.startswith("this.") or recv_key not in local_vars
+                ) and recv_key in field_types:
                     target_cls = field_types[recv_key]
                 else:
                     target_cls = resolve_type_name(recv_text)
@@ -434,14 +440,18 @@ def _extract_vertx_routes(
             return disp, block_fq, h_line, h_col, h_node.end_point[0] + 1
 
         if h_node.type == "object_creation_expression":
+            if any(c.type == "class_body" for c in h_node.named_children):
+                block_fq = f"{enclosing_fq}#L{h_line}" if enclosing_fq else f"#L{h_line}"
+                disp = enclosing_name or f"<anon>@L{h_line}"
+                return disp, block_fq, h_line, h_col, h_node.end_point[0] + 1
             t_node = h_node.child_by_field_name("type")
             t_name = resolve_type_node(t_node)
-            if t_name:
+            if t_name and t_name.rsplit(".", 1)[-1] != "Handler":
                 return "handle", f"{t_name}.handle", h_line, h_col, None
 
         if h_node.type == "identifier":
             ident = _get_node_text(h_node, source_bytes).strip()
-            t_name = local_types.get(ident) or field_types.get(ident)
+            t_name = local_types.get(ident) if ident in local_vars else field_types.get(ident)
             if t_name and t_name.rsplit(".", 1)[-1] != "Handler":
                 return "handle", f"{t_name}.handle", h_line, h_col, None
 
@@ -495,7 +505,9 @@ def _extract_vertx_routes(
             m_scope = f"{enclosing_fq}@{member.start_byte}"
 
             local_types: dict[str, str] = {}
+            local_vars: set[str] = set()
             router_vars: set[str] = set(router_fields)
+            handled_route_nodes: set[tuple[int, int]] = set()
             params = member.child_by_field_name("parameters")
             if params is not None:
                 for p in params.named_children:
@@ -504,6 +516,8 @@ def _extract_vertx_routes(
                         pn = p.child_by_field_name("name")
                         if pn is not None:
                             pname = _get_node_text(pn, source_bytes).strip()
+                            if pname:
+                                local_vars.add(pname)
                             rt = resolve_type_node(pt)
                             if rt:
                                 local_types[pname] = rt
@@ -511,7 +525,7 @@ def _extract_vertx_routes(
                                 router_vars.add(pname)
 
             def var_key(vname: str) -> str:
-                if vname in router_fields and vname not in local_types:
+                if vname in router_fields and vname not in local_vars:
                     return f"field:{current_class}:{vname}"
                 return f"var:{m_scope}:{vname}"
 
@@ -550,23 +564,31 @@ def _extract_vertx_routes(
                             init = decl.child_by_field_name("value")
                             if vn is not None:
                                 vname = _get_node_text(vn, source_bytes).strip()
+                                init_key = resolve_router_expr(init)
+                                if vname:
+                                    local_vars.add(vname)
                                 if rt:
                                     local_types[vname] = rt
-                                init_key = resolve_router_expr(init)
                                 if is_r_type or init_key is not None:
                                     router_vars.add(vname)
                                     if init_key is not None and init_key != var_key(vname):
                                         add_mount(var_key(vname), "", init_key)
                 elif n.type == "assignment_expression":
-                    left = n.child_by_field_name("left")
+                    left = _unwrapped_java_node(n.child_by_field_name("left"))
                     right = n.child_by_field_name("right")
                     if left is not None and left.type == "identifier":
                         vname = _get_node_text(left, source_bytes).strip()
                         rkey = resolve_router_expr(right)
                         if rkey is not None:
                             router_vars.add(vname)
-                            if rkey != var_key(vname):
-                                add_mount(var_key(vname), "", rkey)
+                            lkey = var_key(vname)
+                            if rkey != lkey:
+                                add_mount(lkey, "", rkey)
+                    elif left is not None and left.type == "field_access":
+                        lkey = resolve_router_expr(left)
+                        rkey = resolve_router_expr(right)
+                        if lkey is not None and rkey is not None and rkey != lkey:
+                            add_mount(lkey, "", rkey)
                 elif n.type == "return_statement" and m_name in router_methods:
                     ret_expr = next((c for c in n.named_children), None)
                     rkey = resolve_router_expr(ret_expr)
@@ -590,6 +612,9 @@ def _extract_vertx_routes(
                                 )
                                 cargs = _arg_nodes(cur)
                                 if cname in _VERTX_ROUTE_METHODS:
+                                    route_node_key = (cur.start_byte, cur.end_byte)
+                                    if route_node_key in handled_route_nodes:
+                                        break
                                     rkey = resolve_router_expr(cur.child_by_field_name("object"))
                                     if rkey is not None:
                                         http_method = chained_method or "ALL"
@@ -615,12 +640,14 @@ def _extract_vertx_routes(
                                             path_expr = cargs[1]
                                         raw_path = eval_str(path_expr, current_class)
                                         if raw_path is not None:
+                                            handled_route_nodes.add(route_node_key)
                                             h_name, h_fq, h_line, h_col, b_end = resolve_handler(
                                                 args[0],
                                                 current_class=current_class,
                                                 enclosing_fq=enclosing_fq,
                                                 enclosing_name=m_name,
                                                 local_types=local_types,
+                                                local_vars=local_vars,
                                                 field_types=field_types,
                                             )
                                             routes_by_router.setdefault(rkey, []).append(
