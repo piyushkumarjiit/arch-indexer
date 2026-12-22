@@ -132,6 +132,10 @@ export function FlowsDrawer({
   const [minHops, setMinHops] = useState(0);
 
   const items = useMemo(() => buildExplorerItems(overview, chunks, searchIndex, descriptions), [overview, chunks, searchIndex, descriptions]);
+  const loadingChunks = useMemo(
+    () => Boolean(overview?.parts.some((p) => overview.chunks?.[p.id] && !chunks[p.id])),
+    [overview, chunks],
+  );
   const methods = useMemo(() => Array.from(new Set(items.map((i) => i.method).filter(Boolean))).sort(), [items]);
   const dataStores = useMemo(() => Array.from(new Set(items.map((i) => i.dataStore).filter(Boolean))).sort(), [items]);
   const filtered = useMemo(() => {
@@ -183,7 +187,9 @@ export function FlowsDrawer({
       </div>
       <div className="arch-flows-drawer-list" data-testid="flows-drawer-list">
         {filtered.length === 0 ? (
-          <div className="arch-flows-drawer-empty">No matching routes or flows.</div>
+          <div className="arch-flows-drawer-empty">
+            {loadingChunks ? "Loading part details..." : "No matching routes or flows."}
+          </div>
         ) : (
           filtered.map((item) => (
             <button key={item.key} type="button" className="arch-flows-drawer-item" data-testid="flows-drawer-item" onClick={() => (item.flowId ? onStartFlow(item.flowId, item.partId) : onSelectNode(item.entryId))}>

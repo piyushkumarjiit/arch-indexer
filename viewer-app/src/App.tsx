@@ -94,6 +94,7 @@ export function App() {
   const openSearch = useViewerStore((s) => s.openSearch);
   const closeSearch = useViewerStore((s) => s.closeSearch);
   const ensureSearchIndex = useViewerStore((s) => s.ensureSearchIndex);
+  const ensurePartLoaded = useViewerStore((s) => s.ensurePartLoaded);
   const toggleRecentBoard = useViewerStore((s) => s.toggleRecentBoard);
   const toggleFlowsDrawer = useViewerStore((s) => s.toggleFlowsDrawer);
   const goToBreadcrumb = useViewerStore((s) => s.goToBreadcrumb);
@@ -120,9 +121,20 @@ export function App() {
 
   // Cross-part callee rows resolve entrypoint labels and parts from the search
   // index, so load it as soon as the Inspector or FlowsDrawer is shown.
+  // FlowsDrawer also needs part chunks loaded for auth/route metadata.
   useEffect(() => {
     if ((inspectorOpen || flowsDrawerOpen) && overview) void ensureSearchIndex();
   }, [inspectorOpen, flowsDrawerOpen, overview, ensureSearchIndex]);
+
+  useEffect(() => {
+    if (!flowsDrawerOpen || !overview) return;
+    const loaded = useViewerStore.getState().chunks;
+    for (const part of overview.parts) {
+      if (!loaded[part.id] && overview.chunks?.[part.id]) {
+        void ensurePartLoaded(part.id);
+      }
+    }
+  }, [flowsDrawerOpen, overview, ensurePartLoaded]);
 
   useEffect(() => {
     const initial = readEmbeddedOverview();

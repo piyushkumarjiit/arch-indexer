@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
+import { clearChunkCache, seedCachedChunk } from "../src/data/chunks";
 import { useViewerStore } from "../src/state/store";
 import type { OverviewData, PartChunk, SearchTuple } from "../src/types/bundle";
 
@@ -65,6 +66,7 @@ describe("FlowsDrawer (U-3)", () => {
   });
 
   afterEach(() => {
+    clearChunkCache();
     if (root) { act(() => { root!.unmount(); }); root = null; }
     container?.remove();
     container = null;
@@ -107,5 +109,33 @@ describe("FlowsDrawer (U-3)", () => {
 
     await act(async () => { items()[0].click(); });
     expect(container.querySelector('[data-testid="flow-banner"]')?.textContent).toContain("step 1 of 2");
+  });
+
+  it("loads part chunks when opened from Overview before chunks are loaded so auth filters work", async () => {
+    const overviewWithChunks: OverviewData = {
+      ...overview,
+      chunks: { "part:api": { file: "part_api.js", bytes: 1, sha256: "" } },
+    };
+    useViewerStore.getState().initFromOverview(overviewWithChunks);
+    useViewerStore.setState({ searchIndex });
+    seedCachedChunk(chunks["part:api"]);
+    expect(useViewerStore.getState().chunks).toEqual({});
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(<App />); });
+
+    await act(async () => { container!.querySelector<HTMLButtonElement>('[data-testid="overview-explore-flows"]')!.click(); });
+    const items = () => Array.from(container!.querySelectorAll<HTMLButtonElement>('[data-testid="flows-drawer-item"]'));
+    const authSel = container.querySelector<HTMLSelectElement>('[data-testid="flows-filter-auth"]')!;
+
+    await act(async () => { setVal(authSel, "auth"); });
+    expect(items()).toHaveLength(4);
+    expect(items().some((el) => el.textContent?.includes("login_required"))).toBe(true);
+
+    await act(async () => { setVal(authSel, "public"); });
+    expect(items()).toHaveLength(1);
+    expect(items()[0].textContent).toContain("/health");
   });
 });
