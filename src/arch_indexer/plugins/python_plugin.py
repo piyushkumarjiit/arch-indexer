@@ -1237,6 +1237,13 @@ def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
     """Extract ``(is_class_factory, type_text)`` from a Python return-type annotation."""
     if node.type == "type" and node.named_children:
         return _unwrap_return_type(node.named_children[0], source)
+    if node.type == "string":
+        text = _get_node_text(node, source).strip()
+        if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+            inner = text[1:-1].strip()
+            if inner and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", inner):
+                return False, inner
+        return None
     if node.type == "binary_operator":
         for child in node.named_children:
             if child.type != "none":
@@ -1265,7 +1272,19 @@ def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
                 if inner:
                     return True, inner
             return None
-        if base in ("Optional", "Annotated", "Union"):
+        if base in (
+            "Optional",
+            "Annotated",
+            "Union",
+            "AsyncIterator",
+            "Iterator",
+            "AsyncGenerator",
+            "Generator",
+            "AbstractAsyncContextManager",
+            "AbstractContextManager",
+            "AsyncContextManager",
+            "ContextManager",
+        ):
             for arg in args:
                 res = _unwrap_return_type(arg, source)
                 if res is not None:
@@ -3813,6 +3832,8 @@ class PythonPlugin(LanguagePlugin):
 
         local_classes = {s["fqname"] for s in symbol_records if s.get("kind") == "class"}
 
+        reexport_relations: list[dict[str, Any]] = []
+        seen_reexports: set[tuple[str, str]] = set()
         for (
             _,
             rel_path,
@@ -3823,6 +3844,34 @@ class PythonPlugin(LanguagePlugin):
             source_bytes,
             root_node,
         ) in parsed_files:
+            raw_parts = [p for p in rel_path.removesuffix(".py").split("/") if p]
+            if raw_parts and raw_parts[-1] == "__init__":
+                raw_parts = raw_parts[:-1]
+            raw_module = ".".join(raw_parts)
+            mod_parts = module_name.split(".") if module_name else []
+            if (
+                raw_module
+                and module_name
+                and raw_module != module_name
+                and len(raw_parts) > len(mod_parts)
+                and raw_parts[-len(mod_parts) :] == mod_parts
+            ):
+                stripped_parts = raw_parts[: len(raw_parts) - len(mod_parts)]
+                is_pkg_root = (repo_root.joinpath(*stripped_parts) / "__init__.py").is_file()
+                if is_pkg_root or stripped_parts[0] not in ("src", "lib"):
+                    pair = (raw_module, module_name)
+                    if pair not in seen_reexports:
+                        seen_reexports.add(pair)
+                        reexport_relations.append(
+                            {
+                                "source_fqname": raw_module,
+                                "target_fqname": module_name,
+                                "kind": "reexports",
+                                "file_path": rel_path,
+                                "line": 1,
+                                "tier": IndexingTier.TIER2.value,
+                            }
+                        )
             self._analyze_file(
                 root_node,
                 source_bytes,
@@ -3868,7 +3917,7 @@ class PythonPlugin(LanguagePlugin):
             entrypoints=entrypoints,
             infra_artifacts=[],
             facts=facts,
-            symbol_relations=relations_from_inherits_facts(facts),
+            symbol_relations=relations_from_inherits_facts(facts) + reexport_relations,
         )
 
     def _extract_route_urls(
@@ -4263,6 +4312,19 @@ class PythonPlugin(LanguagePlugin):
         argparse_parse_calls: list[tuple[Node, str | None, int]] = []
         add_parser_calls: list[tuple[Node, str, str | None, int]] = []
         is_test = not include_tests and is_test_path(rel_path)
+        module_var_scope = _VarScope(parent=None)
+        app_key_types: dict[str, str] = {}
+
+        def _extract_subscript_key(sub_node: Node | None) -> str | None:
+            if sub_node is None or sub_node.type != "subscript":
+                return None
+            key_n = sub_node.child_by_field_name("subscript")
+            if key_n is not None and key_n.type == "string":
+                raw = _get_node_text(key_n, source_bytes).strip()
+                if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+                    return raw[1:-1]
+            return None
+
         unit_classes = local_classes or set()
         class_attr_types: dict[str, dict[str, str | None]] = {}
 
@@ -4412,6 +4474,8 @@ class PythonPlugin(LanguagePlugin):
             class_fq: str | None,
             var_scope: _VarScope | None,
             at_byte: int,
+            *,
+            allow_non_factory_return: bool = False,
         ) -> tuple[bool, str | None]:
             if rhs_node is not None and rhs_node.type == "await" and rhs_node.named_children:
                 rhs_node = rhs_node.named_children[0]
@@ -4428,7 +4492,7 @@ class PythonPlugin(LanguagePlugin):
                     if callee_fq and is_known_class(callee_fq):
                         return False, callee_fq
                     ret = resolver.resolve_return_type(callee_fq, known_fqnames)
-                    if ret is not None and ret[0]:
+                    if ret is not None and (ret[0] or allow_non_factory_return):
                         return ret
                 return False, None
             if rhs_node.type in ("identifier", "attribute"):
@@ -4569,6 +4633,24 @@ class PythonPlugin(LanguagePlugin):
             if "." in fn_text:
                 recv_text, _, attr_name = fn_text.rpartition(".")
                 recv_cls = lookup_var_class(recv_text, var_scope, class_fq, at_byte)
+                if recv_cls is None:
+                    sub_m = re.search(r"""\[(["'])([^"']+)\1\]$""", recv_text)
+                    if sub_m:
+                        recv_cls = app_key_types.get(sub_m.group(2))
+                recv_head = recv_text.split(".", 1)[0]
+                is_shadowed = var_scope is not None and (
+                    var_scope.lookup(recv_text, at_byte)[0]
+                    or var_scope.lookup(recv_head, at_byte)[0]
+                )
+                if recv_cls is None and not is_shadowed:
+                    mod_facts = resolver.facts(module_name)
+                    if mod_facts is not None and (
+                        (recv_text in mod_facts.variables and "." not in recv_text)
+                        or recv_head in mod_facts.bindings
+                    ):
+                        inst = resolver._resolve_instance_class(module_name, recv_text)
+                        if inst is not None:
+                            recv_cls = f"{inst[0]}.{inst[1]}"
                 if recv_cls is not None:
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:
@@ -4578,10 +4660,31 @@ class PythonPlugin(LanguagePlugin):
         def record_import(raw_symbol: str, local_name: str, line: int, col: int) -> None:
             """Store an import as a reference when it is internal, else as unresolved."""
             target = translate(raw_symbol)
+            resolved_target: str | None = None
             if target in known_fqnames or target in known_modules:
+                resolved_target = target
+            else:
+                res = resolver.resolve_dotted(target)
+                if res is None or res[0] not in ("internal", "module"):
+                    mod_facts = resolver.facts(module_name)
+                    if mod_facts is not None:
+                        res = resolver.resolve_django_module(raw_symbol, mod_facts)
+                if res is not None and res[0] == "internal":
+                    cand = f"{res[1]}.{res[2]}" if res[2] else res[1]
+                    if cand not in known_fqnames and res[2]:
+                        hop = resolver.resolve(res[1], res[2])
+                        if hop is not None and hop[0] == "internal":
+                            cand = f"{hop[1]}.{hop[2]}" if hop[2] else hop[1]
+                        elif hop is not None and hop[0] == "module":
+                            cand = hop[1]
+                    if cand in known_fqnames or cand in known_modules:
+                        resolved_target = cand
+                elif res is not None and res[0] == "module" and res[1] in known_modules:
+                    resolved_target = res[1]
+            if resolved_target is not None:
                 references.append(
                     {
-                        "symbol_fqname": target,
+                        "symbol_fqname": resolved_target,
                         "file_path": rel_path,
                         "line": line,
                         "col": col,
@@ -4589,7 +4692,7 @@ class PythonPlugin(LanguagePlugin):
                         "ref_role": RefRole.IMPORT.value,
                     }
                 )
-                file_imports[local_name] = target
+                file_imports[local_name] = resolved_target
             else:
                 unresolved_refs.append(
                     {
@@ -4602,9 +4705,44 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
 
+        pre_stack: list[tuple[Node, bool]] = [(root, False)]
+        while pre_stack:
+            pn, in_class_body = pre_stack.pop()
+            if pn.type == "assignment" and not in_class_body:
+                sub_key = _extract_subscript_key(pn.child_by_field_name("left"))
+                right_n = pn.child_by_field_name("right")
+                if sub_key is not None and right_n is not None:
+                    if right_n.type == "await" and right_n.named_children:
+                        right_n = right_n.named_children[0]
+                    if right_n.type == "call":
+                        fn_n = right_n.child_by_field_name("function")
+                        if fn_n is not None and fn_n.type in ("identifier", "attribute"):
+                            callee_t = _get_node_text(fn_n, source_bytes).strip()
+                            tgt = resolver.resolve(module_name, callee_t)
+                            if tgt is not None and tgt[0] == "internal":
+                                callee_fq = f"{tgt[1]}.{tgt[2]}" if tgt[2] else tgt[1]
+                                if is_known_class(callee_fq):
+                                    app_key_types[sub_key] = callee_fq
+                                else:
+                                    ret = resolver.resolve_return_type(callee_fq, known_fqnames)
+                                    if ret is not None and not ret[0]:
+                                        app_key_types[sub_key] = ret[1]
+                    elif right_n.type in ("identifier", "attribute"):
+                        rhs_t = _get_node_text(right_n, source_bytes).strip()
+                        inst = resolver._resolve_instance_class(module_name, rhs_t)
+                        if inst is not None:
+                            app_key_types[sub_key] = f"{inst[0]}.{inst[1]}"
+            next_in_class = (
+                True
+                if pn.type == "class_definition"
+                else (False if pn.type == "function_definition" else in_class_body)
+            )
+            for c in reversed(pn.children):
+                pre_stack.append((c, next_in_class))
+
         stack: list[
             tuple[Node, str, tuple[str, ...], str | None, int, str | None, _VarScope | None]
-        ] = [(root, module_name, (module_name,), None, 1, None, None)]
+        ] = [(root, module_name, (module_name,), None, 1, None, module_var_scope)]
         while stack:
             (
                 node,
@@ -4703,8 +4841,19 @@ class PythonPlugin(LanguagePlugin):
             # 1b. Assignments
             elif node.type == "assignment":
                 right = node.child_by_field_name("right")
-                if var_scope is not None and enclosing_func_fq is not None:
-                    targets = python_target_names(node.child_by_field_name("left"), source_bytes)
+                if var_scope is not None and (
+                    enclosing_func_fq is not None or enclosing_class_fq is None
+                ):
+                    eff_byte = 0 if enclosing_func_fq is None else node.end_byte
+                    left_n = node.child_by_field_name("left")
+                    sub_key = _extract_subscript_key(left_n)
+                    if sub_key is not None and right is not None:
+                        is_f, cls_fq = resolve_rhs_binding(
+                            right, lookup_scopes, enclosing_class_fq, var_scope, node.start_byte
+                        )
+                        if cls_fq is not None and not is_f:
+                            app_key_types[sub_key] = cls_fq
+                    targets = python_target_names(left_n, source_bytes)
                     if len(targets) == 1:
                         tgt = targets[0]
                         if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
@@ -4728,13 +4877,14 @@ class PythonPlugin(LanguagePlugin):
                                     cls_fq = orm.model_fq
                                 elif orm is not None and orm.kind == "queryset":
                                     cls_fq, is_queryset = orm.model_fq, True
-                            var_scope.bind(
-                                tgt,
-                                cls_fq,
-                                node.end_byte,
-                                is_factory=is_factory,
-                                is_queryset=is_queryset,
-                            )
+                            if enclosing_func_fq is not None or cls_fq is not None:
+                                var_scope.bind(
+                                    tgt,
+                                    cls_fq,
+                                    eff_byte,
+                                    is_factory=is_factory,
+                                    is_queryset=is_queryset,
+                                )
                     else:
                         orm = resolve_orm_binding(right, lookup_scopes, var_scope, node.start_byte)
                         first_cls = (
@@ -4742,7 +4892,7 @@ class PythonPlugin(LanguagePlugin):
                         )
                         for idx, tgt in enumerate(targets):
                             if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
-                                var_scope.bind(tgt, first_cls if idx == 0 else None, node.end_byte)
+                                var_scope.bind(tgt, first_cls if idx == 0 else None, eff_byte)
                 if right is not None and right.type == "call":
                     fn_node = right.child_by_field_name("function")
                     if fn_node is not None and fn_node.type in ("identifier", "attribute"):
@@ -5119,7 +5269,12 @@ class PythonPlugin(LanguagePlugin):
                         targets = python_target_names(alias_n, source_bytes)
                         if len(targets) == 1 and "." not in targets[0]:
                             is_factory, cls_fq = resolve_rhs_binding(
-                                val_n, lookup_scopes, enclosing_class_fq, var_scope, node.start_byte
+                                val_n,
+                                lookup_scopes,
+                                enclosing_class_fq,
+                                var_scope,
+                                node.start_byte,
+                                allow_non_factory_return=True,
                             )
                             var_scope.bind(targets[0], cls_fq, node.end_byte, is_factory=is_factory)
                         else:
