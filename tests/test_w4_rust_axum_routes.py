@@ -180,7 +180,7 @@ def test_turbofish_generic_helper_and_chained_methods(tmp_path: Path) -> None:
                 "}\n\n"
                 "impl Server {\n"
                 "    pub fn router(&self, s: AppState) -> Router {\n"
-                '        let r = Router::<AppState>::new();\n'
+                "        let r = Router::<AppState>::new();\n"
                 '        let r = r.with_state::<AppState>(s).route("/v1/local", get(local_h));\n'
                 "        Router::<AppState>::new()\n"
                 "            .with_state::<AppState>(AppState)\n"
@@ -219,9 +219,7 @@ def test_workspace_transitive_path_deps_exclude_prefix_and_rocket_mounts(tmp_pat
         tmp_path,
         {
             "Cargo.toml": (
-                "[workspace]\n"
-                'members = ["crates/*", "excluded/*"]\n'
-                'exclude = ["excluded"]\n'
+                '[workspace]\nmembers = ["crates/*", "excluded/*"]\nexclude = ["excluded"]\n'
             ),
             "crates/api/Cargo.toml": (
                 '[package]\nname = "api"\nversion = "0.1.0"\n\n'
@@ -230,11 +228,7 @@ def test_workspace_transitive_path_deps_exclude_prefix_and_rocket_mounts(tmp_pat
                 'rocket = "0.5"\n'
                 'mid = { path = "../../libs/mid" }\n'
             ),
-            "crates/api/src/lib.rs": (
-                "use rocket::get;\n"
-                '#[get("/ping")]\n'
-                "pub fn ping() {}\n"
-            ),
+            "crates/api/src/lib.rs": ('use rocket::get;\n#[get("/ping")]\npub fn ping() {}\n'),
             "libs/mid/Cargo.toml": (
                 '[package]\nname = "mid"\nversion = "0.1.0"\n\n'
                 "[dependencies]\n"
@@ -242,8 +236,7 @@ def test_workspace_transitive_path_deps_exclude_prefix_and_rocket_mounts(tmp_pat
             ),
             "libs/mid/src/lib.rs": "pub fn mid_fn() {}\n",
             "libs/leaf/Cargo.toml": (
-                '[package]\nname = "leaf"\nversion = "0.1.0"\n\n'
-                '[dependencies]\naxum = "0.7"\n'
+                '[package]\nname = "leaf"\nversion = "0.1.0"\n\n[dependencies]\naxum = "0.7"\n'
             ),
             "libs/leaf/src/lib.rs": (
                 "use axum::{routing::get, Router};\n"

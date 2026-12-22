@@ -710,7 +710,8 @@ class _RustRouteCollector:
                     svc_fn is not None
                     and svc_fn.type in ("identifier", "scoped_identifier")
                     and not (
-                        svc_fn.type == "identifier" and _node_text(svc_fn, self._src) in self._locals
+                        svc_fn.type == "identifier"
+                        and _node_text(svc_fn, self._src) in self._locals
                     )
                 ):
                     _, tfq = self._resolve_handler(svc_fn, mod)
