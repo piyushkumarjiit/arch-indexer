@@ -4637,21 +4637,20 @@ class PythonPlugin(LanguagePlugin):
                     sub_m = re.search(r"""\[(["'])([^"']+)\1\]$""", recv_text)
                     if sub_m:
                         recv_cls = app_key_types.get(sub_m.group(2))
-                is_shadowed = var_scope is not None and var_scope.lookup(recv_text, at_byte)[0]
-                if recv_cls is None and not is_shadowed and "." not in recv_text:
+                recv_head = recv_text.split(".", 1)[0]
+                is_shadowed = var_scope is not None and (
+                    var_scope.lookup(recv_text, at_byte)[0]
+                    or var_scope.lookup(recv_head, at_byte)[0]
+                )
+                if recv_cls is None and not is_shadowed:
                     mod_facts = resolver.facts(module_name)
-                    if mod_facts is not None and recv_text in mod_facts.variables:
+                    if mod_facts is not None and (
+                        (recv_text in mod_facts.variables and "." not in recv_text)
+                        or recv_head in mod_facts.bindings
+                    ):
                         inst = resolver._resolve_instance_class(module_name, recv_text)
                         if inst is not None:
                             recv_cls = f"{inst[0]}.{inst[1]}"
-                    elif recv_text in file_imports:
-                        imp_fq = file_imports[recv_text]
-                        imp_mod, sep, imp_name = imp_fq.rpartition(".")
-                        imp_facts = resolver.facts(imp_mod) if sep else None
-                        if imp_facts is not None and imp_name in imp_facts.variables:
-                            inst = resolver._resolve_instance_class(imp_mod, imp_name)
-                            if inst is not None:
-                                recv_cls = f"{inst[0]}.{inst[1]}"
                 if recv_cls is not None:
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:

@@ -479,3 +479,44 @@ def call_local() -> None:
     assert "views" in imp_targets
     assert "views.helper" not in imp_targets
     assert "third_party.helper" in unresolved_imports
+
+
+def test_cross_file_imported_module_singleton_resolves_call_edges(tmp_path: Path) -> None:
+    """Module-level singletons imported across files (directly, via barrel, or module attr) resolve."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "__init__.py").write_text(
+        "from .queues import dqueue\n__all__ = ['dqueue']\n",
+        encoding="utf-8",
+    )
+    (repo / "pkg" / "queues.py").write_text(
+        """\
+class DownloadQueue:
+    def add(self, url: str) -> None:
+        pass
+
+
+dqueue = DownloadQueue()
+""",
+        encoding="utf-8",
+    )
+    (repo / "handlers.py").write_text(
+        """\
+import pkg.queues
+from pkg import dqueue
+
+
+def handle_direct() -> None:
+    dqueue.add("https://example.com")
+
+
+def handle_mod_attr() -> None:
+    pkg.queues.dqueue.add("https://example.com")
+""",
+        encoding="utf-8",
+    )
+
+    paths = _index_repo(repo, tmp_path / "cache", tmp_path / "docs")
+    edges = _call_edges(paths.index_db)
+    assert ("handlers.handle_direct", "pkg.queues.DownloadQueue.add") in edges
+    assert ("handlers.handle_mod_attr", "pkg.queues.DownloadQueue.add") in edges
