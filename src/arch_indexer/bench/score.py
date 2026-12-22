@@ -171,7 +171,12 @@ def _files_match(kf: str | None, ef: str | None) -> bool:
 
 
 def _synthetic_handler_match(kr: dict[str, Any], er: dict[str, Any]) -> bool:
-    """Match synthetic ``<module>#L<n>`` / ``<block>:...`` handlers by file and line."""
+    """Match synthetic handlers by file and line.
+
+    Covers any symbol carrying a ``#L<n>`` line suffix (e.g. ``<module>#L<n>``,
+    ``<async IIFE>#L<n>``, ``Type.Method#L<n>``, ``mod#L<n>@scope``) and
+    ``<block>:<file>:<line>:...`` spans.
+    """
     e_sym = str(er.get("_s") or "")
     m_syn = _SYNTHETIC_HANDLER_RE.search(_norm_sym(e_sym))
     if m_syn is None:
