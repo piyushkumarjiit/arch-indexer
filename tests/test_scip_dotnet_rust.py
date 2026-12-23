@@ -392,3 +392,113 @@ def test_rust_tier1_qualifies_crate_relative_symbols_with_crate_module(tmp_path:
     assert defs[("src/lib.rs", "run")] == "demo.run"
     call_targets = {r["symbol_fqname"] for r in res.references if r["file_path"] == "src/lib.rs"}
     assert "demo.util.helper" in call_targets
+
+
+# Real symbol strings captured from `rust-analyzer scip` for a crate with
+# `net::client::{Client, fetch}`, `a::b::c::x` and inline `mod inl { mod deeper { fn z } }`.
+# rust-analyzer 1.83.0 (the pin) through 1.85 emit the parent-module chain innermost-first;
+# 1.86+ use the source order and spell methods as `impl#[Type][Trait]method().`.
+_RA_NESTED_SYMBOLS = {
+    "1.83.0 (90b35a6 2024-11-26)": {
+        "x": "c/b/a/x().",
+        "c_mod": "b/a/c/",
+        "z": "deeper/inl/z().",
+        "fetch": "client/net/fetch().",
+        "Client": "client/net/Client#",
+        "get": "client/net/Client#get().",
+        "fmt": "client/net/Client#Display#fmt().",
+    },
+    "1.100.1 (20ddd01 2026-11-25)": {
+        "x": "a/b/c/x().",
+        "c_mod": "a/b/c/",
+        "z": "inl/deeper/z().",
+        "fetch": "net/client/fetch().",
+        "Client": "net/client/Client#",
+        "get": "net/client/impl#[Client]get().",
+        "fmt": "net/client/impl#[Client][Display]fmt().",
+    },
+}
+
+
+@pytest.mark.parametrize("ra_version", sorted(_RA_NESTED_SYMBOLS))
+def test_rust_tier1_nested_module_names_match_rust_paths(tmp_path: Path, ra_version: str) -> None:
+    # Oracle: the Rust paths in the fixture source (my_demo::a::b::c::x etc.), which is
+    # also what Tier-2 stores. A reversed chain (my_demo.c.b.a.x) or an `impl`/trait
+    # segment (my_demo.net.client.impl.Client.get) must be rejected.
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "my-demo"\nversion = "0.1.0"\n')
+    src = tmp_path / "src"
+    (src / "net").mkdir(parents=True)
+    (src / "a" / "b").mkdir(parents=True)
+    (src / "lib.rs").write_text(
+        "pub mod net;\npub mod a;\npub mod inl {\n    pub mod deeper {\n        pub fn z() {}\n"
+        "    }\n}\npub fn top() { net::client::fetch(); a::b::c::x(); }\n"
+    )
+    (src / "net" / "mod.rs").write_text("pub mod client;\n")
+    (src / "net" / "client.rs").write_text(
+        "pub struct Client;\nimpl Client { pub fn get(&self) {} }\n"
+        "impl std::fmt::Display for Client { fn fmt(&self, f: &mut std::fmt::Formatter)"
+        " -> std::fmt::Result { Ok(()) } }\npub fn fetch() { Client.get(); }\n"
+    )
+    (src / "a" / "mod.rs").write_text("pub mod b;\n")
+    (src / "a" / "b" / "mod.rs").write_text("pub mod c;\n")
+    (src / "a" / "b" / "c.rs").write_text("pub fn x() {}\n")
+    plugin = RustPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    sym = {k: f"rust-analyzer cargo my-demo 0.1.0 {v}" for k, v in _RA_NESTED_SYMBOLS[ra_version].items()}
+    kind = scip_pb2.SymbolInformation.Kind
+    defs = scip_pb2.Definition
+
+    def ok_run(cmd, cwd, **_kw):
+        idx = scip_pb2.Index()
+        idx.metadata.tool_info.name = "rust-analyzer"
+        idx.metadata.tool_info.version = ra_version
+        idx.metadata.text_document_encoding = scip_pb2.UTF8
+        lib = idx.documents.add(relative_path="src/lib.rs")
+        lib.occurrences.add(range=[4, 15, 4, 16], symbol=sym["z"], symbol_roles=defs)
+        lib.occurrences.add(range=[7, 28, 7, 33], symbol=sym["fetch"], symbol_roles=0)
+        lib.occurrences.add(range=[7, 43, 7, 44], symbol=sym["c_mod"], symbol_roles=0)
+        lib.occurrences.add(range=[7, 46, 7, 47], symbol=sym["x"], symbol_roles=0)
+        lib.symbols.add(symbol=sym["z"], kind=kind.Function)
+        c = idx.documents.add(relative_path="src/a/b/c.rs")
+        c.occurrences.add(range=[0, 7, 0, 8], symbol=sym["x"], symbol_roles=defs)
+        c.symbols.add(symbol=sym["x"], kind=kind.Function)
+        cl = idx.documents.add(relative_path="src/net/client.rs")
+        cl.occurrences.add(range=[0, 11, 0, 17], symbol=sym["Client"], symbol_roles=defs)
+        cl.occurrences.add(range=[1, 21, 1, 24], symbol=sym["get"], symbol_roles=defs)
+        cl.occurrences.add(range=[2, 39, 2, 42], symbol=sym["fmt"], symbol_roles=defs)
+        cl.occurrences.add(range=[3, 7, 3, 12], symbol=sym["fetch"], symbol_roles=defs)
+        cl.occurrences.add(range=[3, 24, 3, 27], symbol=sym["get"], symbol_roles=0)
+        cl.symbols.add(symbol=sym["Client"], kind=kind.Struct)
+        cl.symbols.add(symbol=sym["get"], kind=kind.Method)
+        cl.symbols.add(symbol=sym["fmt"], kind=kind.Method)
+        cl.symbols.add(symbol=sym["fetch"], kind=kind.Function)
+        Path(cmd[cmd.index("--output") + 1]).write_bytes(idx.SerializeToString())
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"cargo": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
+    ):
+        res = plugin.index_unit_tier1(units[0], {"cache_dir": str(tmp_path / "cache")})
+    assert not isinstance(res, FallbackSignal)
+    assert res.tier == IndexingTier.TIER1
+    names = {(s["file_path"], s["name"]): s["fqname"] for s in res.symbols}
+    assert names[("src/a/b/c.rs", "x")] == "my_demo.a.b.c.x"
+    assert names[("src/lib.rs", "z")] == "my_demo.inl.deeper.z"
+    assert names[("src/net/client.rs", "fetch")] == "my_demo.net.client.fetch"
+    assert names[("src/net/client.rs", "Client")] == "my_demo.net.client.Client"
+    assert names[("src/net/client.rs", "get")] == "my_demo.net.client.Client.get"
+    assert names[("src/net/client.rs", "fmt")] == "my_demo.net.client.Client.fmt"
+    lib_refs = {r["symbol_fqname"] for r in res.references if r["file_path"] == "src/lib.rs"}
+    assert {"my_demo.net.client.fetch", "my_demo.a.b.c.x"} <= lib_refs
+    stored = {s["fqname"] for s in res.symbols} | {r["symbol_fqname"] for r in res.references}
+    bad = ("my_demo.c.", "my_demo.b.", "my_demo.client.", "my_demo.deeper.", ".impl.", ".Display.")
+    assert not [n for n in stored if any(frag in f"{n}." for frag in bad)]

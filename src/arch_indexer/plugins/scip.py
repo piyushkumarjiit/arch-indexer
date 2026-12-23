@@ -111,7 +111,40 @@ def _extract_descriptor_string(symbol_str: str) -> str:
     return symbol_str.rsplit(" ", 1)[-1]
 
 
-def _rust_crate_qualified_symbol(symbol_str: str) -> str:
+_RUST_IMPL_DESC = re.compile(r"impl#\[((?:`(?:[^`]|``)+`|[^\]])+)\](?:\[(?:`(?:[^`]|``)+`|[^\]])+\])?")
+_RUST_TRAIT_IN_TYPE = re.compile(r"(#)(?:`(?:[^`]|``)+`|[^/\\#.:!()[\]]+)#")
+_RUST_ANALYZER_VERSION = re.compile(r"^\s*(\d+)\.(\d+)")
+
+
+def _rust_analyzer_reverses_modules(version: str) -> bool:
+    """rust-analyzer before 1.86 emits an item's parent-module chain innermost-first."""
+    m = _RUST_ANALYZER_VERSION.match(version or "")
+    return bool(m) and (int(m.group(1)), int(m.group(2))) < (1, 86)
+
+
+def _rust_normalize_descriptors(desc: str, reversed_modules: bool) -> str:
+    """Rewrite rust-analyzer descriptors into the ``mod/.../Type#method().`` shape."""
+    if desc.startswith("crate/"):
+        desc = desc[len("crate/") :]
+    # Inherent/trait impl blocks (``impl#[Type][Trait]m().``) name methods under the type.
+    desc = _RUST_IMPL_DESC.sub(lambda m: f"{m.group(1)}#", desc)
+    # rust-analyzer < 1.86 spells trait-impl methods ``Type#Trait#m().``.
+    desc = _RUST_TRAIT_IN_TYPE.sub(r"\1", desc)
+    if not reversed_modules:
+        return desc
+    modules: list[str] = []
+    pos = 0
+    while (m := _DESC_PATTERN.match(desc, pos)) and m.group("suffix") == "/":
+        modules.append(m.group(0))
+        pos = m.end()
+    rest = desc[pos:]
+    if not rest and modules:
+        # A module symbol: its own name stays last, only the parent chain is reversed.
+        return "".join(modules[-2::-1]) + modules[-1]
+    return "".join(reversed(modules)) + rest
+
+
+def _rust_crate_qualified_symbol(symbol_str: str, reversed_modules: bool = False) -> str:
     """Prefix a crate-relative rust-analyzer symbol with its crate ident.
 
     rust-analyzer descriptors are relative to the crate root (``util/helper().``),
@@ -132,19 +165,23 @@ def _rust_crate_qualified_symbol(symbol_str: str) -> str:
     if len(fields) < 4 or fields[2] in ("", "."):
         return symbol_str
     crate_ident = fields[2].replace("-", "_")
-    return f"{symbol_str[:start]}{crate_ident}/{symbol_str[start:]}"
+    desc = _rust_normalize_descriptors(symbol_str[start:], reversed_modules)
+    return f"{symbol_str[:start]}{crate_ident}/{desc}"
 
 
-def _qualify_rust_symbols(msg: Any) -> None:
+def _qualify_rust_symbols(msg: Any, reversed_modules: bool = False) -> None:
+    def qualify(sym: str) -> str:
+        return _rust_crate_qualified_symbol(sym, reversed_modules)
+
     infos = [msg] if isinstance(msg, SymbolInformation) else list(msg.symbols)
     if isinstance(msg, Document):
         for occ in msg.occurrences:
-            occ.symbol = _rust_crate_qualified_symbol(occ.symbol)
+            occ.symbol = qualify(occ.symbol)
     for info in infos:
-        info.symbol = _rust_crate_qualified_symbol(info.symbol)
-        info.enclosing_symbol = _rust_crate_qualified_symbol(info.enclosing_symbol)
+        info.symbol = qualify(info.symbol)
+        info.enclosing_symbol = qualify(info.enclosing_symbol)
         for rel in info.relationships:
-            rel.symbol = _rust_crate_qualified_symbol(rel.symbol)
+            rel.symbol = qualify(rel.symbol)
 
 
 def parse_scip_descriptors(desc_str: str) -> list[tuple[str, str]]:
@@ -990,9 +1027,12 @@ def _read_varint(stream: Any, first: bytes = b"") -> int:
 
 
 def _iter_unit_scip(scip_path: Path, language: str) -> Iterator[tuple[int, Any]]:
+    reversed_modules = False
     for field_num, msg in iter_scip_file(scip_path):
+        if language == "rust" and field_num == 1 and msg.tool_info.name == "rust-analyzer":
+            reversed_modules = _rust_analyzer_reverses_modules(msg.tool_info.version)
         if language == "rust" and field_num in (2, 3):
-            _qualify_rust_symbols(msg)
+            _qualify_rust_symbols(msg, reversed_modules)
         yield field_num, msg
 
 
