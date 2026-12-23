@@ -767,11 +767,7 @@ class CSharpPlugin(LanguagePlugin):
 
         known_type_fqs: set[str] = set(type_kinds)
         mediatr_handlers: dict[str, list[str]] = {}
-        if any(
-            tok in rsrc
-            for _, rsrc, *_ in parsed_files
-            for tok in _MEDIATR_DISPATCH_BYTES
-        ):
+        if any(tok in rsrc for _, rsrc, *_ in parsed_files for tok in _MEDIATR_DISPATCH_BYTES):
             seen_handler_files = {r for r, *_ in parsed_files} | {r for r, *_ in sibling_parsed}
             handler_trees: list[tuple[Node, bytes, list[str], dict[str, str]]] = [
                 (rnode, rsrc, imp, ali)
