@@ -79,11 +79,13 @@ def resolve_enclosing_symbol(
     enclosing: dict[str, Any] | None = None
     best_key: tuple[int, int, int, int, int, str] | None = None
     for symbol in callers_by_file.get(file_path, ()):
-        if not _contains(symbol, line, col):
-            continue
         rank = symbol.get("rank")
         if rank is None:
             rank = _caller_rank(symbol["kind"])
+        if best_key is not None and (rank > best_key[0] or symbol["start_line"] > line):
+            break
+        if not _contains(symbol, line, col):
+            continue
         span_lines = max(symbol["end_line"] - symbol["start_line"], 0)
         is_synth = 1 if symbol.get("synthetic") else 0
         key = (

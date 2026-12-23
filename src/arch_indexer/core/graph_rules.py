@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from operator import attrgetter
+from typing import Any
 
 from arch_indexer.core.packages import canonical_root, is_host_root, root_head
 from arch_indexer.core.rule_engine import (
@@ -12,7 +13,6 @@ from arch_indexer.core.rule_engine import (
     is_write_verb_name,
     load_builtin_boundary_rules,
     match_call_arg_rule,
-    package_key_matches,
     rule_excludes,
 )
 
@@ -114,16 +114,16 @@ def _to_rule_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:
     return (boundary, r.boundary_kind, r.canonical, r.label, r.id)
 
 
-def _pkg_rule_entry(r: BoundaryRule) -> tuple[BoundaryRule, str, tuple[str, ...]]:
+def _pkg_rule_entry(r: BoundaryRule) -> tuple[BoundaryRule, str, tuple[str, ...], str]:
     # Tokens are compared lowercased, so class-anchored keys (``java.sql.DriverManager``)
     # need lowercased delimiter prefixes too.
     pattern = r.pattern.lower()
-    return (r, pattern, tuple(f"{pattern}{d}" for d in _DELIMITERS))
+    return (r, pattern, tuple(f"{pattern}{d}" for d in _DELIMITERS), pattern.replace("-", "_"))
 
 
 def _sort_pkg_rules(
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...],
-) -> tuple[tuple[BoundaryRule, str, tuple[str, ...]], ...]:
+) -> tuple[tuple[BoundaryRule, str, tuple[str, ...], str], ...]:
     ordered = sorted(
         rules,
         key=lambda r: (-len(r.pattern), -(1 if r.source == "repo" else 0)),
@@ -202,24 +202,31 @@ class BoundaryRuleIndex:
                 key=_repo_first_key,
             )
         )
+        self._eco_buckets: dict[str, tuple[Any, ...]] = {}
 
     @staticmethod
     def _match_pkg_rules(
-        entries: tuple[tuple[BoundaryRule, str, tuple[str, ...]], ...],
+        entries: tuple[tuple[BoundaryRule, str, tuple[str, ...], str], ...],
         *,
-        token: str,
         root: str,
+        root_norm: str,
+        root_head_norm: str,
         lowered: str,
         dot_segments: list[str] | None,
         ecosystem: str | None,
     ) -> tuple[BoundaryRule | None, list[str] | None]:
         root_is_host = is_host_root(root)
-        for rule, pat_lower, delim_prefixes in entries:
+        for rule, pat_lower, delim_prefixes, pat_norm in entries:
             if not _rule_matches_ecosystem(rule, ecosystem, lowered):
                 continue
             if rule.anchor == "root":
                 matched = _package_key_matches(pat_lower, root, lowered, delim_prefixes) or (
-                    not root_is_host and package_key_matches(token, rule.pattern)
+                    not root_is_host
+                    and (
+                        root_norm == pat_norm
+                        or root_head_norm == pat_norm
+                        or root_norm.startswith((f"{pat_norm}.", f"{pat_norm}/", f"{pat_norm}:"))
+                    )
                 )
             else:
                 if "." in pat_lower:
@@ -232,6 +239,32 @@ class BoundaryRuleIndex:
                 return rule, dot_segments
         return None, dot_segments
 
+    def _rules_for_eco(self, eco_lower: str) -> tuple[Any, ...]:
+        bucket = self._eco_buckets.get(eco_lower)
+        if bucket is not None:
+            return bucket
+
+        def _keep(r: BoundaryRule) -> bool:
+            return not eco_lower or not r.ecosystems or eco_lower in r.ecosystems
+
+        nodot_by_head: dict[str, list[BoundaryRule]] = {}
+        for r, pat_lower in self._ext_sink_nodot:
+            if _keep(r):
+                nodot_by_head.setdefault(pat_lower, []).append(r)
+
+        bucket = (
+            tuple(e for e in self._repo_ds_pkg if _keep(e[0])),
+            tuple(e for e in self._repo_ext_pkg if _keep(e[0])),
+            tuple(e for e in self._ds_pkg if _keep(e[0])),
+            tuple(e for e in self._ds_token if _keep(e[0])),
+            tuple(e for e in self._ext_pkg if _keep(e[0])),
+            {k: tuple(v) for k, v in nodot_by_head.items()},
+            tuple(e for e in self._ext_sink_dot if _keep(e[0])),
+            tuple(e for e in self._repo_other_token if _keep(e[0])),
+        )
+        self._eco_buckets[eco_lower] = bucket
+        return bucket
+
     def _classify_uncached(
         self, token: str, ecosystem: str | None
     ) -> tuple[str, str, str, str, str] | None:
@@ -243,26 +276,40 @@ class BoundaryRuleIndex:
         lowered = token.lower()
         lang = "go" if eco_lower == "go" else None
         root = canonical_root(token, language=lang)
+        root_norm = root.replace("-", "_")
+        root_head_norm = root_head(root_norm)
         dot_segments: list[str] | None = None
         word_segments: list[str] | None = None
+        (
+            repo_ds_pkg,
+            repo_ext_pkg,
+            ds_pkg,
+            ds_token,
+            ext_pkg,
+            ext_sink_nodot_by_head,
+            ext_sink_dot,
+            repo_other_token,
+        ) = self._rules_for_eco(eco_lower)
 
         if self._has_custom_rules:
-            if self._repo_ds_pkg:
+            if repo_ds_pkg:
                 hit, dot_segments = self._match_pkg_rules(
-                    self._repo_ds_pkg,
-                    token=token,
+                    repo_ds_pkg,
                     root=root,
+                    root_norm=root_norm,
+                    root_head_norm=root_head_norm,
                     lowered=lowered,
                     dot_segments=dot_segments,
                     ecosystem=ecosystem,
                 )
                 if hit is not None:
                     return _to_rule_tuple(hit)
-            if self._repo_ext_pkg:
+            if repo_ext_pkg:
                 hit, dot_segments = self._match_pkg_rules(
-                    self._repo_ext_pkg,
-                    token=token,
+                    repo_ext_pkg,
                     root=root,
+                    root_norm=root_norm,
+                    root_head_norm=root_head_norm,
                     lowered=lowered,
                     dot_segments=dot_segments,
                     ecosystem=ecosystem,
@@ -271,9 +318,10 @@ class BoundaryRuleIndex:
                     return _to_rule_tuple(hit)
 
         hit, dot_segments = self._match_pkg_rules(
-            self._ds_pkg,
-            token=token,
+            ds_pkg,
             root=root,
+            root_norm=root_norm,
+            root_head_norm=root_head_norm,
             lowered=lowered,
             dot_segments=dot_segments,
             ecosystem=ecosystem,
@@ -281,7 +329,7 @@ class BoundaryRuleIndex:
         if hit is not None:
             return _to_rule_tuple(hit)
 
-        for r, pat_lower in self._ds_token:
+        for r, pat_lower in ds_token:
             if not _rule_matches_ecosystem(r, ecosystem, lowered):
                 continue
             if "." in pat_lower:
@@ -294,9 +342,10 @@ class BoundaryRuleIndex:
                     return _to_rule_tuple(r)
 
         hit, dot_segments = self._match_pkg_rules(
-            self._ext_pkg,
-            token=token,
+            ext_pkg,
             root=root,
+            root_norm=root_norm,
+            root_head_norm=root_head_norm,
             lowered=lowered,
             dot_segments=dot_segments,
             ecosystem=ecosystem,
@@ -305,19 +354,17 @@ class BoundaryRuleIndex:
             return _to_rule_tuple(hit)
 
         head = root_head(root)
-        for r, pat_lower in self._ext_sink_nodot:
-            if not _rule_matches_ecosystem(r, ecosystem, lowered):
-                continue
-            if head == pat_lower:
+        for r in ext_sink_nodot_by_head.get(head, ()):
+            if _rule_matches_ecosystem(r, ecosystem, lowered):
                 return _to_rule_tuple(r)
-        for r, pat_lower, delim_prefixes in self._ext_sink_dot:
+        for r, pat_lower, delim_prefixes in ext_sink_dot:
             if not _rule_matches_ecosystem(r, ecosystem, lowered):
                 continue
             if lowered == pat_lower or lowered.startswith(delim_prefixes):
                 return _to_rule_tuple(r)
 
-        if self._repo_other_token:
-            for r, pat_lower in self._repo_other_token:
+        if repo_other_token:
+            for r, pat_lower in repo_other_token:
                 if not _rule_matches_ecosystem(r, ecosystem, lowered):
                     continue
                 if "." in pat_lower:

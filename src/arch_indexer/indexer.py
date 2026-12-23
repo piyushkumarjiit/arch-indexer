@@ -45,7 +45,7 @@ from arch_indexer.core.spec_openapi import (
 )
 from arch_indexer.core.spec_proto import ProtoRouteSource
 from arch_indexer.core.symbol_roles import classify_symbol_roles
-from arch_indexer.core.toolchain import is_python_config_file
+from arch_indexer.core.toolchain import is_python_config_file, repo_files_cache
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
     _CALLBACK_LANGUAGES,
@@ -1077,36 +1077,39 @@ def run_index(
     claimed_files: dict[str, str] = {}
     vendor_excluded_count = 0
     skipped_minified: list[str] = []
-    for plugin in plugins:
-        units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
-        for u in units:
-            if u.files:
-                deduped_files: list[Path] = []
-                for f in u.files:
-                    rel = _rel_posix(f, target_repo)
-                    if is_excluded_by_scope(rel, scope_options):
-                        if is_vendor_path(rel):
-                            vendor_excluded_count += 1
-                        continue
-                    if u.language == "typescript" and is_minified_or_bundled_js(rel, full_path=f):
-                        skipped_minified.append(rel)
-                        continue
-                    owner = claimed_files.get(rel)
-                    if owner is not None:
-                        if u.language == "infra" and is_python_config_file(rel):
-                            deduped_files.append(f)
+    with repo_files_cache():
+        for plugin in plugins:
+            units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
+            for u in units:
+                if u.files:
+                    deduped_files: list[Path] = []
+                    for f in u.files:
+                        rel = _rel_posix(f, target_repo)
+                        if is_excluded_by_scope(rel, scope_options):
+                            if is_vendor_path(rel):
+                                vendor_excluded_count += 1
                             continue
-                        sys.stderr.write(
-                            f"Warning: duplicate unit ownership for {rel}: "
-                            f"kept {owner}, dropped from {u.unit_id}\n"
-                        )
+                        if u.language == "typescript" and is_minified_or_bundled_js(
+                            rel, full_path=f
+                        ):
+                            skipped_minified.append(rel)
+                            continue
+                        owner = claimed_files.get(rel)
+                        if owner is not None:
+                            if u.language == "infra" and is_python_config_file(rel):
+                                deduped_files.append(f)
+                                continue
+                            sys.stderr.write(
+                                f"Warning: duplicate unit ownership for {rel}: "
+                                f"kept {owner}, dropped from {u.unit_id}\n"
+                            )
+                            continue
+                        claimed_files[rel] = u.unit_id
+                        deduped_files.append(f)
+                    u.files = deduped_files
+                    if not u.files:
                         continue
-                    claimed_files[rel] = u.unit_id
-                    deduped_files.append(f)
-                u.files = deduped_files
-                if not u.files:
-                    continue
-            all_units.append((plugin, u))
+                all_units.append((plugin, u))
     if vendor_excluded_count > 0:
         sys.stderr.write(
             f"excluded {vendor_excluded_count} file(s) under vendor/ "
@@ -1151,6 +1154,82 @@ def run_index(
         _promote_impacted_dependents(
             cache_paths.index_db, unit_plans, prev_units, prev_files, prev_symbols
         )
+
+    if (
+        not force_full
+        and not auto_relocate_citations
+        and incremental_available
+        and not version_changed
+        and all(p.action == "skip" for p in unit_plans)
+    ):
+        current_unit_ids = {p.unit.unit_id for p in unit_plans}
+        repo_files_now = {f["path"] for p in unit_plans for f in p.file_records}
+        docs_target = Path(docs_dir) if Path(docs_dir).is_absolute() else target_repo / docs_dir
+        graph_file = docs_target / "graph.json"
+        viewer_file = docs_target / "flow-viewer.html"
+        cfg_file = target_repo / "arch-indexer.toml"
+        prev_state = read_json(cache_paths.state_json)
+        prev_master = read_json(cache_paths.master_index_json)
+        prev_state_files = prev_state.get("files") if isinstance(prev_state, dict) else None
+        cfg_stale = (
+            cfg_file.is_file()
+            and graph_file.is_file()
+            and cfg_file.stat().st_mtime_ns > graph_file.stat().st_mtime_ns
+        )
+        if (
+            current_unit_ids == set(prev_units)
+            and repo_files_now == set(prev_files)
+            and isinstance(prev_state_files, dict)
+            and set(prev_state_files) == repo_files_now
+            and all(
+                isinstance(prev_state_files[p], dict)
+                and prev_state_files[p].get("sha256") == prev_files[p].get("sha256")
+                for p in repo_files_now
+            )
+            and prev_master is not None
+            and prev_master.get("generated_at_commit") == head_commit
+            and prev_master.get("module_depth") == module_depth
+            and prev_master.get("include_tests") == include_tests
+            and graph_file.is_file()
+            and (viewer == "none" or viewer_file.is_file())
+            and not cfg_stale
+        ):
+            with IndexStore(cache_paths.index_db, read_only=True) as ro_store:
+                cached_summary = ro_store.get_meta("last_summary_text")
+                print(
+                    cached_summary
+                    if cached_summary
+                    else ro_store.format_summary(
+                        include_tests=include_tests, scope_options=scope_options
+                    )
+                )
+            peak_rss_mb = _peak_rss_mb()
+            if peak_rss_mb is not None:
+                print(f"Peak RSS: {peak_rss_mb:.1f} MB")
+            empty_delta = Delta()
+            module_by_file = {
+                path: record["module"]
+                for path, record in (prev_state.get("files") or {}).items()
+                if isinstance(record, dict)
+                and record.get("module")
+                and in_scope(path, include_tests, scope_options=scope_options)
+            }
+            report = compute_impacted_sections(
+                docs_dir=docs_dir,
+                doc_texts=_read_doc_texts(target_repo, docs_dir),
+                delta=empty_delta,
+                previous_state=prev_state,
+                module_by_file=module_by_file,
+            )
+            write_json(cache_paths.index_delta_json, empty_delta.to_payload(cache_paths.repo_id))
+            write_json(
+                cache_paths.impacted_sections_json,
+                report.to_payload(empty_delta, docs_dir=docs_dir),
+            )
+            _print_run_summary(empty_delta, report)
+            if not report.sections and not report.missing_sections:
+                return EXIT_OK
+            return EXIT_DELTA_DETECTED
 
     repo_files: set[str] = set()
     fqnames_by_language: dict[str, set[str]] = {}
@@ -1652,7 +1731,11 @@ def run_index(
 
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
-        print(store.format_summary(include_tests=include_tests, scope_options=scope_options))
+        summary_text = store.format_summary(
+            include_tests=include_tests, scope_options=scope_options
+        )
+        print(summary_text)
+        store.set_meta("last_summary_text", summary_text)
         peak_rss_mb = _peak_rss_mb()
         if peak_rss_mb is not None:
             print(f"Peak RSS: {peak_rss_mb:.1f} MB")
