@@ -374,3 +374,57 @@ def test_rust_const_endpoint_table_and_format_macro(tmp_path: Path) -> None:
         assert ("ANY", "/*") not in http_eps
     finally:
         conn.close()
+
+
+def test_rust_macro_filter_lifetimes_let_map_and_non_router_recv(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "rust-route-fixes",
+        {
+            "src/config.rs": 'pub const MOUNT: &str = "/mcp";\n',
+            "src/main.rs": (
+                "mod config;\n"
+                "use axum::{Router, routing::post};\n"
+                "use crate::config::MOUNT;\n"
+                'pub const STATIC_CHAT: &\'static [&\'static str] = &["POST /v1/chat/completions"];\n'
+                'pub const MIXED_LIFE: &[&\'static str] = &["GET /v1/models"];\n'
+                "async fn create_item() {}\n"
+                "async fn get_wrapped() {}\n"
+                "fn log_and_build(map: std::collections::HashMap<&str, &str>) -> Vec<String> {\n"
+                '    tracing::info!("GET /health");\n'
+                '    println!("DELETE /v1/foo");\n'
+                '    anyhow::bail!("GET /v1/bar (unsupported)");\n'
+                '    let _raw = vec!["GET /not-format"];\n'
+                '    let _fmt_vec = vec![format!("HEAD {MOUNT}/{{id}}")];\n'
+                '    let mut eps = ["POST", "GET"].map(|m| format!("{m} {MOUNT}/{{name}}"));\n'
+                '    eps = ["PUT", "PATCH"].map(|m| format!("{m} {MOUNT}"));\n'
+                "    eps.to_vec()\n"
+                "}\n"
+                "fn main() {\n"
+                '    let val = map.get("k");\n'
+                '    let _res = client.post("http://example.com");\n'
+                "    let _app = Router::new()\n"
+                '        .route("/v1/items", wrap(val, post(create_item)))\n'
+                '        .route("/v1/wrapped", self.wrap(get(get_wrapped)));\n'
+                "}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert ("POST", "/v1/chat/completions") in http_eps
+        assert ("GET", "/v1/models") in http_eps
+        assert ("HEAD", "/mcp/{id}") in http_eps
+        assert ("POST", "/mcp/{name}") in http_eps
+        assert ("GET", "/mcp/{name}") in http_eps
+        assert ("PUT", "/mcp") in http_eps
+        assert ("PATCH", "/mcp") in http_eps
+        assert http_eps[("POST", "/v1/items")] == "rust_route_fixes.create_item"
+        assert http_eps[("GET", "/v1/wrapped")] == "rust_route_fixes.get_wrapped"
+        assert ("GET", "/v1/items") not in http_eps
+        assert ("GET", "/health") not in http_eps
+        assert ("DELETE", "/v1/foo") not in http_eps
+        assert ("GET", "/v1/bar") not in http_eps
+        assert ("GET", "/not-format") not in http_eps
+    finally:
+        conn.close()
