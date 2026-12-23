@@ -109,7 +109,8 @@ arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <js
 
 # Opt-in one-step LLM documentation generation (calls the configured LLM provider)
 arch-indexer docs generate /path/to/repo [--provider openai|gemini|anthropic] [--model <id>] \
-  [--base-url <url>] [--offline] [--max-workers 4] [--max-retries 2]
+  [--base-url <url>] [--offline] [--max-workers 4] [--max-retries 2] [--timeout-s <s>] \
+  [--context-budget <tokens>] [--resume]
 ```
 
 ### MCP Server Setup
@@ -283,7 +284,7 @@ arch-indexer toolchain ensure --repo /path/to/java/repo --fetch-runtime
 
 ### One-step documentation generation
 
-`docs generate` runs the whole documentation pipeline (`index`, `describe`, `plan`, LLM-written drafts, `assemble`) and sends gate failures back to the LLM for up to `--max-retries` repair rounds; it is the only command that makes LLM calls. Configure the provider with flags or environment variables: set one of `OPENAI_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) or `ANTHROPIC_API_KEY`, or point `ARCH_INDEXER_LLM_BASE_URL` (or `OPENAI_BASE_URL`) at an OpenAI-compatible endpoint; `ARCH_INDEXER_LLM_PROVIDER`, `ARCH_INDEXER_LLM_MODEL` and `ARCH_INDEXER_LLM_API_KEY` override the inferred provider, default model and key. Drafts are written to the cache directory `<cache>/repos/<id>/drafts/`, not the target repository. Provider resolution and exit codes are specified in [section 7.1 of the spec](docs/SPEC.md).
+`docs generate` runs the whole documentation pipeline (`index`, `describe`, `plan`, LLM-written drafts, `assemble`) and sends gate failures back to the LLM for up to `--max-retries` repair rounds; it is the only command that makes LLM calls. Configure the provider with flags or environment variables: set one of `OPENAI_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) or `ANTHROPIC_API_KEY`, or point `ARCH_INDEXER_LLM_BASE_URL` (or `OPENAI_BASE_URL`) at an OpenAI-compatible endpoint; `ARCH_INDEXER_LLM_PROVIDER`, `ARCH_INDEXER_LLM_MODEL` and `ARCH_INDEXER_LLM_API_KEY` override the inferred provider, default model and key. Drafts are written to the cache directory `<cache>/repos/<id>/drafts/`, not the target repository. A local OpenAI-compatible server (a localhost or loopback base URL) defaults to one worker and a 600-second request timeout; `--resume` continues an interrupted run from its per-packet checkpoint. Provider resolution and exit codes are specified in [section 7.1 of the spec](docs/SPEC.md).
 
 ### Graph and flow viewer
 

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_TIMEOUT_S: float = 120.0
+LOCAL_TIMEOUT_S: float = 600.0
 _DEFAULT_MODELS = {
     "openai": "gpt-4o-mini",
     "gemini": "gemini-2.5-flash",
@@ -41,6 +45,58 @@ class LLMConfig:
     base_url: str = ""
     timeout_s: float = DEFAULT_TIMEOUT_S
     max_tokens: int = 4096
+    http_max_retries: int = 3
+    retry_backoff_s: float = 0.5
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise LLMConfigError(
+                f"timeout_s must be a finite positive number, got {self.timeout_s!r}"
+            )
+
+
+@dataclass
+class LLMStats:
+    """Thread-safe accumulator for LLM request, retry, and token usage counts."""
+
+    requests: int = 0
+    retries: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def record_retry(self) -> None:
+        with self._lock:
+            self.retries += 1
+
+    def record_success(self, prompt_tokens: int, completion_tokens: int, total_tokens: int) -> None:
+        with self._lock:
+            self.requests += 1
+            self.prompt_tokens += prompt_tokens
+            self.completion_tokens += completion_tokens
+            self.total_tokens += total_tokens
+
+    def to_dict(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "requests": self.requests,
+                "retries": self.retries,
+                "prompt_tokens": self.prompt_tokens,
+                "completion_tokens": self.completion_tokens,
+                "total_tokens": self.total_tokens,
+            }
+
+
+def is_localhost_url(url: str) -> bool:
+    """Return True when *url* points to a loopback or localhost address."""
+    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.endswith(".localhost")
 
 
 def _validate_base_url(url: str) -> str:
@@ -56,7 +112,7 @@ def resolve_llm_config(
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
+    timeout_s: float | None = None,
 ) -> LLMConfig:
     """Resolve provider, model, base URL, and API key from arguments and environment."""
     raw_provider = (provider or os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "")).strip().lower()
@@ -96,12 +152,23 @@ def resolve_llm_config(
     resolved_model = (
         model or os.environ.get("ARCH_INDEXER_LLM_MODEL", "") or _DEFAULT_MODELS[raw_provider]
     ).strip()
+    if timeout_s is not None:
+        if isinstance(timeout_s, bool):
+            raise LLMConfigError(f"timeout_s must be a finite positive number, got {timeout_s!r}")
+        try:
+            resolved_timeout = float(timeout_s)
+        except (TypeError, ValueError) as exc:
+            raise LLMConfigError(
+                f"timeout_s must be a finite positive number, got {timeout_s!r}"
+            ) from exc
+    else:
+        resolved_timeout = LOCAL_TIMEOUT_S if is_localhost_url(resolved_base) else DEFAULT_TIMEOUT_S
     return LLMConfig(
         provider=raw_provider,
         model=resolved_model,
         api_key=resolved_key,
         base_url=resolved_base,
-        timeout_s=timeout_s,
+        timeout_s=resolved_timeout,
     )
 
 
@@ -143,20 +210,53 @@ def _build_request(
     raise LLMConfigError(f"Unsupported LLM provider {config.provider!r}")
 
 
-def call_llm(config: LLMConfig, *, system: str, prompt: str) -> str:
-    """Send a single completion request using stdlib ``urllib.request``."""
+def _extract_usage(provider: str, payload: dict[str, Any]) -> tuple[int, int, int]:
+    if provider == "gemini":
+        meta = payload.get("usageMetadata") or {}
+        p, c = int(meta.get("promptTokenCount") or 0), int(meta.get("candidatesTokenCount") or 0)
+        return p, c, int(meta.get("totalTokenCount") or (p + c))
+    usage = payload.get("usage") or {}
+    if provider == "anthropic":
+        p, c = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+        return p, c, p + c
+    p, c = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    return p, c, int(usage.get("total_tokens") or (p + c))
+
+
+def _retry_delay_s(exc: urllib.error.HTTPError, base_s: float, attempt: int) -> float:
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    if retry_after is not None:
+        try:
+            delay = float(retry_after)
+            if math.isfinite(delay):
+                return max(0.0, min(delay, 30.0))
+        except ValueError:
+            pass
+    return max(0.0, base_s * (2**attempt))
+
+
+def call_llm(config: LLMConfig, *, system: str, prompt: str, stats: LLMStats | None = None) -> str:
+    """Send a completion request with 429/5xx retry backoff using stdlib ``urllib.request``."""
     url, headers, body = _build_request(config, system, prompt)
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=config.timeout_s) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise LLMRequestError(f"LLM HTTP {exc.code} from {config.provider}: {detail}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise LLMRequestError(f"LLM request failed ({config.provider}): {exc}") from exc
+    payload_bytes = json.dumps(body).encode("utf-8")
+    max_attempts = max(0, config.http_max_retries) + 1
+    raw = ""
+    for attempt in range(max_attempts):
+        req = urllib.request.Request(url, data=payload_bytes, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=config.timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as exc:
+            if (exc.code == 429 or 500 <= exc.code < 600) and attempt + 1 < max_attempts:
+                if stats is not None:
+                    stats.record_retry()
+                time.sleep(_retry_delay_s(exc, config.retry_backoff_s, attempt))
+                continue
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise LLMRequestError(f"LLM HTTP {exc.code} from {config.provider}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LLMRequestError(f"LLM request failed ({config.provider}): {exc}") from exc
 
     try:
         payload = json.loads(raw)
@@ -168,6 +268,8 @@ def call_llm(config: LLMConfig, *, system: str, prompt: str) -> str:
             text = payload["content"][0]["text"]
         if not isinstance(text, str):
             raise TypeError(f"Expected string text, got {type(text).__name__}")
+        if stats is not None:
+            stats.record_success(*_extract_usage(config.provider, payload))
         return text
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMRequestError(f"Invalid {config.provider} response: {exc}") from exc

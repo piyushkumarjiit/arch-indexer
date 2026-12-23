@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, TextIO
@@ -20,7 +21,9 @@ from arch_indexer.docs_llm import (
     LLMConfig,
     LLMConfigError,
     LLMRequestError,
+    LLMStats,
     call_llm,
+    is_localhost_url,
     resolve_llm_config,
 )
 from arch_indexer.indexer import run_index
@@ -56,6 +59,30 @@ def _parse_json_object(text: str) -> dict[str, Any]:
     return data
 
 
+def _load_checkpoint(path: Path) -> dict[str, Any]:
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "completed_describe": list(data.get("completed_describe") or []),
+                    "completed_packets": list(data.get("completed_packets") or []),
+                }
+        except (OSError, ValueError):
+            pass
+    return {"completed_describe": [], "completed_packets": []}
+
+
+def _write_json_atomic(path: Path, data: Any, *, ensure_ascii: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps(data, indent=2, sort_keys=True, ensure_ascii=ensure_ascii) + "\n",
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+
+
 def _run_describe_stage(
     repo_path: Path,
     *,
@@ -65,6 +92,11 @@ def _run_describe_stage(
     max_workers: int,
     max_retries: int,
     stderr: TextIO,
+    stats: LLMStats,
+    checkpoint: dict[str, Any],
+    checkpoint_path: Path,
+    checkpoint_lock: threading.Lock,
+    resume: bool,
 ) -> int:
     cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
     plan_path = cache_paths.repo_cache_dir / "describe-plan.json"
@@ -99,29 +131,41 @@ def _run_describe_stage(
         except (OSError, ValueError):
             pass
 
-    def _describe_packet(pkt: dict[str, Any]) -> dict[str, Any]:
+    def _describe_packet(pkt: dict[str, Any]) -> None:
+        pkt_id = str(pkt.get("packet_id") or "")
         targets = pkt.get("targets") or []
         entry_ids = [str(t.get("id", "")) for t in targets if t.get("id")]
+        if resume and pkt_id:
+            with checkpoint_lock:
+                already_done = pkt_id in checkpoint["completed_describe"] and all(
+                    eid in desc_data["entries"] for eid in entry_ids
+                )
+            if already_done:
+                return
         prompt = (
             f"Generate descriptions.json entries.\nENTRY_IDS: {json.dumps(entry_ids)}\n"
             f"TARGETS:\n{json.dumps(targets, indent=2)}\n"
             'Return JSON: {"entries": {"<id>": {"summary": "...", "details": "...", '
             '"status": "fresh", "citations": ["file:line"]}}}'
         )
-        parsed = _parse_json_object(call_llm(config, system=_DESCRIBE_SYSTEM, prompt=prompt))
+        parsed = _parse_json_object(
+            call_llm(config, system=_DESCRIBE_SYSTEM, prompt=prompt, stats=stats)
+        )
         entries = parsed.get("entries")
-        return entries if isinstance(entries, dict) else parsed
+        result = entries if isinstance(entries, dict) else parsed
+        with checkpoint_lock:
+            desc_data["entries"].update(result)
+            _write_json_atomic(desc_path, desc_data, ensure_ascii=False)
+            if pkt_id:
+                if pkt_id not in checkpoint["completed_describe"]:
+                    checkpoint["completed_describe"].append(pkt_id)
+                _write_json_atomic(checkpoint_path, checkpoint)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for entries in pool.map(_describe_packet, packets):
-            desc_data["entries"].update(entries)
+        list(pool.map(_describe_packet, packets))
 
-    desc_path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(max_retries + 1):
-        desc_path.write_text(
-            json.dumps(desc_data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        _write_json_atomic(desc_path, desc_data, ensure_ascii=False)
         chk_out = io.StringIO()
         chk_rc = run_describe_check(
             repo_path,
@@ -143,7 +187,7 @@ def _run_describe_stage(
             f"ENTRIES:\n{json.dumps(desc_data['entries'], indent=2)}\n"
         )
         repaired = _parse_json_object(
-            call_llm(config, system=_DESCRIBE_SYSTEM, prompt=repair_prompt)
+            call_llm(config, system=_DESCRIBE_SYSTEM, prompt=repair_prompt, stats=stats)
         )
         if isinstance(repaired.get("entries"), dict):
             desc_data["entries"] = repaired["entries"]
@@ -151,7 +195,10 @@ def _run_describe_stage(
 
 
 def _build_packet_prompt(
-    pkt: dict[str, Any], errors: list[str] | None = None, draft: str = ""
+    pkt: dict[str, Any],
+    errors: list[str] | None = None,
+    draft: str = "",
+    context_budget: int | None = None,
 ) -> str:
     packet_id = pkt.get("packet_id", "")
     target_doc = Path(str(pkt.get("target_doc", "DESIGN.md"))).name
@@ -185,29 +232,64 @@ def _build_packet_prompt(
         "using only real file:line spans from source_excerpts.\n"
     )
     if errors:
-        return (
-            f"Repair this draft packet to fix all validation gate errors.\n{header}\n"
-            f"{schema_rules}\n"
-            "GATE ERRORS:\n" + "\n".join(f"- {e}" for e in errors) + "\n\n"
-            f"CURRENT DRAFT:\n{draft}\n\n"
-            f"SOURCE EXCERPTS:\n{json.dumps(pkt.get('source_excerpts') or [], indent=2)}\n\n"
-            f"WRITING CONTEXT:\n{json.dumps(pkt.get('writing_context') or {}, indent=2)}\n"
-        )
-    ctx = {
-        k: pkt.get(k) or ({} if k in ("writing_context", "verified_descriptions") else [])
-        for k in (
-            "assigned_modules",
-            "cited_files",
-            "pre_rendered_diagram_ids",
-            "source_excerpts",
-            "verified_descriptions",
-            "writing_context",
-        )
-    }
+        excerpts = list(pkt.get("source_excerpts") or [])
+        writing_ctx = pkt.get("writing_context") or {}
+
+        def _render_repair(src_excerpts: list[Any]) -> str:
+            return (
+                f"Repair this draft packet to fix all validation gate errors.\n{header}\n"
+                f"{schema_rules}\n"
+                "GATE ERRORS:\n" + "\n".join(f"- {e}" for e in errors) + "\n\n"
+                f"CURRENT DRAFT:\n{draft}\n\n"
+                f"SOURCE EXCERPTS:\n{json.dumps(src_excerpts, indent=2)}\n\n"
+                f"WRITING CONTEXT:\n{json.dumps(writing_ctx, indent=2)}\n"
+            )
+
+        prompt = _render_repair(excerpts)
+        if context_budget is not None:
+            while excerpts and len(prompt) > context_budget * 4:
+                excerpts.pop()
+                prompt = _render_repair(excerpts)
+    else:
+        ctx = {
+            k: pkt.get(k) or ({} if k in ("writing_context", "verified_descriptions") else [])
+            for k in (
+                "assigned_modules",
+                "cited_files",
+                "pre_rendered_diagram_ids",
+                "source_excerpts",
+                "verified_descriptions",
+                "writing_context",
+            )
+        }
+
+        def _render_ctx(data: dict[str, Any]) -> str:
+            return (
+                f"Write DraftPacket Markdown.\n{header}\n{schema_rules}\n"
+                f"PACKET DATA:\n{json.dumps(data, indent=2)}\n"
+            )
+
+        prompt = _render_ctx(ctx)
+        if context_budget is not None and len(prompt) > context_budget * 4:
+            trimmed = dict(ctx)
+            for key in ("source_excerpts", "verified_descriptions", "assigned_modules"):
+                if isinstance(trimmed[key], list):
+                    while trimmed[key] and len(_render_ctx(trimmed)) > context_budget * 4:
+                        trimmed[key] = trimmed[key][:-1]
+                elif (
+                    isinstance(trimmed[key], dict)
+                    and len(_render_ctx(trimmed)) > context_budget * 4
+                ):
+                    trimmed[key] = {}
+            prompt = _render_ctx(trimmed)
+    if context_budget is None or len(prompt) <= context_budget * 4:
+        return prompt
+    char_budget = context_budget * 4
+    marker = "\n... [truncated to context_budget]\n"
     return (
-        f"Write DraftPacket Markdown.\n{header}\n"
-        f"{schema_rules}\n"
-        f"PACKET DATA:\n{json.dumps(ctx, indent=2)}\n"
+        prompt[:char_budget]
+        if char_budget <= len(marker)
+        else prompt[: char_budget - len(marker)] + marker
     )
 
 
@@ -297,8 +379,11 @@ def run_docs_generate(
     model: str | None = None,
     base_url: str | None = None,
     offline: bool = False,
-    max_workers: int = 4,
+    max_workers: int | None = None,
     max_retries: int = 2,
+    timeout_s: float | None = None,
+    context_budget: int | None = None,
+    resume: bool = False,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -309,10 +394,42 @@ def run_docs_generate(
         stderr.write(f"Error: Target repository does not exist: {repo_path}\n")
         return EXIT_ERROR
     try:
-        config = resolve_llm_config(provider=provider, model=model, base_url=base_url)
+        config = resolve_llm_config(
+            provider=provider, model=model, base_url=base_url, timeout_s=timeout_s
+        )
     except LLMConfigError as exc:
         stderr.write(f"Error: {exc}\n")
         return EXIT_ERROR
+
+    effective_workers = (
+        max_workers if max_workers is not None else (1 if is_localhost_url(config.base_url) else 4)
+    )
+    stats = LLMStats()
+    cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
+    cache_paths.repo_cache_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = cache_paths.repo_cache_dir / "docs-generate-checkpoint.json"
+    summary_path = cache_paths.repo_cache_dir / "docs-generate-summary.json"
+    checkpoint_lock = threading.Lock()
+    if not resume and checkpoint_path.exists():
+        checkpoint_path.unlink()
+    checkpoint = (
+        _load_checkpoint(checkpoint_path)
+        if resume
+        else {"completed_describe": [], "completed_packets": []}
+    )
+
+    def _write_summary() -> dict[str, Any]:
+        summary = {
+            "provider": config.provider,
+            "model": config.model,
+            "timeout_s": config.timeout_s,
+            "max_workers": effective_workers,
+            **stats.to_dict(),
+        }
+        summary_path.write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        return summary
 
     idx_rc = run_index(repo_path, offline=offline, docs_dir=docs_dir, cache_dir=cache_dir)
     if idx_rc not in (EXIT_OK, EXIT_DELTA_DETECTED):
@@ -323,47 +440,72 @@ def run_docs_generate(
             config=config,
             docs_dir=docs_dir,
             cache_dir=cache_dir,
-            max_workers=max_workers,
+            max_workers=effective_workers,
             max_retries=max_retries,
             stderr=stderr,
+            stats=stats,
+            checkpoint=checkpoint,
+            checkpoint_path=checkpoint_path,
+            checkpoint_lock=checkpoint_lock,
+            resume=resume,
         )
     except (LLMRequestError, ValueError) as exc:
+        _write_summary()
         stderr.write(f"Error during describe stage: {exc}\n")
         return EXIT_ERROR
     if desc_rc != 0:
+        _write_summary()
         return desc_rc
 
     plan_rc = run_plan(repo_path, cache_dir=cache_dir, out=io.StringIO(), err=stderr)
     if plan_rc != 0:
+        _write_summary()
         return plan_rc
 
-    cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
     packets: list[dict[str, Any]] = list(
         json.loads(cache_paths.work_plan_json.read_text(encoding="utf-8")).get("packets") or []
     )
     if not packets:
+        summary = _write_summary()
+        stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
         return EXIT_OK
 
     drafts_dir = cache_paths.repo_cache_dir / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
-    for stale in drafts_dir.glob("*.md"):
-        stale.unlink()
+    if not resume:
+        for stale in drafts_dir.glob("*.md"):
+            stale.unlink()
 
     def _write_packet(pkt: dict[str, Any], errors: list[str] | None = None) -> None:
-        draft_path = drafts_dir / f"{pkt['packet_id']}.md"
+        pkt_id = str(pkt["packet_id"])
+        draft_path = drafts_dir / f"{pkt_id}.md"
+        if not errors and resume:
+            with checkpoint_lock:
+                already_done = pkt_id in checkpoint["completed_packets"]
+            if already_done and draft_path.is_file():
+                return
         existing = (
             draft_path.read_text(encoding="utf-8") if (errors and draft_path.is_file()) else ""
         )
-        prompt = _build_packet_prompt(pkt, errors=errors, draft=existing)
-        draft_path.write_text(
-            _strip_code_fence(call_llm(config, system=_PACKET_SYSTEM, prompt=prompt)),
+        prompt = _build_packet_prompt(
+            pkt, errors=errors, draft=existing, context_budget=context_budget
+        )
+        tmp_draft = draft_path.with_suffix(".tmp")
+        tmp_draft.write_text(
+            _strip_code_fence(call_llm(config, system=_PACKET_SYSTEM, prompt=prompt, stats=stats)),
             encoding="utf-8",
         )
+        tmp_draft.replace(draft_path)
+        with checkpoint_lock:
+            if pkt_id not in checkpoint["completed_packets"]:
+                checkpoint["completed_packets"].append(pkt_id)
+            _write_json_atomic(checkpoint_path, checkpoint)
 
     try:
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        with ThreadPoolExecutor(max_workers=effective_workers) as pool:
             list(pool.map(_write_packet, packets))
     except LLMRequestError as exc:
+        _write_summary()
         stderr.write(f"Error generating draft packets: {exc}\n")
         return EXIT_ERROR
 
@@ -380,9 +522,12 @@ def run_docs_generate(
             err=asm_err,
         )
         if asm_rc == 0:
+            summary = _write_summary()
             stdout.write(asm_out.getvalue())
+            stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
             return EXIT_OK
         if asm_rc != 3 or attempt >= max_retries:
+            _write_summary()
             stderr.write(asm_err.getvalue())
             return asm_rc
 
@@ -398,9 +543,11 @@ def run_docs_generate(
             (p, [asm_err.getvalue().strip() or "Gate check failed"]) for p in packets
         ]
         try:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            with ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 list(pool.map(lambda item: _write_packet(item[0], item[1]), to_repair))
         except LLMRequestError as exc:
+            _write_summary()
             stderr.write(f"Error repairing draft packets: {exc}\n")
             return EXIT_ERROR
+    _write_summary()
     return 3

@@ -1558,13 +1558,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--offline", action="store_true", default=False, help="Run indexing offline"
     )
     docs_gen.add_argument(
-        "--max-workers", type=_positive_int, default=4, help="Parallel LLM worker count"
+        "--max-workers",
+        type=_positive_int,
+        default=None,
+        help="Parallel LLM worker count (default: 4, or 1 for localhost --base-url)",
     )
     docs_gen.add_argument(
         "--max-retries",
         type=_non_negative_int,
         default=2,
         help="Max repair retries per packet (default: 2)",
+    )
+    docs_gen.add_argument(
+        "--timeout-s",
+        type=_positive_float,
+        default=None,
+        help="HTTP request timeout in seconds (default: 120, or 600 for localhost --base-url)",
+    )
+    docs_gen.add_argument(
+        "--context-budget",
+        type=_positive_int,
+        default=None,
+        help="Approximate token budget for each LLM packet prompt",
+    )
+    docs_gen.add_argument(
+        "--resume",
+        action="store_true",
+        default=False,
+        help="Resume from per-packet checkpoint in cache",
     )
 
     return parser
@@ -2336,6 +2357,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 offline=args.offline,
                 max_workers=args.max_workers,
                 max_retries=args.max_retries,
+                timeout_s=args.timeout_s,
+                context_budget=args.context_budget,
+                resume=args.resume,
             )
         except Exception as e:
             sys.stderr.write(f"Error generating documentation: {e}\n")
