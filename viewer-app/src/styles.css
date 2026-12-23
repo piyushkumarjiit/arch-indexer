@@ -1078,6 +1078,26 @@ body,
   border-color: var(--accent-rose);
 }
 
+.arch-runtime-errors-wrap { position: relative; display: inline-flex; align-items: center; }
+.arch-live-errors-pill { cursor: pointer; font-weight: 600; }
+.arch-live-errors-popover {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
+  min-width: 260px; max-width: 360px; max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  background: var(--bg-secondary, #0f172a);
+  border: 1px solid rgba(244, 63, 94, 0.45); border-radius: 6px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+}
+.arch-live-errors-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: 4px;
+  background: rgba(244, 63, 94, 0.08); color: var(--text-primary);
+  text-align: left; cursor: pointer; font-size: 11px;
+}
+.arch-live-errors-item:hover { border-color: var(--accent-rose); background: rgba(244, 63, 94, 0.16); }
+.arch-live-errors-item__title { font-weight: 600; color: #fecdd3; }
+.arch-live-errors-item__meta { color: var(--text-secondary); font-family: var(--font-mono); font-size: 10px; }
+
 .arch-trace-replay {
   position: absolute;
   left: 64px;
