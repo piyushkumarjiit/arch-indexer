@@ -674,8 +674,10 @@ class CSharpPlugin(LanguagePlugin):
             member_types.update(symbol_context["csharp_member_types"])
         raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
 
-        for _srel, sib_src, sib_root in sibling_trees:
+        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for srel, sib_src, sib_root in sibling_trees:
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
+            sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
             raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
@@ -747,6 +749,16 @@ class CSharpPlugin(LanguagePlugin):
                 self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
             )
 
+        global_prefixes, group_convs = _collect_global_route_conventions(
+            self,
+            [*parsed_files, *sibling_parsed],
+            base_map,
+            known_fqs,
+            type_by_name,
+            str(unit.metadata.get("root_namespace") or ""),
+            include_tests=include_tests,
+        )
+
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(rel_path)
@@ -777,6 +789,7 @@ class CSharpPlugin(LanguagePlugin):
                         class_meta,
                         base_map,
                         entrypoints,
+                        global_prefixes=global_prefixes,
                     )
                     _extract_non_http_class_entrypoints(
                         tnode,
@@ -791,6 +804,9 @@ class CSharpPlugin(LanguagePlugin):
                     )
                     tbody = tnode.child_by_field_name("body")
                     if tbody is not None:
+                        group_prefix = _endpoint_group_prefix(
+                            tnode, tname, child_fq, src, base_map, group_convs, class_meta
+                        )
                         for member in tbody.children:
                             if member.type != "method_declaration":
                                 continue
@@ -800,6 +816,7 @@ class CSharpPlugin(LanguagePlugin):
                                 None,
                             )
                             if mbody is not None:
+                                init_groups = _initial_route_groups(member, src, group_prefix)
                                 _extract_minimal_api_entrypoints(
                                     self,
                                     [mbody],
@@ -816,6 +833,7 @@ class CSharpPlugin(LanguagePlugin):
                                     methods_by_type,
                                     base_map,
                                     entrypoints,
+                                    initial_groups=init_groups,
                                 )
 
             global_stmts = [c for c in root_node.children if c.type == "global_statement"]
@@ -1535,6 +1553,7 @@ def _extract_controller_entrypoints(
     class_meta: dict[str, dict[str, Any]],
     base_map: dict[str, list[str]],
     entrypoints: list[dict[str, Any]],
+    global_prefixes: list[str] | tuple[str, ...] = (),
 ) -> None:
     body = tnode.child_by_field_name("body")
     if body is None:
@@ -1567,6 +1586,16 @@ def _extract_controller_entrypoints(
     has_class_route = bool(class_routes)
     if not class_routes:
         class_routes = [""]
+    if global_prefixes:
+        prefixed: list[str] = []
+        for c_tmpl in class_routes:
+            if c_tmpl.startswith(("~/", "/")):
+                prefixed.append(c_tmpl)
+            else:
+                for g_pref in global_prefixes:
+                    parts = [p.strip("/") for p in (g_pref, c_tmpl) if p.strip("/")]
+                    prefixed.append("/".join(parts))
+        class_routes = list(dict.fromkeys(prefixed)) or class_routes
 
     class_versions: list[str] = []
     for anc in ancestors:
@@ -1705,9 +1734,10 @@ def _extract_minimal_api_entrypoints(
     methods_by_type: dict[str, dict[str, str]],
     base_map: dict[str, list[str]],
     entrypoints: list[dict[str, Any]],
+    initial_groups: dict[str, tuple[str, list[str], bool]] | None = None,
 ) -> None:
     """Extract Minimal API routes (`MapGet`..`MapMethods`, `MapGroup`, `RequireAuthorization`)."""
-    groups: dict[str, tuple[str, list[str], bool]] = {}
+    groups: dict[str, tuple[str, list[str], bool]] = dict(initial_groups) if initial_groups else {}
 
     def _resolve_handler(
         arg_node: Node | None, fallback_name: str, line: int
@@ -1938,6 +1968,275 @@ def _extract_map_methods_verbs(node: Node | None, src: bytes) -> list[str]:
 def _join_minimal_route(prefix: str, path: str) -> str:
     parts = [p.strip("/") for p in (prefix, path) if p and p.strip("/")]
     return "/" + "/".join(parts) if parts else "/"
+
+
+def _iter_nodes(node: Node) -> Iterator[Node]:
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(reversed(cur.children))
+
+
+def _call_args(node: Node) -> list[Node]:
+    arg_list = node.child_by_field_name("arguments")
+    if arg_list is None:
+        return []
+    return [
+        a.named_children[-1] if a.named_children else a
+        for a in arg_list.named_children
+        if a.type == "argument"
+    ]
+
+
+def _extract_prefix_expr(node: Node | None, src: bytes) -> str | None:
+    if node is None:
+        return None
+    if (lit := _extract_cs_string_arg(node, src)) is not None:
+        return lit
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if op is not None and _text(op, src).strip() == "??":
+            return _extract_prefix_expr(node.child_by_field_name("right"), src)
+    if node.type == "object_creation_expression":
+        tname = _strip_generics(_text(node.child_by_field_name("type"), src)).rsplit(".", 1)[-1]
+        if tname in ("RouteAttribute", "Route") and (args := _call_args(node)):
+            return _extract_prefix_expr(args[0], src)
+    return None
+
+
+def _extract_interpolated_group_template(node: Node | None, src: bytes) -> tuple[str, bool] | None:
+    if node is None:
+        return None
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if op is not None and _text(op, src).strip() == "??":
+            return _extract_interpolated_group_template(node.child_by_field_name("right"), src)
+    if node.type == "interpolated_string_expression":
+        parts, lower, has_interp = [], False, False
+        for ch in node.children:
+            if ch.type == "interpolation":
+                has_interp = True
+                lower = lower or ".ToLower" in _text(ch, src)
+                parts.append("{ClassName}")
+            elif ch.type == "string_content":
+                parts.append(_text(ch, src))
+        return ("".join(parts), lower) if has_interp else None
+    if (lit := _extract_cs_string_arg(node, src)) is not None and "{ClassName}" in lit:
+        return (lit, False)
+    return None
+
+
+def _scan_method_group_conv(
+    plugin: CSharpPlugin,
+    method_node: Node,
+    src: bytes,
+    primary_ns: str,
+    imported_ns: list[str],
+    aliases: dict[str, str],
+    known_fqs: set[str],
+    type_by_name: dict[str, list[str]],
+    group_convs: dict[str, tuple[str, bool]],
+) -> None:
+    local_tmpls: dict[str, tuple[str, bool]] = {}
+    mg_args: list[Node] = []
+    typeof_targets: list[str] = []
+    for sub in _iter_nodes(method_node):
+        if sub.type == "variable_declarator":
+            vname = _text(sub.child_by_field_name("name"), src).strip()
+            eq = next((c for c in sub.children if c.type == "equals_value_clause"), None)
+            rhs = (
+                eq.named_children[0]
+                if eq is not None and eq.named_children
+                else (sub.named_children[-1] if len(sub.named_children) >= 2 else None)
+            )
+            if vname and (tmpl := _extract_interpolated_group_template(rhs, src)):
+                local_tmpls[vname] = tmpl
+        elif sub.type == "invocation_expression":
+            sfn = sub.child_by_field_name("function")
+            if (
+                sfn is not None
+                and sfn.type == "member_access_expression"
+                and _strip_generics(_text(sfn.child_by_field_name("name"), src)) == "MapGroup"
+                and (sargs := _call_args(sub))
+            ):
+                mg_args.append(sargs[0])
+        elif (
+            sub.type == "typeof_expression"
+            and sub.named_children
+            and (raw_ty := _strip_generics(_text(sub.named_children[0], src)))
+        ):
+            typeof_targets.append(
+                plugin._resolve_base(
+                    raw_ty, primary_ns, imported_ns, aliases, known_fqs, type_by_name
+                )
+            )
+    if not (mg_args and typeof_targets):
+        return
+    tmpl_info = next(
+        (
+            t
+            for ma in mg_args
+            if (
+                t := _extract_interpolated_group_template(ma, src)
+                or (local_tmpls.get(_text(ma, src).strip()) if ma.type == "identifier" else None)
+            )
+            is not None
+        ),
+        None,
+    )
+    if tmpl_info is not None:
+        for target_fq in typeof_targets:
+            group_convs.setdefault(target_fq, tmpl_info)
+
+
+def _collect_global_route_conventions(
+    plugin: CSharpPlugin,
+    parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]],
+    base_map: dict[str, list[str]],
+    known_fqs: set[str],
+    type_by_name: dict[str, list[str]],
+    root_ns: str,
+    include_tests: bool = False,
+) -> tuple[list[str], dict[str, tuple[str, bool]]]:
+    """Discover IApplicationModelConvention prefixes and IEndpointGroup MapGroup templates."""
+    conv_defaults: dict[str, str] = {}
+    conv_simple: dict[str, str] = {}
+    for rel_path, src, root_node, _imp, _ali in parsed_files:
+        if not include_tests and is_test_path(rel_path):
+            continue
+        for tnode, child_fq, tname, _ns in _walk_types(root_node, src):
+            if tnode.type != "class_declaration" or not any(
+                anc.rsplit(".", 1)[-1] == "IApplicationModelConvention"
+                for anc in _ancestors_bfs(child_fq, base_map)
+            ):
+                continue
+            body_txt = _text(tnode, src)
+            if "AttributeRouteModel" not in body_txt and "RouteAttribute" not in body_txt:
+                continue
+            default_pref = next(
+                (
+                    val
+                    for n in _iter_nodes(tnode)
+                    if n.type == "object_creation_expression"
+                    and (val := _extract_prefix_expr(n, src)) is not None
+                ),
+                "",
+            )
+            conv_defaults[child_fq] = default_pref
+            conv_simple.setdefault(tname, default_pref)
+
+    global_prefixes: list[str] = []
+    group_convs: dict[str, tuple[str, bool]] = {}
+    for rel_path, src, root_node, imported_ns, aliases in parsed_files:
+        if not include_tests and is_test_path(rel_path):
+            continue
+        primary_ns = _primary_namespace(root_node, src, root_ns)
+        for n in _iter_nodes(root_node):
+            if n.type == "method_declaration":
+                _scan_method_group_conv(
+                    plugin,
+                    n,
+                    src,
+                    primary_ns,
+                    imported_ns,
+                    aliases,
+                    known_fqs,
+                    type_by_name,
+                    group_convs,
+                )
+            elif n.type == "invocation_expression":
+                fn = n.child_by_field_name("function")
+                if fn is None or fn.type != "member_access_expression":
+                    continue
+                mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
+                recv = fn.child_by_field_name("expression")
+                args = _call_args(n)
+                pref: str | None = None
+                if (
+                    mname in ("Add", "Insert")
+                    and recv is not None
+                    and recv.type == "member_access_expression"
+                    and _text(recv.child_by_field_name("name"), src).strip() == "Conventions"
+                ):
+                    carg = (
+                        args[0]
+                        if mname == "Add" and args
+                        else (args[1] if len(args) >= 2 else None)
+                    )
+                    if carg is not None and carg.type == "object_creation_expression":
+                        raw_t = _strip_generics(_text(carg.child_by_field_name("type"), src))
+                        t_fq = plugin._resolve_base(
+                            raw_t, primary_ns, imported_ns, aliases, known_fqs, type_by_name
+                        )
+                        simple_t = raw_t.rsplit(".", 1)[-1]
+                        if t_fq in conv_defaults or simple_t in conv_simple:
+                            cargs = _call_args(carg)
+                            pref = _extract_prefix_expr(cargs[0] if cargs else None, src)
+                            if pref is None:
+                                pref = conv_defaults.get(t_fq) or conv_simple.get(simple_t) or ""
+                elif mname.startswith("Use") and mname.endswith("RoutePrefix") and args:
+                    pref = _extract_prefix_expr(args[0], src)
+                if pref and pref not in global_prefixes:
+                    global_prefixes.append(pref)
+    return global_prefixes, group_convs
+
+
+def _endpoint_group_prefix(
+    tnode: Node,
+    tname: str,
+    child_fq: str,
+    src: bytes,
+    base_map: dict[str, list[str]],
+    group_convs: dict[str, tuple[str, bool]],
+    class_meta: dict[str, dict[str, Any]],
+) -> str | None:
+    if class_meta.get(child_fq, {}).get("abstract"):
+        return None
+    matched = next(
+        (
+            group_convs[anc]
+            for anc in _ancestors_bfs(child_fq, base_map)
+            if anc != child_fq and anc in group_convs
+        ),
+        None,
+    )
+    if matched is None:
+        return None
+    tbody = tnode.child_by_field_name("body")
+    if tbody is not None:
+        for member in tbody.children:
+            if (
+                member.type == "property_declaration"
+                and _text(member.child_by_field_name("name"), src).strip() == "RoutePrefix"
+            ):
+                expr = next(
+                    (
+                        c.named_children[0]
+                        for c in member.children
+                        if c.type in ("arrow_expression_clause", "equals_value_clause")
+                        and c.named_children
+                    ),
+                    None,
+                )
+                if (override := _extract_cs_string_arg(expr, src)) is not None:
+                    return override
+    tmpl, lower = matched
+    return tmpl.replace("{ClassName}", tname.lower() if lower else tname)
+
+
+def _initial_route_groups(
+    member: Node, src: bytes, group_prefix: str | None
+) -> dict[str, tuple[str, list[str], bool]] | None:
+    if group_prefix is None or (plist := member.child_by_field_name("parameters")) is None:
+        return None
+    for p in plist.named_children:
+        if p.type == "parameter":
+            ptype = _text(p.child_by_field_name("type"), src).strip().rsplit(".", 1)[-1]
+            pname = _text(p.child_by_field_name("name"), src).strip()
+            if pname and ptype in ("RouteGroupBuilder", "IEndpointRouteBuilder"):
+                return {pname: (group_prefix, [], False)}
+    return None
 
 
 def _extract_non_http_class_entrypoints(
