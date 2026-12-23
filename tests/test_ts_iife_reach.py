@@ -147,7 +147,7 @@ def test_commonjs_multiple_requires_and_loop_scoping(tmp_path: Path) -> None:
     )
     (srv / "server.js").write_text(
         'const { startA, startB, unrelated } = require("./runner");\n'
-        "(async () => { await startA(); await startB(); })();\n"
+        "(async () => { await startA(); await startB(); unrelated({}); })();\n"
     )
     chains_a = _index_and_reach(repo, tmp_path / "ca", "server.a.run")
     assert any(
@@ -161,10 +161,11 @@ def test_commonjs_multiple_requires_and_loop_scoping(tmp_path: Path) -> None:
         and c["edges"][0]["callee"] == "server.runner.startB"
         for c in chains_b
     )
-    assert not any(
-        any(e["caller"] == "server.runner.unrelated" for e in c.get("edges") or [])
-        for c in chains_b
-    )
+    for chains in (chains_a, chains_b):
+        assert not any(
+            any(e["caller"] == "server.runner.unrelated" for e in c.get("edges") or [])
+            for c in chains
+        )
 
 
 def test_map_registry_dispatch_reach(tmp_path: Path) -> None:
