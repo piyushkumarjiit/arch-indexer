@@ -563,6 +563,45 @@ class _RustRouteCollector:
                 return name
         return None
 
+    def _extract_method_router(
+        self, spec: Node, mod: str, _depth: int = 0
+    ) -> list[tuple[str, str, str | None, int, int]]:
+        """Extract ``[(METHOD, handler_name, handler_fq, line, col)]`` from a route spec."""
+        if _depth > 4:
+            return []
+        if spec.type == "identifier":
+            return list(self._method_routers.get(_node_text(spec, self._src), []))
+        chain = _unwrap_call_chain(spec, self._src)
+        if not chain:
+            return []
+        specs: list[tuple[str, str, str | None, int, int]] = []
+        base_node, _, base_args = chain[0]
+        fn_0 = _unwrap_generic_fn(base_node.child_by_field_name("function"))
+        if fn_0 is not None and fn_0.type == "field_expression":
+            recv = fn_0.child_by_field_name("value")
+            if (
+                recv is not None
+                and recv.type == "identifier"
+                and (v := _node_text(recv, self._src)) in self._method_routers
+            ):
+                specs.extend(self._method_routers[v])
+        actix_m: str | None = None
+        for m_call, mn, m_args in chain:
+            ms = mn.rsplit("::", 1)[-1]
+            if ms in _HTTP_METHODS and not m_args:
+                actix_m = ms.upper()
+            elif m_args and ((ms == "to" and actix_m) or ms in _HTTP_METHODS):
+                method = actix_m if ms == "to" and actix_m else ms.upper()
+                hn, hfq = self._resolve_handler(m_args[0], mod)
+                specs.append(
+                    (method, hn or "", hfq, m_call.start_point[0] + 1, m_call.start_point[1])
+                )
+                actix_m = None
+        if not specs and spec.type == "call_expression":
+            for arg in base_args:
+                specs.extend(self._extract_method_router(arg, mod, _depth + 1))
+        return specs
+
     def _collect_router_expr(
         self, expr: Node, prefix: str, mod: str, unconsumed: list[Node]
     ) -> tuple[list[_RawRoute], list[tuple[str, str]]] | None:
@@ -660,26 +699,8 @@ class _RustRouteCollector:
                 if route_str is None or spec is None:
                     continue
                 full_path = _join_rust_route(cur_prefix, route_str)
-                actix_m: str | None = None
-                for m_call, mn, m_args in _unwrap_call_chain(spec, self._src):
-                    ms = mn.rsplit("::", 1)[-1]
-                    if ms in _HTTP_METHODS and not m_args:
-                        actix_m = ms.upper()
-                    elif m_args and ((ms == "to" and actix_m) or ms in _HTTP_METHODS):
-                        method = actix_m if ms == "to" and actix_m else ms.upper()
-                        hn, hfq = self._resolve_handler(m_args[0], mod)
-                        routes.append(
-                            (
-                                method,
-                                full_path,
-                                hn or full_path,
-                                hfq,
-                                self._rel,
-                                m_call.start_point[0] + 1,
-                                m_call.start_point[1],
-                            )
-                        )
-                        actix_m = None
+                for method, hn, hfq, ln, cl in self._extract_method_router(spec, mod):
+                    routes.append((method, full_path, hn or full_path, hfq, self._rel, ln, cl))
             elif mname in ("nest", "merge"):
                 sub_p = (
                     self._resolve_path_str(args[0], mod)
@@ -749,6 +770,7 @@ class _RustRouteCollector:
 
     def _scan_block(self, block: Node, fn_fq: str, mod: str, fn_node: Node | None = None) -> None:
         self._locals, self._mounted_locals = {}, set()
+        self._method_routers: dict[str, list[tuple[str, str, str | None, int, int]]] = {}
         self._seed_router_params(fn_node)
         direct_routes: list[_RawRoute] = []
         fn_mounts: list[tuple[str, str]] = []
@@ -807,8 +829,11 @@ class _RustRouteCollector:
                             "identifier",
                         )
                     ):
-                        if handle(val, _node_text(pat, self._src)):
+                        target_name = _node_text(pat, self._src)
+                        if handle(val, target_name):
                             return
+                        if mr := self._extract_method_router(val, mod):
+                            self._method_routers[target_name] = mr
                         for child in val.named_children:
                             visit(child)
                         return
@@ -826,8 +851,11 @@ class _RustRouteCollector:
                             "identifier",
                         )
                     ):
-                        if handle(right, _node_text(left, self._src)):
+                        target_name = _node_text(left, self._src)
+                        if handle(right, target_name):
                             return
+                        if mr := self._extract_method_router(right, mod):
+                            self._method_routers[target_name] = mr
                         for child in right.named_children:
                             visit(child)
                         return

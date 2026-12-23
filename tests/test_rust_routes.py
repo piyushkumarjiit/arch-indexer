@@ -291,3 +291,34 @@ def test_actix_nested_scope_var_and_helper_fn_preserve_prefix(tmp_path: Path) ->
         assert ("GET", "/users/{id}") not in http_eps
     finally:
         conn.close()
+
+
+def test_axum_method_router_local_with_state_and_wrapper(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "axum-method-router",
+        {
+            "src/main.rs": (
+                "use axum::{Router, routing::{MethodRouter, get}};\n"
+                "async fn list_models() {}\n"
+                "async fn list_gemini() {}\n"
+                "async fn get_gemini() {}\n"
+                "fn main() {\n"
+                "    let list = get(list_models).with_state(());\n"
+                "    let list = list.layer(());\n"
+                "    let gemini = |r: MethodRouter<()>| r.with_state(());\n"
+                "    let _app = Router::new()\n"
+                '        .route("/v1/models", list)\n'
+                '        .route("/v1beta/models", gemini(get(list_gemini)))\n'
+                '        .route("/v1beta/models/{model}", gemini(get(get_gemini)));\n'
+                "}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert http_eps[("GET", "/v1/models")] == "axum_method_router.list_models"
+        assert http_eps[("GET", "/v1beta/models")] == "axum_method_router.list_gemini"
+        assert http_eps[("GET", "/v1beta/models/{model}")] == "axum_method_router.get_gemini"
+    finally:
+        conn.close()
