@@ -3423,3 +3423,107 @@ ecosystems = ["cargo"]
 match = { package = "tokio.fs", anchor = "root" }
 confidence = "exact"
 examples = { positive = ["tokio.fs.read_to_string"], negative = ["my_tokio_fs_helper", "my_tokio.fs.read_to_string"] }
+
+# --- External sinks pt 1: outbound HTTP & cloud/storage SDKs ---
+
+[[rule]]
+id = "builtin:go.oauth2"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oauth2"
+label = "OAuth2 client"
+match = { package = "golang.org/x/oauth2", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["golang.org/x/oauth2.Config.Exchange"], negative = ["github.com/acme/oauth2_helper"] }
+
+[[rule]]
+id = "builtin:pycurl"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "pycurl", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["pycurl.Curl"], negative = ["acme.pycurl_helper.get"] }
+
+[[rule]]
+id = "builtin:aiohttp"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "aiohttp", anchor = "root", exclude = ["aiohttp.web"] }
+request_calls = ["ClientSession.get", "ClientSession.post", "ClientSession.put", "ClientSession.patch", "ClientSession.delete", "ClientSession.head", "ClientSession.request", "aiohttp.request"]
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["aiohttp.ClientSession.get"], negative = ["aiohttp.web.Application"] }
+
+[[rule]]
+id = "builtin:urllib3"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "urllib3", anchor = "root" }
+request_calls = ["PoolManager.request", "PoolManager.urlopen", "HTTPConnectionPool.request", "HTTPConnectionPool.urlopen", "urllib3.request"]
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["urllib3.PoolManager.request"], negative = ["acme.urllib3_helper.get"] }
+
+[[rule]]
+id = "builtin:undici"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "undici", anchor = "root" }
+request_calls = ["undici.request", "undici.fetch", "Client.request", "Pool.request", "Dispatcher.request"]
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["undici.request"], negative = ["acme.undici_helper"] }
+
+[[rule]]
+id = "builtin:node-fetch"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "node-fetch", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["node-fetch"], negative = ["acme.node-fetch-helper"] }
+
+[[rule]]
+id = "builtin:cargo.ureq"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "ureq", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["ureq::get"], negative = ["my_ureq_helper::get"] }
+
+[[rule]]
+id = "builtin:nuget.restsharp"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "restsharp", anchor = "root" }
+ecosystems = ["nuget"]
+confidence = "exact"
+examples = { positive = ["RestSharp.RestClient"], negative = ["Acme.RestSharpHelper.Get"] }
+
+[[rule]]
+id = "builtin:nuget.flurl"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "flurl", anchor = "root" }
+ecosystems = ["nuget"]
+confidence = "exact"
+examples = { positive = ["Flurl.Http.FlurlClient"], negative = ["Acme.FlurlHelper.Get"] }

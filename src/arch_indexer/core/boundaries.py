@@ -394,6 +394,26 @@ def collect_call_arg_site_overrides(
     return overrides
 
 
+_GO_HTTP_NEW_REQUEST_SYMS: frozenset[str] = frozenset(
+    {"net/http.NewRequest", "net/http.NewRequestWithContext"}
+)
+_GO_HTTP_CLIENT_SYMS: frozenset[str] = frozenset(
+    {
+        "net/http.Client",
+        "net/http.DefaultClient",
+        "net/http.NewRequest",
+        "net/http.NewRequestWithContext",
+    }
+)
+
+
+def _is_go_http_do_call(sym: str) -> bool:
+    if not sym.endswith(".Do"):
+        return False
+    recv = sym[:-3].rsplit(".", 1)[-1].lower()
+    return "http" in recv or "client" in recv
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -488,7 +508,7 @@ def _collect_boundaries(
                 return
             if ref_kind is not None and ref_kind != "call" and file_path.endswith(".py"):
                 return
-        if _is_suppressed_call_edge(token, kind, rule_id, request_rules):
+        if _is_suppressed_call_edge(classify_as or token, kind, rule_id, request_rules):
             return
         if ref_kind is None and (file_path, int(line)) in type_import_sites:
             return
@@ -514,6 +534,7 @@ def _collect_boundaries(
     }
     node_fs_files: set[str] = set()
     pathlib_files: set[str] = set()
+    go_http_files: set[str] = set()
     for row in unresolved_rows:
         if row.get("ref_kind") != "import":
             continue
@@ -523,6 +544,39 @@ def _collect_boundaries(
             node_fs_files.add(fp)
         elif raw == "pathlib" or raw.startswith("pathlib."):
             pathlib_files.add(fp)
+        elif fp.endswith(".go") and raw == "net/http":
+            go_http_files.add(fp)
+    go_http_client_files = (
+        {
+            r["file_path"]
+            for r in unresolved_rows
+            if r["file_path"] in go_http_files
+            and (
+                (raw := str(r.get("raw_symbol") or "")) in _GO_HTTP_CLIENT_SYMS
+                or raw.startswith(("net/http.Client.", "net/http.DefaultClient."))
+            )
+        }
+        if go_http_files
+        else set()
+    )
+    go_http_do_files = (
+        {
+            r["file_path"]
+            for r in ref_rows
+            if r["file_path"] in go_http_client_files
+            and r.get("ref_kind") == "call"
+            and _is_go_http_do_call(str(r.get("symbol_fqname") or ""))
+        }
+        | {
+            r["file_path"]
+            for r in unresolved_rows
+            if r["file_path"] in go_http_client_files
+            and r.get("ref_kind") == "call"
+            and _is_go_http_do_call(str(r.get("raw_symbol") or ""))
+        }
+        if go_http_client_files
+        else set()
+    )
 
     for row in ref_rows:
         fqname = row["symbol_fqname"]
@@ -564,14 +618,26 @@ def _collect_boundaries(
                 classify_as=classify_as,
             )
     for row in unresolved_rows:
+        raw_sym = row["raw_symbol"]
+        fp = row["file_path"]
+        rk = row.get("ref_kind")
+        b_sym = row.get("boundary_symbol")
+        if (
+            b_sym is None
+            and fp in go_http_do_files
+            and rk == "call"
+            and (_is_go_http_do_call(str(raw_sym)) or raw_sym in _GO_HTTP_NEW_REQUEST_SYMS)
+            and classify(raw_sym, ecos.get(fp)) is None
+        ):
+            b_sym = "net/http.Client.Do"
         consider(
-            row["raw_symbol"],
-            row["file_path"],
+            raw_sym,
+            fp,
             int(row["line"]),
-            ref_kind=row.get("ref_kind"),
+            ref_kind=rk,
             ref_role=row.get("ref_role"),
             allow_edge=True,
-            classify_as=row.get("boundary_symbol"),
+            classify_as=b_sym,
         )
     for (file_path, line), (classified, callee) in site_overrides.items():
         if (file_path, line) in seen_call_arg_sites:
