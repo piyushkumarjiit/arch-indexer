@@ -356,9 +356,7 @@ def test_describe_resume_persists_entries_before_checkpoint(
         encoding="utf-8",
     )
 
-    def _fake_describe_plan(
-        _repo: Path, *, out_path: Path, **_kwargs: Any
-    ) -> int:
+    def _fake_describe_plan(_repo: Path, *, out_path: Path, **_kwargs: Any) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(
             json.dumps(
