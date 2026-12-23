@@ -2620,6 +2620,27 @@ def _iife_is_boot_caller(
     return stem in {"server", "main", "app", "boot", "start", "index"}
 
 
+def _enclosing_for_in_iterable(node: Node, var_name: str, source_bytes: bytes) -> str | None:
+    """Return the iterable identifier of the nearest enclosing ``for..of/in`` binding ``var_name``."""
+    cur = node.parent
+    while cur is not None:
+        if cur.type == "for_in_statement":
+            left, right = cur.child_by_field_name("left"), cur.child_by_field_name("right")
+            if left is not None and right is not None and right.type == "identifier":
+                l_id = next(
+                    (
+                        c
+                        for c in ([left] if left.type == "identifier" else left.named_children)
+                        if c.type == "identifier"
+                    ),
+                    None,
+                )
+                if l_id is not None and _get_node_text(l_id, source_bytes).strip() == var_name:
+                    return _get_node_text(right, source_bytes).strip()
+        cur = cur.parent
+    return None
+
+
 def _collect_registry_and_callback_tables(
     root: Node,
     module_name: str,
@@ -2628,13 +2649,11 @@ def _collect_registry_and_callback_tables(
     known_fqnames: set[str],
     known_names: dict[str, list[str]],
     source_bytes: bytes,
-) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]], dict[str, str]]:
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]]]:
     """Collect dynamic class registries and callback-table mappings in a TS/JS file."""
     registries: dict[tuple[str, str], set[str]] = {}
     table_callables: dict[tuple[str, str], set[str]] = {}
-    loop_var_tables: dict[str, str] = {}
     local_lists: dict[tuple[str, str], set[str]] = {}
-    loop_vars: dict[tuple[str, str], str] = {}
 
     def _resolve_sym(raw: str) -> str | None:
         fq = _resolve_symbol_ref(
@@ -2687,29 +2706,23 @@ def _collect_registry_and_callback_tables(
                 return (scope_fq, _get_node_text(prop_n, source_bytes).strip())
         return None
 
+    def _record_reg_entry(
+        target_n: Node | None, rhs: Node | None, scope_fq: str, ctx_node: Node
+    ) -> None:
+        if rk := _reg_key(target_n, scope_fq):
+            if fqs := _ctor_fqs(rhs):
+                registries.setdefault(rk, set()).update(fqs)
+            elif rhs is not None and rhs.type == "identifier":
+                r_txt = _get_node_text(rhs, source_bytes).strip()
+                if iter_name := _enclosing_for_in_iterable(ctx_node, r_txt, source_bytes):
+                    registries.setdefault(rk, set()).update(
+                        local_lists.get((scope_fq, iter_name), ())
+                    )
+
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
-        if node.type == "for_in_statement":
-            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-            if left is not None and right is not None and right.type == "identifier":
-                l_id = next(
-                    (
-                        c
-                        for c in ([left] if left.type == "identifier" else left.named_children)
-                        if c.type == "identifier"
-                    ),
-                    None,
-                )
-                if l_id is not None:
-                    lv = _get_node_text(l_id, source_bytes).strip()
-                    rv = _get_node_text(right, source_bytes).strip()
-                    scope_fq = (
-                        _enclosing_class_fqname(node, module_name, source_bytes) or module_name
-                    )
-                    loop_vars[(scope_fq, lv)] = rv
-                    loop_var_tables[lv] = rv
-        elif node.type == "variable_declarator":
+        if node.type == "variable_declarator":
             name_n = node.child_by_field_name("name")
             val_n = _unwrap_ts_value(node.child_by_field_name("value"))
             if name_n is not None and name_n.type == "identifier" and val_n is not None:
@@ -2749,17 +2762,25 @@ def _collect_registry_and_callback_tables(
                 target_n = (
                     lhs.child_by_field_name("object") if lhs.type == "subscript_expression" else lhs
                 )
-                if rk := _reg_key(target_n, scope_fq):
-                    if fqs := _ctor_fqs(rhs):
-                        registries.setdefault(rk, set()).update(fqs)
-                    elif rhs.type == "identifier":
-                        r_txt = _get_node_text(rhs, source_bytes).strip()
-                        if (scope_fq, r_txt) in loop_vars:
-                            registries.setdefault(rk, set()).update(
-                                local_lists.get((scope_fq, loop_vars[(scope_fq, r_txt)]), ())
-                            )
+                _record_reg_entry(target_n, rhs, scope_fq, node)
+        elif node.type == "call_expression":
+            fn_n = node.child_by_field_name("function")
+            if fn_n is not None and fn_n.type == "member_expression":
+                prop_n = fn_n.child_by_field_name("property")
+                if prop_n is not None and _get_node_text(prop_n, source_bytes).strip() == "set":
+                    args = _arg_nodes(node.child_by_field_name("arguments"))
+                    if len(args) >= 2:
+                        scope_fq = (
+                            _enclosing_class_fqname(node, module_name, source_bytes) or module_name
+                        )
+                        _record_reg_entry(
+                            fn_n.child_by_field_name("object"),
+                            _unwrap_ts_value(args[1]),
+                            scope_fq,
+                            node,
+                        )
         stack.extend(reversed(node.children))
-    return registries, table_callables, loop_var_tables
+    return registries, table_callables
 
 
 def _ancestor_classes(
@@ -4847,18 +4868,18 @@ class TypeScriptPlugin(LanguagePlugin):
             tuple[
                 dict[tuple[str, str], set[str]],
                 dict[tuple[str, str], set[str]],
-                dict[str, str],
             ]
             | None
         ) = None
+        reg_state_key: tuple[int, int] | None = None
 
         def _get_reg_state() -> tuple[
             dict[tuple[str, str], set[str]],
             dict[tuple[str, str], set[str]],
-            dict[str, str],
         ]:
-            nonlocal reg_state
-            if reg_state is None:
+            nonlocal reg_state, reg_state_key
+            key = (len(file_imports), len(bound_names))
+            if reg_state is None or reg_state_key != key:
                 reg_state = _collect_registry_and_callback_tables(
                     root,
                     module_name,
@@ -4868,14 +4889,13 @@ class TypeScriptPlugin(LanguagePlugin):
                     known_names,
                     source_bytes,
                 )
+                reg_state_key = key
             return reg_state
 
         def _record_callback_table_args(args_n: Node | None) -> None:
             if args_n is None:
                 return
-            _, table_callables, loop_var_tables = _get_reg_state()
-            if not table_callables:
-                return
+            candidates: list[tuple[Node, str, str]] = []
             for arg in _arg_nodes(args_n):
                 if arg.type != "member_expression":
                     continue
@@ -4883,9 +4903,20 @@ class TypeScriptPlugin(LanguagePlugin):
                 prop_n = arg.child_by_field_name("property")
                 if obj_n is None or obj_n.type != "identifier" or prop_n is None:
                     continue
-                obj_name = _get_node_text(obj_n, source_bytes).strip()
-                prop_name = _get_node_text(prop_n, source_bytes).strip()
-                table_name = loop_var_tables.get(obj_name, obj_name)
+                candidates.append(
+                    (
+                        arg,
+                        _get_node_text(obj_n, source_bytes).strip(),
+                        _get_node_text(prop_n, source_bytes).strip(),
+                    )
+                )
+            if not candidates:
+                return
+            _, table_callables = _get_reg_state()
+            if not table_callables:
+                return
+            for arg, obj_name, prop_name in candidates:
+                table_name = _enclosing_for_in_iterable(arg, obj_name, source_bytes) or obj_name
                 for target_fq in sorted(table_callables.get((table_name, prop_name), ())):
                     references.append(
                         {
@@ -5070,15 +5101,23 @@ class TypeScriptPlugin(LanguagePlugin):
             if fn_node.type == "member_expression":
                 sub_n = fn_node.child_by_field_name("object")
                 meth_n = fn_node.child_by_field_name("property")
-                if (
-                    sub_n is not None
-                    and sub_n.type == "subscript_expression"
-                    and meth_n is not None
-                ):
-                    reg_obj = sub_n.child_by_field_name("object")
+                reg_obj: Node | None = None
+                if sub_n is not None and meth_n is not None:
+                    if sub_n.type == "subscript_expression":
+                        reg_obj = sub_n.child_by_field_name("object")
+                    elif sub_n.type == "call_expression":
+                        g_fn = sub_n.child_by_field_name("function")
+                        if g_fn is not None and g_fn.type == "member_expression":
+                            g_prop = g_fn.child_by_field_name("property")
+                            if (
+                                g_prop is not None
+                                and _get_node_text(g_prop, source_bytes).strip() == "get"
+                            ):
+                                reg_obj = g_fn.child_by_field_name("object")
+                if reg_obj is not None and meth_n is not None:
                     meth_name = _get_node_text(meth_n, source_bytes).strip()
-                    if reg_obj is not None and meth_name:
-                        registries, _, _ = _get_reg_state()
+                    if meth_name:
+                        registries, _ = _get_reg_state()
                         cls_fq = _enclosing_class_fqname(call_site, module_name, source_bytes)
                         reg_classes: set[str] = set()
                         if reg_obj.type == "identifier":
