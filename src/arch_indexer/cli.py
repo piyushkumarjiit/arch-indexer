@@ -1587,6 +1587,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Resume from per-packet checkpoint in cache",
     )
+    docs_gen.add_argument(
+        "--verify-claims",
+        action="store_true",
+        default=False,
+        help="Run cross-family claim verification (plan -> judge -> gate) after assembly",
+    )
+    docs_gen.add_argument(
+        "--judge-provider",
+        choices=["openai", "gemini", "anthropic"],
+        default=None,
+        help="Judge LLM provider for --verify-claims",
+    )
+    docs_gen.add_argument(
+        "--judge-model",
+        default=None,
+        help="Judge LLM model for --verify-claims",
+    )
+    docs_gen.add_argument(
+        "--judge-base-url",
+        default=None,
+        help="Judge LLM endpoint base URL for --verify-claims",
+    )
 
     return parser
 
@@ -2360,6 +2382,10 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 timeout_s=args.timeout_s,
                 context_budget=args.context_budget,
                 resume=args.resume,
+                verify_claims=args.verify_claims,
+                judge_provider=args.judge_provider,
+                judge_model=args.judge_model,
+                judge_base_url=args.judge_base_url,
             )
         except Exception as e:
             sys.stderr.write(f"Error generating documentation: {e}\n")

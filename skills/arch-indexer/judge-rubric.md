@@ -1,6 +1,6 @@
 # M3(a) Repo-Reading Judge Rubric
 
-This rubric governs external claim-verification judge workers dispatched in Step 3d of [SKILL.md](SKILL.md). `arch-indexer` core (`src/arch_indexer/`) is strictly 0-LLM; all semantic judging happens in external read-only workers using `claims-plan.json`, repo reads, `rg`, and `arch-indexer query`.
+This rubric governs orchestrator-dispatched M3(a) claim-verification judge workers in Step 3d of [SKILL.md](SKILL.md). `verify-claims plan` and `verify-claims gate` are strictly 0-LLM; these workers do the semantic judging in read-only mode using `claims-plan.json`, repo reads, `rg`, and `arch-indexer query`. The opt-in `docs generate --verify-claims` HTTP judge is a separate mode that judges each packet without repo-reading tools (see `docs/SPEC.md` §8.5).
 
 ## 1. Non-Negotiable Rules
 

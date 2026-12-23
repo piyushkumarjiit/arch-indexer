@@ -113,10 +113,17 @@ def resolve_llm_config(
     base_url: str | None = None,
     api_key: str | None = None,
     timeout_s: float | None = None,
+    use_generic_env: bool = True,
 ) -> LLMConfig:
     """Resolve provider, model, base URL, and API key from arguments and environment."""
-    raw_provider = (provider or os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "")).strip().lower()
-    explicit_base = (base_url or os.environ.get("ARCH_INDEXER_LLM_BASE_URL", "")).strip()
+    raw_provider = (
+        (provider or (os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "") if use_generic_env else ""))
+        .strip()
+        .lower()
+    )
+    explicit_base = (
+        base_url or (os.environ.get("ARCH_INDEXER_LLM_BASE_URL", "") if use_generic_env else "")
+    ).strip()
     openai_base = os.environ.get("OPENAI_BASE_URL", "").strip()
     if not raw_provider:
         if explicit_base or openai_base or os.environ.get("OPENAI_API_KEY"):
@@ -139,7 +146,9 @@ def resolve_llm_config(
         "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "anthropic": ("ANTHROPIC_API_KEY",),
     }
-    resolved_key = (api_key or os.environ.get("ARCH_INDEXER_LLM_API_KEY", "")).strip()
+    resolved_key = (
+        api_key or (os.environ.get("ARCH_INDEXER_LLM_API_KEY", "") if use_generic_env else "")
+    ).strip()
     if not resolved_key:
         for env_name in key_envs[raw_provider]:
             resolved_key = os.environ.get(env_name, "").strip()
@@ -150,7 +159,9 @@ def resolve_llm_config(
     if not resolved_key and not raw_base:
         raise LLMConfigError(f"Missing API key for LLM provider {raw_provider!r}.")
     resolved_model = (
-        model or os.environ.get("ARCH_INDEXER_LLM_MODEL", "") or _DEFAULT_MODELS[raw_provider]
+        model
+        or (os.environ.get("ARCH_INDEXER_LLM_MODEL", "") if use_generic_env else "")
+        or _DEFAULT_MODELS[raw_provider]
     ).strip()
     if timeout_s is not None:
         if isinstance(timeout_s, bool):
