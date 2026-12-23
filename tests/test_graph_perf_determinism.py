@@ -17,16 +17,20 @@ from arch_indexer.indexer import EXIT_DELTA_DETECTED, EXIT_OK, run_index
 def test_boundary_rule_index_ecosystem_buckets_match_unfiltered() -> None:
     idx = BoundaryRuleIndex()
     samples = [
-        ("sqlalchemy.create_engine", "pypi"),
-        ("github.com/gin-gonic/gin", "go"),
-        ("axios.get", "npm"),
-        ("java.sql.DriverManager.getConnection", "maven"),
-        ("fmt.Println", "go"),
-        ("reqwest::Client::get", "cargo"),
-        ("System.Net.Http.HttpClient", "nuget"),
+        ("sqlalchemy.create_engine", "pypi", ("datastore", "sql", "sqlalchemy")),
+        ("github.com/gin-gonic/gin", "go", None),
+        ("axios.get", "npm", ("sink", "http_api", "http")),
+        ("java.sql.DriverManager.getConnection", "maven", ("datastore", "sql", "jdbc")),
+        ("fmt.Println", "go", None),
+        ("reqwest::Client::get", "cargo", ("sink", "http_api", "http")),
+        ("System.Net.Http.HttpClient", "nuget", ("sink", "http_api", "http")),
     ]
-    for token, eco in samples:
-        assert idx.classify_token_rule(token, ecosystem=eco) == idx._classify_uncached(token, eco)
+    for token, eco, expected in samples:
+        hit = idx.classify_token_rule(token, ecosystem=eco)
+        if expected is None:
+            assert hit is None, (token, eco, hit)
+        else:
+            assert hit is not None and hit[:3] == expected, (token, eco, hit)
 
 
 def test_enclosing_early_stop_matches_full_scan() -> None:
@@ -74,6 +78,9 @@ def test_filter_rows_repo_files_cache_and_find_secrets_equivalence(tmp_path: Pat
     assert len(filter_rows(rows, include_tests=False)) == 5
     assert find_secrets("def ok():\n    return 42\n") == []
     assert len(find_secrets('api_key = "supersecretvalue123"\n')) == 1
+    stripe_hits = find_secrets('const stripeKey = "sk_live_0123456789abcdef";\n')
+    assert len(stripe_hits) == 1
+    assert stripe_hits[0]["kind"] == "openai_or_stripe_key"
 
 
 def test_unchanged_incremental_refresh_fast_and_edit_equivalent(tmp_path: Path) -> None:
@@ -139,3 +146,80 @@ def test_unchanged_incremental_refresh_fast_and_edit_equivalent(tmp_path: Path) 
     assert json.loads((docs_inc / "graph.json").read_text(encoding="utf-8")) == json.loads(
         (docs_full / "graph.json").read_text(encoding="utf-8")
     )
+
+
+def test_unchanged_fastpath_invalidation_and_doc_state_persistence(tmp_path: Path) -> None:
+    from arch_indexer.checks.citations import CANONICAL_DOCS
+    from arch_indexer.config import RepoCachePaths
+    from arch_indexer.store import IndexStore
+
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "main.py").write_text(
+        "def greet(name: str) -> str:\n    return f'hi {name}'\n", encoding="utf-8"
+    )
+    docs = repo / "docs"
+    cache = tmp_path / "cache"
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+
+    assert (
+        run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none")
+        == EXIT_DELTA_DETECTED
+    )
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        fp_initial = store.get_meta("run_inputs_fingerprint")
+    assert fp_initial
+
+    # Removing arch/overview.json must invalidate the fast path and regenerate it
+    (docs / "arch" / "overview.json").unlink()
+    assert run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none") in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+    assert (docs / "arch" / "overview.json").is_file()
+
+    # Changing module_depth must invalidate the fast path and update the stored fingerprint
+    assert run_index(
+        repo,
+        offline=True,
+        cache_dir=cache,
+        docs_dir="docs",
+        viewer="none",
+        module_depth=1,
+    ) in (EXIT_OK, EXIT_DELTA_DETECTED)
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        fp_depth1 = store.get_meta("run_inputs_fingerprint")
+    assert fp_depth1 and fp_depth1 != fp_initial
+
+    # Adding and deleting .arch-indexer.toml must invalidate the fast path
+    cfg = repo / ".arch-indexer.toml"
+    cfg.write_text("[scope]\nexclude_globs = ['app/ignored.py']\n", encoding="utf-8")
+    assert run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none") in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        fp_cfg = store.get_meta("run_inputs_fingerprint")
+    assert fp_cfg and fp_cfg != fp_initial
+
+    cfg.unlink()
+    assert run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none") in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+    with IndexStore(cache_paths.index_db, read_only=True) as store:
+        fp_after_unlink = store.get_meta("run_inputs_fingerprint")
+    assert fp_after_unlink == fp_initial
+
+    # Doc-only edit persists updated diagram_hashes/module_sections to state.json
+    doc_name = CANONICAL_DOCS[0]
+    arch_md = docs / doc_name
+    arch_md.write_text(
+        "# Architecture\n\n## System Overview\n\n"
+        "<!-- AUTO-DIAGRAM:sys:START -->\n```mermaid\ngraph TD\n  A-->B\n```\n<!-- AUTO-DIAGRAM:sys:END -->\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none")
+    state_after_doc = json.loads(cache_paths.state_json.read_text(encoding="utf-8"))
+    diagram_hashes = state_after_doc.get("diagram_hashes", {})
+    assert any(doc_name in k for k in diagram_hashes), diagram_hashes

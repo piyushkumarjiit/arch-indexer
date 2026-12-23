@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -29,7 +30,11 @@ from arch_indexer.config import (
     DEFAULT_MAX_PARALLEL_UNITS,
     RepoCachePaths,
 )
-from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
+from arch_indexer.core.config import (
+    effective_jvm_heap_mb,
+    effective_node_heap_mb,
+    resolve_repo_config_path,
+)
 from arch_indexer.core.entrypoints import list_entrypoint_files
 from arch_indexer.core.route_rules import DeclarativeRouteSource
 from arch_indexer.core.source_scope import (
@@ -1015,6 +1020,30 @@ def _populate_call_edges_and_roles(
     store.set_meta("call_edges_has_registers", "1")
 
 
+def _run_inputs_fingerprint(
+    target_repo: Path,
+    *,
+    module_depth: int | None,
+    viewer: str,
+    docs_dir: str,
+    include_tests: bool,
+) -> str:
+    """Return a stable digest of run-level inputs and repo config affecting outputs."""
+    cfg_file = resolve_repo_config_path(target_repo)
+    cfg_sha256 = hashlib.sha256(cfg_file.read_bytes()).hexdigest() if cfg_file.is_file() else ""
+    payload = {
+        "module_depth": module_depth,
+        "viewer": viewer,
+        "docs_dir": docs_dir,
+        "include_tests": include_tests,
+        "config_path": str(cfg_file),
+        "config_sha256": cfg_sha256,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def run_index(
     repo_path: str | Path,
     *,
@@ -1155,6 +1184,14 @@ def run_index(
             cache_paths.index_db, unit_plans, prev_units, prev_files, prev_symbols
         )
 
+    run_inputs_fp = _run_inputs_fingerprint(
+        target_repo,
+        module_depth=module_depth,
+        viewer=viewer,
+        docs_dir=docs_dir,
+        include_tests=include_tests,
+    )
+
     if (
         not force_full
         and not auto_relocate_citations
@@ -1167,42 +1204,44 @@ def run_index(
         docs_target = Path(docs_dir) if Path(docs_dir).is_absolute() else target_repo / docs_dir
         graph_file = docs_target / "graph.json"
         viewer_file = docs_target / "flow-viewer.html"
-        cfg_file = target_repo / "arch-indexer.toml"
+        overview_file = docs_target / "arch" / "overview.json"
+        deps_file = docs_target / "arch" / "dependencies.json"
         prev_state = read_json(cache_paths.state_json)
         prev_master = read_json(cache_paths.master_index_json)
         prev_state_files = prev_state.get("files") if isinstance(prev_state, dict) else None
-        cfg_stale = (
-            cfg_file.is_file()
-            and graph_file.is_file()
-            and cfg_file.stat().st_mtime_ns > graph_file.stat().st_mtime_ns
-        )
-        if (
-            current_unit_ids == set(prev_units)
-            and repo_files_now == set(prev_files)
-            and isinstance(prev_state_files, dict)
-            and set(prev_state_files) == repo_files_now
-            and all(
-                isinstance(prev_state_files[p], dict)
-                and prev_state_files[p].get("sha256") == prev_files[p].get("sha256")
-                for p in repo_files_now
+        with IndexStore(cache_paths.index_db, read_only=True) as ro_store:
+            prev_inputs_fp = ro_store.get_meta("run_inputs_fingerprint")
+            fast_path_ok = (
+                current_unit_ids == set(prev_units)
+                and repo_files_now == set(prev_files)
+                and isinstance(prev_state, dict)
+                and isinstance(prev_state_files, dict)
+                and set(prev_state_files) == repo_files_now
+                and all(
+                    isinstance(prev_state_files[p], dict)
+                    and prev_state_files[p].get("sha256") == prev_files[p].get("sha256")
+                    for p in repo_files_now
+                )
+                and prev_master is not None
+                and (prev_master.get("generated_at_commit") or "") == head_commit
+                and prev_master.get("include_tests") == include_tests
+                and prev_inputs_fp == run_inputs_fp
+                and graph_file.is_file()
+                and (viewer == "none" or viewer_file.is_file())
+                and overview_file.is_file()
+                and deps_file.is_file()
             )
-            and prev_master is not None
-            and prev_master.get("generated_at_commit") == head_commit
-            and prev_master.get("module_depth") == module_depth
-            and prev_master.get("include_tests") == include_tests
-            and graph_file.is_file()
-            and (viewer == "none" or viewer_file.is_file())
-            and not cfg_stale
-        ):
-            with IndexStore(cache_paths.index_db, read_only=True) as ro_store:
+            if fast_path_ok:
                 cached_summary = ro_store.get_meta("last_summary_text")
-                print(
+                summary_out = (
                     cached_summary
                     if cached_summary
                     else ro_store.format_summary(
                         include_tests=include_tests, scope_options=scope_options
                     )
                 )
+        if fast_path_ok:
+            print(summary_out)
             peak_rss_mb = _peak_rss_mb()
             if peak_rss_mb is not None:
                 print(f"Peak RSS: {peak_rss_mb:.1f} MB")
@@ -1221,6 +1260,25 @@ def run_index(
                 previous_state=prev_state,
                 module_by_file=module_by_file,
             )
+            next_module_sections = {
+                module: sorted(section_keys)
+                for module, section_keys in sorted(report.module_sections.items())
+            }
+            next_diagram_hashes = {
+                doc: {
+                    section_id: dict(sorted(hashes.items()))
+                    for section_id, hashes in sorted(sections.items())
+                }
+                for doc, sections in sorted(report.diagram_hashes.items())
+            }
+            if (
+                prev_state.get("module_sections") != next_module_sections
+                or prev_state.get("diagram_hashes") != next_diagram_hashes
+            ):
+                updated_state = dict(prev_state)
+                updated_state["module_sections"] = next_module_sections
+                updated_state["diagram_hashes"] = next_diagram_hashes
+                write_json(cache_paths.state_json, updated_state)
             write_json(cache_paths.index_delta_json, empty_delta.to_payload(cache_paths.repo_id))
             write_json(
                 cache_paths.impacted_sections_json,
@@ -1769,6 +1827,7 @@ def run_index(
         store.set_meta("phase_timings_json", json.dumps(phase_timings, sort_keys=True))
         store.set_meta("persist_profile_json", json.dumps(persist_profile, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
+        store.set_meta("run_inputs_fingerprint", run_inputs_fp)
 
     # Test files stay in state.json (they are indexed for references), but they must not
     # route requirements into worker packets unless tests are explicitly in scope (gap S5).

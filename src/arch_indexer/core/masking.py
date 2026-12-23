@@ -60,7 +60,7 @@ _PLACEHOLDER_VAL_RE = re.compile(
 )
 
 _FIND_SECRETS_CANDIDATE_RE = re.compile(
-    rf"(?:-----BEGIN |AKIA|ASIA|gh[pous]_|github_pat_|sk-|pk_live_|xox[baprs]-|AIza|://|{_SECRET_KEY_WORDS})",
+    rf"(?:-----BEGIN |AKIA|ASIA|gh[pous]_|github_pat_|sk-|[ps]k_live_|xox[baprs]-|AIza|://|{_SECRET_KEY_WORDS})",
     re.IGNORECASE,
 )
 
