@@ -33,6 +33,24 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isRuntimeErrorFrame(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.file === "string" &&
+    isFiniteNumber(value.line) &&
+    (value.fqname === undefined || typeof value.fqname === "string")
+  );
+}
+
+function isOptionalErrorFrames(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isRuntimeErrorFrame));
+}
+
+function isRuntimeNodeMetric(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return isOptionalErrorFrames(value.error_frames);
+}
+
 function isRuntimeTraceSpan(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (
@@ -45,7 +63,8 @@ function isRuntimeTraceSpan(value: unknown): boolean {
     (value.match_tier === undefined || typeof value.match_tier === "string") &&
     (value.exception_type === undefined ||
       value.exception_type === null ||
-      typeof value.exception_type === "string")
+      typeof value.exception_type === "string") &&
+    isOptionalErrorFrames(value.error_frames)
   );
 }
 
@@ -66,7 +85,7 @@ export function isRuntimeOverlayPayload(value: unknown): value is RuntimeOverlay
   const { source, traces, unmatched } = value;
   return (
     isRecord(value.node_metrics) &&
-    Object.values(value.node_metrics).every(isRecord) &&
+    Object.values(value.node_metrics).every(isRuntimeNodeMetric) &&
     isRecord(value.edge_metrics) &&
     Object.values(value.edge_metrics).every(isRecord) &&
     isRecord(source) &&

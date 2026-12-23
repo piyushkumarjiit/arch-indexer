@@ -156,7 +156,7 @@ async function followFlowStepToSymbol(
       flowStepIndex: clamped,
     });
     if (symGraph.nodes.some((n) => n.id === stepNodeId)) {
-      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true });
+      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true, focusedFrame: null });
       return;
     }
   }
@@ -197,7 +197,7 @@ async function followFlowStepToSymbol(
       const grpId = symNode.module_id || overview.groups.find((g) => g.part_id === pid)?.id || "";
       await get().drillToSymbol(pid, grpId, symNode.file, symNode.id);
       if (isStale()) return;
-      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true });
+      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true, focusedFrame: null });
       return;
     }
   }
@@ -216,6 +216,7 @@ function runtimeOverlayFields(
     traceSpanIndex: traceStillExists
       ? Math.max(0, Math.min(state.traceSpanIndex, traceSpanCount - 1))
       : 0,
+    focusedFrame: null,
     layers: {
       ...state.layers,
       runtime: overlay !== null ? (state.runtime !== null ? state.layers.runtime : true) : false,
@@ -399,6 +400,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       dirFilter: null,
       breadcrumbs: [{ level: "overview", id: "overview", label: repoName }],
       selectedEdgeId: null,
+      focusedFrame: null,
     });
   },
 
@@ -424,6 +426,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: primaryGroup?.id ?? null,
       selectedEdgeId: null,
       inspectorOpen: Boolean(primaryGroup),
+      focusedFrame: null,
     });
   },
 
@@ -450,6 +453,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: groupId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -484,6 +488,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: `file:${filePath}`,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -528,6 +533,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: symbolId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -555,6 +561,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       dirFilter: null,
       breadcrumbs: nextCrumbs,
       selectedEdgeId: null,
+      focusedFrame: null,
     });
   },
 
@@ -608,6 +615,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: entryNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (get().flowFollowStep) {
       await followFlowStepToSymbol(get, set, flow, 0, targetPartId);
@@ -624,6 +632,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: stepNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (flowFollowStep) {
       void followFlowStepToSymbol(get, set, activeFlow, nextIdx);
@@ -640,6 +649,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: stepNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (flowFollowStep) {
       void followFlowStepToSymbol(get, set, activeFlow, prevIdx);
@@ -672,6 +682,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: firstNodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(firstNodeId),
+      focusedFrame: null,
       layers: {
         ...s.layers,
         runtime: true,
@@ -691,6 +702,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: nodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(nodeId) || s.inspectorOpen,
+      focusedFrame: null,
     }));
   },
 
@@ -706,6 +718,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: nodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(nodeId) || s.inspectorOpen,
+      focusedFrame: null,
     }));
   },
 
@@ -864,6 +877,6 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
     if (fallbackNodeId) {
       await get().navigateToNodeId(fallbackNodeId);
     }
-    set({ focusedFrame: frame, inspectorOpen: true });
+    set({ selectedEdgeId: null, focusedFrame: frame, inspectorOpen: true });
   },
 }));

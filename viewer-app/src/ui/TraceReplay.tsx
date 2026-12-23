@@ -18,7 +18,8 @@ export function resolveSpanErrorFrames(
   if (span.error_frames && span.error_frames.length > 0) {
     return span.error_frames;
   }
-  if (span.node_id) {
+  const isErrorSpan = span.status === "ERROR" || Boolean(span.exception_type);
+  if (isErrorSpan && span.node_id) {
     return runtime?.node_metrics?.[span.node_id]?.error_frames ?? [];
   }
   return [];

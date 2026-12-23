@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useViewerStore } from "../src/state/store";
 import type { OverviewData, PartChunk, RuntimeOverlayData } from "../src/types/bundle";
 import { Inspector } from "../src/ui/Inspector";
-import { TraceReplay } from "../src/ui/TraceReplay";
+import { isRuntimeOverlayPayload } from "../src/ui/RuntimeLayer";
+import { resolveSpanErrorFrames, TraceReplay } from "../src/ui/TraceReplay";
 
 function makeFixture(): { overview: OverviewData; chunk: PartChunk; runtime: RuntimeOverlayData } {
   const overview: OverviewData = {
@@ -119,5 +120,176 @@ describe("TraceReplay exception frame jump (D-2b)", () => {
       await useViewerStore.getState().jumpToErrorFrame({ file: "missing/other.py", line: 99 }, "ep:POST:/items");
     });
     expect(useViewerStore.getState().selectedNodeId).toBe("ep:POST:/items");
+  });
+
+  it("validates error_frames schema on spans and node_metrics", () => {
+    const { runtime } = makeFixture();
+    expect(isRuntimeOverlayPayload(runtime)).toBe(true);
+
+    const withValidSpanFrames = structuredClone(runtime);
+    withValidSpanFrames.traces[0].spans[0].error_frames = [{ file: "api/handler.py", line: 28 }];
+    expect(isRuntimeOverlayPayload(withValidSpanFrames)).toBe(true);
+
+    const badSamples: unknown[] = [
+      "bad",
+      [null],
+      [{ file: 123, line: "x", fqname: 42 }],
+      [{ file: "api/handler.py", line: Number.NaN }],
+      [{ file: "api/handler.py", line: 10, fqname: 99 }],
+    ];
+    for (const bad of badSamples) {
+      const badSpan = structuredClone(runtime) as unknown as Record<string, unknown>;
+      ((badSpan.traces as Array<Record<string, unknown>>)[0].spans as Array<Record<string, unknown>>)[0].error_frames = bad;
+      expect(isRuntimeOverlayPayload(badSpan)).toBe(false);
+
+      const badMetric = structuredClone(runtime) as unknown as Record<string, unknown>;
+      ((badMetric.node_metrics as Record<string, Record<string, unknown>>)["ep:POST:/items"]).error_frames = bad;
+      expect(isRuntimeOverlayPayload(badMetric)).toBe(false);
+    }
+  });
+
+  it("does not inherit node_metrics error_frames for healthy OK spans", () => {
+    const { runtime } = makeFixture();
+    const okSpan = {
+      span_id: "sp-ok",
+      parent_id: null,
+      node_id: "ep:POST:/items",
+      name: "POST /items",
+      start_ns: 2000,
+      dur_ns: 1000000,
+      status: "OK",
+      match_tier: "code",
+    };
+    expect(resolveSpanErrorFrames(okSpan, runtime)).toEqual([]);
+    const el = mount(
+      <TraceReplay
+        trace={{ trace_id: "tr-ok", root_node_id: "ep:POST:/items", spans: [okSpan] }}
+        spanIndex={0}
+        runtime={runtime}
+        onPrev={() => {}}
+        onNext={() => {}}
+        onExit={() => {}}
+      />,
+    );
+    expect(el.querySelector('[data-testid="trace-replay-frames"]')).toBeNull();
+  });
+
+  it("renders focusedFrame for file-level fallback and unmatched frames without a node", async () => {
+    const { overview, chunk, runtime } = makeFixture();
+    chunk.files.push({
+      path: "api/init.py",
+      module_id: "mod:api",
+      language: "python",
+      tier: "treesitter",
+      loc: 10,
+      is_infra: false,
+      symbols: [],
+    });
+    const store = useViewerStore.getState();
+    store.initFromOverview(overview);
+    store.upsertChunk(chunk);
+    store.setRuntimeOverlay(runtime);
+
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "api/init.py", line: 3 }, null);
+    });
+    let state = useViewerStore.getState();
+    expect(state.selectedNodeId).toBe("file:api/init.py");
+    const fileEl = mount(
+      <Inspector
+        open={state.inspectorOpen}
+        overview={overview}
+        chunks={state.chunks}
+        selectedNode={null}
+        selectedNodeId={state.selectedNodeId}
+        selectedEdge={null}
+        visibleEdges={[]}
+        descriptions={null}
+        runtime={runtime}
+        dataflow={null}
+        focusedFrame={state.focusedFrame}
+        onClose={() => {}}
+        onSelectNode={() => {}}
+        onStartFlow={() => {}}
+      />,
+    );
+    expect(fileEl.querySelector('[data-testid="inspector-focused-frame"]')?.textContent).toContain("api/init.py:3");
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    store.selectEdge("part:api->part:db");
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "external/lib.py", line: 42 }, null);
+    });
+    state = useViewerStore.getState();
+    expect(state.selectedEdgeId).toBeNull();
+    expect(state.selectedNodeId).toBeNull();
+    const unmatchedEl = mount(
+      <Inspector
+        open={state.inspectorOpen}
+        overview={overview}
+        chunks={state.chunks}
+        selectedNode={null}
+        selectedNodeId={state.selectedNodeId}
+        selectedEdge={null}
+        visibleEdges={[]}
+        descriptions={null}
+        runtime={runtime}
+        dataflow={null}
+        focusedFrame={state.focusedFrame}
+        onClose={() => {}}
+        onSelectNode={() => {}}
+        onStartFlow={() => {}}
+      />,
+    );
+    expect(unmatchedEl.querySelector('[data-testid="inspector-focused-frame"]')?.textContent).toContain("external/lib.py:42");
+  });
+
+  it("clears focusedFrame on trace stepping, trace start, and runtime overlay reset", async () => {
+    const { overview, chunk, runtime } = makeFixture();
+    runtime.traces[0].spans.push({
+      span_id: "sp-2",
+      parent_id: "sp-1",
+      node_id: "ep:POST:/items",
+      name: "POST /items ok",
+      start_ns: 2000,
+      dur_ns: 1000000,
+      status: "OK",
+      match_tier: "code",
+    });
+    const store = useViewerStore.getState();
+    store.initFromOverview(overview);
+    store.upsertChunk(chunk);
+    store.setRuntimeOverlay(runtime);
+    store.startTrace("tr-err-1");
+
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "api/handler.py", line: 28, fqname: "api.handler.validate_payload" }, "ep:POST:/items");
+    });
+    expect(useViewerStore.getState().focusedFrame).not.toBeNull();
+
+    store.nextTraceSpan();
+    expect(useViewerStore.getState().focusedFrame).toBeNull();
+
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "api/handler.py", line: 28 }, "ep:POST:/items");
+    });
+    expect(useViewerStore.getState().focusedFrame).not.toBeNull();
+    store.prevTraceSpan();
+    expect(useViewerStore.getState().focusedFrame).toBeNull();
+
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "api/handler.py", line: 28 }, "ep:POST:/items");
+    });
+    store.startTrace("tr-err-1");
+    expect(useViewerStore.getState().focusedFrame).toBeNull();
+
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "api/handler.py", line: 28 }, "ep:POST:/items");
+    });
+    store.setRuntimeOverlay(null);
+    expect(useViewerStore.getState().focusedFrame).toBeNull();
   });
 });
