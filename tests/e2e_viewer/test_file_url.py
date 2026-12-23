@@ -266,7 +266,7 @@ def test_file_url_health_panel_drawer_jump_and_copy(tmp_path: Path) -> None:
     if not _chromium_available():
         pytest.skip("Chromium / Playwright not available on host")
 
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     repo = tmp_path / "health_demo"
     (repo / "server").mkdir(parents=True)
@@ -307,7 +307,7 @@ def test_file_url_health_panel_drawer_jump_and_copy(tmp_path: Path) -> None:
         ):
             assert page.locator(f'[data-testid="health-group-{grp}"]').count() == 1
         page.locator(".arch-health-copy").first.click()
-        assert page.locator(".arch-health-copy").first.inner_text() == "Copied"
+        expect(page.locator(".arch-health-copy").first).to_have_text("Copied")
         page.locator(".arch-health-jump").first.click()
         page.wait_for_selector('[data-testid="health-drawer"]', state="detached")
         browser.close()
