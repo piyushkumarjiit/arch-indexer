@@ -117,8 +117,10 @@ def resolve_llm_config(
 ) -> LLMConfig:
     """Resolve provider, model, base URL, and API key from arguments and environment."""
     raw_provider = (
-        provider or (os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "") if use_generic_env else "")
-    ).strip().lower()
+        (provider or (os.environ.get("ARCH_INDEXER_LLM_PROVIDER", "") if use_generic_env else ""))
+        .strip()
+        .lower()
+    )
     explicit_base = (
         base_url or (os.environ.get("ARCH_INDEXER_LLM_BASE_URL", "") if use_generic_env else "")
     ).strip()
