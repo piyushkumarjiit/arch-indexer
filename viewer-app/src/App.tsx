@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useViewerStore } from "./state/store";
 import type { OverviewData, PartChunk } from "./types/bundle";
-import {
-  ChangeOverlayButton,
-  ChangeOverlayPanel,
-  collectChangeItems,
-} from "./ui/ChangeBadges";
+import { ChangeOverlayButton, ChangeOverlayPanel, collectChangeItems } from "./ui/ChangeBadges";
+import { CoverageBanner } from "./ui/CoverageBanner";
 import { DataFlowLayer } from "./ui/DataFlowLayer";
 import { FlowBanner } from "./ui/FlowBanner";
 import { FlowsDrawer } from "./ui/FlowsDrawer";
@@ -524,6 +521,13 @@ export function App() {
         <Tier2Banner
           tier2Modules={overview.tier_summary.tier2_modules}
           onSelectModule={(modId) => void navigateToNodeId(modId)}
+        />
+      )}
+
+      {overview && (
+        <CoverageBanner
+          diagnostics={overview.coverage_diagnostics}
+          onSelectUnit={(unitId) => void navigateToNodeId(unitId)}
         />
       )}
 
