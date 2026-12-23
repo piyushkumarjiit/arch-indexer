@@ -365,6 +365,8 @@ def _is_technical_uncited_claim(text: str) -> bool:
 
 def _extract_doc_claims(
     content: str,
+    *,
+    require_section_markers: bool = True,
 ) -> tuple[dict[str, list[str]], list[tuple[int, int, str]]]:
     """Extract footnoted sentences and uncited non-exempt technical claims from Markdown.
 
@@ -460,7 +462,9 @@ def _extract_doc_claims(
             _flush()
             continue
 
-        non_exempt = in_section and not section_exempt
+        non_exempt = (
+            (in_section and not section_exempt) if require_section_markers else not section_exempt
+        )
 
         # Table separator row invalidates the preceding header row as a claim
         if _TABLE_SEP_RE.match(stripped):
@@ -544,12 +548,51 @@ def _extract_doc_claims(
     return contexts_by_fn, uncited_claims
 
 
+def _fn_sort_key(item: tuple[str, tuple[str, int, str]]) -> tuple[int, str]:
+    fn_id = item[0]
+    return (0, f"{int(fn_id):09d}") if fn_id.isdigit() else (1, fn_id)
+
+
+def extract_markdown_claims(content: str, *, doc_name: str = "DOC.md") -> list[dict[str, Any]]:
+    """Extract normalized technical claims from any Markdown doc (writer-agnostic)."""
+    definitions = parse_citation_definitions(content)
+    contexts_by_fn, uncited = _extract_doc_claims(content, require_section_markers=False)
+    claims: list[dict[str, Any]] = []
+    for fn_id, (file_rel, line_no, symbol) in sorted(definitions.items(), key=_fn_sort_key):
+        text, trunc = _truncate_claim_text(" ".join(contexts_by_fn.get(fn_id, ())))
+        claims.append(
+            {
+                "source_type": "doc_footnote",
+                "doc": doc_name,
+                "claim": text,
+                "cited": f"{file_rel}:{line_no}",
+                "symbol": symbol,
+                "truncated": trunc,
+            }
+        )
+    for _line, _ord, uncited_text in uncited:
+        text, trunc = _truncate_claim_text(uncited_text)
+        claims.append(
+            {
+                "source_type": "uncited",
+                "doc": doc_name,
+                "claim": text,
+                "cited": None,
+                "symbol": None,
+                "truncated": trunc,
+            }
+        )
+    return claims
+
+
 def plan_claims(
     repo: str | Path,
     docs_dir: str = DEFAULT_DOCS_DIR,
     descriptions: Mapping[str, Any] | None = None,
     *,
     cache_dir: str | Path | None = None,
+    writer_agnostic: bool = False,
+    doc_files: Sequence[str | Path] | None = None,
 ) -> list[ClaimPacket]:
     """Build verification claim packets from docs, uncited prose, and descriptions."""
     repo_path = Path(repo).resolve()
@@ -565,18 +608,23 @@ def plan_claims(
 
     claims: list[ClaimPacket] = []
     try:
-        for doc_name in CANONICAL_DOCS:
-            doc_path = docs_root / doc_name
+        target_docs: Sequence[str | Path] = doc_files if doc_files is not None else CANONICAL_DOCS
+        for doc_name in target_docs:
+            p = Path(doc_name)
+            doc_path = p if p.is_absolute() else docs_root / p
             if not doc_path.is_file():
                 continue
-            doc_tag = "DESIGN" if doc_name == "DESIGN.md" else "GUIDE"
+            if doc_path.name == "DESIGN.md":
+                doc_tag = "DESIGN"
+            elif doc_path.name == "USER_GUIDE.md":
+                doc_tag = "GUIDE"
+            else:
+                doc_tag = doc_path.stem.upper()
             content = doc_path.read_text(encoding="utf-8", errors="replace")
             definitions = parse_citation_definitions(content)
-            contexts_by_fn, uncited_claims = _extract_doc_claims(content)
-
-            def _fn_sort_key(item: tuple[str, tuple[str, int, str]]) -> tuple[int, str]:
-                fn_id = item[0]
-                return (0, f"{int(fn_id):09d}") if fn_id.isdigit() else (1, fn_id)
+            contexts_by_fn, uncited_claims = _extract_doc_claims(
+                content, require_section_markers=not writer_agnostic
+            )
 
             for fn_id, (file_rel, line_no, symbol) in sorted(definitions.items(), key=_fn_sort_key):
                 s_line, e_line, s_text = _extract_capped_span(repo_path, conn, file_rel, line_no)
@@ -1193,3 +1241,119 @@ def run_verify_claims_gate(
             stdout.write(f"  {failure['consensus']}: {failure['key']} — {detail}\n")
 
     return 0 if result.passed else 3
+
+
+_DEFECTIVE_VERDICTS = frozenset({"contradicted", "partial", "bad-citation"})
+DEFAULT_CALIBRATION_MIN_PR = 0.90
+
+
+def calibrate_judge(
+    ground_truth: Sequence[Mapping[str, Any]],
+    verdicts: Path | str | Sequence[Mapping[str, Any]],
+    *,
+    doc_count: int | None = None,
+    min_precision: float = DEFAULT_CALIBRATION_MIN_PR,
+    min_recall: float = DEFAULT_CALIBRATION_MIN_PR,
+) -> dict[str, Any]:
+    """Score judge verdicts on a seeded true/false/partial/bad-citation calibration suite."""
+    rows = _load_verdict_rows(verdicts) if isinstance(verdicts, (Path, str)) else verdicts
+    verdict_by_key: dict[str, str] = {}
+    for row in rows:
+        key = str(row.get("key") or "").strip()
+        verdict = str(row.get("verdict") or "").strip().lower()
+        if not key or verdict not in VALID_VERDICTS:
+            raise ValueError(f"invalid calibration verdict row: {row!r}")
+        verdict_by_key[key] = verdict
+
+    tp = fp = fn = tn = exact = 0
+    by_expected: dict[str, dict[str, int]] = {}
+    mismatches: list[dict[str, str]] = []
+    docs_seen: set[str] = set()
+    for item in ground_truth:
+        key = str(item.get("key") or "").strip()
+        expected = str(item.get("expected_verdict") or item.get("verdict") or "").strip().lower()
+        if not key or expected not in VALID_VERDICTS:
+            raise ValueError(f"invalid calibration ground-truth item: {item!r}")
+        if item.get("doc"):
+            docs_seen.add(str(item["doc"]))
+        actual = verdict_by_key.get(key, "missing")
+        exp_def, act_def = expected in _DEFECTIVE_VERDICTS, actual in _DEFECTIVE_VERDICTS
+        tp += int(exp_def and act_def)
+        fp += int(not exp_def and act_def)
+        fn += int(exp_def and not act_def)
+        tn += int(not exp_def and not act_def)
+        if actual == expected:
+            exact += 1
+        else:
+            mismatches.append({"key": key, "expected": expected, "actual": actual})
+        bucket = by_expected.setdefault(expected, {"total": 0, "exact": 0, "detected": 0})
+        bucket["total"] += 1
+        bucket["exact"] += int(actual == expected)
+        bucket["detected"] += int(exp_def and act_def)
+
+    total = len(ground_truth)
+    resolved_docs = doc_count if doc_count is not None else (len(docs_seen) or (1 if total else 0))
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    density = total / resolved_docs if resolved_docs > 0 else 0.0
+    return {
+        "passed": total > 0 and precision >= min_precision and recall >= min_recall,
+        "total_claims": total,
+        "doc_count": resolved_docs,
+        "claims_per_doc": round(density, 4),
+        "precision": round(precision, 6),
+        "recall": round(recall, 6),
+        "exact_accuracy": round(exact / total if total > 0 else 0.0, 6),
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "by_expected": by_expected,
+        "mismatches": mismatches,
+        "min_precision": min_precision,
+        "min_recall": min_recall,
+    }
+
+
+def run_verify_claims_calibrate(
+    ground_truth_path: str | Path,
+    verdicts_path: str | Path,
+    *,
+    doc_count: int | None = None,
+    min_precision: float = DEFAULT_CALIBRATION_MIN_PR,
+    min_recall: float = DEFAULT_CALIBRATION_MIN_PR,
+    output_format: str = "text",
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """CLI handler for ``arch-indexer verify-claims calibrate`` (0 pass, 3 fail, 1 error)."""
+    stdout = out if out is not None else sys.stdout
+    stderr = err if err is not None else sys.stderr
+    try:
+        gt_raw = json.loads(Path(ground_truth_path).read_text(encoding="utf-8"))
+        gt_items = gt_raw["claims"] if isinstance(gt_raw, Mapping) else gt_raw
+        resolved_docs = doc_count
+        if resolved_docs is None and isinstance(gt_raw, Mapping) and gt_raw.get("doc_count"):
+            resolved_docs = int(gt_raw["doc_count"])
+        result = calibrate_judge(
+            gt_items,
+            verdicts_path,
+            doc_count=resolved_docs,
+            min_precision=min_precision,
+            min_recall=min_recall,
+        )
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        stderr.write(f"Error running calibration: {exc}\n")
+        return 1
+
+    if output_format == "json":
+        stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    else:
+        status = "PASS" if result["passed"] else "FAIL"
+        stdout.write(
+            f"verify-claims calibrate: {status} ({result['total_claims']} claims, "
+            f"{result['claims_per_doc']:.2f} claims/doc, "
+            f"P={result['precision']:.1%}, R={result['recall']:.1%}, "
+            f"exact={result['exact_accuracy']:.1%})\n"
+        )
+    return 0 if result["passed"] else 3

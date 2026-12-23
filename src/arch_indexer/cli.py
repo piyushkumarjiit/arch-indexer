@@ -20,6 +20,7 @@ from arch_indexer.checks.citations import run_check_citations
 from arch_indexer.checks.claims import (
     DEFAULT_JUDGES,
     DEFAULT_MAX_PARTIAL,
+    run_verify_claims_calibrate,
     run_verify_claims_gate,
     run_verify_claims_plan,
 )
@@ -1144,6 +1145,18 @@ def build_parser() -> argparse.ArgumentParser:
     claims_gate.add_argument(
         "--format", choices=["json", "text"], default="text", help="Output format"
     )
+
+    claims_cal = claims_sub.add_parser(
+        "calibrate", help="Validate judge verdicts against a seeded calibration fixture"
+    )
+    claims_cal.add_argument("--ground-truth", required=True, help="Calibration ground-truth JSON")
+    claims_cal.add_argument("--verdicts", required=True, help="Judge verdicts JSONL")
+    claims_cal.add_argument(
+        "--doc-count", type=int, default=None, help="Document count for density"
+    )
+    claims_cal.add_argument("--min-precision", type=float, default=0.90, help="Min precision")
+    claims_cal.add_argument("--min-recall", type=float, default=0.90, help="Min recall")
+    claims_cal.add_argument("--format", choices=["json", "text"], default="text", help="Output")
 
     # 8. trace
     trace_parser = subparsers.add_parser(
@@ -2302,6 +2315,15 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             except Exception as e:
                 sys.stderr.write(f"Error gating claims: {e}\n")
                 return EXIT_ERROR
+        elif args.claims_action == "calibrate":
+            return run_verify_claims_calibrate(
+                args.ground_truth,
+                args.verdicts,
+                doc_count=args.doc_count,
+                min_precision=args.min_precision,
+                min_recall=args.min_recall,
+                output_format=args.format,
+            )
 
     elif args.command == "agent-guide":
         try:
