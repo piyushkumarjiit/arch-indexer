@@ -1533,6 +1533,7 @@ def _resolve_fluent_handler(
     module_fqname: str | None,
     call_node: Node,
     language: str,
+    shared_suffix: str = "",
 ) -> tuple[str | None, str | None, Node]:
     """Resolve a fluent route handler to ``(name, symbol_fqname, span_node)``."""
     hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, src)
@@ -1545,7 +1546,7 @@ def _resolve_fluent_handler(
         cb_name_n = cb.child_by_field_name("name")
         if cb_name_n is not None:
             hn = _ts_text(cb_name_n, src).strip() or None
-    cb_fq = f"{module_fqname}#L{cb.start_point[0] + 1}" if module_fqname else None
+    cb_fq = f"{module_fqname}#L{cb.start_point[0] + 1}{shared_suffix}" if module_fqname else None
     return hn, cb_fq, cb
 
 
@@ -1586,6 +1587,7 @@ def _extract_fluent_routes_from_bytes(
     file_path: str,
     file_symbols: Mapping[str, str],
     module_fqname: str | None = None,
+    shared_suffix: str = "",
 ) -> list[dict[str, Any]]:
     lang_key = pack.language
     if lang_key == "typescript" and file_path.lower().endswith((".tsx", ".jsx")):
@@ -1840,6 +1842,7 @@ def _extract_fluent_routes_from_bytes(
                         module_fqname,
                         call_node,
                         pack.language,
+                        shared_suffix=shared_suffix,
                     )
                     for meth in methods:
                         dest.append(
@@ -1868,6 +1871,7 @@ def _extract_fluent_routes_from_bytes(
                         module_fqname,
                         call_node,
                         pack.language,
+                        shared_suffix=shared_suffix,
                     )
                     methods_kw = _extract_kwarg_node(args, ("methods",), source_bytes)
                     methods_list = (
@@ -2122,8 +2126,8 @@ def _extract_fluent_builder_pack(
         file_symbols.setdefault(str(fp), {})[str(name)] = str(fq)
 
     all_file_rows = [
-        {"path": str(fp), "module": str(mod)}
-        for fp, mod in conn.execute("SELECT path, module FROM files")
+        {"path": str(fp), "module": str(mod), "language": str(lang)}
+        for fp, mod, lang in conn.execute("SELECT path, module, language FROM files")
     ]
     shared_mods = shared_module_names(all_file_rows)
     file_modules = {row["path"]: row["module"] for row in all_file_rows}
@@ -2148,11 +2152,8 @@ def _extract_fluent_builder_pack(
         if not any(ctor.encode("utf-8") in source_bytes for ctor in pack.builder_constructors):
             continue
         mod_name = file_modules.get(fp_s)
-        module_fq = (
-            module_symbol_fqname(mod_name, fp_s, shared=(mod_name in shared_mods))
-            if mod_name
-            else None
-        )
+        module_fq = module_symbol_fqname(mod_name, fp_s, shared=False) if mod_name else None
+        shared_suffix = f"@{fp_s}" if (mod_name and mod_name in shared_mods) else ""
         routes.extend(
             _extract_fluent_routes_from_bytes(
                 pack,
@@ -2160,6 +2161,7 @@ def _extract_fluent_builder_pack(
                 fp_s,
                 file_symbols.get(fp_s, {}),
                 module_fqname=module_fq,
+                shared_suffix=shared_suffix,
             )
         )
     return routes

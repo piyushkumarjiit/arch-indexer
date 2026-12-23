@@ -153,3 +153,61 @@ def test_hono_js_wrapped_and_method_arg_inline_handlers_reach(tmp_path: Path) ->
         c.get("entrypoint", {}).get("route_or_trigger") == "/items/:id"
         for c in reach["src.service.updateItem"]["chains"]
     )
+
+
+def test_shared_module_inline_fluent_handlers_disambiguate_and_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-shared-fluent", "dependencies": {"elysia": "^1.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "handlers.ts",
+        (
+            "export function handleTs(): string { return 'ts'; }\n"
+            "export function handleJs(): string { return 'js'; }\n"
+        ),
+    )
+    _write(
+        repo / "src" / "routes.ts",
+        (
+            "import { Elysia } from 'elysia';\n"
+            "import { handleTs } from './handlers';\n\n"
+            "export const tsApp = new Elysia().get('/ts-only', async () => {\n"
+            "  return handleTs();\n"
+            "});\n"
+        ),
+    )
+    _write(
+        repo / "src" / "routes.js",
+        (
+            "import { Elysia } from 'elysia';\n"
+            "import { handleJs } from './handlers';\n\n"
+            "export const jsApp = new Elysia().get('/js-only', async () => {\n"
+            "  return handleJs();\n"
+            "});\n"
+        ),
+    )
+
+    eps, reach = _index_and_query(
+        repo,
+        cache,
+        ["src.handlers.handleTs", "src.handlers.handleJs"],
+    )
+    http_eps = {ep["route_or_trigger"]: ep for ep in eps if ep["kind"] == "http"}
+    assert set(http_eps) == {"/ts-only", "/js-only"}
+
+    assert http_eps["/ts-only"]["symbol_fqname"] == "src.routes.<module>#L4@src/routes.ts"
+    assert http_eps["/js-only"]["symbol_fqname"] == "src.routes.<module>#L4@src/routes.js"
+
+    assert reach["src.handlers.handleTs"]["count"] >= 1
+    assert any(
+        c.get("entrypoint", {}).get("route_or_trigger") == "/ts-only"
+        for c in reach["src.handlers.handleTs"]["chains"]
+    )
+    assert reach["src.handlers.handleJs"]["count"] >= 1
+    assert any(
+        c.get("entrypoint", {}).get("route_or_trigger") == "/js-only"
+        for c in reach["src.handlers.handleJs"]["chains"]
+    )
