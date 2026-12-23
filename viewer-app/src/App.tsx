@@ -79,6 +79,7 @@ export function App() {
   const flowFollowStep = useViewerStore((s) => s.flowFollowStep);
   const activeTraceId = useViewerStore((s) => s.activeTraceId);
   const traceSpanIndex = useViewerStore((s) => s.traceSpanIndex);
+  const focusedFrame = useViewerStore((s) => s.focusedFrame);
   const searchOpen = useViewerStore((s) => s.searchOpen);
   const recentBoardOpen = useViewerStore((s) => s.recentBoardOpen);
   const flowsDrawerOpen = useViewerStore((s) => s.flowsDrawerOpen);
@@ -114,6 +115,7 @@ export function App() {
   const prevTraceSpan = useViewerStore((s) => s.prevTraceSpan);
   const exitTrace = useViewerStore((s) => s.exitTrace);
   const navigateToNodeId = useViewerStore((s) => s.navigateToNodeId);
+  const jumpToErrorFrame = useViewerStore((s) => s.jumpToErrorFrame);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [drawerLoadingChunks, setDrawerLoadingChunks] = useState(false);
@@ -613,10 +615,14 @@ export function App() {
           <TraceReplay
             trace={activeTrace}
             spanIndex={traceSpanIndex}
+            runtime={runtime}
             onPrev={prevTraceSpan}
             onNext={nextTraceSpan}
             onExit={exitTrace}
             onFocusNode={(nid) => void navigateToNodeId(nid)}
+            onJumpToFrame={(frame, fallbackNodeId) =>
+              void jumpToErrorFrame(frame, fallbackNodeId)
+            }
           />
         )}
 
@@ -632,8 +638,10 @@ export function App() {
           runtime={runtime}
           dataflow={dataflow}
           searchIndex={searchIndex}
+          focusedFrame={focusedFrame}
           onClose={closeInspector}
           onSelectNode={(id) => void navigateToNodeId(id)}
+          onJumpToFrame={(frame) => void jumpToErrorFrame(frame, selectedNodeId)}
           onDrillNode={(node) => {
             if (level === "overview" && node.partId) {
               void drillToPart(node.partId);

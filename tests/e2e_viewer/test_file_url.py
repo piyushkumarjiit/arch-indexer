@@ -382,3 +382,79 @@ def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
         browser.close()
 
     assert errors == []
+
+
+def test_file_url_trace_exception_frame_jump(tmp_path: Path) -> None:
+    if not has_viewer_v2_dist() or not _chromium_available():
+        pytest.skip("viewer/dist or Chromium / Playwright not available")
+    import json
+
+    from playwright.sync_api import sync_playwright
+
+    repo = tmp_path / "trace_jump_demo"
+    (repo / "server").mkdir(parents=True)
+    (repo / "server" / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n"
+        "def validate_item():\n    raise ValueError('bad')\n"
+        "@app.post('/items')\ndef create_item():\n    return validate_item()\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+    overlay_path = tmp_path / "runtime-overlay.v1.json"
+    frame = {"file": "server/app.py", "line": 3, "fqname": "server.app.validate_item"}
+    overlay = {
+        "schema_version": "1",
+        "source": {"kind": "otlp-json", "uri_redacted": "local", "service_names": ["api"]},
+        "captured_at": "2026-12-23T00:00:00Z",
+        "static_commit": "",
+        "node_metrics": {},
+        "edge_metrics": {},
+        "traces": [
+            {
+                "trace_id": "tr-e2e-1",
+                "root_node_id": "ep:POST:/items",
+                "spans": [
+                    {
+                        "span_id": "sp-1",
+                        "parent_id": None,
+                        "node_id": "ep:POST:/items",
+                        "name": "POST /items",
+                        "start_ns": 1000,
+                        "dur_ns": 5000000,
+                        "status": "ERROR",
+                        "match_tier": "code",
+                        "exception_type": "ValueError",
+                        "error_frames": [frame],
+                    }
+                ],
+            }
+        ],
+        "unmatched": {"span_count": 0, "top_names": []},
+    }
+    overlay_path.write_text(json.dumps(overlay), encoding="utf-8")
+
+    errors: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto((repo / "docs" / "flow-viewer.html").resolve().as_uri())
+        page.wait_for_selector('[data-testid="runtime-file-input"]', state="attached")
+        page.locator('[data-testid="runtime-file-input"]').set_input_files(str(overlay_path))
+        page.wait_for_selector('[data-testid="live-errors-pill"]')
+        page.locator('[data-testid="live-errors-pill"]').click()
+        page.locator('[data-testid="live-errors-item"]').first.click()
+        page.wait_for_selector('[data-testid="trace-replay-frame"]')
+        page.locator('[data-testid="trace-replay-frame"]').first.click()
+        page.wait_for_selector('[data-testid="inspector-focused-frame"]')
+        assert (
+            "server/app.py:3"
+            in page.locator('[data-testid="inspector-focused-frame"]').inner_text()
+        )
+        browser.close()
+    assert errors == []

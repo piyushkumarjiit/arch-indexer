@@ -10,6 +10,7 @@ import type {
   FlowIndexEntry,
   OverviewData,
   PartChunk,
+  RuntimeErrorFrame,
   RuntimeOverlayData,
   SearchTuple,
   ViewEdgeData,
@@ -205,6 +206,26 @@ function resolveFallbackNode(
       evidence: boundary.evidence,
     };
   }
+  if (nodeId.startsWith("file:")) {
+    const filePath = nodeId.slice(5);
+    for (const [pid, chunk] of Object.entries(chunks)) {
+      const f = chunk.files.find((row) => row.path === filePath);
+      if (f) {
+        return {
+          id: nodeId,
+          label: f.path.split("/").pop() || f.path,
+          kind: f.is_infra ? "infra_file" : "file",
+          badge: f.tier,
+          tier: f.tier,
+          drillable: true,
+          partId: pid,
+          groupId: f.module_id,
+          filePath: f.path,
+          evidence: [{ file: f.path, line: 1, source: f.tier }],
+        };
+      }
+    }
+  }
   for (const [pid, chunk] of Object.entries(chunks)) {
     const cn = chunk.nodes.find((n) => n.id === nodeId);
     if (cn) {
@@ -239,10 +260,12 @@ export function Inspector({
   runtime,
   dataflow,
   searchIndex,
+  focusedFrame,
   onClose,
   onSelectNode,
   onDrillNode,
   onStartFlow,
+  onJumpToFrame,
 }: {
   open: boolean;
   overview: OverviewData | null;
@@ -255,10 +278,12 @@ export function Inspector({
   runtime: RuntimeOverlayData | null;
   dataflow: DataflowData | null;
   searchIndex?: SearchTuple[] | null;
+  focusedFrame?: RuntimeErrorFrame | null;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
   onDrillNode?: (node: ViewNodeData) => void;
   onStartFlow: (flowId: string, partId?: string) => void;
+  onJumpToFrame?: (frame: RuntimeErrorFrame) => void;
 }) {
   const [copiedCitation, setCopiedCitation] = useState<string | null>(null);
   const [foldedFilter, setFoldedFilter] = useState("");
@@ -300,7 +325,7 @@ export function Inspector({
     }
   };
 
-  if (selectedEdge && !resolvedNode) {
+  if (selectedEdge && !resolvedNode && !focusedFrame) {
     const edgeDataflow = matchDataflowForEdge(dataflow, selectedEdge, overview, chunks);
     const kindEntries = Object.entries(
       selectedEdge.kindCounts && Object.keys(selectedEdge.kindCounts).length > 0
@@ -407,7 +432,58 @@ export function Inspector({
     );
   }
 
-  if (!resolvedNode) return null;
+  const focusedFrameBlock = focusedFrame ? (
+    <div className="arch-detail-block arch-focused-frame" data-testid="inspector-focused-frame">
+      <div className="arch-detail-label">Exception Frame</div>
+      {focusedFrame.fqname && (
+        <div className="arch-detail-mono">{focusedFrame.fqname}</div>
+      )}
+      {(() => {
+        const ev: Evidence = {
+          file: focusedFrame.file,
+          line: focusedFrame.line,
+          source: "runtime",
+        };
+        const cite = formatEvidenceCitation(ev);
+        const href = buildEditorHref(ev, overview?.editor_url);
+        return (
+          <div className="arch-evidence-row">
+            {href ? (
+              <a href={href} className="arch-evidence-cite">
+                {cite}
+              </a>
+            ) : (
+              <span className="arch-evidence-cite">{cite}</span>
+            )}
+            <button
+              type="button"
+              className="arch-mini-btn"
+              onClick={() => copyCitation(cite)}
+            >
+              {copiedCitation === cite ? "Copied" : "Copy"}
+            </button>
+          </div>
+        );
+      })()}
+    </div>
+  ) : null;
+
+  if (!resolvedNode) {
+    if (!focusedFrameBlock) return null;
+    return (
+      <aside className="arch-inspector" aria-label="Inspector" data-testid="node-inspector">
+        <div className="arch-inspector-header">
+          <strong>Inspector</strong>
+          <div className="arch-inspector-header-actions">
+            <button type="button" className="arch-icon-btn" onClick={onClose} aria-label="Close inspector">
+              &times;
+            </button>
+          </div>
+        </div>
+        <div className="arch-inspector-body">{focusedFrameBlock}</div>
+      </aside>
+    );
+  }
 
   const desc = descriptions?.entries?.[resolvedNode.id] ?? null;
   const runtimeMetric = runtime?.node_metrics?.[resolvedNode.id] ?? resolvedNode.metrics ?? null;
@@ -551,6 +627,7 @@ export function Inspector({
         </div>
       </div>
       <div className="arch-inspector-body">
+        {focusedFrameBlock}
         <div className="arch-detail-block">
           <div className="arch-inspector-title">{resolvedNode.label}</div>
           <div className="arch-detail-mono">{resolvedNode.id}</div>
@@ -733,10 +810,25 @@ export function Inspector({
                   const href = buildEditorHref(ev, overview?.editor_url);
                   return (
                     <div key={`${cite}-${idx}`} className="arch-evidence-row">
-                      {href ? (
+                      {onJumpToFrame ? (
+                        <button
+                          type="button"
+                          className="arch-link-btn arch-evidence-cite"
+                          data-testid="inspector-error-frame-jump"
+                          title={fr.fqname ? `${fr.fqname} (${cite})` : cite}
+                          onClick={() => onJumpToFrame(fr)}
+                        >
+                          {cite}
+                        </button>
+                      ) : href ? (
                         <a href={href} className="arch-evidence-cite">{cite}</a>
                       ) : (
                         <span className="arch-evidence-cite">{cite}</span>
+                      )}
+                      {onJumpToFrame && href && (
+                        <a href={href} className="arch-mini-btn">
+                          Open
+                        </a>
                       )}
                       <button
                         type="button"

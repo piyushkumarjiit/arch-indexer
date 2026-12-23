@@ -18,6 +18,7 @@ import type {
   LayerName,
   OverviewData,
   PartChunk,
+  RuntimeErrorFrame,
   RuntimeOverlayData,
   SearchTuple,
   ViewLevel,
@@ -55,6 +56,7 @@ export interface ViewerStoreState {
 
   activeTraceId: string | null;
   traceSpanIndex: number;
+  focusedFrame: RuntimeErrorFrame | null;
 
   searchOpen: boolean;
   recentBoardOpen: boolean;
@@ -99,6 +101,7 @@ export interface ViewerStoreState {
   exitTrace: () => void;
 
   navigateToNodeId: (nodeId: string) => Promise<void>;
+  jumpToErrorFrame: (frame: RuntimeErrorFrame, fallbackNodeId?: string | null) => Promise<void>;
 }
 
 function updateUrlHashForNode(nodeId: string | null): void {
@@ -153,7 +156,7 @@ async function followFlowStepToSymbol(
       flowStepIndex: clamped,
     });
     if (symGraph.nodes.some((n) => n.id === stepNodeId)) {
-      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true });
+      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true, focusedFrame: null });
       return;
     }
   }
@@ -194,7 +197,7 @@ async function followFlowStepToSymbol(
       const grpId = symNode.module_id || overview.groups.find((g) => g.part_id === pid)?.id || "";
       await get().drillToSymbol(pid, grpId, symNode.file, symNode.id);
       if (isStale()) return;
-      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true });
+      set({ selectedNodeId: stepNodeId, selectedEdgeId: null, inspectorOpen: true, focusedFrame: null });
       return;
     }
   }
@@ -213,6 +216,7 @@ function runtimeOverlayFields(
     traceSpanIndex: traceStillExists
       ? Math.max(0, Math.min(state.traceSpanIndex, traceSpanCount - 1))
       : 0,
+    focusedFrame: null,
     layers: {
       ...state.layers,
       runtime: overlay !== null ? (state.runtime !== null ? state.layers.runtime : true) : false,
@@ -257,6 +261,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
 
   activeTraceId: null,
   traceSpanIndex: 0,
+  focusedFrame: null,
 
   searchOpen: false,
   recentBoardOpen: false,
@@ -291,6 +296,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       activeFlow: null,
       activeTraceId: null,
       traceSpanIndex: 0,
+      focusedFrame: null,
       searchOpen: false,
       recentBoardOpen: false,
       flowsDrawerOpen: false,
@@ -394,6 +400,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       dirFilter: null,
       breadcrumbs: [{ level: "overview", id: "overview", label: repoName }],
       selectedEdgeId: null,
+      focusedFrame: null,
     });
   },
 
@@ -419,6 +426,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: primaryGroup?.id ?? null,
       selectedEdgeId: null,
       inspectorOpen: Boolean(primaryGroup),
+      focusedFrame: null,
     });
   },
 
@@ -445,6 +453,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: groupId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -479,6 +488,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: `file:${filePath}`,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -523,6 +533,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: symbolId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
   },
 
@@ -550,6 +561,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       dirFilter: null,
       breadcrumbs: nextCrumbs,
       selectedEdgeId: null,
+      focusedFrame: null,
     });
   },
 
@@ -558,6 +570,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: nodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(nodeId),
+      focusedFrame: null,
     });
     if (updateHash) {
       updateUrlHashForNode(nodeId);
@@ -569,10 +582,11 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedEdgeId: edgeId,
       selectedNodeId: null,
       inspectorOpen: Boolean(edgeId),
+      focusedFrame: null,
     });
   },
 
-  closeInspector: () => set({ inspectorOpen: false }),
+  closeInspector: () => set({ inspectorOpen: false, focusedFrame: null }),
 
   toggleLayer: (layer) =>
     set((s) => ({
@@ -601,6 +615,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: entryNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (get().flowFollowStep) {
       await followFlowStepToSymbol(get, set, flow, 0, targetPartId);
@@ -617,6 +632,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: stepNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (flowFollowStep) {
       void followFlowStepToSymbol(get, set, activeFlow, nextIdx);
@@ -633,6 +649,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: stepNodeId,
       selectedEdgeId: null,
       inspectorOpen: true,
+      focusedFrame: null,
     });
     if (flowFollowStep) {
       void followFlowStepToSymbol(get, set, activeFlow, prevIdx);
@@ -665,6 +682,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: firstNodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(firstNodeId),
+      focusedFrame: null,
       layers: {
         ...s.layers,
         runtime: true,
@@ -684,6 +702,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: nodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(nodeId) || s.inspectorOpen,
+      focusedFrame: null,
     }));
   },
 
@@ -699,10 +718,11 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       selectedNodeId: nodeId ?? s.selectedNodeId,
       selectedEdgeId: null,
       inspectorOpen: Boolean(nodeId) || s.inspectorOpen,
+      focusedFrame: null,
     }));
   },
 
-  exitTrace: () => set({ activeTraceId: null, traceSpanIndex: 0 }),
+  exitTrace: () => set({ activeTraceId: null, traceSpanIndex: 0, focusedFrame: null }),
 
   navigateToNodeId: async (nodeId) => {
     const { overview } = get();
@@ -786,5 +806,78 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
         }
       }
     }
+  },
+
+  jumpToErrorFrame: async (frame, fallbackNodeId = null) => {
+    const { overview } = get();
+    if (!overview) return;
+
+    const searchPart = frame.fqname
+      ? get().searchIndex?.find(
+          (t) =>
+            t[0] === frame.fqname ||
+            t[0] === `sym:${frame.fqname}` ||
+            t[1] === frame.fqname,
+        )?.[3]
+      : undefined;
+
+    const candidatePartIds = [
+      ...(searchPart ? [searchPart] : []),
+      ...Object.keys(get().chunks),
+      ...overview.parts.map((p) => p.id),
+    ].filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx);
+
+    const fqTail = frame.fqname?.split(".").pop();
+    for (const pid of candidatePartIds) {
+      const chunk = await get().ensurePartLoaded(pid);
+      if (!chunk) continue;
+
+      const byFq = frame.fqname
+        ? chunk.nodes.find(
+            (n) =>
+              n.id === frame.fqname ||
+              n.id === `sym:${frame.fqname}` ||
+              (n.symbol === frame.fqname && (!frame.file || n.file === frame.file)),
+          )
+        : undefined;
+      const byLoc =
+        byFq ??
+        chunk.nodes.find((n) => n.file === frame.file && n.line === frame.line) ??
+        chunk.nodes.find(
+          (n) => n.file === frame.file && fqTail && (n.symbol === fqTail || n.label === fqTail),
+        );
+      if (byLoc) {
+        const grpId =
+          byLoc.module_id || overview.groups.find((g) => g.part_id === pid)?.id || "";
+        await get().drillToSymbol(pid, grpId, byLoc.file, byLoc.id);
+        get().selectNode(byLoc.id, true);
+        set({ focusedFrame: frame, inspectorOpen: true });
+        return;
+      }
+
+      const fRow = chunk.files.find((f) => f.path === frame.file);
+      if (fRow) {
+        const sym =
+          fRow.symbols.find((s) => s.line === frame.line) ??
+          (fqTail ? fRow.symbols.find((s) => s.name === fqTail) : undefined) ??
+          fRow.symbols.filter((s) => s.line <= frame.line).sort((a, b) => b.line - a.line)[0];
+        if (sym) {
+          const symId = `sym:${fRow.path}:${sym.name}:${sym.line}`;
+          await get().drillToSymbol(pid, fRow.module_id, fRow.path, symId);
+          get().selectNode(symId, true);
+        } else {
+          await get().drillToFile(pid, fRow.module_id, fRow.path);
+          get().selectNode(`file:${fRow.path}`, true);
+        }
+        set({ focusedFrame: frame, inspectorOpen: true });
+        return;
+      }
+    }
+
+    set({ selectedNodeId: null, selectedEdgeId: null });
+    if (fallbackNodeId) {
+      await get().navigateToNodeId(fallbackNodeId);
+    }
+    set({ selectedEdgeId: null, focusedFrame: frame, inspectorOpen: true });
   },
 }));
