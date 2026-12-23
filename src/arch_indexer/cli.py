@@ -1152,7 +1152,7 @@ def build_parser() -> argparse.ArgumentParser:
     claims_cal.add_argument("--ground-truth", required=True, help="Calibration ground-truth JSON")
     claims_cal.add_argument("--verdicts", required=True, help="Judge verdicts JSONL")
     claims_cal.add_argument(
-        "--doc-count", type=int, default=None, help="Document count for density"
+        "--doc-count", type=_positive_int, default=None, help="Document count for density"
     )
     claims_cal.add_argument("--min-precision", type=float, default=0.90, help="Min precision")
     claims_cal.add_argument("--min-recall", type=float, default=0.90, help="Min recall")
@@ -2316,14 +2316,18 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 sys.stderr.write(f"Error gating claims: {e}\n")
                 return EXIT_ERROR
         elif args.claims_action == "calibrate":
-            return run_verify_claims_calibrate(
-                args.ground_truth,
-                args.verdicts,
-                doc_count=args.doc_count,
-                min_precision=args.min_precision,
-                min_recall=args.min_recall,
-                output_format=args.format,
-            )
+            try:
+                return run_verify_claims_calibrate(
+                    args.ground_truth,
+                    args.verdicts,
+                    doc_count=args.doc_count,
+                    min_precision=args.min_precision,
+                    min_recall=args.min_recall,
+                    output_format=args.format,
+                )
+            except Exception as e:
+                sys.stderr.write(f"Error calibrating judge: {e}\n")
+                return EXIT_ERROR
 
     elif args.command == "agent-guide":
         try:

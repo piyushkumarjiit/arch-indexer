@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
@@ -367,6 +367,7 @@ def _extract_doc_claims(
     content: str,
     *,
     require_section_markers: bool = True,
+    known_footnotes: Collection[str] | None = None,
 ) -> tuple[dict[str, list[str]], list[tuple[int, int, str]]]:
     """Extract footnoted sentences and uncited non-exempt technical claims from Markdown.
 
@@ -532,6 +533,8 @@ def _extract_doc_claims(
         for s_off, _e_off, unit_text in units:
             no_inline_code = re.sub(r"(`+).*?\1", "", unit_text)
             refs = [m.group("id").strip() for m in FOOTNOTE_REF_RE.finditer(no_inline_code)]
+            if known_footnotes is not None:
+                refs = [fn_id for fn_id in refs if fn_id in known_footnotes]
             if refs:
                 seen_in_unit: set[str] = set()
                 for fn_id in refs:
@@ -556,7 +559,9 @@ def _fn_sort_key(item: tuple[str, tuple[str, int, str]]) -> tuple[int, str]:
 def extract_markdown_claims(content: str, *, doc_name: str = "DOC.md") -> list[dict[str, Any]]:
     """Extract normalized technical claims from any Markdown doc (writer-agnostic)."""
     definitions = parse_citation_definitions(content)
-    contexts_by_fn, uncited = _extract_doc_claims(content, require_section_markers=False)
+    contexts_by_fn, uncited = _extract_doc_claims(
+        content, require_section_markers=False, known_footnotes=definitions
+    )
     claims: list[dict[str, Any]] = []
     for fn_id, (file_rel, line_no, symbol) in sorted(definitions.items(), key=_fn_sort_key):
         text, trunc = _truncate_claim_text(" ".join(contexts_by_fn.get(fn_id, ())))
@@ -585,6 +590,43 @@ def extract_markdown_claims(content: str, *, doc_name: str = "DOC.md") -> list[d
     return claims
 
 
+def _resolve_doc_tags(
+    doc_paths: Sequence[Path], docs_root: Path, repo_path: Path
+) -> list[tuple[Path, str]]:
+    docs_resolved = docs_root.resolve()
+    repo_resolved = repo_path.resolve()
+
+    def _base_tag(p: Path) -> str:
+        if p.name == "DESIGN.md":
+            return "DESIGN"
+        if p.name == "USER_GUIDE.md":
+            return "GUIDE"
+        return p.stem.upper()
+
+    def _rel_path(p: Path) -> Path:
+        rp = p.resolve()
+        for root in (docs_resolved, repo_resolved):
+            try:
+                return rp.relative_to(root)
+            except ValueError:
+                continue
+        return rp
+
+    tags = [_base_tag(p) for p in doc_paths]
+    for fmt in (
+        lambda p: _rel_path(p).with_suffix("").as_posix().upper(),
+        lambda p: _rel_path(p).as_posix().upper(),
+        lambda p: _rel_path(p).as_posix(),
+    ):
+        if len(set(tags)) == len(tags):
+            break
+        counts: dict[str, int] = {}
+        for t in tags:
+            counts[t] = counts.get(t, 0) + 1
+        tags = [fmt(p) if counts[t] > 1 else t for p, t in zip(doc_paths, tags, strict=True)]
+    return list(zip(doc_paths, tags, strict=True))
+
+
 def plan_claims(
     repo: str | Path,
     docs_dir: str = DEFAULT_DOCS_DIR,
@@ -609,21 +651,26 @@ def plan_claims(
     claims: list[ClaimPacket] = []
     try:
         target_docs: Sequence[str | Path] = doc_files if doc_files is not None else CANONICAL_DOCS
+        resolved_docs: list[Path] = []
+        seen_doc_paths: set[Path] = set()
         for doc_name in target_docs:
             p = Path(doc_name)
             doc_path = p if p.is_absolute() else docs_root / p
             if not doc_path.is_file():
                 continue
-            if doc_path.name == "DESIGN.md":
-                doc_tag = "DESIGN"
-            elif doc_path.name == "USER_GUIDE.md":
-                doc_tag = "GUIDE"
-            else:
-                doc_tag = doc_path.stem.upper()
+            rp = doc_path.resolve()
+            if rp in seen_doc_paths:
+                continue
+            seen_doc_paths.add(rp)
+            resolved_docs.append(doc_path)
+
+        for doc_path, doc_tag in _resolve_doc_tags(resolved_docs, docs_root, repo_path):
             content = doc_path.read_text(encoding="utf-8", errors="replace")
             definitions = parse_citation_definitions(content)
             contexts_by_fn, uncited_claims = _extract_doc_claims(
-                content, require_section_markers=not writer_agnostic
+                content,
+                require_section_markers=not writer_agnostic,
+                known_footnotes=definitions,
             )
 
             for fn_id, (file_rel, line_no, symbol) in sorted(definitions.items(), key=_fn_sort_key):
@@ -769,6 +816,7 @@ def _load_verdict_rows(
     verdicts_jsonl: Path | str | Sequence[Path | str],
     *,
     default_judge_model: str | None = None,
+    require_judge_model: bool = True,
 ) -> list[dict[str, Any]]:
     paths: list[Path]
     if isinstance(verdicts_jsonl, (str, Path)):
@@ -805,7 +853,7 @@ def _load_verdict_rows(
                 if isinstance(j_model, str) and j_model.strip()
                 else fallback_judge
             )
-            if not judge:
+            if require_judge_model and not judge:
                 raise ValueError(
                     f"{path}:{line_no}: verdict missing 'judge_model' "
                     "(pass --judge-model or set judge_model on every row)"
@@ -1256,27 +1304,73 @@ def calibrate_judge(
     min_recall: float = DEFAULT_CALIBRATION_MIN_PR,
 ) -> dict[str, Any]:
     """Score judge verdicts on a seeded true/false/partial/bad-citation calibration suite."""
-    rows = _load_verdict_rows(verdicts) if isinstance(verdicts, (Path, str)) else verdicts
+    if (
+        isinstance(min_precision, bool)
+        or not isinstance(min_precision, (int, float))
+        or not (0.0 <= min_precision <= 1.0)
+    ):
+        raise ValueError("min_precision must be between 0.0 and 1.0")
+    if (
+        isinstance(min_recall, bool)
+        or not isinstance(min_recall, (int, float))
+        or not (0.0 <= min_recall <= 1.0)
+    ):
+        raise ValueError("min_recall must be between 0.0 and 1.0")
+    if doc_count is not None and (
+        isinstance(doc_count, bool) or not isinstance(doc_count, int) or doc_count <= 0
+    ):
+        raise ValueError("doc_count must be a positive integer")
+    if isinstance(ground_truth, (str, bytes, bytearray)) or not isinstance(ground_truth, Sequence):
+        raise ValueError("ground_truth must be a sequence of objects")
+
+    if isinstance(verdicts, (Path, str)):
+        rows: Sequence[Any] = _load_verdict_rows(verdicts, require_judge_model=False)
+    elif isinstance(verdicts, (bytes, bytearray)) or not isinstance(verdicts, Sequence):
+        raise ValueError("verdicts must be a file path or sequence of objects")
+    else:
+        rows = verdicts
+
     verdict_by_key: dict[str, str] = {}
     for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError(f"invalid calibration verdict row: {row!r}")
         key = str(row.get("key") or "").strip()
         verdict = str(row.get("verdict") or "").strip().lower()
         if not key or verdict not in VALID_VERDICTS:
             raise ValueError(f"invalid calibration verdict row: {row!r}")
+        if key in verdict_by_key:
+            raise ValueError(f"duplicate calibration verdict for claim {key!r}")
         verdict_by_key[key] = verdict
+
+    gt_entries: list[tuple[str, str, str | None]] = []
+    seen_gt_keys: set[str] = set()
+    for item in ground_truth:
+        if not isinstance(item, Mapping):
+            raise ValueError(f"invalid calibration ground-truth item: {item!r}")
+        key = str(item.get("key") or "").strip()
+        expected = str(item.get("expected_verdict") or item.get("verdict") or "").strip().lower()
+        if not key or expected not in VALID_VERDICTS:
+            raise ValueError(f"invalid calibration ground-truth item: {item!r}")
+        if key in seen_gt_keys:
+            raise ValueError(f"duplicate calibration ground-truth key: {key!r}")
+        seen_gt_keys.add(key)
+        gt_entries.append((key, expected, str(item["doc"]) if item.get("doc") else None))
+
+    missing = sorted(seen_gt_keys - set(verdict_by_key))
+    if missing:
+        shown = ", ".join(missing[:5])
+        raise ValueError(
+            f"{len(missing)} calibration ground-truth claim(s) have no verdict: {shown}"
+        )
 
     tp = fp = fn = tn = exact = 0
     by_expected: dict[str, dict[str, int]] = {}
     mismatches: list[dict[str, str]] = []
     docs_seen: set[str] = set()
-    for item in ground_truth:
-        key = str(item.get("key") or "").strip()
-        expected = str(item.get("expected_verdict") or item.get("verdict") or "").strip().lower()
-        if not key or expected not in VALID_VERDICTS:
-            raise ValueError(f"invalid calibration ground-truth item: {item!r}")
-        if item.get("doc"):
-            docs_seen.add(str(item["doc"]))
-        actual = verdict_by_key.get(key, "missing")
+    for key, expected, doc in gt_entries:
+        if doc:
+            docs_seen.add(doc)
+        actual = verdict_by_key[key]
         exp_def, act_def = expected in _DEFECTIVE_VERDICTS, actual in _DEFECTIVE_VERDICTS
         tp += int(exp_def and act_def)
         fp += int(not exp_def and act_def)
@@ -1291,7 +1385,7 @@ def calibrate_judge(
         bucket["exact"] += int(actual == expected)
         bucket["detected"] += int(exp_def and act_def)
 
-    total = len(ground_truth)
+    total = len(gt_entries)
     resolved_docs = doc_count if doc_count is not None else (len(docs_seen) or (1 if total else 0))
     precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
@@ -1331,10 +1425,21 @@ def run_verify_claims_calibrate(
     stderr = err if err is not None else sys.stderr
     try:
         gt_raw = json.loads(Path(ground_truth_path).read_text(encoding="utf-8"))
-        gt_items = gt_raw["claims"] if isinstance(gt_raw, Mapping) else gt_raw
+        if isinstance(gt_raw, Mapping):
+            gt_items = gt_raw["claims"]
+            raw_doc_count = gt_raw.get("doc_count")
+        elif isinstance(gt_raw, list):
+            gt_items = gt_raw
+            raw_doc_count = None
+        else:
+            raise ValueError("ground-truth JSON must be an object with 'claims' or a list")
+        if not isinstance(gt_items, list):
+            raise ValueError("ground-truth 'claims' must be a list")
         resolved_docs = doc_count
-        if resolved_docs is None and isinstance(gt_raw, Mapping) and gt_raw.get("doc_count"):
-            resolved_docs = int(gt_raw["doc_count"])
+        if resolved_docs is None and raw_doc_count is not None:
+            if isinstance(raw_doc_count, bool) or not isinstance(raw_doc_count, int):
+                raise ValueError("ground-truth 'doc_count' must be a positive integer")
+            resolved_docs = raw_doc_count
         result = calibrate_judge(
             gt_items,
             verdicts_path,
