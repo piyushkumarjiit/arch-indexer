@@ -13,11 +13,11 @@ from arch_indexer import scip_pb2
 from arch_indexer.core.doctor import format_doctor_report, run_doctor
 from arch_indexer.core.plugin_types import IndexingTier, IndexUnit
 from arch_indexer.core.toolchain import (
+    ToolStatus,
     check_host_runtimes,
     check_tool_status,
     format_status_report,
     get_toolchain_status,
-    ToolStatus,
     load_toolchain_manifest,
 )
 from arch_indexer.plugins.base import FallbackSignal
@@ -152,7 +152,7 @@ def test_live_rust_analyzer_smoke(tmp_path: Path) -> None:
 def test_csharp_subdir_csproj_sets_work_dir_for_tier1(tmp_path: Path) -> None:
     sub = tmp_path / "src" / "App"
     sub.mkdir(parents=True)
-    (sub / "App.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n")
+    (sub / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
     (sub / "Program.cs").write_text("namespace App; class C { void M() {} }\n")
     plugin = CSharpPlugin()
     units = plugin.detect(tmp_path)
@@ -190,10 +190,12 @@ def test_csharp_subdir_csproj_sets_work_dir_for_tier1(tmp_path: Path) -> None:
 def test_scip_tier1_preserves_preexisting_index_and_handles_move_oserror(tmp_path: Path) -> None:
     rs = tmp_path / "main.rs"
     rs.write_text("fn main() {}\n")
-    (tmp_path / "Cargo.toml").write_text("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "app"\nversion = "0.1.0"\n')
     preexisting = tmp_path / "index.scip"
     preexisting.write_bytes(b"preexisting-user-data")
-    unit = IndexUnit("rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"})
+    unit = IndexUnit(
+        "rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"}
+    )
     plugin = RustPlugin()
 
     def fail_run(_cmd, cwd, **_kw):
@@ -206,7 +208,9 @@ def test_scip_tier1_preserves_preexisting_index_and_handles_move_oserror(tmp_pat
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+            return_value=type(
+                "T", (), {"installed": True, "install_path": Path("rust-analyzer")}
+            )(),
         ),
         patch("arch_indexer.plugins.scip.subprocess.run", side_effect=fail_run),
     ):
@@ -233,7 +237,9 @@ def test_scip_tier1_preserves_preexisting_index_and_handles_move_oserror(tmp_pat
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+            return_value=type(
+                "T", (), {"installed": True, "install_path": Path("rust-analyzer")}
+            )(),
         ),
         patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
         patch("arch_indexer.plugins.scip.shutil.move", side_effect=OSError("EXDEV")),
@@ -272,7 +278,9 @@ def test_rust_tier1_passes_output_and_preserves_preexisting_index(tmp_path: Path
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "app"\nversion = "0.1.0"\n')
     preexisting = tmp_path / "index.scip"
     preexisting.write_bytes(b"preexisting-user-data")
-    unit = IndexUnit("rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"})
+    unit = IndexUnit(
+        "rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"}
+    )
     plugin = RustPlugin()
 
     def ok_run(cmd, cwd, **_kw):
@@ -294,7 +302,9 @@ def test_rust_tier1_passes_output_and_preserves_preexisting_index(tmp_path: Path
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+            return_value=type(
+                "T", (), {"installed": True, "install_path": Path("rust-analyzer")}
+            )(),
         ),
         patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
     ):
@@ -321,8 +331,30 @@ def test_doctor_reports_tier2_for_python_when_node_missing(tmp_path: Path) -> No
         patch(
             "arch_indexer.core.toolchain.check_host_runtimes",
             return_value={
-                "python": type("R", (), {"available": True, "version": "3.12", "min_version": "3.10", "required": True, "pinned_version": None, "message": "OK"})(),
-                "node": type("R", (), {"available": False, "version": None, "min_version": "18", "required": True, "pinned_version": None, "message": "node missing"})(),
+                "python": type(
+                    "R",
+                    (),
+                    {
+                        "available": True,
+                        "version": "3.12",
+                        "min_version": "3.10",
+                        "required": True,
+                        "pinned_version": None,
+                        "message": "OK",
+                    },
+                )(),
+                "node": type(
+                    "R",
+                    (),
+                    {
+                        "available": False,
+                        "version": None,
+                        "min_version": "18",
+                        "required": True,
+                        "pinned_version": None,
+                        "message": "node missing",
+                    },
+                )(),
             },
         ),
         patch(
@@ -380,7 +412,9 @@ def test_rust_tier1_qualifies_crate_relative_symbols_with_crate_module(tmp_path:
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+            return_value=type(
+                "T", (), {"installed": True, "install_path": Path("rust-analyzer")}
+            )(),
         ),
         patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
     ):
@@ -445,7 +479,10 @@ def test_rust_tier1_nested_module_names_match_rust_paths(tmp_path: Path, ra_vers
     plugin = RustPlugin()
     units = plugin.detect(tmp_path)
     assert len(units) == 1
-    sym = {k: f"rust-analyzer cargo my-demo 0.1.0 {v}" for k, v in _RA_NESTED_SYMBOLS[ra_version].items()}
+    sym = {
+        k: f"rust-analyzer cargo my-demo 0.1.0 {v}"
+        for k, v in _RA_NESTED_SYMBOLS[ra_version].items()
+    }
     kind = scip_pb2.SymbolInformation.Kind
     defs = scip_pb2.Definition
 
@@ -483,7 +520,9 @@ def test_rust_tier1_nested_module_names_match_rust_paths(tmp_path: Path, ra_vers
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+            return_value=type(
+                "T", (), {"installed": True, "install_path": Path("rust-analyzer")}
+            )(),
         ),
         patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
     ):

@@ -111,7 +111,9 @@ def _extract_descriptor_string(symbol_str: str) -> str:
     return symbol_str.rsplit(" ", 1)[-1]
 
 
-_RUST_IMPL_DESC = re.compile(r"impl#\[((?:`(?:[^`]|``)+`|[^\]])+)\](?:\[(?:`(?:[^`]|``)+`|[^\]])+\])?")
+_RUST_IMPL_DESC = re.compile(
+    r"impl#\[((?:`(?:[^`]|``)+`|[^\]])+)\](?:\[(?:`(?:[^`]|``)+`|[^\]])+\])?"
+)
 _RUST_TRAIT_IN_TYPE = re.compile(r"(#)(?:`(?:[^`]|``)+`|[^/\\#.:!()[\]]+)#")
 _RUST_ANALYZER_VERSION = re.compile(r"^\s*(\d+)\.(\d+)")
 
