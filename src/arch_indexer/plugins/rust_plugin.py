@@ -840,9 +840,8 @@ class _RustRouteCollector:
                         )
                     ):
                         target_name = _node_text(pat, self._src)
-                        if (
-                            val.type == "call_expression"
-                            and self._try_collect_array_map_routes(val, fn_fq, mod, direct_routes)
+                        if val.type == "call_expression" and self._try_collect_array_map_routes(
+                            val, fn_fq, mod, direct_routes
                         ):
                             return
                         if handle(val, target_name):
@@ -867,9 +866,8 @@ class _RustRouteCollector:
                         )
                     ):
                         target_name = _node_text(left, self._src)
-                        if (
-                            right.type == "call_expression"
-                            and self._try_collect_array_map_routes(right, fn_fq, mod, direct_routes)
+                        if right.type == "call_expression" and self._try_collect_array_map_routes(
+                            right, fn_fq, mod, direct_routes
                         ):
                             return
                         if handle(right, target_name):
@@ -965,6 +963,7 @@ class _RustRouteCollector:
             if not in_format:
                 return
             if (tpl := _unquote_rust_str(node, self._src)) is not None:
+
                 def _resolve_const(m: re.Match[str]) -> str:
                     cname = m.group(1)
                     if (val := self.const_strs.get(f"{mod}.{cname}")) is not None:

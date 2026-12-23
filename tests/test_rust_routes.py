@@ -386,7 +386,8 @@ def test_rust_macro_filter_lifetimes_let_map_and_non_router_recv(tmp_path: Path)
                 "mod config;\n"
                 "use axum::{Router, routing::post};\n"
                 "use crate::config::MOUNT;\n"
-                'pub const STATIC_CHAT: &\'static [&\'static str] = &["POST /v1/chat/completions"];\n'
+                "pub const STATIC_CHAT: &'static [&'static str] = "
+                '&["POST /v1/chat/completions"];\n'
                 'pub const MIXED_LIFE: &[&\'static str] = &["GET /v1/models"];\n'
                 "async fn create_item() {}\n"
                 "async fn get_wrapped() {}\n"
