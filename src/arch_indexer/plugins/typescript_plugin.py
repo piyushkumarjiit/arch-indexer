@@ -2620,6 +2620,169 @@ def _iife_is_boot_caller(
     return stem in {"server", "main", "app", "boot", "start", "index"}
 
 
+def _enclosing_for_in_iterable(node: Node, var_name: str, source_bytes: bytes) -> str | None:
+    """Return the iterable identifier of the nearest ``for..of/in`` binding ``var_name``."""
+    cur = node.parent
+    while cur is not None:
+        if cur.type == "for_in_statement":
+            left, right = cur.child_by_field_name("left"), cur.child_by_field_name("right")
+            if left is not None and right is not None and right.type == "identifier":
+                l_id = next(
+                    (
+                        c
+                        for c in ([left] if left.type == "identifier" else left.named_children)
+                        if c.type == "identifier"
+                    ),
+                    None,
+                )
+                if l_id is not None and _get_node_text(l_id, source_bytes).strip() == var_name:
+                    return _get_node_text(right, source_bytes).strip()
+        cur = cur.parent
+    return None
+
+
+def _collect_registry_and_callback_tables(
+    root: Node,
+    module_name: str,
+    file_imports: dict[str, str],
+    bound_names: set[str],
+    known_fqnames: set[str],
+    known_names: dict[str, list[str]],
+    source_bytes: bytes,
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]]]:
+    """Collect dynamic class registries and callback-table mappings in a TS/JS file."""
+    registries: dict[tuple[str, str], set[str]] = {}
+    table_callables: dict[tuple[str, str], set[str]] = {}
+    local_lists: dict[tuple[str, str], set[str]] = {}
+
+    def _resolve_sym(raw: str) -> str | None:
+        fq = _resolve_symbol_ref(
+            raw,
+            module_name,
+            file_imports,
+            bound_names,
+            known_fqnames,
+            known_names,
+            case_insensitive_import=True,
+        )
+        return fq if fq in known_fqnames else None
+
+    def _ctor_fqs(expr: Node | None) -> set[str]:
+        found: set[str] = set()
+        unwrapped = _unwrap_ts_value(expr)
+        if unwrapped is None:
+            return found
+        if unwrapped.type == "new_expression":
+            ctor = unwrapped.child_by_field_name("constructor")
+            if ctor is not None:
+                ctor_txt = _get_node_text(ctor, source_bytes).strip()
+                if ctor_txt == "Map":
+                    for a in _arg_nodes(unwrapped.child_by_field_name("arguments")):
+                        found.update(_ctor_fqs(a))
+                elif fq := _resolve_sym(ctor_txt):
+                    found.add(fq)
+        elif unwrapped.type == "array":
+            for ch in unwrapped.named_children:
+                found.update(_ctor_fqs(ch))
+        elif unwrapped.type == "object":
+            for ch in unwrapped.named_children:
+                if ch.type == "pair":
+                    found.update(_ctor_fqs(ch.child_by_field_name("value")))
+        return found
+
+    def _reg_key(target: Node | None, scope_fq: str) -> tuple[str, str] | None:
+        if target is None:
+            return None
+        if target.type == "identifier":
+            return (module_name, _get_node_text(target, source_bytes).strip())
+        if target.type == "member_expression":
+            obj_n = target.child_by_field_name("object")
+            prop_n = target.child_by_field_name("property")
+            if (
+                obj_n is not None
+                and prop_n is not None
+                and _get_node_text(obj_n, source_bytes).strip() == "this"
+            ):
+                return (scope_fq, _get_node_text(prop_n, source_bytes).strip())
+        return None
+
+    def _record_reg_entry(
+        target_n: Node | None, rhs: Node | None, scope_fq: str, ctx_node: Node
+    ) -> None:
+        if rk := _reg_key(target_n, scope_fq):
+            if fqs := _ctor_fqs(rhs):
+                registries.setdefault(rk, set()).update(fqs)
+            elif rhs is not None and rhs.type == "identifier":
+                r_txt = _get_node_text(rhs, source_bytes).strip()
+                if iter_name := _enclosing_for_in_iterable(ctx_node, r_txt, source_bytes):
+                    registries.setdefault(rk, set()).update(
+                        local_lists.get((scope_fq, iter_name), ())
+                    )
+
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "variable_declarator":
+            name_n = node.child_by_field_name("name")
+            val_n = _unwrap_ts_value(node.child_by_field_name("value"))
+            if name_n is not None and name_n.type == "identifier" and val_n is not None:
+                vname = _get_node_text(name_n, source_bytes).strip()
+                scope_fq = _enclosing_class_fqname(node, module_name, source_bytes) or module_name
+                if fqs := _ctor_fqs(val_n):
+                    dst = local_lists if val_n.type == "array" else registries
+                    dst.setdefault(
+                        (scope_fq if val_n.type == "array" else module_name, vname), set()
+                    ).update(fqs)
+                if val_n.type == "array":
+                    for item in val_n.named_children:
+                        if item.type == "object":
+                            for p in item.named_children:
+                                if p.type == "pair":
+                                    kn = p.child_by_field_name("key")
+                                    vn = _unwrap_ts_value(p.child_by_field_name("value"))
+                                    if (
+                                        kn is not None
+                                        and vn is not None
+                                        and vn.type in ("identifier", "member_expression")
+                                        and (
+                                            fq := _resolve_sym(
+                                                _get_node_text(vn, source_bytes).strip()
+                                            )
+                                        )
+                                    ):
+                                        table_callables.setdefault(
+                                            (vname, _get_node_text(kn, source_bytes).strip()),
+                                            set(),
+                                        ).add(fq)
+        elif node.type == "assignment_expression":
+            lhs = node.child_by_field_name("left")
+            rhs = _unwrap_ts_value(node.child_by_field_name("right"))
+            if lhs is not None and rhs is not None:
+                scope_fq = _enclosing_class_fqname(node, module_name, source_bytes) or module_name
+                target_n = (
+                    lhs.child_by_field_name("object") if lhs.type == "subscript_expression" else lhs
+                )
+                _record_reg_entry(target_n, rhs, scope_fq, node)
+        elif node.type == "call_expression":
+            fn_n = node.child_by_field_name("function")
+            if fn_n is not None and fn_n.type == "member_expression":
+                prop_n = fn_n.child_by_field_name("property")
+                if prop_n is not None and _get_node_text(prop_n, source_bytes).strip() == "set":
+                    args = _arg_nodes(node.child_by_field_name("arguments"))
+                    if len(args) >= 2:
+                        scope_fq = (
+                            _enclosing_class_fqname(node, module_name, source_bytes) or module_name
+                        )
+                        _record_reg_entry(
+                            fn_n.child_by_field_name("object"),
+                            _unwrap_ts_value(args[1]),
+                            scope_fq,
+                            node,
+                        )
+        stack.extend(reversed(node.children))
+    return registries, table_callables
+
+
 def _ancestor_classes(
     cls_fq: str,
     class_bases: dict[str, list[str]],
@@ -4701,6 +4864,71 @@ class TypeScriptPlugin(LanguagePlugin):
         create_root_vars: set[str] = set()
         class_this_fields: dict[str, dict[str, str]] = {}
         pending_class_field_specs = _collect_class_this_field_specs(root, module_name, source_bytes)
+        reg_state: (
+            tuple[
+                dict[tuple[str, str], set[str]],
+                dict[tuple[str, str], set[str]],
+            ]
+            | None
+        ) = None
+        reg_state_key: tuple[int, int] | None = None
+
+        def _get_reg_state() -> tuple[
+            dict[tuple[str, str], set[str]],
+            dict[tuple[str, str], set[str]],
+        ]:
+            nonlocal reg_state, reg_state_key
+            key = (len(file_imports), len(bound_names))
+            if reg_state is None or reg_state_key != key:
+                reg_state = _collect_registry_and_callback_tables(
+                    root,
+                    module_name,
+                    file_imports,
+                    bound_names,
+                    known_fqnames,
+                    known_names,
+                    source_bytes,
+                )
+                reg_state_key = key
+            return reg_state
+
+        def _record_callback_table_args(args_n: Node | None) -> None:
+            if args_n is None:
+                return
+            candidates: list[tuple[Node, str, str]] = []
+            for arg in _arg_nodes(args_n):
+                if arg.type != "member_expression":
+                    continue
+                obj_n = arg.child_by_field_name("object")
+                prop_n = arg.child_by_field_name("property")
+                if obj_n is None or obj_n.type != "identifier" or prop_n is None:
+                    continue
+                candidates.append(
+                    (
+                        arg,
+                        _get_node_text(obj_n, source_bytes).strip(),
+                        _get_node_text(prop_n, source_bytes).strip(),
+                    )
+                )
+            if not candidates:
+                return
+            _, table_callables = _get_reg_state()
+            if not table_callables:
+                return
+            for arg, obj_name, prop_name in candidates:
+                table_name = _enclosing_for_in_iterable(arg, obj_name, source_bytes) or obj_name
+                for target_fq in sorted(table_callables.get((table_name, prop_name), ())):
+                    references.append(
+                        {
+                            "symbol_fqname": target_fq,
+                            "file_path": rel_path,
+                            "line": arg.start_point[0] + 1,
+                            "col": columns.col(arg.start_point[0], arg.start_point[1]),
+                            "ref_kind": "call",
+                            "ref_role": classify_ast_node(arg, "typescript").value,
+                        }
+                    )
+
         iife_boot_count = 0
         fastify_decorated_vars: dict[str, str] = {}
         scope_cache: dict[int, frozenset[str]] = {}
@@ -4870,6 +5098,70 @@ class TypeScriptPlugin(LanguagePlugin):
                     "ref_role": classify_ast_node(tok, "typescript").value,
                 }
             )
+            if fn_node.type == "member_expression":
+                sub_n = fn_node.child_by_field_name("object")
+                meth_n = fn_node.child_by_field_name("property")
+                reg_obj: Node | None = None
+                if sub_n is not None and meth_n is not None:
+                    if sub_n.type == "subscript_expression":
+                        reg_obj = sub_n.child_by_field_name("object")
+                    elif sub_n.type == "call_expression":
+                        g_fn = sub_n.child_by_field_name("function")
+                        if g_fn is not None and g_fn.type == "member_expression":
+                            g_prop = g_fn.child_by_field_name("property")
+                            if (
+                                g_prop is not None
+                                and _get_node_text(g_prop, source_bytes).strip() == "get"
+                            ):
+                                reg_obj = g_fn.child_by_field_name("object")
+                if reg_obj is not None and meth_n is not None:
+                    meth_name = _get_node_text(meth_n, source_bytes).strip()
+                    if meth_name:
+                        registries, _ = _get_reg_state()
+                        cls_fq = _enclosing_class_fqname(call_site, module_name, source_bytes)
+                        reg_classes: set[str] = set()
+                        if reg_obj.type == "identifier":
+                            reg_classes.update(
+                                registries.get(
+                                    (module_name, _get_node_text(reg_obj, source_bytes).strip()), ()
+                                )
+                            )
+                        elif reg_obj.type == "member_expression":
+                            ro = reg_obj.child_by_field_name("object")
+                            rp = reg_obj.child_by_field_name("property")
+                            if (
+                                ro is not None
+                                and rp is not None
+                                and _get_node_text(ro, source_bytes).strip() == "this"
+                                and cls_fq
+                            ):
+                                reg_classes.update(
+                                    registries.get(
+                                        (cls_fq, _get_node_text(rp, source_bytes).strip()), ()
+                                    )
+                                )
+                        for r_cls in sorted(reg_classes):
+                            cand = f"{r_cls}.{meth_name}"
+                            if cand not in known_fqnames and class_bases:
+                                cand = next(
+                                    (
+                                        f"{anc}.{meth_name}"
+                                        for anc in _ancestor_classes(r_cls, class_bases)
+                                        if f"{anc}.{meth_name}" in known_fqnames
+                                    ),
+                                    cand,
+                                )
+                            if cand in known_fqnames:
+                                references.append(
+                                    {
+                                        "symbol_fqname": cand,
+                                        "file_path": rel_path,
+                                        "line": tok.start_point[0] + 1,
+                                        "col": columns.col(tok.start_point[0], tok.start_point[1]),
+                                        "ref_kind": "call",
+                                        "ref_role": classify_ast_node(tok, "typescript").value,
+                                    }
+                                )
             return fn_text
 
         if not is_test:
@@ -5267,6 +5559,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
                     fn_text = record_ts_call(node, fn_node)
+                    _record_callback_table_args(args_node)
                     iife_fn = _unwrap_inline_iife_fn(fn_node)
                     if (
                         not is_test
@@ -5608,6 +5901,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 ctor_node = node.child_by_field_name("constructor")
                 if ctor_node is not None:
                     record_ts_call(node, ctor_node)
+                _record_callback_table_args(node.child_by_field_name("arguments"))
 
             stack.extend(reversed(node.children))
 

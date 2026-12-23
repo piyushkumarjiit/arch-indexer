@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.bench.score import _symbols_match, normalize_route_path
+from arch_indexer.bench.score import _files_match, _symbols_match, normalize_route_path
 from arch_indexer.reach import QueryError, query_reach
 
 
@@ -24,6 +24,18 @@ def _chain_matches_query(chain: dict[str, Any], expected_ep: str, min_hops: int)
     sym = str(ep.get("symbol_fqname") or "")
     if expected_ep.startswith("/"):
         return bool(route and normalize_route_path(route) == normalize_route_path(expected_ep))
+    if ":" in expected_ep and "::" not in expected_ep:
+        prefix, rest = expected_ep.split(":", 1)
+        if ep.get("kind") == "event" and rest and "/" not in prefix and route == rest:
+            return True
+        ep_file = str(ep.get("file_path") or "")
+        if (
+            ep_file
+            and rest
+            and _files_match(prefix, ep_file)
+            and (route == rest or (sym and _symbols_match(rest, sym)))
+        ):
+            return True
     return bool(sym and _symbols_match(expected_ep, sym)) or (route == expected_ep)
 
 
