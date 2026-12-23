@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -12,6 +13,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
+
+from arch_indexer.core.masking import mask_secrets
 
 DEFAULT_TIMEOUT_S: float = 120.0
 LOCAL_TIMEOUT_S: float = 600.0
@@ -235,6 +238,18 @@ def _retry_delay_s(exc: urllib.error.HTTPError, base_s: float, attempt: int) -> 
     return max(0.0, base_s * (2**attempt))
 
 
+_BEARER_TOKEN_RE = re.compile(r"(?i)\b(Bearer\s+)([^\s,;\"']+)")
+
+
+def _redact_error_detail(text: str, api_key: str = "") -> str:
+    """Redact API keys, Bearer tokens, and known secret patterns from error text."""
+    cleaned = mask_secrets(text)
+    cleaned = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", cleaned)
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[REDACTED]")
+    return cleaned
+
+
 def call_llm(config: LLMConfig, *, system: str, prompt: str, stats: LLMStats | None = None) -> str:
     """Send a completion request with 429/5xx retry backoff using stdlib ``urllib.request``."""
     url, headers, body = _build_request(config, system, prompt)
@@ -253,10 +268,12 @@ def call_llm(config: LLMConfig, *, system: str, prompt: str, stats: LLMStats | N
                     stats.record_retry()
                 time.sleep(_retry_delay_s(exc, config.retry_backoff_s, attempt))
                 continue
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raw_detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            detail = _redact_error_detail(raw_detail, config.api_key)[:300]
             raise LLMRequestError(f"LLM HTTP {exc.code} from {config.provider}: {detail}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise LLMRequestError(f"LLM request failed ({config.provider}): {exc}") from exc
+            detail = _redact_error_detail(str(exc), config.api_key)
+            raise LLMRequestError(f"LLM request failed ({config.provider}): {detail}") from exc
 
     try:
         payload = json.loads(raw)
