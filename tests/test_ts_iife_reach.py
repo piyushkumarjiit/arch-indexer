@@ -175,8 +175,7 @@ def test_map_registry_dispatch_reach(tmp_path: Path) -> None:
     src.mkdir(parents=True)
     (repo / "package.json").write_text('{"name": "map-registry"}\n')
     (src / "handlers.ts").write_text(
-        "export class SmsHandler { run(): void {} }\n"
-        "export class PushHandler { run(): void {} }\n"
+        "export class SmsHandler { run(): void {} }\nexport class PushHandler { run(): void {} }\n"
     )
     (src / "app.ts").write_text(
         'import { Server } from "socket.io";\n'
