@@ -33,6 +33,10 @@ from arch_indexer.plugins.base import (
 
 _RUST_LANGUAGE = Language(tsrust.language())
 _STD_CRATES = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+_METHOD_PATH_RE = re.compile(
+    r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/[^\s()]+)(?:\s+\([^)]+\))?$"
+)
+_STR_SLICE_TYPE_RE = re.compile(r"^(?:&(?:'[a-z_]+\s+)?)?\[&(?:'[a-z_]+\s+)?str(?:;[^\]]+)?\]$")
 # Stdlib modules that are boundaries (``builtin:cargo.std.fs``), so their calls are
 # emitted as unresolved refs even though ``std`` is never an external crate.
 _STD_BOUNDARY_MODULES = ("std.fs",)
@@ -861,8 +865,14 @@ class _RustRouteCollector:
                         return
                     visit(right)
                 return
-            if ntype == "call_expression" and handle(node):
+            if ntype == "macro_invocation":
+                self._collect_macro_format_routes(node, fn_fq, mod, direct_routes)
                 return
+            if ntype == "call_expression":
+                if self._try_collect_array_map_routes(node, fn_fq, mod, direct_routes):
+                    return
+                if handle(node):
+                    return
             for child in node.named_children:
                 visit(child)
 
@@ -890,6 +900,104 @@ class _RustRouteCollector:
         self._src, self._rel, self._imp = source_bytes, rel_path, imports
         self._file_crates = file_crates or set()
         self._collect_container(container, mod)
+
+    def _try_collect_array_map_routes(
+        self, node: Node, fn_fq: str, mod: str, out: list[_RawRoute]
+    ) -> bool:
+        fn_node = node.child_by_field_name("function")
+        if fn_node is None or fn_node.type != "field_expression":
+            return False
+        if _node_text(fn_node.child_by_field_name("field"), self._src) != "map":
+            return False
+        recv = fn_node.child_by_field_name("value")
+        args = node.child_by_field_name("arguments")
+        if recv is None or recv.type != "array_expression" or args is None:
+            return False
+        vals = [
+            s
+            for item in recv.named_children
+            if (s := _unquote_rust_str(item, self._src)) is not None
+        ]
+        closure = next((c for c in args.named_children if c.type == "closure_expression"), None)
+        if not vals or closure is None:
+            return False
+        params = closure.child_by_field_name("parameters")
+        body = closure.child_by_field_name("body")
+        if params is None or body is None:
+            return False
+        p_ids = [
+            _node_text(p, self._src)
+            for p in params.named_children
+            if p.type == "identifier" and _node_text(p, self._src)
+        ]
+        if len(p_ids) != 1:
+            return False
+        before = len(out)
+        self._collect_macro_format_routes(body, fn_fq, mod, out, extra_vars={p_ids[0]: vals})
+        return len(out) > before
+
+    def _collect_macro_format_routes(
+        self,
+        node: Node,
+        fn_fq: str,
+        mod: str,
+        out: list[_RawRoute],
+        extra_vars: dict[str, list[str]] | None = None,
+    ) -> None:
+        if node.type == "string_literal":
+            if (tpl := _unquote_rust_str(node, self._src)) is not None:
+                resolved = re.sub(
+                    r"(?<!\{)\{([A-Z_][A-Z0-9_]*)\}(?!\})",
+                    lambda m: self.const_strs.get(f"{mod}.{m.group(1)}", m.group(0)),
+                    tpl,
+                )
+                candidates = [resolved]
+                if extra_vars:
+                    for vname, vals in extra_vars.items():
+                        tok = "{" + vname + "}"
+                        if tok in resolved:
+                            candidates = [c.replace(tok, v) for c in candidates for v in vals]
+                for cand in candidates:
+                    cand_norm = cand.replace("{{", "{").replace("}}", "}")
+                    if mp := _METHOD_PATH_RE.match(cand_norm.strip()):
+                        out.append(
+                            (
+                                mp.group(1),
+                                mp.group(2),
+                                fn_fq.rsplit(".", 1)[-1],
+                                fn_fq,
+                                self._rel,
+                                node.start_point[0] + 1,
+                                node.start_point[1],
+                            )
+                        )
+            return
+        for child in node.named_children:
+            self._collect_macro_format_routes(child, fn_fq, mod, out, extra_vars)
+
+    def _collect_const_endpoint_routes(self, node: Node, mod: str) -> None:
+        if node.type == "string_literal":
+            if (raw := _unquote_rust_str(node, self._src)) and (
+                mp := _METHOD_PATH_RE.match(raw.strip())
+            ):
+                method, path = mp.group(1), mp.group(2)
+                self.direct_entrypoints.append(
+                    {
+                        "kind": "http",
+                        "name": f"{method} {path}",
+                        "method": method,
+                        "route_or_trigger": path,
+                        "file_path": self._rel,
+                        "line": node.start_point[0] + 1,
+                        "col": node.start_point[1],
+                        "symbol_fqname": mod,
+                        "auth_symbols_json": "[]",
+                        "confidence": "high",
+                    }
+                )
+            return
+        for child in node.named_children:
+            self._collect_const_endpoint_routes(child, mod)
 
     def _collect_container(self, container: Node, mod: str) -> None:
         for child in container.named_children:
@@ -944,6 +1052,14 @@ class _RustRouteCollector:
                                     self._scan_block(m_body, m_fq, mod, fn_node=elem)
                     finally:
                         self._impl_type = prev_impl
+            elif self.emit_http and child.type == "const_item":
+                ctype_txt = _node_text(child.child_by_field_name("type"), self._src).replace(
+                    " ", ""
+                )
+                if _STR_SLICE_TYPE_RE.match(ctype_txt) and (
+                    val := child.child_by_field_name("value")
+                ):
+                    self._collect_const_endpoint_routes(val, mod)
             elif (
                 child.type == "mod_item"
                 and (body := child.child_by_field_name("body"))

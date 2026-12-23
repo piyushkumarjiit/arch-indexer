@@ -322,3 +322,55 @@ def test_axum_method_router_local_with_state_and_wrapper(tmp_path: Path) -> None
         assert http_eps[("GET", "/v1beta/models/{model}")] == "axum_method_router.get_gemini"
     finally:
         conn.close()
+
+
+def test_rust_const_endpoint_table_and_format_macro(tmp_path: Path) -> None:
+    _, conn = _index_crate(
+        tmp_path,
+        "const-endpoints",
+        {
+            "src/main.rs": (
+                'const MOUNT: &str = "/mcp";\n'
+                "mod endpoints {\n"
+                '    pub const CHAT: &[&str] = &["POST /v1/chat/completions"];\n'
+                "    pub const VIDEOS: &[&str] = &[\n"
+                '        "POST /v1/videos",\n'
+                '        "GET /v1/videos/{id}",\n'
+                "    ];\n"
+                '    pub const PASS: &[&str] = &["ANY /* (every other request)"];\n'
+                "}\n"
+                'const KINDS: &[(&str, &str)] = &[("video", "POST /v1/videos/generations")];\n'
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                '    const TEST_ONLY: &[&str] = &["GET /internal/test"];\n'
+                "}\n"
+                "fn mcp_endpoints() -> Vec<String> {\n"
+                "    let mut eps = vec![\n"
+                '        format!("POST {MOUNT}/{{name}}"),\n'
+                '        format!("GET {MOUNT}/{{name}}"),\n'
+                '        format!("DELETE {MOUNT}/{{name}}"),\n'
+                "    ];\n"
+                '    eps.extend(["POST", "GET", "DELETE"].map(|m|\n'
+                '        format!("{m} {MOUNT} (all servers)")\n'
+                "    ));\n"
+                "    eps\n"
+                "}\n"
+                "fn main() {}\n"
+            ),
+        },
+    )
+    try:
+        http_eps = _http_eps(conn)
+        assert ("POST", "/v1/chat/completions") in http_eps
+        assert ("POST", "/v1/videos") in http_eps
+        assert ("GET", "/v1/videos/{id}") in http_eps
+        assert ("POST", "/mcp/{name}") in http_eps
+        assert ("GET", "/mcp/{name}") in http_eps
+        assert ("DELETE", "/mcp/{name}") in http_eps
+        assert ("GET", "/mcp") in http_eps
+        assert ("DELETE", "/mcp") in http_eps
+        assert ("POST", "/v1/videos/generations") not in http_eps
+        assert ("GET", "/internal/test") not in http_eps
+        assert ("ANY", "/*") not in http_eps
+    finally:
+        conn.close()
