@@ -258,3 +258,57 @@ def test_multipart_overview_viewport_fit_and_card_click_drilldown(tmp_path: Path
         browser.close()
 
     assert errors == []
+
+
+def test_file_url_health_panel_drawer_jump_and_copy(tmp_path: Path) -> None:
+    if not has_viewer_v2_dist():
+        pytest.skip("viewer/dist is absent")
+    if not _chromium_available():
+        pytest.skip("Chromium / Playwright not available on host")
+
+    from playwright.sync_api import sync_playwright
+
+    repo = tmp_path / "health_demo"
+    (repo / "server").mkdir(parents=True)
+    token = "sk" + "-" + "demo" * 6
+    (repo / "server" / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        f"API_TOKEN = {token!r}\n"
+        "@app.post('/items')\n"
+        "def create_item():\n"
+        "    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+
+    viewer_uri = (repo / "docs" / "flow-viewer.html").resolve().as_uri()
+    errors: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(viewer_uri)
+        page.wait_for_selector('[data-testid="health-badge"]')
+        assert int(page.locator('[data-testid="health-badge-count"]').inner_text()) >= 1
+        page.locator('[data-testid="health-badge"]').click()
+        page.wait_for_selector('[data-testid="health-drawer"]')
+        for grp in (
+            "unprotected_mutating_routes",
+            "dead_fe_routes",
+            "unwired_handlers",
+            "potential_secrets",
+            "sccs",
+        ):
+            assert page.locator(f'[data-testid="health-group-{grp}"]').count() == 1
+        page.locator(".arch-health-copy").first.click()
+        assert page.locator(".arch-health-copy").first.inner_text() == "Copied"
+        page.locator(".arch-health-jump").first.click()
+        page.wait_for_selector('[data-testid="health-drawer"]', state="detached")
+        browser.close()
+    assert errors == []

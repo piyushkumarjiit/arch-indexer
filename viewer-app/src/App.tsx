@@ -9,6 +9,7 @@ import {
 import { DataFlowLayer } from "./ui/DataFlowLayer";
 import { FlowBanner } from "./ui/FlowBanner";
 import { FlowsDrawer } from "./ui/FlowsDrawer";
+import { HealthBadge, HealthPanel, countHealthFindings } from "./ui/HealthPanel";
 import { Inspector } from "./ui/Inspector";
 import { LayerToggles } from "./ui/LayerToggles";
 import { RuntimeLayerControls, isRuntimeOverlayPayload } from "./ui/RuntimeLayer";
@@ -120,6 +121,7 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [drawerLoadingChunks, setDrawerLoadingChunks] = useState(false);
   const [drawerChunkError, setDrawerChunkError] = useState<string | null>(null);
+  const [healthOpen, setHealthOpen] = useState(false);
 
   // Cross-part callee rows resolve entrypoint labels and parts from the search
   // index, so load it as soon as the Inspector or FlowsDrawer is shown.
@@ -444,11 +446,18 @@ export function App() {
               Flows ({overview.flow_index.length})
             </button>
           )}
+          {overview && (
+            <HealthBadge
+              count={countHealthFindings(overview.health)}
+              active={healthOpen}
+              onClick={() => setHealthOpen((v) => !v)}
+            />
+          )}
           <ChangeOverlayButton
-            count={changeItems.length}
-            active={recentBoardOpen}
-            onClick={() => toggleRecentBoard()}
-          />
+          count={changeItems.length}
+          active={recentBoardOpen}
+          onClick={() => toggleRecentBoard()}
+        />
           <button
             type="button"
             className="arch-btn"
@@ -538,6 +547,17 @@ export function App() {
             {level === "file" && <FileView />}
             {level === "symbol" && <SymbolView />}
           </>
+        )}
+
+        {healthOpen && overview && (
+          <HealthPanel
+            health={overview.health}
+            onSelectNode={(id) => {
+              setHealthOpen(false);
+              void navigateToNodeId(id);
+            }}
+            onClose={() => setHealthOpen(false)}
+          />
         )}
 
         {recentBoardOpen && (
