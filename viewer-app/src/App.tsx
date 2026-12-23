@@ -527,6 +527,8 @@ export function App() {
       {overview && (
         <CoverageBanner
           diagnostics={overview.coverage_diagnostics}
+          parts={overview.parts}
+          groups={overview.groups}
           onSelectUnit={(unitId) => void navigateToNodeId(unitId)}
         />
       )}

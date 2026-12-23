@@ -341,11 +341,12 @@ def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
     graph["coverage_diagnostics"] = [
         {"unit_id": "mod:web", "reason": "unsupported_framework", "framework": "sveltekit"},
         {
-            "unit_id": "mod:web",
+            "unit_id": "typescript:root",
             "reason": "file_scan_skipped",
             "file": "web/vendor.js",
             "size_bytes": 2048,
         },
+        {"unit_id": "repo", "reason": "low_route_coverage", "framework": "fastapi"},
     ]
     index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
     with IndexStore(index_db, read_only=True) as store:
@@ -368,6 +369,8 @@ def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
         assert canvas_box is not None and canvas_box["height"] > 200
         page.locator('[data-testid="coverage-toggle-btn"]').click()
         page.wait_for_selector('[data-testid="coverage-details"]')
+        assert page.locator(".arch-coverage-unit-label").inner_text() == "repo"
+        page.locator("button.arch-coverage-unit-btn").first.click()
         page.locator('[data-testid="coverage-collapse-btn"]').click()
         page.wait_for_selector('[data-testid="coverage-pill"]')
         browser.close()

@@ -89,4 +89,57 @@ describe("CoverageBanner (U-2b)", () => {
     await act(async () => { pill!.click(); });
     expect(container.querySelector('[data-testid="coverage-summary"]')).not.toBeNull();
   });
+
+  it("focuses valid graph targets, falls back to file:<path>, and renders non-navigable unit_ids as labels", async () => {
+    const diags: CoverageDiagnostic[] = [
+      { unit_id: "mod:web", reason: "unsupported_framework", framework: "sveltekit" },
+      { unit_id: "typescript:root", reason: "file_scan_skipped", file: "web/dist/vendor.js" },
+      { unit_id: "repo", reason: "low_route_coverage", framework: "fastapi" },
+    ];
+    useViewerStore.getState().initFromOverview(makeOverview(diags));
+    const navSpy = vi.fn().mockResolvedValue(undefined);
+    useViewerStore.setState({ navigateToNodeId: navSpy });
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(<App />); });
+    await act(async () => { container!.querySelector<HTMLButtonElement>('[data-testid="coverage-toggle-btn"]')!.click(); });
+
+    const items = container.querySelectorAll('[data-testid="coverage-item"]');
+    expect(items).toHaveLength(3);
+
+    const modBtn = items[0].querySelector<HTMLButtonElement>("button.arch-coverage-unit-btn");
+    expect(modBtn?.textContent).toBe("mod:web");
+    await act(async () => { modBtn!.click(); });
+    expect(navSpy).toHaveBeenCalledWith("mod:web");
+
+    const fileBtn = items[1].querySelector<HTMLButtonElement>("button.arch-coverage-unit-btn");
+    expect(fileBtn?.textContent).toBe("typescript:root");
+    await act(async () => { fileBtn!.click(); });
+    expect(navSpy).toHaveBeenCalledWith("file:web/dist/vendor.js");
+
+    expect(items[2].querySelector("button.arch-coverage-unit-btn")).toBeNull();
+    expect(items[2].querySelector(".arch-coverage-unit-label")?.textContent).toBe("repo");
+    expect(navSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores non-array coverage_diagnostics and malformed entries without crashing", async () => {
+    useViewerStore.getState().initFromOverview(makeOverview({ bad: true } as unknown as CoverageDiagnostic[]));
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(<App />); });
+    expect(container.querySelector('[data-testid="coverage-banner"]')).toBeNull();
+
+    const malformed = [null, "bad", { unit_id: "repo" }] as unknown as CoverageDiagnostic[];
+    await act(async () => {
+      useViewerStore.getState().initFromOverview(makeOverview(malformed));
+    });
+    expect(container.querySelector('[data-testid="coverage-banner"]')).not.toBeNull();
+    await act(async () => { container!.querySelector<HTMLButtonElement>('[data-testid="coverage-toggle-btn"]')!.click(); });
+    const items = container.querySelectorAll('[data-testid="coverage-item"]');
+    expect(items).toHaveLength(1);
+    expect(items[0].querySelector(".arch-coverage-reason")?.textContent).toBe("unknown");
+  });
 });

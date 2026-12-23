@@ -1419,4 +1419,8 @@ body,
   border: 1px solid rgba(59, 130, 246, 0.45); color: #bfdbfe; border-radius: 4px;
   padding: 1px 6px; font-size: 11px; font-family: var(--font-mono); cursor: pointer;
 }
+.arch-coverage-unit-label {
+  margin-left: auto; color: var(--text-secondary);
+  padding: 1px 6px; font-size: 11px; font-family: var(--font-mono);
+}
 .arch-coverage-more { font-size: 11px; color: #fde68a; }
