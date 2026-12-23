@@ -648,7 +648,7 @@ class CSharpPlugin(LanguagePlugin):
         """Attempt Tier 1 C# indexing via ``scip-dotnet`` when dotnet + tool exist."""
         from arch_indexer.plugins.scip import run_scip_tool_tier1
 
-        csproj = unit.metadata.get("csproj_path") if isinstance(unit.metadata, dict) else None
+        csproj = unit.metadata.get("csproj") if isinstance(unit.metadata, dict) else None
         work_dir = (unit.root_dir / csproj).parent if csproj else unit.root_dir
         if not any(work_dir.glob("*.sln")) and not any(work_dir.glob("*.csproj")):
             work_dir = unit.root_dir

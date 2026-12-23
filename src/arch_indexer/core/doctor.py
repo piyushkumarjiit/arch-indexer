@@ -24,6 +24,8 @@ _LANG_TO_TOOL: dict[str, str] = {
     "rust": "rust-analyzer",
 }
 
+_ENSURE_MANAGED_TOOLS = frozenset({"scip-python", "scip-typescript", "scip-java", "scip-go"})
+
 _LANG_TO_RUNTIME: dict[str, str] = {
     "typescript": "node",
     "javascript": "node",
@@ -211,6 +213,7 @@ def _collect_fix_commands(
         _LANG_TO_TOOL[lang]
         for lang in report.detected_languages
         if lang in _LANG_TO_TOOL
+        and _LANG_TO_TOOL[lang] in _ENSURE_MANAGED_TOOLS
         and report.tools.get(_LANG_TO_TOOL[lang]) is not None
         and not report.tools[_LANG_TO_TOOL[lang]].installed
     ]

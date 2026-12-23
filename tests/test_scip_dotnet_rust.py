@@ -146,3 +146,120 @@ def test_live_scip_dotnet_smoke(tmp_path: Path) -> None:
 )
 def test_live_rust_analyzer_smoke(tmp_path: Path) -> None:
     assert check_host_runtimes(tmp_path)["cargo"].available
+
+
+def test_csharp_subdir_csproj_sets_work_dir_for_tier1(tmp_path: Path) -> None:
+    sub = tmp_path / "src" / "App"
+    sub.mkdir(parents=True)
+    (sub / "App.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n")
+    (sub / "Program.cs").write_text("namespace App; class C { void M() {} }\n")
+    plugin = CSharpPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    seen_cwds: list[Path] = []
+
+    def fake_run(cmd, cwd, **_kw):
+        seen_cwds.append(Path(cwd))
+        out_idx = cmd.index("--output") + 1
+        _write_scip(
+            Path(cmd[out_idx]),
+            "Program.cs",
+            "scip-dotnet nuget P 1 App/C#M().",
+            "scip-dotnet nuget P 1 App/C#M().",
+            1,
+        )
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"dotnet": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("scip-dotnet")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=fake_run),
+    ):
+        res = plugin.index_unit_tier1(units[0], {"cache_dir": str(tmp_path / "cache")})
+    assert not isinstance(res, FallbackSignal)
+    assert seen_cwds == [sub]
+
+
+def test_scip_tier1_preserves_preexisting_index_and_handles_move_oserror(tmp_path: Path) -> None:
+    rs = tmp_path / "main.rs"
+    rs.write_text("fn main() {}\n")
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    preexisting = tmp_path / "index.scip"
+    preexisting.write_bytes(b"preexisting-user-data")
+    unit = IndexUnit("rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"})
+    plugin = RustPlugin()
+
+    def fail_run(_cmd, cwd, **_kw):
+        return type("P", (), {"returncode": 1, "stdout": "", "stderr": "ra failed"})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"cargo": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=fail_run),
+    ):
+        res = plugin.index_unit_tier1(unit, {"cache_dir": str(tmp_path / "cache")})
+    assert isinstance(res, FallbackSignal) and res.reason == "build_failure"
+    assert preexisting.read_bytes() == b"preexisting-user-data"
+
+    preexisting.unlink()
+
+    def ok_run(cmd, cwd, **_kw):
+        _write_scip(
+            Path(cwd) / "index.scip",
+            "main.rs",
+            "rust-analyzer cargo c 1 main/main().",
+            "rust-analyzer cargo c 1 main/main().",
+            1,
+        )
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"cargo": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
+        patch("arch_indexer.plugins.scip.shutil.move", side_effect=OSError("EXDEV")),
+    ):
+        res2 = plugin.index_unit_tier1(unit, {"cache_dir": str(tmp_path / "cache")})
+    assert isinstance(res2, FallbackSignal) and res2.reason == "build_failure"
+    assert not preexisting.exists()
+
+
+def test_doctor_does_not_suggest_toolchain_ensure_for_csharp_or_rust(tmp_path: Path) -> None:
+    (tmp_path / "Program.cs").write_text("namespace App; class C {}\n")
+    (tmp_path / "main.rs").write_text("fn main() {}\n")
+    with patch("arch_indexer.core.toolchain.shutil.which", return_value=None):
+        doc = run_doctor(tmp_path, cache_dir=tmp_path / "cache")
+    assert not any("toolchain ensure" in cmd for cmd in doc["fix_commands"])
+
+
+def test_check_cli_runtime_nonzero_exit_is_unavailable(tmp_path: Path) -> None:
+    err_proc = type(
+        "P",
+        (),
+        {"returncode": 1, "stdout": "", "stderr": "Requested SDK version: 9.0.100"},
+    )()
+    with (
+        patch("arch_indexer.core.toolchain.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
+        patch("arch_indexer.core.toolchain.subprocess.run", return_value=err_proc),
+    ):
+        runtimes = check_host_runtimes(tmp_path)
+    assert runtimes["dotnet"].available is False
+    assert runtimes["cargo"].available is False

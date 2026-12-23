@@ -481,6 +481,15 @@ def _check_cli_runtime(
         res = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv[0] is restricted by the closed _CLI_RUNTIME_ALLOWLIST; no shell  # noqa: E501
             [cmd, *args], capture_output=True, text=True, check=False, shell=False
         )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip()
+            first_line = detail.splitlines()[0] if detail else f"exit code {res.returncode}"
+            return RuntimeStatus(
+                name=name,
+                available=False,
+                min_version=min_version,
+                message=f"{name} {' '.join(args)} failed: {first_line}",
+            )
         raw = (res.stdout or res.stderr).strip()
         m = re.search(pattern, raw)
         if not m:

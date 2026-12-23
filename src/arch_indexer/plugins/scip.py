@@ -6,6 +6,7 @@ import functools
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1398,6 +1399,7 @@ def run_scip_tool_tier1(
             message=f"{tool_name} command does not start with its executable; using Tier-2",
         )
     cwd_scip = work_dir / "index.scip"
+    cwd_scip_preexisted = cwd_scip.exists()
     timeout = int(limits.get("unit_timeout_sec", 120))
     try:
         proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv[0] is the resolved executable of a tool in the closed _TIER1_SCIP_TOOL_ALLOWLIST; no shell  # noqa: E501
@@ -1411,15 +1413,29 @@ def run_scip_tool_tier1(
         )
     except subprocess.TimeoutExpired:
         scip_file.unlink(missing_ok=True)
-        if cwd_scip_fallback:
+        if cwd_scip_fallback and not cwd_scip_preexisted:
             cwd_scip.unlink(missing_ok=True)
         return FallbackSignal(reason="timeout", message=f"{tool_name} timed out after {timeout}s")
     except OSError as exc:
         scip_file.unlink(missing_ok=True)
         return FallbackSignal(reason="build_failure", message=f"Failed to run {tool_name}: {exc}")
-    if cwd_scip_fallback and not scip_file.is_file() and cwd_scip.is_file():
-        cwd_scip.replace(scip_file)
-    elif cwd_scip_fallback:
+    if (
+        proc.returncode == 0
+        and cwd_scip_fallback
+        and not scip_file.is_file()
+        and cwd_scip.is_file()
+        and not cwd_scip_preexisted
+    ):
+        try:
+            scip_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(cwd_scip), str(scip_file))
+        except OSError as exc:
+            cwd_scip.unlink(missing_ok=True)
+            scip_file.unlink(missing_ok=True)
+            return FallbackSignal(
+                reason="build_failure", message=f"Failed to move {tool_name} output: {exc}"
+            )
+    elif cwd_scip_fallback and not cwd_scip_preexisted:
         cwd_scip.unlink(missing_ok=True)
     if proc.returncode != 0 or not scip_file.is_file() or scip_file.stat().st_size == 0:
         scip_file.unlink(missing_ok=True)
