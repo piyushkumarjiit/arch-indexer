@@ -1491,10 +1491,6 @@ class RustPlugin(LanguagePlugin):
     def name(self) -> str:
         return "rust"
 
-    @property
-    def has_tier1_indexer(self) -> bool:
-        return False
-
     @staticmethod
     def _workspace_root_data(
         cargo_toml: Path,
@@ -1802,9 +1798,28 @@ class RustPlugin(LanguagePlugin):
         symbol_context: dict[str, Any] | None = None,
         definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> IndexResult | FallbackSignal:
-        del unit, limits, symbol_context, definitions
-        return FallbackSignal(
-            reason="tool_unavailable", message="Rust uses Tier-2 tree-sitter indexing"
+        """Attempt Tier 1 Rust indexing via ``rust-analyzer scip`` when cargo + tool exist."""
+        from arch_indexer.plugins.scip import run_scip_tool_tier1
+
+        cargo_rel = unit.metadata.get("cargo_toml") if isinstance(unit.metadata, dict) else None
+        work_dir = (unit.root_dir / cargo_rel).parent if cargo_rel else unit.root_dir
+        if not (work_dir / "Cargo.toml").is_file():
+            work_dir = unit.root_dir
+        return run_scip_tool_tier1(
+            unit,
+            tool_name="rust-analyzer",
+            runtime_name="cargo",
+            work_dir=work_dir,
+            cmd_builder=lambda exe, out: [str(exe), "scip", ".", "--output", str(out)],
+            limits=limits,
+            tier2_fn=lambda: self.index_unit_tier2(
+                unit,
+                symbol_context=symbol_context,
+                definitions=definitions,
+                include_tests=bool(limits.get("include_tests")),
+            ),
+            symbol_context=symbol_context,
+            cwd_scip_fallback=True,
         )
 
     def _collect_container_imports(

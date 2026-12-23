@@ -6,7 +6,9 @@ import functools
 import hashlib
 import os
 import re
-from collections.abc import Iterator
+import shutil
+import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
@@ -38,6 +40,7 @@ from arch_indexer.core.scip_pb2 import (
     UTF16CodeUnitOffsetFromLineStart,
     UTF32CodeUnitOffsetFromLineStart,
 )
+from arch_indexer.plugins.base import FallbackSignal
 from arch_indexer.plugins.scip_routes import enrich_scip_entrypoints
 
 _DESC_PATTERN = re.compile(
@@ -108,6 +111,81 @@ def _extract_descriptor_string(symbol_str: str) -> str:
     return symbol_str.rsplit(" ", 1)[-1]
 
 
+_RUST_IMPL_DESC = re.compile(
+    r"impl#\[((?:`(?:[^`]|``)+`|[^\]])+)\](?:\[(?:`(?:[^`]|``)+`|[^\]])+\])?"
+)
+_RUST_TRAIT_IN_TYPE = re.compile(r"(#)(?:`(?:[^`]|``)+`|[^/\\#.:!()[\]]+)#")
+_RUST_ANALYZER_VERSION = re.compile(r"^\s*(\d+)\.(\d+)")
+
+
+def _rust_analyzer_reverses_modules(version: str) -> bool:
+    """rust-analyzer before 1.86 emits an item's parent-module chain innermost-first."""
+    m = _RUST_ANALYZER_VERSION.match(version or "")
+    return bool(m) and (int(m.group(1)), int(m.group(2))) < (1, 86)
+
+
+def _rust_normalize_descriptors(desc: str, reversed_modules: bool) -> str:
+    """Rewrite rust-analyzer descriptors into the ``mod/.../Type#method().`` shape."""
+    if desc.startswith("crate/"):
+        desc = desc[len("crate/") :]
+    # Inherent/trait impl blocks (``impl#[Type][Trait]m().``) name methods under the type.
+    desc = _RUST_IMPL_DESC.sub(lambda m: f"{m.group(1)}#", desc)
+    # rust-analyzer < 1.86 spells trait-impl methods ``Type#Trait#m().``.
+    desc = _RUST_TRAIT_IN_TYPE.sub(r"\1", desc)
+    if not reversed_modules:
+        return desc
+    modules: list[str] = []
+    pos = 0
+    while (m := _DESC_PATTERN.match(desc, pos)) and m.group("suffix") == "/":
+        modules.append(m.group(0))
+        pos = m.end()
+    rest = desc[pos:]
+    if not rest and modules:
+        # A module symbol: its own name stays last, only the parent chain is reversed.
+        return "".join(modules[-2::-1]) + modules[-1]
+    return "".join(reversed(modules)) + rest
+
+
+def _rust_crate_qualified_symbol(symbol_str: str, reversed_modules: bool = False) -> str:
+    """Prefix a crate-relative rust-analyzer symbol with its crate ident.
+
+    rust-analyzer descriptors are relative to the crate root (``util/helper().``),
+    while module names are crate-qualified (``demo.util.helper``).
+    """
+    if not symbol_str or symbol_str.startswith("local "):
+        return symbol_str
+    fields: list[str] = []
+    start = pos = 0
+    while pos < len(symbol_str) and len(fields) < 4:
+        if symbol_str[pos] == " ":
+            if pos + 1 < len(symbol_str) and symbol_str[pos + 1] == " ":
+                pos += 2
+                continue
+            fields.append(symbol_str[start:pos].replace("  ", " "))
+            start = pos + 1
+        pos += 1
+    if len(fields) < 4 or fields[2] in ("", "."):
+        return symbol_str
+    crate_ident = fields[2].replace("-", "_")
+    desc = _rust_normalize_descriptors(symbol_str[start:], reversed_modules)
+    return f"{symbol_str[:start]}{crate_ident}/{desc}"
+
+
+def _qualify_rust_symbols(msg: Any, reversed_modules: bool = False) -> None:
+    def qualify(sym: str) -> str:
+        return _rust_crate_qualified_symbol(sym, reversed_modules)
+
+    infos = [msg] if isinstance(msg, SymbolInformation) else list(msg.symbols)
+    if isinstance(msg, Document):
+        for occ in msg.occurrences:
+            occ.symbol = qualify(occ.symbol)
+    for info in infos:
+        info.symbol = qualify(info.symbol)
+        info.enclosing_symbol = qualify(info.enclosing_symbol)
+        for rel in info.relationships:
+            rel.symbol = qualify(rel.symbol)
+
+
 def parse_scip_descriptors(desc_str: str) -> list[tuple[str, str]]:
     """Parse SCIP descriptor string into a list of (name, suffix) tuples."""
     descriptors: list[tuple[str, str]] = []
@@ -163,7 +241,14 @@ def parse_scip_symbol(symbol_str: str) -> tuple[str, str, str, str]:
 
 _STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
-_LINE_COMMENT = {"python": "#", "java": "//", "typescript": "//", "go": "//"}
+_LINE_COMMENT = {
+    "python": "#",
+    "java": "//",
+    "typescript": "//",
+    "go": "//",
+    "csharp": "//",
+    "rust": "//",
+}
 
 
 def _code_only(stripped: str, language: str) -> str:
@@ -185,6 +270,16 @@ def _starts_import(stripped: str, language: str) -> bool:
         return re.match(r"import(?![\w.(])", stripped) is not None
     if language in ("java", "go"):
         return re.match(r"import\b", stripped) is not None
+    if language == "csharp":
+        return (
+            re.match(
+                r"(?:global\s+)?using\s+(?:static\s+[A-Za-z_]\w*|[A-Za-z_]\w*\s*=|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:;|$))",
+                stripped,
+            )
+            is not None
+        )
+    if language == "rust":
+        return re.match(r"(?:pub(?:\s*\([^)]*\))?\s+)?use\b", stripped) is not None
     return False
 
 
@@ -933,6 +1028,16 @@ def _read_varint(stream: Any, first: bytes = b"") -> int:
             raise ValueError("Invalid varint in SCIP file")
 
 
+def _iter_unit_scip(scip_path: Path, language: str) -> Iterator[tuple[int, Any]]:
+    reversed_modules = False
+    for field_num, msg in iter_scip_file(scip_path):
+        if language == "rust" and field_num == 1 and msg.tool_info.name == "rust-analyzer":
+            reversed_modules = _rust_analyzer_reverses_modules(msg.tool_info.version)
+        if language == "rust" and field_num in (2, 3):
+            _qualify_rust_symbols(msg, reversed_modules)
+        yield field_num, msg
+
+
 def iter_scip_file(scip_path: Path | str) -> Iterator[tuple[int, Any]]:
     """Stream chunks from an index.scip binary protobuf file.
 
@@ -1333,6 +1438,115 @@ def ingest_scip(
         scip_path.unlink(missing_ok=True)
 
 
+# Closed allowlist of external SCIP indexer CLIs ``run_scip_tool_tier1`` may spawn.
+_TIER1_SCIP_TOOL_ALLOWLIST = frozenset({"scip-dotnet", "rust-analyzer"})
+
+
+def run_scip_tool_tier1(
+    unit: IndexUnit,
+    *,
+    tool_name: str,
+    runtime_name: str,
+    work_dir: Path,
+    cmd_builder: Callable[[Path, Path], list[str]],
+    limits: dict[str, Any],
+    tier2_fn: Callable[[], IndexResult],
+    symbol_context: dict[str, Any] | None = None,
+    cwd_scip_fallback: bool = False,
+) -> IndexResult | FallbackSignal:
+    """Run an external SCIP CLI tool for Tier 1 indexing or return a FallbackSignal."""
+    from arch_indexer.core.toolchain import check_host_runtimes, check_tool_status, get_cache_dir
+
+    if tool_name not in _TIER1_SCIP_TOOL_ALLOWLIST:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} is not an allowlisted SCIP tool; using Tier-2 tree-sitter",
+        )
+    cache_dir = get_cache_dir(limits.get("cache_dir"))
+    rt = check_host_runtimes(unit.root_dir).get(runtime_name)
+    if rt is None or not rt.available:
+        detail = rt.message if rt else f"{runtime_name} not found in PATH"
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{runtime_name} runtime unavailable ({detail}); using Tier-2 tree-sitter",
+        )
+    tool_status = check_tool_status(tool_name, cache_dir=cache_dir)
+    if not tool_status.installed or not tool_status.install_path:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} is not installed; using Tier-2 tree-sitter",
+        )
+    if Path(tool_status.install_path).name != tool_name:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} resolved to unexpected executable; using Tier-2 tree-sitter",
+        )
+    scip_file = scip_output_path(limits.get("scip_tmp_dir"), unit, cache_dir)
+    scip_file.unlink(missing_ok=True)
+    argv = cmd_builder(tool_status.install_path, scip_file)
+    if not argv or argv[0] != str(tool_status.install_path):
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} command does not start with its executable; using Tier-2",
+        )
+    cwd_scip = work_dir / "index.scip"
+    cwd_scip_preexisted = cwd_scip.exists()
+    timeout = int(limits.get("unit_timeout_sec", 120))
+    try:
+        proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv[0] is the resolved executable of a tool in the closed _TIER1_SCIP_TOOL_ALLOWLIST; no shell  # noqa: E501
+            argv,
+            shell=False,
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        scip_file.unlink(missing_ok=True)
+        if cwd_scip_fallback and not cwd_scip_preexisted:
+            cwd_scip.unlink(missing_ok=True)
+        return FallbackSignal(reason="timeout", message=f"{tool_name} timed out after {timeout}s")
+    except OSError as exc:
+        scip_file.unlink(missing_ok=True)
+        return FallbackSignal(reason="build_failure", message=f"Failed to run {tool_name}: {exc}")
+    if (
+        proc.returncode == 0
+        and cwd_scip_fallback
+        and not scip_file.is_file()
+        and cwd_scip.is_file()
+        and not cwd_scip_preexisted
+    ):
+        try:
+            scip_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(cwd_scip), str(scip_file))
+        except OSError as exc:
+            cwd_scip.unlink(missing_ok=True)
+            scip_file.unlink(missing_ok=True)
+            return FallbackSignal(
+                reason="build_failure", message=f"Failed to move {tool_name} output: {exc}"
+            )
+    elif cwd_scip_fallback and not cwd_scip_preexisted:
+        cwd_scip.unlink(missing_ok=True)
+    if proc.returncode != 0 or not scip_file.is_file() or scip_file.stat().st_size == 0:
+        scip_file.unlink(missing_ok=True)
+        out = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+        return FallbackSignal(
+            reason="build_failure", message=out or f"{tool_name} exit {proc.returncode}"
+        )
+    try:
+        return ingest_scip(
+            scip_file,
+            unit,
+            work_dir=work_dir,
+            tier2_result=tier2_fn(),
+            symbol_context=symbol_context,
+        )
+    except Exception as exc:
+        scip_file.unlink(missing_ok=True)
+        return FallbackSignal(reason="build_failure", message=f"SCIP ingest failed: {exc}")
+
+
 def _parse_scip_payload(
     scip_path: Path,
     unit: IndexUnit,
@@ -1355,7 +1569,7 @@ def _parse_scip_payload(
     metadata_encoding = 0
     defined_by_doc: dict[str, set[str]] = {}
     ext_sym_kind_by_str: dict[str, int] = {}
-    for field_num, msg in iter_scip_file(scip_path):
+    for field_num, msg in _iter_unit_scip(scip_path, unit.language):
         if field_num == 1:
             metadata_encoding = msg.text_document_encoding
             if msg.project_root:
@@ -1466,7 +1680,7 @@ def _parse_scip_payload(
     seen_relations: set[tuple[str, str, str]] = set()
     doc_sym_kind_by_str: dict[str, int] = {}
 
-    for field_num, doc in iter_scip_file(scip_path):
+    for field_num, doc in _iter_unit_scip(scip_path, unit.language):
         if field_num != 2:
             continue
         resolved = _resolve_relative_path(doc.relative_path, unit, search_roots)
@@ -1495,8 +1709,11 @@ def _parse_scip_payload(
         doc_rel = doc.relative_path.replace("\\", "/")
         while doc_rel.startswith("./"):
             doc_rel = doc_rel[2:]
-        doc_prefix = _doc_module_prefix(doc) or _scip_module_prefix(
-            unit.language, doc_rel or rel_path
+        # Rust symbols are already crate-qualified; a doc prefix would be a ``mod`` it declares.
+        doc_prefix = (
+            ""
+            if unit.language == "rust"
+            else _doc_module_prefix(doc) or _scip_module_prefix(unit.language, doc_rel or rel_path)
         )
         if doc_prefix and module and doc_prefix != module:
             renames[doc_prefix] = module
