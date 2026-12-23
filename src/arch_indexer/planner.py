@@ -6,6 +6,7 @@ work-plan.json containing bounded, deterministic work packets.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
@@ -21,6 +22,7 @@ from arch_indexer.config import (
     RepoCachePaths,
 )
 from arch_indexer.core.entrypoints import count_entrypoints_by_file
+from arch_indexer.core.masking import mask_secrets_span
 from arch_indexer.core.rule_engine import ScopeOptions, load_rule_overrides
 from arch_indexer.core.term_sheet import (
     build_writing_context,
@@ -110,16 +112,20 @@ class Packet:
     assigned_parts: list[str] = field(default_factory=list)
     verified_descriptions: dict[str, Any] = field(default_factory=dict)
     writing_context: dict[str, Any] = field(default_factory=dict)
+    cited_files: list[str] = field(default_factory=list)
+    source_excerpts: list[dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "assigned_modules": sorted(self.assigned_modules),
+            "cited_files": sorted(set(self.cited_files)),
             "delta_slice": self.delta_slice,
             "draft_output_path": self.draft_output_path,
             "line_count": self.line_count,
             "packet_id": self.packet_id,
             "pre_rendered_diagram_ids": sorted(self.diagram_ids),
             "section_ids": sorted(self.section_ids),
+            "source_excerpts": self.source_excerpts,
             "symbol_count": self.symbol_count,
             "target_doc": self.target_doc,
         }
@@ -775,7 +781,91 @@ def _build_packet_for_sections(
         structural=sections_are_structural(sections),
         assigned_parts=assigned_parts,
         verified_descriptions=pkt_descs,
+        cited_files=cited_files,
     )
+
+
+def _build_source_excerpts(
+    repo_path: Path,
+    db_conn: sqlite3.Connection | None,
+    file_paths: Sequence[str],
+    *,
+    max_excerpts: int = 8,
+    max_lines_per_excerpt: int = 20,
+    max_total_chars: int = 8000,
+) -> list[dict[str, Any]]:
+    """Extract bounded, secret-masked ``file:line`` source excerpts for a packet."""
+    ordered_files = list(dict.fromkeys(p for p in file_paths if p))
+    if not ordered_files:
+        return []
+
+    candidates: list[tuple[str, int, int, str]] = []
+    if db_conn is not None:
+        sql = (
+            "SELECT s.file_path, s.start_line, COALESCE(s.end_line, s.start_line), s.fqname, "
+            "COUNT(r.id) AS ref_count "
+            "FROM symbols s "
+            'LEFT JOIN "references" r ON r.symbol_fqname = s.fqname '
+            "WHERE s.file_path IN (SELECT value FROM json_each(?)) "
+            "GROUP BY s.fqname, s.file_path, s.start_line, s.end_line "
+            "ORDER BY ref_count DESC, s.file_path ASC, s.start_line ASC "
+            "LIMIT ?"
+        )
+        try:
+            rows = db_conn.execute(sql, [json.dumps(ordered_files), max_excerpts * 2]).fetchall()
+        except sqlite3.Error:
+            rows = []
+        for fpath, sline, eline, fqname, _ in rows:
+            if fpath and sline:
+                candidates.append((str(fpath), int(sline), int(eline or sline), str(fqname or "")))
+
+    covered_files = {c[0] for c in candidates}
+    for fpath in ordered_files:
+        if fpath not in covered_files:
+            candidates.append((fpath, 1, max_lines_per_excerpt, ""))
+
+    excerpts: list[dict[str, Any]] = []
+    seen_spans: set[tuple[str, int]] = set()
+    total_chars = 0
+    file_lines_cache: dict[str, list[str]] = {}
+
+    for fpath, sline, eline, symbol in candidates:
+        if len(excerpts) >= max_excerpts or total_chars >= max_total_chars:
+            break
+        if fpath not in file_lines_cache:
+            target = (repo_path / fpath).resolve()
+            if not target.is_relative_to(repo_path) or not target.is_file():
+                file_lines_cache[fpath] = []
+            else:
+                file_lines_cache[fpath] = target.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+        lines = file_lines_cache[fpath]
+        if not lines:
+            continue
+        start = max(1, min(sline, len(lines)))
+        if (fpath, start) in seen_spans:
+            continue
+        end = min(len(lines), max(start, eline), start + max_lines_per_excerpt - 1)
+        masked = mask_secrets_span(lines, start, end, file_path=fpath)
+        numbered = "\n".join(
+            f"{start + idx}: {line}" for idx, line in enumerate(masked.splitlines())
+        )
+        if total_chars + len(numbered) > max_total_chars and excerpts:
+            continue
+        seen_spans.add((fpath, start))
+        total_chars += len(numbered)
+        entry: dict[str, Any] = {
+            "file": fpath,
+            "start_line": start,
+            "end_line": end,
+            "span": f"{fpath}:{start}-{end}",
+            "text": numbered,
+        }
+        if symbol:
+            entry["symbol"] = symbol
+        excerpts.append(entry)
+    return excerpts
 
 
 def _ensure_unique_packet_id(packet: Packet, seen_ids: set[str], docs_dir: str) -> Packet:
@@ -1115,6 +1205,7 @@ def run_plan(
                             structural=sections_are_structural([sec]),
                             assigned_parts=[pid],
                             verified_descriptions=pkt_descs,
+                            cited_files=p_cited,
                         )
                         packets.append(
                             _ensure_unique_packet_id(pkt, seen_packet_ids, effective_docs_dir)
@@ -1167,6 +1258,7 @@ def run_plan(
                         line_count=m_lines,
                         symbol_count=m_symbols,
                         structural=sections_are_structural([sec]),
+                        cited_files=list(cited_by_mod.get(m, [])),
                     )
                     packets.append(
                         _ensure_unique_packet_id(pkt, seen_packet_ids, effective_docs_dir)
@@ -1370,9 +1462,12 @@ def run_plan(
                         if in_scope(f, include_tests, scope_options=scope_options)
                     }
                 )
+                merged_files = sorted(set(pkt.cited_files) | set(pkt_files))
+                pkt.cited_files = merged_files
+                pkt.source_excerpts = _build_source_excerpts(target_repo, db_conn, merged_files)
                 ctx = build_writing_context(
                     db_conn,
-                    file_paths=pkt_files,
+                    file_paths=merged_files,
                     glossary=style_options.glossary,
                     acronyms=readme_acronyms,
                     env_vars=env_vars,
