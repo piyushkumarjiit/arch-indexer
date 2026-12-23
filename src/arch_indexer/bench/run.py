@@ -649,6 +649,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--track", choices=[*sorted(VALID_TRACKS), "all"], default=None)
     parser.add_argument("--repos", default=None, help="Comma-separated repo slugs")
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON to compare")
+    parser.add_argument(
+        "--max-drop-pp",
+        type=float,
+        default=2.0,
+        help="Max allowed recall/precision drop in percentage points (0.0 for strict mode)",
+    )
     parser.add_argument("--timeout-sec", type=int, default=300)
     parser.add_argument(
         "--edit-sample",
@@ -696,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
                 for slug, res in baseline.get("repos", {}).items()
                 if slug in payload["repos"]
             }
-        ok, report = compare_runs(baseline, payload)
+        ok, report = compare_runs(baseline, payload, max_drop_pp=args.max_drop_pp)
         print(report)
         return 0 if ok else 1
     return 0 if payload["summary"]["failed"] == 0 else 1

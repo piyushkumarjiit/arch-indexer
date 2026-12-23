@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CORPUS_PATH = REPO_ROOT / "benchmarks" / "corpus.toml"
 
 
-@pytest.mark.parametrize("track", ["core", "rust"])
+@pytest.mark.parametrize("track", ["core", "core_v2", "rust", "csharp"])
 def test_committed_baseline_is_valid_and_passing(track: str) -> None:
     """Committed baselines match corpus.toml, have valid summaries, and pass compare_runs."""
     baseline_path = REPO_ROOT / "benchmarks" / "baselines" / f"{track}.json"
