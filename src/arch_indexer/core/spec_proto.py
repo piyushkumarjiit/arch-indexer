@@ -379,6 +379,8 @@ class _WiredServices:
     http_svcs: set[str]
     rpc_svcs: set[str]
     impl_hints: dict[str, set[str]]
+    explicit_impl_hints: dict[str, set[str]]
+    grpc_impl_hints: dict[str, set[str]]
 
 
 def _extract_impl_hints(args_text: str) -> set[str]:
@@ -392,10 +394,12 @@ def _detect_wired_services(
 ) -> _WiredServices:
     """Identify protobuf services wired in non-test, non-generated code."""
     if not service_names:
-        return _WiredServices(set(), set(), {})
+        return _WiredServices(set(), set(), {}, {}, {})
     http_svcs: set[str] = set()
     rpc_svcs: set[str] = set()
     impl_hints: dict[str, set[str]] = {}
+    explicit_impl_hints: dict[str, set[str]] = {}
+    grpc_impl_hints: dict[str, set[str]] = {}
     svc_alt = "|".join(re.escape(s) for s in sorted(service_names))
     rpc_wire_re = re.compile(
         rf"\b(?:New({svc_alt})Handler"
@@ -410,9 +414,9 @@ def _detect_wired_services(
         rf"(?:\s*\(([^)]*)\))?"
     )
 
-    for src, tgt, fp in conn.execute(
-        "SELECT source_fqname, target_fqname, file_path FROM symbol_relations "
-        "WHERE kind IN ('implements', 'extends', 'inherits')"
+    for src, tgt, fp, rel_kind in conn.execute(
+        "SELECT source_fqname, target_fqname, file_path, kind FROM symbol_relations "
+        "WHERE kind IN ('implements', 'extends', 'embeds', 'inherits')"
     ):
         if _is_generated_or_excluded_file(str(fp)):
             continue
@@ -421,15 +425,15 @@ def _detect_wired_services(
             continue
         base = str(tgt).split("<", 1)[0].rsplit(".", 1)[-1].rsplit("::", 1)[-1]
         for svc in service_names:
-            if base in {
-                f"{svc}Server",
-                f"Unimplemented{svc}Server",
-                f"{svc}Handler",
-                f"{svc}ImplBase",
-                f"{svc}Servicer",
-            }:
+            explicit_bases = {f"Unimplemented{svc}Server", f"{svc}ImplBase", f"{svc}Servicer"}
+            grpc_bases = explicit_bases | {f"{svc}Server"}
+            if base in grpc_bases or base == f"{svc}Handler":
                 http_svcs.add(svc)
                 impl_hints.setdefault(svc, set()).add(src_name)
+                if base in grpc_bases:
+                    grpc_impl_hints.setdefault(svc, set()).add(src_name)
+                if base in explicit_bases and rel_kind in ("extends", "embeds", "inherits"):
+                    explicit_impl_hints.setdefault(svc, set()).add(src_name)
 
     for (fp,) in conn.execute("SELECT path FROM files"):
         rel = str(fp)
@@ -445,14 +449,20 @@ def _detect_wired_services(
                 rpc_svcs.add(svc)
                 http_svcs.add(svc)
                 if m.group(5):
-                    impl_hints.setdefault(svc, set()).update(_extract_impl_hints(m.group(5)))
+                    extracted = _extract_impl_hints(m.group(5))
+                    impl_hints.setdefault(svc, set()).update(extracted)
+                    if m.group(3) or m.group(4):
+                        grpc_impl_hints.setdefault(svc, set()).update(extracted)
+                        explicit_impl_hints.setdefault(svc, set()).update(extracted)
         for m in http_wire_re.finditer(text):
             svc = next((g for g in m.groups()[:2] if g), "")
             if svc:
                 http_svcs.add(svc)
                 if m.group(3):
-                    impl_hints.setdefault(svc, set()).update(_extract_impl_hints(m.group(3)))
-    return _WiredServices(http_svcs, rpc_svcs, impl_hints)
+                    extracted = _extract_impl_hints(m.group(3))
+                    impl_hints.setdefault(svc, set()).update(extracted)
+                    grpc_impl_hints.setdefault(svc, set()).update(extracted)
+    return _WiredServices(http_svcs, rpc_svcs, impl_hints, explicit_impl_hints, grpc_impl_hints)
 
 
 def _build_callable_index(
@@ -504,6 +514,8 @@ def _link_rpc_handler(
     proto_units: set[str],
     allow_cross: bool,
     impl_hints: dict[str, set[str]] | None = None,
+    explicit_impl_hints: dict[str, set[str]] | None = None,
+    grpc_impl_hints: dict[str, set[str]] | None = None,
 ) -> str | None:
     cands = by_name.get(rpc_name.lower(), [])
     if not cands:
@@ -514,17 +526,18 @@ def _link_rpc_handler(
         return None
     if (single := _single_fqname(scoped)) is not None:
         return single
-    hints = {h.lower() for h in (impl_hints or {}).get(svc_name, ())}
-    if (
-        hints
-        and (
-            single := _single_fqname(
-                [c for c in scoped if str(c.get("parent_name") or "").lower() in hints]
+    for hint_map in (explicit_impl_hints, grpc_impl_hints, impl_hints):
+        hints = {h.lower() for h in (hint_map or {}).get(svc_name, ())}
+        if (
+            hints
+            and (
+                single := _single_fqname(
+                    [c for c in scoped if str(c.get("parent_name") or "").lower() in hints]
+                )
             )
-        )
-        is not None
-    ):
-        return single
+            is not None
+        ):
+            return single
     stem = (
         svc_name[:-7].lower()
         if svc_name.endswith("Service") and len(svc_name) > 7
@@ -694,7 +707,14 @@ class ProtoRouteSource:
                     if not emit_http and not rpc_corroborated:
                         continue
                     sym_fq = _link_rpc_handler(
-                        rpc.name, svc.name, by_name, proto_units, allow_cross, wired.impl_hints
+                        rpc.name,
+                        svc.name,
+                        by_name,
+                        proto_units,
+                        allow_cross,
+                        wired.impl_hints,
+                        wired.explicit_impl_hints,
+                        wired.grpc_impl_hints,
                     )
                     if emit_http:
                         for b in rpc.http_bindings:

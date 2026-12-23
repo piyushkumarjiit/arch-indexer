@@ -2747,22 +2747,18 @@ class GoPlugin(LanguagePlugin):
             head = parts[0]
             # 1. Local variable / parameter type binding
             if head in local_types:
-                base_type = local_types[head]
-                # Struct field chain: e.g. `s.db.Query` -> resolve `s`'s struct field `db`
-                if len(parts) >= 3 and (base_type, parts[1]) in struct_fields:
-                    field_type = struct_fields[(base_type, parts[1])]
-                    rest = ".".join(parts[2:])
-                    if (promoted := _resolve_promoted_method(field_type, rest)) is not None:
+                cur_type = local_types[head]
+                idx = 1
+                while idx < len(parts) - 1 and (cur_type, parts[idx]) in struct_fields:
+                    cur_type = struct_fields[(cur_type, parts[idx])]
+                    idx += 1
+                if idx < len(parts):
+                    rest = ".".join(parts[idx:])
+                    if (promoted := _resolve_promoted_method(cur_type, rest)) is not None:
                         return promoted
-                    cand = f"{field_type}.{rest}"
+                    cand = f"{cur_type}.{rest}"
                     return cand, cand in known_fqnames
-                if len(parts) >= 2:
-                    rest = ".".join(parts[1:])
-                    if (promoted := _resolve_promoted_method(base_type, rest)) is not None:
-                        return promoted
-                    cand = f"{base_type}.{rest}"
-                    return cand, cand in known_fqnames
-                return base_type, base_type in known_fqnames
+                return cur_type, cur_type in known_fqnames
 
             # 2. Method receiver field shortcut
             if recv_struct_fq and len(parts) >= 2 and (recv_struct_fq, head) in struct_fields:
@@ -2855,6 +2851,44 @@ class GoPlugin(LanguagePlugin):
                 return fn_txt.rsplit(".", 1)[-1], fq
             return None
 
+        def _func_literal_param_names(func_lit: Node) -> set[str]:
+            params_node = func_lit.child_by_field_name("parameters")
+            if params_node is None:
+                return set()
+            return {
+                _get_node_text(n, source_bytes)
+                for decl in params_node.named_children
+                for n in decl.children_by_field_name("name")
+            }
+
+        def _single_call_in_func_literal(
+            func_lit: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            body = func_lit.child_by_field_name("body")
+            stmts = [c for c in body.named_children if c.type != "comment"] if body else []
+            if len(stmts) != 1:
+                return None
+            expr: Node | None = None
+            if stmts[0].type == "expression_statement" and stmts[0].named_children:
+                expr = stmts[0].named_children[0]
+            elif stmts[0].type == "return_statement":
+                ret_exprs = [c for c in stmts[0].named_children if c.type != "comment"]
+                if len(ret_exprs) == 1 and ret_exprs[0].type == "expression_list":
+                    ret_exprs = [c for c in ret_exprs[0].named_children if c.type != "comment"]
+                if len(ret_exprs) == 1:
+                    expr = ret_exprs[0]
+            if expr is not None and expr.type == "call_expression":
+                param_names = _func_literal_param_names(func_lit)
+                if _callee_head(expr.child_by_field_name("function")) in param_names:
+                    return None
+                inner_types = (
+                    {k: v for k, v in local_types.items() if k not in param_names}
+                    if param_names
+                    else local_types
+                )
+                return _indexed_callee(expr, inner_types, recv_struct_fq)
+            return None
+
         def wrapped_handler(
             call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
         ) -> tuple[str, str] | None:
@@ -2864,8 +2898,12 @@ class GoPlugin(LanguagePlugin):
                     fq, is_int = resolve_fn_node(arg, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
-                elif arg.type == "call_expression" and (
-                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
+                elif (
+                    arg.type == "call_expression"
+                    and (inner := wrapped_handler(arg, local_types, recv_struct_fq))
+                ) or (
+                    arg.type == "func_literal"
+                    and (inner := _single_call_in_func_literal(arg, local_types, recv_struct_fq))
                 ):
                     return inner
             return None
@@ -2901,12 +2939,7 @@ class GoPlugin(LanguagePlugin):
                 expr = stmts[0].named_children[0] if stmts[0].named_children else None
                 if expr is None or expr.type != "call_expression":
                     return fallback
-                params_node = arg_node.child_by_field_name("parameters")
-                param_names = {
-                    _get_node_text(n, source_bytes)
-                    for decl in (params_node.named_children if params_node else [])
-                    for n in decl.children_by_field_name("name")
-                }
+                param_names = _func_literal_param_names(arg_node)
                 call_args = _arg_nodes(expr.child_by_field_name("arguments"))
                 target = expr.child_by_field_name("function")
                 if (
@@ -2920,7 +2953,12 @@ class GoPlugin(LanguagePlugin):
                 ):
                     return fallback
                 inner = target if target is not None and target.type == "call_expression" else expr
-                return resolve_handler(inner, enclosing_fq, local_types, recv_struct_fq)
+                inner_types = (
+                    {k: v for k, v in local_types.items() if k not in param_names}
+                    if param_names
+                    else local_types
+                )
+                return resolve_handler(inner, enclosing_fq, inner_types, recv_struct_fq)
             if arg_node.type == "call_expression":
                 fn = arg_node.child_by_field_name("function")
                 if fn is not None and fn.type == "type_instantiation_expression":
@@ -2985,6 +3023,7 @@ class GoPlugin(LanguagePlugin):
             local_types: dict[str, str],
             routers: dict[str, Router],
             router_auth: dict[str, list[str]] | None = None,
+            cobra_cmd_runs: dict[str, str] | None = None,
         ) -> None:
             if params_node is None:
                 return
@@ -3006,6 +3045,8 @@ class GoPlugin(LanguagePlugin):
                         pname = _get_node_text(sub, source_bytes).strip()
                         if pname and pname != "_":
                             local_types[pname] = resolved_type
+                            if cobra_cmd_runs is not None:
+                                cobra_cmd_runs.pop(pname, None)
                             if r_fw is not None:
                                 routers[pname] = (
                                     r_fw,
@@ -3103,11 +3144,13 @@ class GoPlugin(LanguagePlugin):
             local_types: dict[str, str],
             routers: dict[str, Router],
             router_auth: dict[str, list[str]],
+            cobra_cmd_runs: dict[str, str],
         ) -> None:
             # Statements in a block are visited in source order so `v1 := r.Group(...)`
             # and `r.Use(auth)` propagate sequentially.
             if node.type in _GO_SCOPE_NODES:
                 routers, local_types = dict(routers), dict(local_types)
+                cobra_cmd_runs = dict(cobra_cmd_runs)
             if node.type == "func_literal":
                 router_auth = {k: list(v) for k, v in router_auth.items()}
                 seed_param_types(
@@ -3115,6 +3158,7 @@ class GoPlugin(LanguagePlugin):
                     local_types,
                     routers,
                     router_auth,
+                    cobra_cmd_runs,
                 )
             if node.type == "short_var_declaration":
                 left = node.child_by_field_name("left")
@@ -3126,6 +3170,7 @@ class GoPlugin(LanguagePlugin):
                         lname = _get_node_text(lnode, source_bytes).strip()
                         if not lname or lname == "_":
                             continue
+                        cobra_cmd_runs.pop(lname, None)
                         rnode = (
                             rhs_nodes[idx]
                             if idx < len(rhs_nodes)
@@ -3211,6 +3256,36 @@ class GoPlugin(LanguagePlugin):
                         h_name, h_fq = resolve_handler(
                             run_node, enclosing_fq, local_types, recv_struct_fq
                         )
+                        if (
+                            h_fq in (None, enclosing_fq)
+                            and run_node is not None
+                            and run_node.type == "func_literal"
+                            and (
+                                inner := _single_call_in_func_literal(
+                                    run_node, local_types, recv_struct_fq
+                                )
+                            )
+                            is not None
+                        ):
+                            h_name, h_fq = inner
+                        cur = node.parent
+                        while cur is not None and cur.type in (
+                            "unary_expression",
+                            "expression_list",
+                        ):
+                            cur = cur.parent
+                        if cur is not None and cur.type in (
+                            "var_spec",
+                            "short_var_declaration",
+                        ):
+                            lhs = cur.child_by_field_name("name") or cur.child_by_field_name("left")
+                            if lhs is not None:
+                                var_name = _get_node_text(lhs, source_bytes).strip()
+                                if var_name.isidentifier():
+                                    if h_fq and h_fq != enclosing_fq:
+                                        cobra_cmd_runs[var_name] = h_fq
+                                    else:
+                                        cobra_cmd_runs.pop(var_name, None)
                         add_ep(
                             {
                                 "kind": "cli",
@@ -3234,6 +3309,13 @@ class GoPlugin(LanguagePlugin):
                     line = node.start_point[0] + 1
                     col = node.start_point[1]
                     target_fq, is_internal = resolve_fn_node(fn_node, local_types, recv_struct_fq)
+                    if (
+                        enclosing_fq
+                        and has_cobra
+                        and fn_txt.endswith(".Execute")
+                        and (cmd_var := fn_txt[:-8]) in cobra_cmd_runs
+                    ):
+                        add_ref(cobra_cmd_runs[cmd_var], line, col, "call", "call")
                     role_target = (
                         fn_node.child_by_field_name("field") or fn_node
                         if fn_node.type == "selector_expression"
@@ -3292,8 +3374,11 @@ class GoPlugin(LanguagePlugin):
                         sub_routers = dict(routers)
                         sub_auth = {k: list(v) for k, v in router_auth.items()}
                         sub_types = dict(local_types)
+                        sub_cobra = dict(cobra_cmd_runs)
                         sub_params = fn_lit.child_by_field_name("parameters")
-                        seed_param_types(sub_params, sub_types, sub_routers)
+                        seed_param_types(
+                            sub_params, sub_types, sub_routers, cobra_cmd_runs=sub_cobra
+                        )
                         if sub_params is not None:
                             for pdecl in sub_params.named_children:
                                 for sub in pdecl.named_children:
@@ -3311,6 +3396,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_types,
                                 sub_routers,
                                 sub_auth,
+                                sub_cobra,
                             )
                         return
 
@@ -3391,22 +3477,45 @@ class GoPlugin(LanguagePlugin):
                         fn_types = dict(local_types)
                         fn_routers = dict(routers)
                         fn_auth = {k: list(v) for k, v in router_auth.items()}
+                        fn_cobra = dict(cobra_cmd_runs)
                         seed_param_types(
-                            child.child_by_field_name("receiver"), fn_types, fn_routers, fn_auth
+                            child.child_by_field_name("receiver"),
+                            fn_types,
+                            fn_routers,
+                            fn_auth,
+                            fn_cobra,
                         )
                         seed_param_types(
-                            child.child_by_field_name("parameters"), fn_types, fn_routers, fn_auth
+                            child.child_by_field_name("parameters"),
+                            fn_types,
+                            fn_routers,
+                            fn_auth,
+                            fn_cobra,
                         )
                         body = child.child_by_field_name("body")
                         if body is not None:
-                            visit_block(body, child_fq, child_struct, fn_types, fn_routers, fn_auth)
+                            visit_block(
+                                body,
+                                child_fq,
+                                child_struct,
+                                fn_types,
+                                fn_routers,
+                                fn_auth,
+                                fn_cobra,
+                            )
                     mount_prefix[0], fn_locals[0] = "", frozenset()
                 else:
                     visit_block(
-                        child, enclosing_fq, recv_struct_fq, local_types, routers, router_auth
+                        child,
+                        enclosing_fq,
+                        recv_struct_fq,
+                        local_types,
+                        routers,
+                        router_auth,
+                        cobra_cmd_runs,
                     )
 
-        visit_block(root, None, None, {}, {}, {})
+        visit_block(root, None, None, {}, {}, {}, {})
 
         facts.extend(
             extract_facts(

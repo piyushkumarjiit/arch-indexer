@@ -69,6 +69,8 @@ def _is_excluded_by_registry_dispatch(
     child_fq: str,
     super_fq: str,
     owner_registered_cache: dict[str, bool],
+    sibling_owners_cache: dict[str, set[str]] | None = None,
+    dispatch_idx: _SqlDispatchIndex | None = None,
 ) -> bool:
     """Return True when ``super_fq`` is a registry dispatch excluding ``child_fq``."""
     if "." not in child_fq or "." not in super_fq:
@@ -89,25 +91,63 @@ def _is_excluded_by_registry_dispatch(
     if owner_is_registered(child_owner):
         return False
 
-    super_owner = super_fq.rsplit(".", 1)[0]
-    sibling_owners: set[str] = {
-        r[0].rsplit(".", 1)[0]
-        for r in conn.execute(
-            "SELECT source_fqname FROM symbol_relations "
-            "WHERE target_fqname = ? AND kind = 'overrides'",
-            (super_fq,),
-        ).fetchall()
-        if "." in r[0]
-    }
-    sibling_owners.update(
-        r[0]
-        for r in conn.execute(
-            "SELECT source_fqname FROM symbol_relations "
-            "WHERE target_fqname = ? AND kind IN ('implements', 'extends')",
-            (super_owner,),
-        ).fetchall()
-    )
+    if sibling_owners_cache is not None and super_fq in sibling_owners_cache:
+        sibling_owners = sibling_owners_cache[super_fq]
+    elif dispatch_idx is not None:
+        super_owner = super_fq.rsplit(".", 1)[0]
+        sibling_owners = {
+            s.rsplit(".", 1)[0] for s in dispatch_idx._ovr_cache.get(super_fq, ()) if "." in s
+        }
+        sibling_owners.update(dispatch_idx._impls_cache.get(super_owner, ()))
+        if sibling_owners_cache is not None:
+            sibling_owners_cache[super_fq] = sibling_owners
+    else:
+        super_owner = super_fq.rsplit(".", 1)[0]
+        sibling_owners = {
+            r[0].rsplit(".", 1)[0]
+            for r in conn.execute(
+                "SELECT source_fqname FROM symbol_relations "
+                "WHERE target_fqname = ? AND kind = 'overrides'",
+                (super_fq,),
+            ).fetchall()
+            if "." in r[0]
+        }
+        sibling_owners.update(
+            r[0]
+            for r in conn.execute(
+                "SELECT source_fqname FROM symbol_relations "
+                "WHERE target_fqname = ? AND kind IN ('implements', 'extends')",
+                (super_owner,),
+            ).fetchall()
+        )
+        if sibling_owners_cache is not None:
+            sibling_owners_cache[super_fq] = sibling_owners
     return any(owner_is_registered(owner_fq) for owner_fq in sibling_owners)
+
+
+def _existing_symbols_or_refs(conn: sqlite3.Connection, fqnames: Sequence[str]) -> set[str]:
+    if not fqnames:
+        return set()
+    found = {
+        r[0]
+        for r in _in_query(
+            conn,
+            "SELECT fqname FROM symbols WHERE fqname IN (SELECT value FROM json_each(?))",
+            fqnames,
+        )
+    }
+    remaining = [fq for fq in fqnames if fq not in found]
+    if remaining:
+        found.update(
+            r[0]
+            for r in _in_query(
+                conn,
+                'SELECT symbol_fqname FROM "references" '
+                "WHERE symbol_fqname IN (SELECT value FROM json_each(?))",
+                remaining,
+            )
+        )
+    return found
 
 
 def _find_overridden_methods(
@@ -115,52 +155,94 @@ def _find_overridden_methods(
     seed_fqnames: Sequence[str],
     *,
     tables: set[str],
+    dispatch_idx: _SqlDispatchIndex | None = None,
 ) -> list[str]:
     """Transitively collect supertype/interface methods overridden by ``seed_fqnames``."""
-    if "symbol_relations" not in tables:
+    if "symbol_relations" not in tables or not seed_fqnames:
         return []
 
     seen: set[str] = set(seed_fqnames)
-    queue: deque[str] = deque(seed_fqnames)
+    frontier: list[str] = list(dict.fromkeys(seed_fqnames))
     extra: list[str] = []
     owner_registered_cache: dict[str, bool] = {}
+    sibling_owners_cache: dict[str, set[str]] = {}
 
-    while queue:
-        fq = queue.popleft()
-        direct_rows = conn.execute(
-            "SELECT target_fqname FROM symbol_relations "
-            "WHERE source_fqname = ? AND kind = 'overrides' ORDER BY target_fqname",
-            (fq,),
-        ).fetchall()
-        for row in direct_rows:
-            target = row[0]
-            if target not in seen and not _is_excluded_by_registry_dispatch(
-                conn, fq, target, owner_registered_cache
+    while frontier:
+        next_frontier: list[str] = []
+        direct_by_src: dict[str, list[str]] = {}
+        if dispatch_idx is not None:
+            for src in frontier:
+                if tgts := dispatch_idx._ovr_by_src.get(src):
+                    direct_by_src[src] = tgts
+        else:
+            for src, tgt in _in_query(
+                conn,
+                "SELECT source_fqname, target_fqname FROM symbol_relations "
+                "WHERE source_fqname IN (SELECT value FROM json_each(?)) "
+                "AND kind = 'overrides' ORDER BY target_fqname",
+                frontier,
             ):
-                seen.add(target)
-                extra.append(target)
-                queue.append(target)
+                direct_by_src.setdefault(src, []).append(tgt)
 
-        if "." in fq:
-            owner_fq, member_name = fq.rsplit(".", 1)
-            owner_rows = conn.execute(
-                "SELECT target_fqname FROM symbol_relations "
-                "WHERE source_fqname = ? AND kind IN ('implements', 'extends') "
-                "ORDER BY kind, target_fqname",
-                (owner_fq,),
-            ).fetchall()
-            for row in owner_rows:
-                candidate = f"{row[0]}.{member_name}"
-                if (
-                    candidate not in seen
-                    and _symbol_or_ref_exists(conn, candidate)
-                    and not _is_excluded_by_registry_dispatch(
-                        conn, fq, candidate, owner_registered_cache
-                    )
+        owner_map: dict[str, list[tuple[str, str]]] = {}
+        for fq in frontier:
+            if "." in fq:
+                owner_fq, member_name = fq.rsplit(".", 1)
+                owner_map.setdefault(owner_fq, []).append((fq, member_name))
+
+        super_by_owner: dict[str, list[str]] = {}
+        cand_checks: list[tuple[str, str]] = []
+        if owner_map:
+            if dispatch_idx is not None:
+                for src_owner in owner_map:
+                    if supers := dispatch_idx._supers_by_src.get(src_owner):
+                        super_by_owner[src_owner] = supers
+            else:
+                for src_owner, tgt_owner in _in_query(
+                    conn,
+                    "SELECT source_fqname, target_fqname FROM symbol_relations "
+                    "WHERE source_fqname IN (SELECT value FROM json_each(?)) "
+                    "AND kind IN ('implements', 'extends') ORDER BY kind, target_fqname",
+                    sorted(owner_map),
                 ):
-                    seen.add(candidate)
-                    extra.append(candidate)
-                    queue.append(candidate)
+                    super_by_owner.setdefault(src_owner, []).append(tgt_owner)
+            for owner_fq, items in owner_map.items():
+                for fq, member_name in items:
+                    for tgt_owner in super_by_owner.get(owner_fq, ()):
+                        candidate = f"{tgt_owner}.{member_name}"
+                        if candidate not in seen:
+                            cand_checks.append((fq, candidate))
+
+        existing_cands = _existing_symbols_or_refs(conn, sorted({cand for _, cand in cand_checks}))
+
+        for fq in frontier:
+            for target in direct_by_src.get(fq, ()):
+                if target not in seen and not _is_excluded_by_registry_dispatch(
+                    conn, fq, target, owner_registered_cache, sibling_owners_cache, dispatch_idx
+                ):
+                    seen.add(target)
+                    extra.append(target)
+                    next_frontier.append(target)
+            if "." in fq:
+                owner_fq, member_name = fq.rsplit(".", 1)
+                for tgt_owner in super_by_owner.get(owner_fq, ()):
+                    candidate = f"{tgt_owner}.{member_name}"
+                    if (
+                        candidate not in seen
+                        and candidate in existing_cands
+                        and not _is_excluded_by_registry_dispatch(
+                            conn,
+                            fq,
+                            candidate,
+                            owner_registered_cache,
+                            sibling_owners_cache,
+                            dispatch_idx,
+                        )
+                    ):
+                        seen.add(candidate)
+                        extra.append(candidate)
+                        next_frontier.append(candidate)
+        frontier = next_frontier
 
     return extra
 
@@ -541,7 +623,36 @@ class _SqlDispatchIndex:
         self.has_relations = "symbol_relations" in tables
         self._sym_cache: dict[str, tuple[str, str, str, str | None] | None] = {}
         self._unit_by_file: dict[str, str | None] = {}
+        try:
+            file_rows = [
+                {"path": p, "module": m, "unit_id": u}
+                for p, m, u in conn.execute("SELECT path, module, unit_id FROM files").fetchall()
+            ]
+            self._unit_by_file.update(dispatch_unit_by_file(file_rows))
+        except sqlite3.OperationalError:
+            pass
         self._dispatch_cache: dict[str, tuple[tuple[str, ...], int | None]] = {}
+        self._impls_cache: dict[str, list[str]] = {}
+        self._impl_methods_cache: dict[str, dict[str, str]] = {}
+        self._ovr_cache: dict[str, list[str]] = {}
+        self._ovr_by_src: dict[str, list[str]] = {}
+        self._supers_by_src: dict[str, list[str]] = {}
+        if self.has_relations:
+            for src_fq, tgt_fq, kind in conn.execute(
+                "SELECT source_fqname, target_fqname, kind FROM symbol_relations "
+                "WHERE kind IN ('overrides', 'implements', 'extends') "
+                "ORDER BY source_fqname, target_fqname"
+            ).fetchall():
+                if kind == "overrides":
+                    self._ovr_cache.setdefault(tgt_fq, []).append(src_fq)
+                    self._ovr_by_src.setdefault(src_fq, []).append(tgt_fq)
+                else:
+                    self._impls_cache.setdefault(tgt_fq, []).append(src_fq)
+                    self._supers_by_src.setdefault(src_fq, []).append(tgt_fq)
+            for k in self._ovr_cache:
+                self._ovr_cache[k] = list(dict.fromkeys(self._ovr_cache[k]))
+            for k in self._impls_cache:
+                self._impls_cache[k] = list(dict.fromkeys(self._impls_cache[k]))
 
     def _get_symbols(self, fqnames: Iterable[str]) -> dict[str, tuple[str, str, str, str | None]]:
         missing = sorted({fq for fq in fqnames if fq not in self._sym_cache})
@@ -565,61 +676,54 @@ class _SqlDispatchIndex:
         if not self.has_relations or "." not in callee_fq:
             return self._dispatch_cache.setdefault(callee_fq, ((), None))
         owner_fq = callee_fq.rsplit(".", 1)[0]
-        syms = self._get_symbols((callee_fq, owner_fq))
-        callee_sym, owner_sym = syms.get(callee_fq), syms.get(owner_fq)
+        if callee_fq not in self._sym_cache or owner_fq not in self._sym_cache:
+            self._get_symbols((callee_fq, owner_fq))
+        callee_sym, owner_sym = self._sym_cache.get(callee_fq), self._sym_cache.get(owner_fq)
         if callee_sym is None or owner_sym is None:
             return self._dispatch_cache.setdefault(callee_fq, ((), None))
-        impl_sql = (
-            "SELECT DISTINCT source_fqname FROM symbol_relations "
-            "WHERE target_fqname = ? AND kind IN ('implements', 'extends') ORDER BY source_fqname"
-        )
-        impls = [r[0] for r in self.conn.execute(impl_sql, (owner_fq,)).fetchall()]
+        impls = self._impls_cache.get(owner_fq, [])
         if owner_sym[1] != "interface" and not impls:
             return self._dispatch_cache.setdefault(callee_fq, ((), None))
-        ovr_sql = (
-            "SELECT DISTINCT source_fqname FROM symbol_relations "
-            "WHERE target_fqname = ? AND kind = 'overrides' ORDER BY source_fqname"
-        )
-        targets = [r[0] for r in self.conn.execute(ovr_sql, (callee_fq,)).fetchall()]
+        targets = list(self._ovr_cache.get(callee_fq, ()))
         if not targets and impls:
-            m_sql = (
-                "SELECT fqname FROM symbols WHERE fqname >= ? AND fqname < ? "
-                "AND name = ? AND kind IN ('method', 'function') ORDER BY fqname"
-            )
+            method_name = callee_sym[0]
             for impl_fq in impls:
-                for (m_fq,) in self.conn.execute(
-                    m_sql, (f"{impl_fq}.", f"{impl_fq}/", callee_sym[0])
-                ).fetchall():
-                    if m_fq.rsplit(".", 1)[0] == impl_fq:
-                        targets.append(m_fq)
-                        break
+                methods = self._impl_methods_cache.get(impl_fq)
+                if methods is None:
+                    m_sql = (
+                        "SELECT fqname, name, kind, file_path, decorators_json FROM symbols "
+                        "WHERE fqname >= ? AND fqname < ? "
+                        "AND kind IN ('method', 'function') ORDER BY fqname"
+                    )
+                    methods = {}
+                    for m_fq, m_name, m_kind, m_fp, m_dec in self.conn.execute(
+                        m_sql, (f"{impl_fq}.", f"{impl_fq}/")
+                    ).fetchall():
+                        self._sym_cache.setdefault(m_fq, (m_name, m_kind, m_fp, m_dec))
+                        if m_fq.rsplit(".", 1)[0] == impl_fq and m_name not in methods:
+                            methods[m_name] = m_fq
+                    self._impl_methods_cache[impl_fq] = methods
+                if (m_fq := methods.get(method_name)) is not None:
+                    targets.append(m_fq)
         if not targets:
             return self._dispatch_cache.setdefault(callee_fq, ((), None))
         target_owners = [t.rsplit(".", 1)[0] for t in targets if "." in t]
-        tgt_syms = self._get_symbols((owner_fq, *targets, *target_owners))
+        need_syms = [fq for fq in (owner_fq, *targets, *target_owners) if fq not in self._sym_cache]
+        if need_syms:
+            self._get_symbols(need_syms)
         targets, is_registry = filter_registry_dispatch_targets(
             targets,
-            {fq: {"decorators_json": s[3]} for fq, s in tgt_syms.items()},
-        )
-        missing_fps = sorted(
             {
-                tgt_syms[fq][2]
-                for fq in (owner_fq, *targets)
-                if fq in tgt_syms and tgt_syms[fq][2] not in self._unit_by_file
-            }
+                fq: {"decorators_json": s[3]}
+                for fq in (owner_fq, *targets, *target_owners)
+                if (s := self._sym_cache.get(fq)) is not None
+            },
         )
-        if missing_fps:
-            f_sql = (
-                "SELECT path, module, unit_id FROM files "
-                "WHERE path IN (SELECT value FROM json_each(?))"
-            )
-            rows = _in_query(self.conn, f_sql, missing_fps, as_dicts=True)
-            self._unit_by_file.update(dispatch_unit_by_file(rows))
-            for fp in missing_fps:
-                self._unit_by_file.setdefault(fp, None)
-        owner_u = self._unit_by_file.get(tgt_syms[owner_fq][2]) if owner_fq in tgt_syms else None
+        owner_s = self._sym_cache.get(owner_fq)
+        owner_u = self._unit_by_file.get(owner_s[2]) if owner_s is not None else None
         tgt_us = (
-            self._unit_by_file.get(tgt_syms[t][2]) if t in tgt_syms else None for t in targets
+            self._unit_by_file.get(s[2]) if (s := self._sym_cache.get(t)) is not None else None
+            for t in targets
         )
         over = dispatch_over_cap(owner_u, tgt_us, len(targets), self.cap, is_registry=is_registry)
         return self._dispatch_cache.setdefault(
@@ -631,29 +735,33 @@ class _SqlDispatchIndex:
             return {}
         fset = set(frontier)
         cands: dict[str, set[str]] = {}
-        ovr_sql = (
-            "SELECT source_fqname, target_fqname FROM symbol_relations "
-            "WHERE source_fqname IN (SELECT value FROM json_each(?)) AND kind = 'overrides'"
-        )
-        for src, tgt in _in_query(self.conn, ovr_sql, list(frontier)):
-            cands.setdefault(tgt, set()).add(src)
-        owner_to_tgts: dict[str, list[tuple[str, str]]] = {}
+        for src in frontier:
+            for tgt in self._ovr_by_src.get(src, ()):
+                cands.setdefault(tgt, set()).add(src)
         for tgt in frontier:
             if "." in tgt:
-                owner_to_tgts.setdefault(tgt.rsplit(".", 1)[0], []).append(
-                    (tgt, tgt.rsplit(".", 1)[1])
-                )
-        if owner_to_tgts:
-            inh_sql = (
-                "SELECT source_fqname, target_fqname FROM symbol_relations "
-                "WHERE source_fqname IN (SELECT value FROM json_each(?)) "
-                "AND kind IN ('implements', 'extends')"
-            )
-            for impl_fq, super_fq in _in_query(self.conn, inh_sql, sorted(owner_to_tgts)):
-                for tgt, mname in owner_to_tgts[impl_fq]:
+                impl_fq, mname = tgt.rsplit(".", 1)
+                for super_fq in self._supers_by_src.get(impl_fq, ()):
                     cands.setdefault(f"{super_fq}.{mname}", set()).add(tgt)
+        if cands:
+            prefetch = [
+                x
+                for src_fq in cands
+                if src_fq not in self._dispatch_cache and "." in src_fq
+                for x in (src_fq, src_fq.rsplit(".", 1)[0])
+                if x not in self._sym_cache
+            ]
+            if prefetch:
+                self._get_symbols(prefetch)
         active: dict[str, list[str]] = {}
         for src_fq in sorted(cands):
+            if src_fq not in self._dispatch_cache and (
+                "." not in src_fq
+                or self._sym_cache.get(src_fq) is None
+                or self._sym_cache.get(src_fq.rsplit(".", 1)[0]) is None
+            ):
+                self._dispatch_cache[src_fq] = ((), None)
+                continue
             targets, dropped = self.resolve_dispatch(src_fq)
             if dropped is None and targets and (matched := [t for t in targets if t in fset]):
                 active[src_fq] = matched
@@ -731,8 +839,19 @@ def _sql_backward_bfs(
     visited = set(parent)
     check_fqs = set(visited)
     if "symbol_relations" in tables:
-        for fq in sorted(v for v in visited if v not in all_entrypoint_fqnames):
-            check_fqs.update(_find_overridden_methods(conn, [fq], tables=tables))
+        seeds = sorted(v for v in visited if v not in all_entrypoint_fqnames)
+        check_fqs.update(
+            _find_overridden_methods(conn, seeds, tables=tables, dispatch_idx=dispatch_idx)
+        )
+    check_prefetch = [
+        x
+        for fq in check_fqs
+        if fq not in dispatch_idx._dispatch_cache and "." in fq
+        for x in (fq, fq.rsplit(".", 1)[0])
+        if x not in dispatch_idx._sym_cache
+    ]
+    if check_prefetch:
+        dispatch_idx._get_symbols(check_prefetch)
     dropped = {
         fq: cnt
         for fq in sorted(check_fqs)
