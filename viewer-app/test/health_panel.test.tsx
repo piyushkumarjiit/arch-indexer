@@ -99,4 +99,37 @@ describe("HealthPanel and topbar badge (U-2a)", () => {
     expect(container.querySelector('[data-testid="health-drawer"]')).toBeNull();
     delete window.__ARCH_OVERVIEW__;
   });
+
+  it("falls back to file:<path> when id lacks a viewer node prefix and handles clipboard rejection", async () => {
+    const onSelectNode = vi.fn();
+    const writeText = vi.fn().mockRejectedValue(new Error("permission denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const sqliteIdHealth: OverviewHealth = {
+      unprotected_mutating_routes: [
+        { id: "1", method: "POST", route: "/items", symbol_fqname: "server.app.create_item", file: "server/app.py", line: 12, protected_siblings: 2 },
+      ],
+      dead_fe_routes: [{ id: "2", method: "DELETE", route: "/legacy", file: "web/api.ts", line: 8 }],
+      unwired_handlers: [{ id: "3", method: "POST", route: "/orphan", symbol_fqname: "server.app.orphan_handler", file: "server/orphan.py", line: 24 }],
+      potential_secrets: [],
+      sccs: [],
+    };
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(<HealthPanel health={sqliteIdHealth} onSelectNode={onSelectNode} onClose={vi.fn()} />); });
+
+    const jumpButtons = container.querySelectorAll<HTMLButtonElement>(".arch-health-jump");
+    expect(jumpButtons).toHaveLength(3);
+    await act(async () => jumpButtons[0].click());
+    await act(async () => jumpButtons[1].click());
+    await act(async () => jumpButtons[2].click());
+    expect(onSelectNode).toHaveBeenNthCalledWith(1, "file:server/app.py");
+    expect(onSelectNode).toHaveBeenNthCalledWith(2, "file:web/api.ts");
+    expect(onSelectNode).toHaveBeenNthCalledWith(3, "file:server/orphan.py");
+
+    const copyBtn = container.querySelector<HTMLButtonElement>(".arch-health-copy")!;
+    await act(async () => copyBtn.click());
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(copyBtn.textContent).toBe("Copied");
+  });
 });
