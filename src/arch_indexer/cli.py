@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -107,6 +108,16 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid integer value: {value!r}") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive finite number")
     return parsed
 
 
@@ -1261,7 +1272,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument(
         "--poll-interval",
-        type=_positive_int,
+        type=_positive_float,
         default=None,
         help=(
             "Live overlay poll interval in seconds "

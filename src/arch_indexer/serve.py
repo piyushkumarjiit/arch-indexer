@@ -149,6 +149,8 @@ class LiveOverlayState:
                             return self._overlay
                     if max_id == 0:
                         with self._lock:
+                            self._overlay = None
+                            self._last_error = None
                             self._last_runtime_cursor = 0
                         return None
                     spans = rstore.load_spans(service=self.service)

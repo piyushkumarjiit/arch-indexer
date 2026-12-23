@@ -42,8 +42,18 @@ def test_serve_cli_defaults_and_validation(tmp_path: Path) -> None:
     assert args.port == DEFAULT_SERVE_PORT == 8765
     assert args.from_runtime_db is False
 
-    rt_args = build_parser().parse_args(["serve", str(tmp_path), "--from-runtime-db"])
+    rt_args = build_parser().parse_args(
+        ["serve", str(tmp_path), "--from-runtime-db", "--poll-interval", "0.5"]
+    )
     assert rt_args.from_runtime_db is True
+    assert rt_args.poll_interval == 0.5
+
+    for bad_interval in ("0", "-1.5", "nan", "inf", "-inf", "abc"):
+        try:
+            build_parser().parse_args(["serve", str(tmp_path), "--poll-interval", bad_interval])
+            raise AssertionError(f"Expected argparse failure for --poll-interval {bad_interval!r}")
+        except SystemExit:
+            pass
 
     assert main(["serve", str(tmp_path), "--jaeger", "http://127.0.0.1:16686"]) == EXIT_ERROR
     assert (
@@ -547,6 +557,19 @@ def test_serve_live_runtime_db_json_and_protobuf_otlp(tmp_path: Path, monkeypatc
             assert state._last_runtime_cursor == 2
             assert join_calls == 1
         assert not (repo / "docs" / "arch" / "runtime-overlay.v1.json").exists()
+
+        otlp_store.conn.execute("DELETE FROM runtime_spans")
+        otlp_store.conn.commit()
+        for _ in range(2):
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+                )
+                raise AssertionError("Expected 503 after runtime_spans cleared")
+            except urllib.error.HTTPError as err:
+                assert err.code == 503
+        assert state.get_overlay_snapshot() == (None, None)
+        assert state._last_runtime_cursor == 0
     finally:
         server.shutdown()
         server.server_close()
