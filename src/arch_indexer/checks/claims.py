@@ -603,9 +603,9 @@ def _resolve_doc_tags(
             return "GUIDE"
         return p.stem.upper()
 
-    def _rel_path(p: Path) -> Path:
+    def _rel_path(p: Path, roots: tuple[Path, ...]) -> Path:
         rp = p.resolve()
-        for root in (docs_resolved, repo_resolved):
+        for root in roots:
             try:
                 return rp.relative_to(root)
             except ValueError:
@@ -614,9 +614,11 @@ def _resolve_doc_tags(
 
     tags = [_base_tag(p) for p in doc_paths]
     for fmt in (
-        lambda p: _rel_path(p).with_suffix("").as_posix().upper(),
-        lambda p: _rel_path(p).as_posix().upper(),
-        lambda p: _rel_path(p).as_posix(),
+        lambda p: _rel_path(p, (docs_resolved, repo_resolved)).with_suffix("").as_posix().upper(),
+        lambda p: _rel_path(p, (repo_resolved,)).with_suffix("").as_posix().upper(),
+        lambda p: _rel_path(p, (repo_resolved,)).as_posix().upper(),
+        lambda p: _rel_path(p, (repo_resolved,)).as_posix(),
+        lambda p: p.resolve().as_posix(),
     ):
         if len(set(tags)) == len(tags):
             break

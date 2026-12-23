@@ -195,6 +195,18 @@ def test_plan_claims_disambiguates_colliding_doc_tags(tmp_path: Path) -> None:
     assert len(set(guide_keys)) == 2
     assert {c.doc for c in guide_planned} == {"GUIDE", "USER_GUIDE"}
 
+    (repo / "docs" / "README.md").write_text(claim_md, encoding="utf-8")
+    (repo / "README.md").write_text(claim_md, encoding="utf-8")
+    cross_root_planned = plan_claims(
+        repo,
+        writer_agnostic=True,
+        doc_files=["README.md", "../README.md"],
+    )
+    cross_root_keys = [c.key for c in cross_root_planned]
+    assert len(cross_root_keys) == 2
+    assert len(set(cross_root_keys)) == 2
+    assert {c.doc for c in cross_root_planned} == {"DOCS/README", "README"}
+
 
 def test_calibration_rejects_missing_and_duplicate_keys() -> None:
     only_defective = [r for r in _verdicts() if not r["key"].startswith("T")]
