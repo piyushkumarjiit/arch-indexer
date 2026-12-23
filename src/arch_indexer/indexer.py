@@ -1337,19 +1337,8 @@ def run_index(
                 store.purge_files(deleted_file_paths)
 
         store.set_meta("include_tests", "true" if include_tests else "false")
-
-        bulk_non_py_purge: list[str] = []
-        bulk_py_purge: list[str] = []
-        bulk_infra_py_purge: list[str] = []
-        bulk_files: list[dict[str, Any]] = []
-        bulk_symbols: list[dict[str, Any]] = []
-        bulk_references: list[dict[str, Any]] = []
-        bulk_entrypoints: list[dict[str, Any]] = []
-        bulk_infra_artifacts: list[dict[str, Any]] = []
-        bulk_unresolved_refs: list[dict[str, Any]] = []
-        bulk_facts: list[dict[str, Any]] = []
-        bulk_symbol_relations: list[dict[str, Any]] = []
-        bulk_units: list[dict[str, Any]] = []
+        purge_sec = max(0.0, time.perf_counter() - t_purge)
+        upsert_sec = 0.0
 
         for idx, plan in enumerate(unit_plans):
             if plan.action == "skip":
@@ -1357,131 +1346,115 @@ def run_index(
                 plan.file_records = []
                 plan.symbol_records = []
                 continue
-            non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
-            py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
-            bulk_non_py_purge.extend(non_py_purge)
-            if plan.plugin.name == "infra":
-                bulk_infra_py_purge.extend(py_purge)
-            else:
-                bulk_py_purge.extend(py_purge)
 
+            if not needs_clear and plan.changed_rel_paths:
+                t_p = time.perf_counter()
+                non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
+                py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
+                if non_py_purge:
+                    store.purge_files(non_py_purge)
+                if py_purge:
+                    if plan.plugin.name == "infra":
+                        store.purge_infra_artifacts(py_purge)
+                    else:
+                        store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
+                purge_sec += max(0.0, time.perf_counter() - t_p)
+
+            t_u = time.perf_counter()
             if plan.action == "partial_tier2":
                 prev_u = prev_units[plan.unit.unit_id]
                 unit_reason = prev_u.get("fallback_reason")
                 unit_message = prev_u.get("message") or ""
                 if plan.changed_rel_paths:
-                    res = tier2_results.pop(idx)
-                    if plan.plugin.has_tier1_indexer and unit_reason:
-                        for f in res.files:
-                            f["fallback_reason"] = unit_reason
-                    for f in res.files:
-                        bulk_files.append({**f, "unit_id": f.get("unit_id") or plan.unit.unit_id})
-                    bulk_symbols.extend(res.symbols)
-                    bulk_references.extend(res.references)
-                    bulk_entrypoints.extend(res.entrypoints)
-                    bulk_infra_artifacts.extend(res.infra_artifacts)
-                    bulk_unresolved_refs.extend(res.unresolved_refs)
-                    bulk_facts.extend(res.facts)
-                    bulk_symbol_relations.extend(res.symbol_relations)
-                bulk_units.append(
-                    {
-                        "unit_id": plan.unit.unit_id,
-                        "language": plan.plugin.name,
-                        "tier": prev_u["tier"],
-                        "files_count": len(plan.unit.files),
-                        "fallback_reason": unit_reason,
-                        "message": unit_message,
-                        "manifest_sha256": plan.manifest_hash,
-                        "files_sha256": plan.files_hash,
-                        "indexed_at_commit": head_commit,
-                    }
-                )
-                plan.tier2_definitions = None
-                plan.file_records = []
-                plan.symbol_records = []
-                continue
-
-            tier1_res = tier1_results.pop(idx)
-            if isinstance(tier1_res, FallbackSignal):
-                res = tier2_results.pop(idx)
-                unit_reason = tier1_res.reason
-                unit_message = truncate_fallback_message(tier1_res.message)
-                if plan.plugin.has_tier1_indexer:
-                    for f in res.files:
-                        f["fallback_reason"] = tier1_res.reason
-                    if _all_files_fell_back(res):
-                        _warn_full_unit_fallback(
-                            plan.unit, tier1_res.reason, unit_message, len(res.files)
+                    res = tier2_results.pop(idx, None)
+                    if res is not None:
+                        if plan.plugin.has_tier1_indexer and unit_reason:
+                            for f in res.files:
+                                f["fallback_reason"] = unit_reason
+                        store.insert_unit_data(
+                            unit_id=plan.unit.unit_id,
+                            files=res.files,
+                            symbols=res.symbols,
+                            references=res.references,
+                            entrypoints=res.entrypoints,
+                            infra_artifacts=res.infra_artifacts,
+                            unresolved_refs=res.unresolved_refs,
+                            facts=res.facts,
+                            symbol_relations=res.symbol_relations,
                         )
+                store.insert_unit_record(
+                    unit_id=plan.unit.unit_id,
+                    language=plan.plugin.name,
+                    tier=prev_u["tier"],
+                    files_count=len(plan.unit.files),
+                    fallback_reason=unit_reason,
+                    message=unit_message,
+                    manifest_sha256=plan.manifest_hash,
+                    files_sha256=plan.files_hash,
+                    indexed_at_commit=head_commit,
+                )
+                tier1_results.pop(idx, None)
+                tier2_results.pop(idx, None)
             else:
-                res = tier1_res
-                unit_reason = _unit_fallback_reason(res)
-                unit_message = ""
-                if plan.plugin.has_tier1_indexer and _all_files_fell_back(res):
-                    _warn_full_unit_fallback(
-                        plan.unit, unit_reason or "unknown", unit_message, len(res.files)
-                    )
+                tier1_res = tier1_results.pop(idx, None)
+                if isinstance(tier1_res, FallbackSignal):
+                    res = tier2_results.pop(idx, None)
+                    unit_reason = tier1_res.reason
+                    unit_message = truncate_fallback_message(tier1_res.message)
+                    if res is not None and plan.plugin.has_tier1_indexer:
+                        for f in res.files:
+                            f["fallback_reason"] = tier1_res.reason
+                        if _all_files_fell_back(res):
+                            _warn_full_unit_fallback(
+                                plan.unit, tier1_res.reason, unit_message, len(res.files)
+                            )
+                else:
+                    res = tier1_res
+                    tier2_results.pop(idx, None)
+                    unit_reason = _unit_fallback_reason(res) if res is not None else None
+                    unit_message = ""
+                    if (
+                        res is not None
+                        and plan.plugin.has_tier1_indexer
+                        and _all_files_fell_back(res)
+                    ):
+                        _warn_full_unit_fallback(
+                            plan.unit, unit_reason or "unknown", unit_message, len(res.files)
+                        )
 
-            for f in res.files:
-                bulk_files.append({**f, "unit_id": f.get("unit_id") or plan.unit.unit_id})
-            bulk_symbols.extend(res.symbols)
-            bulk_references.extend(res.references)
-            bulk_entrypoints.extend(res.entrypoints)
-            bulk_infra_artifacts.extend(res.infra_artifacts)
-            bulk_unresolved_refs.extend(res.unresolved_refs)
-            bulk_facts.extend(res.facts)
-            bulk_symbol_relations.extend(res.symbol_relations)
-            unit_tier = IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
-            bulk_units.append(
-                {
-                    "unit_id": plan.unit.unit_id,
-                    "language": plan.plugin.name,
-                    "tier": unit_tier,
-                    "files_count": len(res.files),
-                    "fallback_reason": unit_reason,
-                    "message": unit_message,
-                    "manifest_sha256": plan.manifest_hash,
-                    "files_sha256": plan.files_hash,
-                    "indexed_at_commit": head_commit,
-                }
-            )
+                if res is not None:
+                    store.insert_unit_data(
+                        unit_id=plan.unit.unit_id,
+                        files=res.files,
+                        symbols=res.symbols,
+                        references=res.references,
+                        entrypoints=res.entrypoints,
+                        infra_artifacts=res.infra_artifacts,
+                        unresolved_refs=res.unresolved_refs,
+                        facts=res.facts,
+                        symbol_relations=res.symbol_relations,
+                    )
+                    unit_tier = (
+                        IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
+                    )
+                    store.insert_unit_record(
+                        unit_id=plan.unit.unit_id,
+                        language=plan.plugin.name,
+                        tier=unit_tier,
+                        files_count=len(res.files),
+                        fallback_reason=unit_reason,
+                        message=unit_message,
+                        manifest_sha256=plan.manifest_hash,
+                        files_sha256=plan.files_hash,
+                        indexed_at_commit=head_commit,
+                    )
+            upsert_sec += max(0.0, time.perf_counter() - t_u)
             plan.tier2_definitions = None
             plan.file_records = []
             plan.symbol_records = []
 
-        if not needs_clear:
-            if bulk_non_py_purge:
-                store.purge_files(bulk_non_py_purge)
-            if bulk_py_purge:
-                store.purge_files(bulk_py_purge, exclude_tables=("infra_artifacts",))
-            if bulk_infra_py_purge:
-                store.purge_infra_artifacts(bulk_infra_py_purge)
-        purge_sec = round(max(0.0, time.perf_counter() - t_purge), 6)
-
-        t_upsert = time.perf_counter()
-        if (
-            bulk_files
-            or bulk_symbols
-            or bulk_references
-            or bulk_entrypoints
-            or bulk_infra_artifacts
-            or bulk_unresolved_refs
-            or bulk_facts
-            or bulk_symbol_relations
-        ):
-            store.insert_unit_data(
-                files=bulk_files,
-                symbols=bulk_symbols,
-                references=bulk_references,
-                entrypoints=bulk_entrypoints,
-                infra_artifacts=bulk_infra_artifacts,
-                unresolved_refs=bulk_unresolved_refs,
-                facts=bulk_facts,
-                symbol_relations=bulk_symbol_relations,
-            )
-        if bulk_units:
-            store.upsert_rows("units", bulk_units)
-        upsert_sec = round(max(0.0, time.perf_counter() - t_upsert), 6)
+        purge_sec = round(purge_sec, 6)
+        upsert_sec = round(upsert_sec, 6)
 
         symbol_context.clear()
         fqnames_by_language.clear()

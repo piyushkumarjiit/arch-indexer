@@ -627,7 +627,7 @@ class IndexStore:
                 self.conn = sqlite3.connect(uri, uri=True)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA temp_store=MEMORY")
-            self.conn.execute("PRAGMA cache_size=-32768")
+            self.conn.execute("PRAGMA cache_size=-8192")
             self._check_schema_read_only()
             return
         if str(self.db_path) != ":memory:":
@@ -638,7 +638,7 @@ class IndexStore:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA temp_store=MEMORY")
-        self.conn.execute("PRAGMA cache_size=-65536")
+        self.conn.execute("PRAGMA cache_size=-16384")
         self.init_schema()
 
     def _check_schema_read_only(self) -> None:
