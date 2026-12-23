@@ -442,3 +442,63 @@ def test_describe_resume_persists_entries_before_checkpoint(
     assert final_desc["entries"]["mod:a"]["summary"] == "FRESH mod:a"
     assert final_desc["entries"]["mod:b"]["summary"] == "FRESH mod:b"
     assert seen_describe_run2 == [["mod:b"]]
+
+
+def test_zero_packets_emits_llm_summary_to_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from arch_indexer.config import RepoCachePaths
+
+    repo, cache_dir = tmp_path / "repo_noop", tmp_path / "cache_noop"
+    _sample_repo(repo)
+    cache_paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+
+    def _empty_plan(*_args: Any, **_kwargs: Any) -> int:
+        cache_paths.work_plan_json.parent.mkdir(parents=True, exist_ok=True)
+        cache_paths.work_plan_json.write_text(json.dumps({"packets": []}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr("arch_indexer.docs_runner.run_plan", _empty_plan)
+
+    def _handle(req: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
+        prompt = "\n".join(str(m.get("content", "")) for m in req["body"].get("messages", []))
+        return (
+            200,
+            {
+                "choices": [{"message": {"content": _ok_reply(prompt)}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+            {},
+        )
+
+    srv, base = _mock_server(_handle)
+    try:
+        rc = cli.main(
+            [
+                "docs",
+                "generate",
+                str(repo),
+                "--offline",
+                "--cache-dir",
+                str(cache_dir),
+                "--provider",
+                "openai",
+                "--model",
+                "local-qwen",
+                "--base-url",
+                f"{base}/v1",
+            ]
+        )
+        stdout_lines = capsys.readouterr().out.strip().splitlines()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    assert rc == 0
+    summary_file = json.loads(
+        (cache_paths.repo_cache_dir / "docs-generate-summary.json").read_text(encoding="utf-8")
+    )
+    assert stdout_lines
+    assert json.loads(stdout_lines[-1]) == {"llm_summary": summary_file}

@@ -466,7 +466,8 @@ def run_docs_generate(
         json.loads(cache_paths.work_plan_json.read_text(encoding="utf-8")).get("packets") or []
     )
     if not packets:
-        _write_summary()
+        summary = _write_summary()
+        stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
         return EXIT_OK
 
     drafts_dir = cache_paths.repo_cache_dir / "drafts"
