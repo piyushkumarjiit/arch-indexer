@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -107,6 +108,16 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid integer value: {value!r}") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive finite number")
     return parsed
 
 
@@ -1238,7 +1249,15 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument(
         "--jaeger", default=None, help="Optional Jaeger v2 URL to poll read-only in memory"
     )
-    serve_parser.add_argument("--service", default=None, help="Service name for --jaeger polling")
+    serve_parser.add_argument(
+        "--from-runtime-db",
+        action="store_true",
+        default=False,
+        help="Poll local runtime.db for live OTLP overlay (auto-detected when omitted)",
+    )
+    serve_parser.add_argument(
+        "--service", default=None, help="Service name for --jaeger or --from-runtime-db polling"
+    )
     serve_parser.add_argument(
         "--lookback",
         type=_parse_lookback_seconds,
@@ -1253,9 +1272,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument(
         "--poll-interval",
-        type=_positive_int,
-        default=DEFAULT_POLL_INTERVAL_S,
-        help=f"Jaeger poll interval in seconds (default: {DEFAULT_POLL_INTERVAL_S})",
+        type=_positive_float,
+        default=None,
+        help=(
+            "Live overlay poll interval in seconds "
+            f"(default: {DEFAULT_POLL_INTERVAL_S}s for Jaeger, 0.5s for runtime.db)"
+        ),
     )
     serve_parser.add_argument(
         "--path-prefix-map",
@@ -2101,6 +2123,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
     elif args.command == "serve":
         try:
+            if args.jaeger and args.from_runtime_db:
+                sys.stderr.write("Error: --jaeger and --from-runtime-db are mutually exclusive\n")
+                return EXIT_ERROR
             if args.jaeger and not args.service:
                 sys.stderr.write("Error: --jaeger requires --service NAME\n")
                 return EXIT_ERROR
@@ -2116,6 +2141,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 path_map=args.path_prefix_map,
                 cache_dir=args.cache_dir,
                 poll_interval_s=args.poll_interval,
+                from_runtime_db=True if args.from_runtime_db else (False if args.jaeger else None),
             )
         except (OSError, RuntimeError, ValueError) as e:
             sys.stderr.write(f"Error serving viewer: {e}\n")

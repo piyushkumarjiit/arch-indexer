@@ -40,8 +40,36 @@ def test_serve_cli_defaults_and_validation(tmp_path: Path) -> None:
     args = build_parser().parse_args(["serve", str(tmp_path)])
     assert args.host == DEFAULT_SERVE_HOST == "127.0.0.1"
     assert args.port == DEFAULT_SERVE_PORT == 8765
+    assert args.from_runtime_db is False
+
+    rt_args = build_parser().parse_args(
+        ["serve", str(tmp_path), "--from-runtime-db", "--poll-interval", "0.5"]
+    )
+    assert rt_args.from_runtime_db is True
+    assert rt_args.poll_interval == 0.5
+
+    for bad_interval in ("0", "-1.5", "nan", "inf", "-inf", "abc"):
+        try:
+            build_parser().parse_args(["serve", str(tmp_path), "--poll-interval", bad_interval])
+            raise AssertionError(f"Expected argparse failure for --poll-interval {bad_interval!r}")
+        except SystemExit:
+            pass
 
     assert main(["serve", str(tmp_path), "--jaeger", "http://127.0.0.1:16686"]) == EXIT_ERROR
+    assert (
+        main(
+            [
+                "serve",
+                str(tmp_path),
+                "--jaeger",
+                "http://127.0.0.1:16686",
+                "--service",
+                "svc",
+                "--from-runtime-db",
+            ]
+        )
+        == EXIT_ERROR
+    )
 
 
 def test_serve_read_only_static_and_traversal_protection(tmp_path: Path) -> None:
@@ -379,3 +407,200 @@ def test_serve_url_decoding_overlay_normalization_nul_byte_and_readonly_store(
         jaeger_srv.shutdown()
         jaeger_srv.server_close()
         j_thread.join(timeout=2)
+
+
+def _post_otlp(port: int, body: bytes, content_type: str) -> None:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/traces",
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+
+
+def _build_ask_proto_bytes() -> bytes:
+    from arch_indexer.runtime._otlp.opentelemetry.proto.collector.trace.v1 import (
+        trace_service_pb2,
+    )
+    from arch_indexer.runtime._otlp.opentelemetry.proto.common.v1.common_pb2 import (
+        AnyValue,
+        KeyValue,
+    )
+    from arch_indexer.runtime._otlp.opentelemetry.proto.trace.v1.trace_pb2 import (
+        ResourceSpans,
+        ScopeSpans,
+    )
+    from arch_indexer.runtime._otlp.opentelemetry.proto.trace.v1.trace_pb2 import (
+        Span as ProtoSpan,
+    )
+    from arch_indexer.runtime._otlp.opentelemetry.proto.trace.v1.trace_pb2 import (
+        Status as ProtoStatus,
+    )
+
+    span = ProtoSpan(
+        trace_id=bytes.fromhex("11" * 16),
+        span_id=bytes.fromhex("22" * 8),
+        name="POST /ask",
+        kind=ProtoSpan.SPAN_KIND_SERVER,
+        start_time_unix_nano=1700000001000000000,
+        end_time_unix_nano=1700000001025000000,
+        status=ProtoStatus(code=ProtoStatus.STATUS_CODE_OK),
+        attributes=[
+            KeyValue(key="http.request.method", value=AnyValue(string_value="POST")),
+            KeyValue(key="http.route", value=AnyValue(string_value="/ask")),
+        ],
+    )
+    req = trace_service_pb2.ExportTraceServiceRequest(
+        resource_spans=[ResourceSpans(scope_spans=[ScopeSpans(spans=[span])])]
+    )
+    req.resource_spans[0].resource.attributes.append(
+        KeyValue(key="service.name", value=AnyValue(string_value="rag-api"))
+    )
+    return req.SerializeToString()
+
+
+def _start_otlp(repo: Path, cache: Path) -> tuple[Any, Any, threading.Thread, int]:
+    from arch_indexer.runtime.collector import RuntimeSpanStore, create_otlp_server
+
+    store = RuntimeSpanStore(repo, cache_dir=cache)
+    srv = create_otlp_server(store, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return store, srv, thread, srv.server_address[1]
+
+
+def test_serve_live_runtime_db_json_and_protobuf_otlp(tmp_path: Path, monkeypatch: Any) -> None:
+    import time
+
+    repo, cache = _make_indexed_repo(tmp_path)
+    otlp_store, otlp_srv, otlp_thread, otlp_port = _start_otlp(repo, cache)
+    server, state = create_server(repo, port=0, cache_dir=str(cache), from_runtime_db=True)
+    serve_port = server.server_address[1]
+    s_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    s_thread.start()
+    try:
+        try:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+            )
+            raise AssertionError("Expected 503 before spans arrive")
+        except urllib.error.HTTPError as err:
+            assert err.code == 503
+
+        otlp_json = {
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [{"key": "service.name", "value": {"stringValue": "rag-api"}}]
+                    },
+                    "scopeSpans": [
+                        {
+                            "spans": [
+                                {
+                                    "traceId": "aa" * 16,
+                                    "spanId": "bb" * 8,
+                                    "name": "POST /ask",
+                                    "kind": 2,
+                                    "startTimeUnixNano": "1700000000000000000",
+                                    "endTimeUnixNano": "1700000000015000000",
+                                    "attributes": [
+                                        {
+                                            "key": "http.request.method",
+                                            "value": {"stringValue": "POST"},
+                                        },
+                                        {"key": "http.route", "value": {"stringValue": "/ask"}},
+                                    ],
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ]
+        }
+        t0 = time.monotonic()
+        _post_otlp(otlp_port, json.dumps(otlp_json).encode("utf-8"), "application/json")
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("X-Arch-Overlay-Status") == "fresh"
+            assert time.monotonic() - t0 <= 1.5
+            overlay = json.loads(resp.read().decode("utf-8"))
+            assert overlay["source"]["kind"] == "runtime-db"
+            assert overlay["join_stats"]["total_spans"] == 1
+            assert "ep:POST:/ask" in overlay["node_metrics"]
+            assert state._last_runtime_cursor == 1
+
+        join_calls = 0
+        orig_join = state._join_spans
+
+        def _counting_join(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal join_calls
+            join_calls += 1
+            return orig_join(*args, **kwargs)
+
+        monkeypatch.setattr(state, "_join_spans", _counting_join)
+        assert state.refresh_from_runtime_db() is not None
+        assert join_calls == 0
+
+        t1 = time.monotonic()
+        _post_otlp(otlp_port, _build_ask_proto_bytes(), "application/x-protobuf")
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert time.monotonic() - t1 <= 1.5
+            overlay2 = json.loads(resp.read().decode("utf-8"))
+            assert overlay2["join_stats"]["total_spans"] == 2
+            assert state._last_runtime_cursor == 2
+            assert join_calls == 1
+        assert not (repo / "docs" / "arch" / "runtime-overlay.v1.json").exists()
+
+        otlp_store.conn.execute("DELETE FROM runtime_spans")
+        otlp_store.conn.commit()
+        for _ in range(2):
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+                )
+                raise AssertionError("Expected 503 after runtime_spans cleared")
+            except urllib.error.HTTPError as err:
+                assert err.code == 503
+        assert state.get_overlay_snapshot() == (None, None)
+        assert state._last_runtime_cursor == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        s_thread.join(timeout=2)
+        otlp_srv.shutdown()
+        otlp_srv.server_close()
+        otlp_thread.join(timeout=2)
+        otlp_store.close()
+
+
+def test_serve_auto_detects_runtime_db_without_flag(tmp_path: Path) -> None:
+    repo, cache = _make_indexed_repo(tmp_path)
+    otlp_store, otlp_srv, otlp_thread, otlp_port = _start_otlp(repo, cache)
+    _post_otlp(otlp_port, _build_ask_proto_bytes(), "application/x-protobuf")
+    server, _state = create_server(repo, port=0, cache_dir=str(cache))
+    serve_port = server.server_address[1]
+    s_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    s_thread.start()
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{serve_port}/arch/runtime-overlay.v1.json", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            overlay = json.loads(resp.read().decode("utf-8"))
+            assert overlay["source"]["kind"] == "runtime-db"
+            assert "ep:POST:/ask" in overlay["node_metrics"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        s_thread.join(timeout=2)
+        otlp_srv.shutdown()
+        otlp_srv.server_close()
+        otlp_thread.join(timeout=2)
+        otlp_store.close()
