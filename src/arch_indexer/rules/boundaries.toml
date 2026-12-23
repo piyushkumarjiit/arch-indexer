@@ -3527,3 +3527,225 @@ match = { package = "flurl", anchor = "root" }
 ecosystems = ["nuget"]
 confidence = "exact"
 examples = { positive = ["Flurl.Http.FlurlClient"], negative = ["Acme.FlurlHelper.Get"] }
+
+# --- External sinks pt 2: email, payments/OAuth, webhooks, LLM ---
+
+[[rule]]
+id = "builtin:go.smtp"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail"
+match = { package = "net/smtp", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["net/smtp.NewClient"], negative = ["github.com/acme/smtp_helper"] }
+
+[[rule]]
+id = "builtin:go.mailyak"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (mailyak)"
+match = { package = "github.com/domodwyer/mailyak", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/domodwyer/mailyak/v3.New"], negative = ["github.com/acme/mailyak_helper"] }
+
+[[rule]]
+id = "builtin:pypi.resend"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "resend"
+label = "Resend"
+match = { package = "resend", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["resend.Emails.send"], negative = ["acme.resend_helper.send"] }
+
+[[rule]]
+id = "builtin:pypi.django_mail"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (Django)"
+match = { package = "django.core.mail", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["django.core.mail.send_mail"], negative = ["acme.mail_helper.send"] }
+
+[[rule]]
+id = "builtin:npm.resend"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "resend"
+label = "Resend"
+match = { package = "resend", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["resend.emails.send"], negative = ["acme.resend_helper.send"] }
+
+[[rule]]
+id = "builtin:maven.spring_mail"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (Spring)"
+match = { package = "org.springframework.mail", anchor = "root" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.springframework.mail.javamail.JavaMailSender"], negative = ["com.acme.mail.Helper"] }
+
+[[rule]]
+id = "builtin:nuget.system_mail"
+kind = "external"
+boundary_kind = "smtp"
+canonical = "smtp"
+label = "SMTP mail (.NET)"
+match = { package = "System.Net.Mail", anchor = "root" }
+ecosystems = ["nuget"]
+confidence = "exact"
+examples = { positive = ["System.Net.Mail.SmtpClient"], negative = ["Acme.MailHelper.Send"] }
+
+[[rule]]
+id = "builtin:go.oidc"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oidc"
+label = "OIDC client"
+match = { package = "github.com/coreos/go-oidc", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/coreos/go-oidc/v3/oidc.NewProvider"], negative = ["github.com/acme/oidc"] }
+
+[[rule]]
+id = "builtin:pypi.authlib"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oauth2"
+label = "OAuth2 client (Authlib)"
+match = { package = "authlib", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["authlib.integrations.starlette_client.OAuth"], negative = ["acme.authlib_helper"] }
+
+[[rule]]
+id = "builtin:npm.openid_client"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oidc"
+label = "OIDC client"
+match = { package = "openid-client", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["openid-client.Issuer.discover"], negative = ["acme.openid_client_helper"] }
+
+[[rule]]
+id = "builtin:maven.spring_oauth2_client"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oauth2"
+label = "OAuth2 client (Spring)"
+match = { package = "org.springframework.security.oauth2.client", anchor = "root" }
+ecosystems = ["maven"]
+confidence = "exact"
+examples = { positive = ["org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager"], negative = ["com.acme.oauth2.Helper"] }
+
+[[rule]]
+id = "builtin:cargo.oauth2"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "oauth2"
+label = "OAuth2 client"
+match = { package = "oauth2", anchor = "root" }
+ecosystems = ["cargo"]
+confidence = "exact"
+examples = { positive = ["oauth2::basic::BasicClient"], negative = ["my_oauth2_helper::Client"] }
+
+[[rule]]
+id = "builtin:go.nicholas_shoutrrr"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "webhook"
+label = "Shoutrrr notifications"
+match = { package = "github.com/nicholas-fedor/shoutrrr", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["github.com/nicholas-fedor/shoutrrr.Send"], negative = ["github.com/acme/shoutrrr"] }
+
+[[rule]]
+id = "builtin:pypi.svix"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "webhook"
+label = "Svix webhooks"
+match = { package = "svix", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["svix.Svix"], negative = ["acme.svix_helper.send"] }
+
+[[rule]]
+id = "builtin:npm.svix"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "webhook"
+label = "Svix webhooks"
+match = { package = "svix", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["svix.Webhook"], negative = ["acme.svix_helper.verify"] }
+
+[[rule]]
+id = "builtin:pypi.slack_sdk"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "slack"
+label = "Slack API"
+match = { package = "slack_sdk", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["slack_sdk.WebClient"], negative = ["acme.slack_helper.post"] }
+
+[[rule]]
+id = "builtin:npm.discord_js"
+kind = "external"
+boundary_kind = "webhook"
+canonical = "discord"
+label = "Discord API"
+match = { package = "discord.js", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["discord.js.Client"], negative = ["server.notification-providers.discord"] }
+
+[[rule]]
+id = "builtin:go.genai"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "google-genai"
+label = "Google GenAI LLM API"
+match = { package = "google.golang.org/genai", anchor = "root" }
+ecosystems = ["go"]
+confidence = "exact"
+examples = { positive = ["google.golang.org/genai.NewClient"], negative = ["github.com/acme/genai_helper"] }
+
+[[rule]]
+id = "builtin:npm.anthropic"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "anthropic"
+label = "Anthropic LLM API"
+match = { package = "@anthropic-ai/sdk", anchor = "root" }
+ecosystems = ["npm"]
+confidence = "exact"
+examples = { positive = ["@anthropic-ai/sdk.Anthropic"], negative = ["acme.anthropic_helper.chat"] }
+
+[[rule]]
+id = "builtin:pypi.litellm"
+kind = "external"
+boundary_kind = "llm_api"
+canonical = "llm"
+label = "LiteLLM API"
+match = { package = "litellm", anchor = "root" }
+ecosystems = ["pypi"]
+confidence = "exact"
+examples = { positive = ["litellm.completion"], negative = ["acme.litellm_helper.complete"] }
