@@ -172,6 +172,10 @@ def compare_runs(
             msg = f"{slug}: PASS -> {c_status}"
             regressions.append(msg)
             notes.append("REGRESSION: status")
+        elif c and c_status != "PASS":
+            reason = str(c.get("failure_reason") or "")
+            if reason:
+                notes.append(reason)
 
         if b and c:
             b_neg = b.get("negative_controls", {})
@@ -189,9 +193,6 @@ def compare_runs(
 
         if c:
             _collect_floor_warnings(slug, c, warnings, notes)
-
-        if not notes and c and c_status != "PASS":
-            notes.append(str(c.get("failure_reason", "")))
 
         note_str = ", ".join(notes) or "ok"
         lines.append(f"| {slug} | {b_status} | {c_status} | {wall_s} | {rss_s} | {note_str} |")

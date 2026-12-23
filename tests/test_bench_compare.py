@@ -150,6 +150,46 @@ def test_compare_recall_and_silent_miss_floor_warning() -> None:
     assert "silent_miss" in report
 
 
+def test_compare_preserves_failure_reason_with_warnings_and_fp_improvements() -> None:
+    """Failing repos keep failure_reason alongside floor warnings and FP decreases."""
+    baseline = {
+        "repos": {
+            "repo-fail": {
+                "status": "FAIL",
+                "failure_reason": "index error",
+                "scores": {
+                    "http_routes": {"tp": 1, "fp": 3, "fn": 9, "recall": 0.1, "precision": 0.25}
+                },
+            }
+        }
+    }
+    candidate = {
+        "repos": {
+            "repo-fail": {
+                "status": "FAIL",
+                "failure_reason": "index error",
+                "scores": {
+                    "http_routes": {"tp": 1, "fp": 1, "fn": 9, "recall": 0.1, "precision": 0.5}
+                },
+            },
+            "repo-new-fail": {
+                "status": "FAIL",
+                "failure_reason": "cold index timeout",
+                "silent_miss": True,
+                "scores": {
+                    "http_routes": {"tp": 0, "fp": 0, "fn": 5, "recall": 0.0, "precision": 1.0}
+                },
+            },
+        }
+    }
+    ok, report = compare_runs(baseline, candidate)
+    assert ok is True
+    assert "index error" in report
+    assert "http_routes.fp -2" in report
+    assert "cold index timeout" in report
+    assert "WARN: silent_miss" in report
+
+
 def test_run_cli_passes_max_drop_pp(tmp_path: Path) -> None:
     """run.py --compare --max-drop-pp 0.0 forwards strict threshold to compare_runs."""
     base_p = tmp_path / "base.json"
