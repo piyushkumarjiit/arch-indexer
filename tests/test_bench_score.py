@@ -67,6 +67,35 @@ def test_method_path_only_and_handler_accuracy_floorplan_get(tmp_path: Path) -> 
     assert res["handler_accuracy"] == 0.5
 
 
+def test_handler_accuracy_prefers_matching_handler_regardless_of_order(tmp_path: Path) -> None:
+    """Matching handler is preferred over non-matching duplicate routes in any order."""
+    key_data = {
+        "http_routes": [
+            {"id": "RT-1", "method": "GET", "path": "/api/users", "handler_symbol": "getUsers"},
+            {"id": "RT-2", "method": "ANY", "path": "/api/proxy", "handler_symbol": "proxyHandler"},
+        ]
+    }
+    routes_non_matching_first = [
+        ("GET", "/api/users", "GET"),
+        ("GET", "/api/users", "src.routes.getUsers"),
+        ("GET", "/api/proxy", "authMiddleware"),
+        ("POST", "/api/proxy", "src.routes.proxyHandler"),
+    ]
+    for name, routes in (
+        ("non_matching_first", routes_non_matching_first),
+        ("matching_first", list(reversed(routes_non_matching_first))),
+    ):
+        db_path = tmp_path / f"{name}.db"
+        _seed_http_db(db_path, routes)
+        res = score_repo(key_data, graph={"files": [], "nodes": [], "edges": []}, db_path=db_path)
+        strict = res["scores"]["http_routes"]
+        mp = res["scores"]["http_routes_method_path_only"]
+        assert (strict["tp"], strict["fp"], strict["fn"], strict["recall"]) == (2, 2, 0, 1.0)
+        assert (mp["tp"], mp["fp"], mp["fn"], mp["recall"]) == (2, 2, 0, 1.0)
+        assert res["handler_accuracy"] == 1.0
+        assert res["handler_accuracy_counts"] == {"matched": 2, "total": 2}
+
+
 def test_canonical_candidates_and_external_sinks_colon_star(tmp_path: Path) -> None:
     """ext:<host>:* keys must match emitted ext:<host> / ext:host:<host> / <host>."""
     assert {
@@ -153,6 +182,41 @@ def test_compute_totals_excludes_empty_categories_from_macro() -> None:
     assert totals["categories"]["external_sinks"]["micro_precision"] is None
     assert totals["handler_accuracy"]["micro"] == pytest.approx(0.75, abs=1e-4)
     assert totals["coverage"] == {"silent_miss_count": 0, "diagnosed_miss_count": 1}
+
+
+def test_compute_totals_audit_hygiene_leaves_recall_undefined() -> None:
+    results = {
+        "repo-a": {
+            "scores": {
+                "audit_hygiene": {
+                    "tp": 0,
+                    "fp": 5,
+                    "fn": 0,
+                    "recall": 1.0,
+                    "precision": 0.0,
+                }
+            }
+        },
+        "repo-b": {
+            "scores": {
+                "audit_hygiene": {
+                    "tp": 3,
+                    "fp": 1,
+                    "fn": 0,
+                    "recall": 1.0,
+                    "precision": 0.75,
+                }
+            }
+        },
+    }
+    ah = compute_totals(results)["categories"]["audit_hygiene"]
+    assert ah["micro_recall"] is None
+    assert ah["macro_recall"] is None
+    assert ah["repos_scored_recall"] == 0
+    assert ah["micro_precision"] == pytest.approx(3 / 9, abs=1e-4)
+    assert ah["macro_precision"] == pytest.approx(0.375, abs=1e-4)
+    assert ah["repos_scored_precision"] == 2
+    assert (ah["tp"], ah["fp"], ah["fn"]) == (3, 6, 0)
 
 
 def test_run_benchmark_emits_totals_and_fetch_has_new_tracks(tmp_path: Path) -> None:

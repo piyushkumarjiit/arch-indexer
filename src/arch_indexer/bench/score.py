@@ -297,7 +297,9 @@ def _match_http_routes(
         for e in emitted_routes
     ]
 
-    def _route_match(kr: dict[str, Any], er: dict[str, Any], exact: bool) -> bool:
+    def _route_match(
+        kr: dict[str, Any], er: dict[str, Any], exact: bool, require_handler: bool
+    ) -> bool:
         if kr["_p"] != er["_p"]:
             return False
         m_ok = (
@@ -305,17 +307,22 @@ def _match_http_routes(
             if exact
             else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
         )
-        return m_ok and (method_path_only or _handler_matches(kr, er))
+        return m_ok and (not require_handler or _handler_matches(kr, er))
 
     mk: set[int] = set()
     me: set[int] = set()
     matched_pairs: list[tuple[int, int]] = []
-    for exact in (True, False):
+    passes = (
+        ((True, True), (True, False), (False, True), (False, False))
+        if method_path_only
+        else ((True, True), (False, True))
+    )
+    for exact, require_handler in passes:
         for ki, kr in enumerate(deduped):
             if ki in mk:
                 continue
             for ei, er in enumerate(emitted):
-                if ei not in me and _route_match(kr, er, exact):
+                if ei not in me and _route_match(kr, er, exact, require_handler):
                     mk.add(ki)
                     me.add(ei)
                     matched_pairs.append((ki, ei))
@@ -326,7 +333,7 @@ def _match_http_routes(
         if ei not in me
         and (
             _is_example_path(er.get("file_path") or er.get("file"))
-            or any(_route_match(kr, er, False) for kr in out_of_scope)
+            or any(_route_match(kr, er, False, not method_path_only) for kr in out_of_scope)
         )
     }
     handler_matched = sum(
@@ -627,6 +634,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         r_tp = r_fn = p_tp = p_fp = 0
         macro_recalls: list[float] = []
         macro_precisions: list[float] = []
+        has_recall = cat != "audit_hygiene"
         for repo in results.values():
             scores = repo.get("scores")
             if not isinstance(scores, Mapping):
@@ -640,8 +648,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             if s.get("precision") is not None:
                 p_tp += tp
                 p_fp += fp
-            non_empty_recall = (tp + fp) > 0 if cat == "audit_hygiene" else (tp + fn) > 0
-            if non_empty_recall and isinstance(s.get("recall"), (int, float)):
+            if has_recall and (tp + fn) > 0 and isinstance(s.get("recall"), (int, float)):
                 macro_recalls.append(float(s["recall"]))
             if (
                 s.get("precision") is not None
@@ -650,7 +657,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             ):
                 macro_precisions.append(float(s["precision"]))
 
-        r_denom = (r_tp + p_fp) if cat == "audit_hygiene" else (r_tp + r_fn)
+        r_denom = (r_tp + r_fn) if has_recall else 0
         categories[cat] = {
             "tp": r_tp,
             "fp": p_fp,
