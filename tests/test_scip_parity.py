@@ -54,10 +54,52 @@ def test_bench_tier1_bounds_unit_timeout_and_repo_timeout(tmp_path: Path) -> Non
             tmp_path / "s",
             tmp_path / "o.json",
             track="holdout_v2",
+            tier1=True,
+        )
+        bench_run.run_benchmark(
+            corpus,
+            tmp_path / "s",
+            tmp_path / "o.json",
+            track="holdout_v2",
             timeout_sec=300,
             tier1=True,
         )
-    assert seen_timeouts == [600]
+        bench_run.run_benchmark(
+            corpus,
+            tmp_path / "s",
+            tmp_path / "o.json",
+            track="holdout_v2",
+            tier1=False,
+        )
+        bench_run.main(
+            [
+                "--corpus",
+                str(corpus),
+                "--scratch",
+                str(tmp_path / "s"),
+                "--out",
+                str(tmp_path / "o.json"),
+                "--track",
+                "holdout_v2",
+                "--tier1",
+            ]
+        )
+        bench_run.main(
+            [
+                "--corpus",
+                str(corpus),
+                "--scratch",
+                str(tmp_path / "s"),
+                "--out",
+                str(tmp_path / "o.json"),
+                "--track",
+                "holdout_v2",
+                "--tier1",
+                "--timeout-sec",
+                "300",
+            ]
+        )
+    assert seen_timeouts == [600, 300, 300, 600, 300]
 
 
 def test_scip_fqname_alignment_and_entrypoint_parity(tmp_path: Path) -> None:
