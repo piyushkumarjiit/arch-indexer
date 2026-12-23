@@ -63,6 +63,11 @@ _HTTP_ATTR_MAP = {
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
 _API_VERSION_TOKEN_RE = re.compile(r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}", re.IGNORECASE)
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
+_MEDIATR_HANDLER_IFACES = frozenset(
+    {"IRequestHandler", "INotificationHandler", "IStreamRequestHandler"}
+)
+_MEDIATR_RECEIVERS = frozenset({"IMediator", "ISender", "IPublisher", "Mediator"})
+_MEDIATR_DISPATCH_METHODS = frozenset({"Send", "Publish", "CreateStream"})
 _MINIMAL_MAP_VERBS = {
     "MapGet": "GET",
     "MapPost": "POST",
@@ -759,6 +764,44 @@ class CSharpPlugin(LanguagePlugin):
             include_tests=include_tests,
         )
 
+        mediatr_handlers: dict[str, list[str]] = {}
+        seen_handler_files = {r for r, *_ in parsed_files} | {r for r, *_ in sibling_parsed}
+        handler_trees: list[tuple[Node, bytes, list[str], dict[str, str]]] = [
+            (rnode, rsrc, imp, ali)
+            for _rel, rsrc, rnode, imp, ali in (*parsed_files, *sibling_parsed)
+        ]
+        if symbol_context:
+            for frec in symbol_context.get("file_records", {}).get("csharp", ()):
+                frel = str(frec.get("path") or frec.get("file_path") or "")
+                if not frel or frel in seen_handler_files:
+                    continue
+                seen_handler_files.add(frel)
+                try:
+                    raw = (repo_root / frel).read_bytes()
+                except OSError:
+                    continue
+                if (
+                    b"IRequestHandler" not in raw
+                    and b"INotificationHandler" not in raw
+                    and b"IStreamRequestHandler" not in raw
+                ):
+                    continue
+                htree = self._parser.parse(raw)
+                h_imp, h_ali = self._collect_usings_only(htree.root_node, raw)
+                handler_trees.append((htree.root_node, raw, h_imp, h_ali))
+        for rnode, rsrc, imp, ali in handler_trees:
+            self._collect_mediatr_handlers(
+                rnode,
+                rsrc,
+                imp,
+                ali,
+                known_fqs,
+                type_by_name,
+                methods_by_type,
+                base_map,
+                mediatr_handlers,
+            )
+
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(rel_path)
@@ -777,6 +820,7 @@ class CSharpPlugin(LanguagePlugin):
                     base_map,
                     member_types,
                     references,
+                    mediatr_handlers=mediatr_handlers,
                 )
                 if not is_test and tnode.type == "class_declaration":
                     _extract_controller_entrypoints(
@@ -958,6 +1002,87 @@ class CSharpPlugin(LanguagePlugin):
             symbol_relations=relations,
         )
 
+    @classmethod
+    def _resolve_type_in_scope(
+        cls,
+        raw: str,
+        owner_fq: str,
+        current_ns: str,
+        imported_ns: list[str],
+        aliases: dict[str, str],
+        known_fqs: set[str],
+        type_by_name: dict[str, list[str]],
+    ) -> str:
+        """Resolve a type name checking enclosing type scopes before namespaces."""
+        cleaned = _strip_generics(raw).rstrip("?")
+        if not cleaned or cleaned == "var":
+            return ""
+        if "." not in cleaned and owner_fq:
+            cur = owner_fq
+            while cur and cur != current_ns:
+                cand = f"{cur}.{cleaned}"
+                if cand in known_fqs:
+                    return cand
+                if "." not in cur:
+                    break
+                cur = cur.rsplit(".", 1)[0]
+        return cls._resolve_base(cleaned, current_ns, imported_ns, aliases, known_fqs, type_by_name)
+
+    def _collect_mediatr_handlers(
+        self,
+        root_node: Node,
+        src: bytes,
+        imported_ns: list[str],
+        aliases: dict[str, str],
+        known_fqs: set[str],
+        type_by_name: dict[str, list[str]],
+        methods_by_type: dict[str, dict[str, str]],
+        base_map: dict[str, list[str]],
+        mediatr_handlers: dict[str, list[str]],
+    ) -> None:
+        """Map MediatR request/notification types to handler ``Handle`` method fqnames."""
+        for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
+            base_list = next((c for c in tnode.children if c.type == "base_list"), None)
+            if base_list is None:
+                continue
+            for base_node in base_list.named_children:
+                gnode = (
+                    base_node
+                    if base_node.type == "generic_name"
+                    else next(
+                        (c for c in base_node.named_children if c.type == "generic_name"),
+                        None,
+                    )
+                )
+                if gnode is None:
+                    continue
+                id_node = next((c for c in gnode.named_children if c.type == "identifier"), None)
+                iface_name = _text(id_node, src).strip()
+                if iface_name not in _MEDIATR_HANDLER_IFACES:
+                    continue
+                targs = next(
+                    (c for c in gnode.named_children if c.type == "type_argument_list"), None
+                )
+                if targs is None or not targs.named_children:
+                    continue
+                req_fq = self._resolve_type_in_scope(
+                    _text(targs.named_children[0], src),
+                    child_fq,
+                    current_ns,
+                    imported_ns,
+                    aliases,
+                    known_fqs,
+                    type_by_name,
+                )
+                handle_fq = (
+                    self._resolve_method_on_type(child_fq, "Handle", methods_by_type, base_map)
+                    or f"{child_fq}.Handle"
+                )
+                if req_fq and handle_fq in known_fqs:
+                    bucket = mediatr_handlers.setdefault(req_fq, [])
+                    if handle_fq not in bucket:
+                        bucket.append(handle_fq)
+
     @staticmethod
     def _resolve_base(
         raw_base: str,
@@ -978,6 +1103,10 @@ class CSharpPlugin(LanguagePlugin):
             matches = type_by_name.get(raw_base, [])
             if len(matches) == 1:
                 return matches[0]
+        else:
+            for ns in (current_ns, *imported_ns):
+                if ns and f"{ns}.{raw_base}" in known_fqs:
+                    return f"{ns}.{raw_base}"
         return raw_base
 
     @staticmethod
@@ -1160,13 +1289,12 @@ class CSharpPlugin(LanguagePlugin):
         base_map: dict[str, list[str]],
         member_types: dict[tuple[str, str], str],
         references: list[dict[str, Any]],
+        *,
+        mediatr_handlers: dict[str, list[str]] | None = None,
     ) -> None:
         def _res_type(raw: str) -> str:
-            cleaned = _strip_generics(raw).rstrip("?")
-            if not cleaned or cleaned == "var":
-                return ""
-            return self._resolve_base(
-                cleaned, current_ns, imported_ns, aliases, known_fqs, type_by_name
+            return self._resolve_type_in_scope(
+                raw, type_fq, current_ns, imported_ns, aliases, known_fqs, type_by_name
             )
 
         class_env: dict[str, str] = {}
@@ -1237,6 +1365,7 @@ class CSharpPlugin(LanguagePlugin):
                     base_map,
                     member_types,
                     references,
+                    mediatr_handlers=mediatr_handlers,
                 )
 
     def _walk_method_calls(
@@ -1253,6 +1382,8 @@ class CSharpPlugin(LanguagePlugin):
         base_map: dict[str, list[str]],
         member_types: dict[tuple[str, str], str],
         references: list[dict[str, Any]],
+        *,
+        mediatr_handlers: dict[str, list[str]] | None = None,
     ) -> None:
         stack: list[tuple[Node, dict[str, str]]] = [(mbody, env)]
         while stack:
@@ -1338,6 +1469,43 @@ class CSharpPlugin(LanguagePlugin):
                         target_fq = self._resolve_method_on_type(
                             start_types, m_name, methods_by_type, base_map
                         )
+                        recv_simple = (
+                            start_types.rsplit(".", 1)[-1] if isinstance(start_types, str) else ""
+                        )
+                        if (
+                            mediatr_handlers
+                            and m_name in _MEDIATR_DISPATCH_METHODS
+                            and recv_simple in _MEDIATR_RECEIVERS
+                        ):
+                            args = _call_args(cur)
+                            if args:
+                                arg_expr = args[0]
+                                if arg_expr.type == "object_creation_expression":
+                                    req_fq = res_type(
+                                        _text(arg_expr.child_by_field_name("type"), src)
+                                    )
+                                else:
+                                    req_fq = self._resolve_receiver_chain(
+                                        _text(arg_expr, src),
+                                        cur_env,
+                                        member_types,
+                                        base_map,
+                                        res_type,
+                                        known_fqs,
+                                    )
+                                for handler_fq in mediatr_handlers.get(req_fq, ()):
+                                    if handler_fq in known_fqs:
+                                        references.append(
+                                            {
+                                                "file_path": rel_path,
+                                                "line": cur.start_point[0] + 1,
+                                                "col": cur.start_point[1],
+                                                "symbol_fqname": handler_fq,
+                                                "ref_kind": "call",
+                                                "enclosing_fqname": enclosing_fq,
+                                                "ref_role": "mediatr_dispatch",
+                                            }
+                                        )
                 if target_fq and target_fq in known_fqs:
                     references.append(
                         {
