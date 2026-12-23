@@ -576,7 +576,10 @@ class CSharpPlugin(LanguagePlugin):
     def _collect_tree_extension_methods(
         self, root_node: Node, src: bytes
     ) -> list[tuple[str, str, str, str, str, list[str], dict[str, str]]]:
-        """Collect `(mname, m_fq, raw_recv, owner_fq, ns, imports, aliases)` for extension methods."""
+        """Collect extension-method tuples.
+
+        Each is `(mname, m_fq, raw_recv, owner_fq, ns, imports, aliases)`.
+        """
         if not _EXT_METHOD_MARKER_RE.search(src):
             return []
         entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []

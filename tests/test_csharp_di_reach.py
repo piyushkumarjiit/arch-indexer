@@ -134,7 +134,7 @@ def test_ext_method_rejects_incompatible_receiver_and_base(tmp_path: Path) -> No
         "public class Order {}\n"
         "public static class Extensions {\n"
         "    public static void Dispose(this Handle h) {}\n"
-        "    public static string ToDto(this User u) => \"\";\n"
+        '    public static string ToDto(this User u) => "";\n'
         "}\n"
         "public class BaseService {\n"
         "    public virtual void Dispose() {}\n"
@@ -236,7 +236,7 @@ def test_ctor_assignment_only_unwraps_null_coalescing(tmp_path: Path) -> None:
     (repo / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
     (repo / "Service.cs").write_text(
         "namespace App;\n"
-        "public class Worker { public string Describe() => \"ok\"; }\n"
+        'public class Worker { public string Describe() => "ok"; }\n'
         "public class BaseCoord { protected bool HasWorker; }\n"
         "public class Coord : BaseCoord {\n"
         "    public Coord(Worker? worker) {\n"
