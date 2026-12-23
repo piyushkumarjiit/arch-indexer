@@ -182,3 +182,118 @@ func handleSSE(w http.ResponseWriter, r *http.Request) error { return nil }
     finally:
         conn.close()
     assert any(c["entrypoint"]["route_or_trigger"] == "/api/sse" for c in res["chains"])
+
+
+def test_go_cobra_local_run_e_unwrapping_and_scoping(tmp_path: Path) -> None:
+    repo, cache = tmp_path / "repo", tmp_path / "cache"
+    _write(repo / "go.mod", "module example.com/app\n\ngo 1.22\n")
+    _write(
+        repo / "cmd" / "app" / "main.go",
+        """package main
+import "github.com/spf13/cobra"
+
+func runServer() error { return nil }
+func helper() {}
+
+func main() {
+	cmd := &cobra.Command{
+		Use: "serve",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runServer()
+		},
+	}
+	_ = cmd.Execute()
+}
+
+func multiStmt() {
+	m := &cobra.Command{
+		Use: "multi",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			helper()
+			return runServer()
+		},
+	}
+	_ = m.Execute()
+}
+
+func other(cmd *cobra.Command) {
+	_ = cmd.Execute()
+}
+""",
+    )
+    run_index(repo, offline=True, force_full=True, cache_dir=cache)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    store = IndexStore(paths.index_db)
+    try:
+        cli_by_use = {
+            e["route_or_trigger"]: e["symbol_fqname"]
+            for e in store.get_entrypoint_records()
+            if e["kind"] == "cli"
+        }
+    finally:
+        store.close()
+    assert cli_by_use["serve"] == "cmd.app.runServer"
+
+    conn = sqlite3.connect(str(paths.index_db))
+    conn.row_factory = sqlite3.Row
+    try:
+        res = query_reach(conn, "example.com/app/cmd/app.runServer", repo=repo)
+        refs = conn.execute(
+            "SELECT line, symbol_fqname FROM \"references\" WHERE ref_kind = 'call'"
+        ).fetchall()
+    finally:
+        conn.close()
+    refs_by_line: dict[int, set[str]] = {}
+    for row in refs:
+        refs_by_line.setdefault(row["line"], set()).add(row["symbol_fqname"])
+    lines = (repo / "cmd" / "app" / "main.go").read_text(encoding="utf-8").splitlines()
+    main_exec_line = next(i for i, line in enumerate(lines, 1) if "_ = cmd.Execute()" in line)
+    multi_exec_line = next(i for i, line in enumerate(lines, 1) if "_ = m.Execute()" in line)
+    other_exec_line = next(
+        i for i, line in enumerate(lines, 1) if "_ = cmd.Execute()" in line and i > multi_exec_line
+    )
+    assert "cmd.app.runServer" in refs_by_line.get(main_exec_line, set())
+    assert "cmd.app.multiStmt" not in refs_by_line.get(multi_exec_line, set())
+    assert "cmd.app.runServer" not in refs_by_line.get(other_exec_line, set())
+    assert any(c["entrypoint"]["kind"] == "main" for c in res["chains"])
+
+
+def test_go_wrapped_func_literal_does_not_misbind_shadowed_param(tmp_path: Path) -> None:
+    repo, cache = tmp_path / "repo", tmp_path / "cache"
+    _write(repo / "go.mod", "module example.com/app\n\ngo 1.22\n")
+    _write(
+        repo / "internal" / "httphandler" / "handler.go",
+        """package httphandler
+import "net/http"
+type Context struct{}
+func (c *Context) Close() error { return nil }
+func Func(fn func(c *Context) error) http.Handler { return nil }
+""",
+    )
+    _write(
+        repo / "server" / "api" / "close.go",
+        """package api
+import (
+	"net/http"
+	"example.com/app/internal/httphandler"
+)
+type Client struct{}
+func (c *Client) Close() error { return nil }
+
+func Register(mux *http.ServeMux, c *Client) {
+	mux.Handle("/api/close", httphandler.Func(
+		func(c *httphandler.Context) error { return c.Close() },
+	))
+}
+""",
+    )
+    run_index(repo, offline=True, force_full=True, cache_dir=cache)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    store = IndexStore(paths.index_db)
+    try:
+        by_route = {
+            e["route_or_trigger"]: e["symbol_fqname"] for e in store.get_entrypoint_records()
+        }
+    finally:
+        store.close()
+    assert by_route["/api/close"] != "server.api.Client.Close"
