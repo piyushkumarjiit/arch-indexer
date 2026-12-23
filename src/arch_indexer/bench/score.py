@@ -819,7 +819,11 @@ def _is_steppable_flow(kf: Mapping[str, Any], ef: Mapping[str, Any]) -> bool:
         *(kf.get("steps") or ()),
     ]
     for r in req_steps:
-        rv = (r.get("node_id") or r.get("file") or r.get("symbol") or "") if isinstance(r, Mapping) else r
+        rv = (
+            (r.get("node_id") or r.get("file") or r.get("symbol") or "")
+            if isinstance(r, Mapping)
+            else r
+        )
         rs = str(rv).strip().lower()
         if rs and not any(rs in n or rs == f for n, f in zip(snodes, sfiles, strict=True)):
             return False
