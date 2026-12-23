@@ -12,8 +12,10 @@ import pytest
 
 from arch_indexer.bench.ui_bench import (
     FROZEN_TASK_IDS,
+    _exec_task,
     detect_box_overlaps,
     evaluate_visual_flows,
+    main as ui_bench_main,
     measure_viewer_load,
     run_ui_bench,
 )
@@ -65,23 +67,59 @@ def test_measure_viewer_load_console_error_and_budget() -> None:
         assert bad["console_errors"] == ["Uncaught ReferenceError"]
 
 
+def test_measure_viewer_load_removes_listeners_on_error() -> None:
+    page = MagicMock()
+    page.goto.side_effect = RuntimeError("navigation failed")
+    with pytest.raises(RuntimeError, match="navigation failed"):
+        measure_viewer_load(page, "file:///boom.html")
+    removed = [call.args[0] for call in page.remove_listener.call_args_list]
+    assert removed == ["console", "pageerror"]
+
+
+def _make_drawer_item(path: str, *, hops: int = 2, route_only: bool = False) -> MagicMock:
+    item = MagicMock()
+    path_loc = MagicMock()
+    path_loc.first.inner_text.return_value = path
+    hops_loc = MagicMock()
+    hops_loc.count.return_value = 1 if hops > 0 else 0
+    auth_loc = MagicMock()
+    auth_loc.count.return_value = 1 if route_only else 0
+
+    def sub_locator(sel: str, **kwargs: Any) -> MagicMock:
+        if "arch-flows-drawer-path" in sel:
+            return path_loc
+        if "arch-flows-drawer-hops" in sel:
+            return hops_loc
+        if "arch-flows-drawer-auth" in sel and kwargs.get("has_text") == "route only":
+            return auth_loc
+        return MagicMock()
+
+    item.locator.side_effect = sub_locator
+    return item
+
+
 def test_evaluate_visual_flows_threshold_and_empty() -> None:
     page = MagicMock()
     assert evaluate_visual_flows(page, [])["passed"] is True
 
-    item_loc = MagicMock()
-    item_loc.count.return_value = 1
-    item_loc.nth.return_value = item_loc
-    item_loc.locator.return_value.first.inner_text.return_value = "GET /items"
+    route_only_item = _make_drawer_item("GET /health", hops=0, route_only=True)
+    steppable_item = _make_drawer_item("GET /items", hops=2, route_only=False)
+    items_loc = MagicMock()
+    items_loc.count.return_value = 2
+    items_loc.nth.side_effect = lambda i: [route_only_item, steppable_item][i]
 
     drawer_loc = MagicMock()
     drawer_loc.count.return_value = 1
+    toggle_loc = MagicMock()
+    toggle_loc.first.count.return_value = 1
     banner_loc = MagicMock()
-    banner_loc.count.return_value = 1
+    banner_loc.count.return_value = 0
 
     def locator_dispatch(sel: str) -> MagicMock:
         if "flows-drawer-item" in sel:
-            return item_loc
+            return items_loc
+        if "flows-drawer-toggle" in sel:
+            return toggle_loc
         if "flows-drawer" in sel:
             return drawer_loc
         if "flow-banner" in sel:
@@ -91,11 +129,15 @@ def test_evaluate_visual_flows_threshold_and_empty() -> None:
     page.locator.side_effect = locator_dispatch
     steps = [{"node_id": "GET /items", "file": "app.py"}, {"node_id": "redis", "file": "app.py"}]
     key_flows = [{"id": "f1", "entry": "GET /items", "ends_at": "redis"}]
-    with patch("arch_indexer.bench.ui_bench.step_through_flow", return_value=steps):
+    with patch("arch_indexer.bench.ui_bench.step_through_flow", return_value=steps) as step_mock:
         res = evaluate_visual_flows(page, key_flows)
     assert res["matched"] == 1
     assert res["denominator"] == 1
     assert res["passed"] is True
+    toggle_loc.first.click.assert_not_called()
+    route_only_item.click.assert_not_called()
+    steppable_item.click.assert_called_once()
+    step_mock.assert_called_once_with(page)
 
     miss_flows = [
         {"id": "f1", "entry": "GET /items", "ends_at": "redis"},
@@ -106,6 +148,63 @@ def test_evaluate_visual_flows_threshold_and_empty() -> None:
     assert miss["matched"] == 1
     assert miss["pass_rate"] == 0.5
     assert miss["passed"] is False
+
+
+def test_exec_task_drill_drawer_and_step_flow() -> None:
+    page = MagicMock()
+    drill_btn = MagicMock()
+    drill_btn.first.count.return_value = 1
+    drawer_loc = MagicMock()
+    drawer_loc.count.return_value = 1
+    toggle_loc = MagicMock()
+    toggle_loc.first.count.return_value = 1
+    route_only_item = _make_drawer_item("GET /health", hops=0, route_only=True)
+    steppable_item = _make_drawer_item("GET /items", hops=2, route_only=False)
+    items_loc = MagicMock()
+    items_loc.count.return_value = 2
+    items_loc.nth.side_effect = lambda i: [route_only_item, steppable_item][i]
+    banner_loc = MagicMock()
+    banner_loc.count.return_value = 0
+
+    def locator_dispatch(sel: str) -> MagicMock:
+        if "arch-node-drill-btn" in sel:
+            return drill_btn
+        if "flows-drawer-item" in sel:
+            return items_loc
+        if "flows-drawer-toggle" in sel:
+            return toggle_loc
+        if "flows-drawer" in sel:
+            return drawer_loc
+        if "flow-banner" in sel:
+            return banner_loc
+        return MagicMock()
+
+    page.locator.side_effect = locator_dispatch
+
+    with (
+        patch("arch_indexer.bench.ui_bench.wait_layout_settled"),
+        patch("arch_indexer.bench.ui_bench.collect_card_boxes", return_value=[]),
+    ):
+        passed, _, _ = _exec_task(page, "drill_part_and_group")
+    assert passed is True
+    drill_btn.first.click.assert_called_once()
+
+    passed, _, _ = _exec_task(page, "search_flows_drawer")
+    assert passed is True
+    toggle_loc.first.click.assert_not_called()
+
+    steps = [{"node_id": "GET /items", "file": "app.py"}, {"node_id": "redis", "file": "app.py"}]
+    with patch("arch_indexer.bench.ui_bench.step_through_flow", return_value=steps) as step_mock:
+        passed, _, detail = _exec_task(page, "step_visual_flow")
+    assert passed is True
+    assert detail == "stepped=2"
+    steppable_item.click.assert_called_once()
+    step_mock.assert_called_once_with(page)
+
+
+def test_cli_main_missing_key_file_raises(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="key file not found"):
+        ui_bench_main([str(tmp_path), "--key-file", str(tmp_path / "missing.json")])
 
 
 def test_run_ui_bench_missing_viewer(tmp_path: Path) -> None:

@@ -95,14 +95,16 @@ def measure_viewer_load(
     on_pageerror = lambda exc: errors.append(str(exc))  # noqa: E731
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)
-    t0 = time.perf_counter()
-    page.goto(url)
-    page.wait_for_selector('[data-testid="overview-summary"]', timeout=15000)
-    wait_layout_settled(page)
-    paint_s = round(time.perf_counter() - t0, 4)
-    overlaps = detect_box_overlaps(collect_card_boxes(page))
-    page.remove_listener("console", on_console)
-    page.remove_listener("pageerror", on_pageerror)
+    try:
+        t0 = time.perf_counter()
+        page.goto(url)
+        page.wait_for_selector('[data-testid="overview-summary"]', timeout=15000)
+        wait_layout_settled(page)
+        paint_s = round(time.perf_counter() - t0, 4)
+        overlaps = detect_box_overlaps(collect_card_boxes(page))
+    finally:
+        page.remove_listener("console", on_console)
+        page.remove_listener("pageerror", on_pageerror)
     paint_ok = paint_s <= paint_budget_s
     return {
         "url": url,
@@ -136,6 +138,20 @@ def step_through_flow(page: Any, max_steps: int = 30) -> list[dict[str, str]]:
     return steps
 
 
+def _ensure_flows_drawer_open(page: Any) -> None:
+    if page.locator('[data-testid="flows-drawer"]').count() == 0:
+        toggle = page.locator('[data-testid="flows-drawer-toggle"]').first
+        if toggle.count():
+            toggle.click()
+    page.wait_for_selector('[data-testid="flows-drawer"]', timeout=5000)
+
+
+def _is_steppable_drawer_item(item: Any) -> bool:
+    if item.locator(".arch-flows-drawer-hops").count() == 0:
+        return False
+    return item.locator(".arch-flows-drawer-auth", has_text="route only").count() == 0
+
+
 def evaluate_visual_flows(
     page: Any, key_flows: list[dict[str, Any]], *, max_flows: int = 30
 ) -> dict[str, Any]:
@@ -143,21 +159,16 @@ def evaluate_visual_flows(
     scoped = [f for f in key_flows if _in_scope(f)]
     if not scoped:
         return {"matched": 0, "denominator": 0, "pass_rate": 1.0, "passed": True}
-    toggle = page.locator('[data-testid="flows-drawer-toggle"]').first
-    if toggle.count():
-        toggle.click()
-    page.wait_for_selector('[data-testid="flows-drawer"]', timeout=5000)
+    _ensure_flows_drawer_open(page)
     count = min(page.locator('[data-testid="flows-drawer-item"]').count(), max_flows)
     emitted: list[dict[str, Any]] = []
     for idx in range(count):
-        if page.locator('[data-testid="flows-drawer"]').count() == 0 and toggle.count():
-            toggle.click()
-            page.wait_for_selector('[data-testid="flows-drawer"]', timeout=5000)
+        _ensure_flows_drawer_open(page)
         item = page.locator('[data-testid="flows-drawer-item"]').nth(idx)
+        if not _is_steppable_drawer_item(item):
+            continue
         label = item.locator(".arch-flows-drawer-path").first.inner_text().strip()
         item.click()
-        if page.locator('[data-testid="flow-banner"]').count() == 0:
-            continue
         steps = step_through_flow(page)
         if steps:
             emitted.append({"entry_id": steps[0]["node_id"] or label, "steps": steps})
@@ -179,10 +190,10 @@ def _exec_task(page: Any, task_id: str) -> tuple[bool, int, str]:
         ov = detect_box_overlaps(collect_card_boxes(page))
         return len(ov) == 0, 1, f"overlaps={len(ov)}"
     if task_id == "drill_part_and_group":
-        card = page.locator(".arch-node-card.kind-service, .arch-node-card.kind-part").first
-        if card.count() == 0:
-            return False, 0, "no service/part card"
-        card.dblclick()
+        drill_btn = page.locator(".arch-node-card .arch-node-drill-btn").first
+        if drill_btn.count() == 0:
+            return False, 0, "no drillable part card"
+        drill_btn.click()
         page.wait_for_selector('[data-testid="part-bands"]', timeout=8000)
         wait_layout_settled(page)
         ov = detect_box_overlaps(collect_card_boxes(page))
@@ -196,22 +207,31 @@ def _exec_task(page: Any, task_id: str) -> tuple[bool, int, str]:
         insp.wait_for(state="visible", timeout=5000)
         return bool(insp.inner_text().strip()), 1, "inspector visible"
     if task_id == "search_flows_drawer":
-        page.locator('[data-testid="flows-drawer-toggle"]').first.click()
-        page.wait_for_selector('[data-testid="flows-drawer"]', timeout=5000)
+        _ensure_flows_drawer_open(page)
         page.locator('[data-testid="flows-search-input"]').fill("")
         cnt = page.locator('[data-testid="flows-drawer-item"]').count()
         return cnt >= 0, 2, f"drawer_items={cnt}"
     if task_id == "step_visual_flow":
         items = page.locator('[data-testid="flows-drawer-item"]')
-        if items.count() > 0:
-            items.first.click()
+        item_count = items.count()
+        if item_count > 0:
+            target = next(
+                (
+                    items.nth(i)
+                    for i in range(item_count)
+                    if _is_steppable_drawer_item(items.nth(i))
+                ),
+                None,
+            )
+            if target is None:
+                items.first.click()
+                return True, 1, "route-only item selected"
+            target.click()
         else:
             chip = page.locator(".arch-summary-flows .arch-chip").first
             if chip.count() == 0:
                 return True, 0, "no flows emitted"
             chip.click()
-        if page.locator('[data-testid="flow-banner"]').count() == 0:
-            return True, 1, "route-only item selected"
         steps = step_through_flow(page)
         return len(steps) >= 1, len(steps) + 1, f"stepped={len(steps)}"
     if task_id == "health_drawer":
@@ -317,11 +337,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paint-budget-s", type=float, default=DEFAULT_PAINT_BUDGET_MED_S)
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args(argv)
-    key_data = (
-        json.loads(args.key_file.read_text(encoding="utf-8"))
-        if args.key_file and args.key_file.is_file()
-        else None
-    )
+    key_data = None
+    if args.key_file is not None:
+        if not args.key_file.is_file():
+            raise FileNotFoundError(f"key file not found: {args.key_file}")
+        key_data = json.loads(args.key_file.read_text(encoding="utf-8"))
     res = run_ui_bench(
         args.repo, docs_dir=args.docs_dir, key_data=key_data, paint_budget_s=args.paint_budget_s
     )
