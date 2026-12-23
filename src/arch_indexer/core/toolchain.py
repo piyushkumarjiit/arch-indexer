@@ -454,10 +454,21 @@ def _maven_status(
     )
 
 
+# Closed allowlist of runtime executables ``_check_cli_runtime`` may spawn.
+_CLI_RUNTIME_ALLOWLIST = frozenset({"dotnet", "cargo"})
+
+
 def _check_cli_runtime(
     name: str, args: list[str], pattern: str, min_version: str, label: str
 ) -> RuntimeStatus:
     """Check a CLI runtime via ``shutil.which`` and compare its parsed version."""
+    if name not in _CLI_RUNTIME_ALLOWLIST:
+        return RuntimeStatus(
+            name=name,
+            available=False,
+            min_version=min_version,
+            message=f"{name} is not an allowlisted runtime executable",
+        )
     cmd = shutil.which(name)
     if not cmd:
         return RuntimeStatus(
@@ -467,7 +478,9 @@ def _check_cli_runtime(
             message=f"{name} executable not found in PATH",
         )
     try:
-        res = subprocess.run([cmd, *args], capture_output=True, text=True, check=False)
+        res = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv[0] is restricted by the closed _CLI_RUNTIME_ALLOWLIST; no shell  # noqa: E501
+            [cmd, *args], capture_output=True, text=True, check=False, shell=False
+        )
         raw = (res.stdout or res.stderr).strip()
         m = re.search(pattern, raw)
         if not m:

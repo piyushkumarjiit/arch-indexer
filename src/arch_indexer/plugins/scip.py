@@ -1346,6 +1346,10 @@ def ingest_scip(
         scip_path.unlink(missing_ok=True)
 
 
+# Closed allowlist of external SCIP indexer CLIs ``run_scip_tool_tier1`` may spawn.
+_TIER1_SCIP_TOOL_ALLOWLIST = frozenset({"scip-dotnet", "rust-analyzer"})
+
+
 def run_scip_tool_tier1(
     unit: IndexUnit,
     *,
@@ -1361,6 +1365,11 @@ def run_scip_tool_tier1(
     """Run an external SCIP CLI tool for Tier 1 indexing or return a FallbackSignal."""
     from arch_indexer.core.toolchain import check_host_runtimes, check_tool_status, get_cache_dir
 
+    if tool_name not in _TIER1_SCIP_TOOL_ALLOWLIST:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} is not an allowlisted SCIP tool; using Tier-2 tree-sitter",
+        )
     cache_dir = get_cache_dir(limits.get("cache_dir"))
     rt = check_host_runtimes(unit.root_dir).get(runtime_name)
     if rt is None or not rt.available:
@@ -1375,13 +1384,25 @@ def run_scip_tool_tier1(
             reason="tool_unavailable",
             message=f"{tool_name} is not installed; using Tier-2 tree-sitter",
         )
+    if Path(tool_status.install_path).name != tool_name:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} resolved to unexpected executable; using Tier-2 tree-sitter",
+        )
     scip_file = scip_output_path(limits.get("scip_tmp_dir"), unit, cache_dir)
     scip_file.unlink(missing_ok=True)
+    argv = cmd_builder(tool_status.install_path, scip_file)
+    if not argv or argv[0] != str(tool_status.install_path):
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} command does not start with its executable; using Tier-2",
+        )
     cwd_scip = work_dir / "index.scip"
     timeout = int(limits.get("unit_timeout_sec", 120))
     try:
-        proc = subprocess.run(
-            cmd_builder(tool_status.install_path, scip_file),
+        proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- argv[0] is the resolved executable of a tool in the closed _TIER1_SCIP_TOOL_ALLOWLIST; no shell  # noqa: E501
+            argv,
+            shell=False,
             cwd=str(work_dir),
             capture_output=True,
             text=True,
