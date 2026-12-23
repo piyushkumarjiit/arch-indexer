@@ -17,6 +17,7 @@ from arch_indexer.core.toolchain import (
     check_tool_status,
     format_status_report,
     get_toolchain_status,
+    ToolStatus,
     load_toolchain_manifest,
 )
 from arch_indexer.plugins.base import FallbackSignal
@@ -326,7 +327,14 @@ def test_doctor_reports_tier2_for_python_when_node_missing(tmp_path: Path) -> No
         ),
         patch(
             "arch_indexer.core.toolchain.check_tool_status",
-            return_value=type("T", (), {"installed": True, "version": "0.6.0", "install_path": Path("/tmp/scip-python"), "source": "cache", "managed": True, "message": "OK"})(),
+            return_value=ToolStatus(
+                name="scip-python",
+                package_or_tag="@sourcegraph/scip-python",
+                pinned_version="0.6.0",
+                installed=True,
+                install_path=Path("/tmp/scip-python"),
+                message="OK",
+            ),
         ),
     ):
         doc = run_doctor(tmp_path, cache_dir=tmp_path / "cache")
