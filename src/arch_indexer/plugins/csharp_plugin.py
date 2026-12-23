@@ -674,8 +674,10 @@ class CSharpPlugin(LanguagePlugin):
             member_types.update(symbol_context["csharp_member_types"])
         raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
 
-        for _srel, sib_src, sib_root in sibling_trees:
+        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for srel, sib_src, sib_root in sibling_trees:
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
+            sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
             raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
@@ -749,7 +751,7 @@ class CSharpPlugin(LanguagePlugin):
 
         global_prefixes, group_convs = _collect_global_route_conventions(
             self,
-            parsed_files,
+            [*parsed_files, *sibling_parsed],
             base_map,
             known_fqs,
             type_by_name,
@@ -803,7 +805,7 @@ class CSharpPlugin(LanguagePlugin):
                     tbody = tnode.child_by_field_name("body")
                     if tbody is not None:
                         group_prefix = _endpoint_group_prefix(
-                            tnode, tname, child_fq, src, base_map, group_convs
+                            tnode, tname, child_fq, src, base_map, group_convs, class_meta
                         )
                         for member in tbody.children:
                             if member.type != "method_declaration":
@@ -1587,7 +1589,7 @@ def _extract_controller_entrypoints(
     if global_prefixes:
         prefixed: list[str] = []
         for c_tmpl in class_routes:
-            if c_tmpl.startswith("~/"):
+            if c_tmpl.startswith(("~/", "/")):
                 prefixed.append(c_tmpl)
             else:
                 for g_pref in global_prefixes:
@@ -2187,9 +2189,16 @@ def _endpoint_group_prefix(
     src: bytes,
     base_map: dict[str, list[str]],
     group_convs: dict[str, tuple[str, bool]],
+    class_meta: dict[str, dict[str, Any]],
 ) -> str | None:
+    if class_meta.get(child_fq, {}).get("abstract"):
+        return None
     matched = next(
-        (group_convs[anc] for anc in _ancestors_bfs(child_fq, base_map) if anc in group_convs),
+        (
+            group_convs[anc]
+            for anc in _ancestors_bfs(child_fq, base_map)
+            if anc != child_fq and anc in group_convs
+        ),
         None,
     )
     if matched is None:
