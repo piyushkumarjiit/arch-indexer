@@ -517,6 +517,7 @@ def run_docs_generate(
                 model=judge_model,
                 base_url=judge_base_url,
                 timeout_s=timeout_s,
+                use_generic_env=False,
             )
             _validate_cross_family_judge(config.model, judge_config.model)
     except (LLMConfigError, ValueError) as exc:
@@ -554,6 +555,39 @@ def run_docs_generate(
         )
         return summary
 
+    def _finalize_ok(prefix_out: str = "") -> int:
+        final_payload: dict[str, Any] = {}
+        if judge_config is not None:
+            vc_out = io.StringIO()
+            try:
+                vc_rc, vc_payload = _run_verify_claims_stage(
+                    repo_path,
+                    writer_model=config.model,
+                    judge_config=judge_config,
+                    docs_dir=docs_dir,
+                    cache_dir=cache_dir,
+                    max_workers=max_workers,
+                    stdout=vc_out,
+                    stderr=stderr,
+                    judge_stats=judge_stats,
+                )
+            except (LLMRequestError, ValueError) as exc:
+                _write_summary()
+                stderr.write(f"Error during verify-claims stage: {exc}\n")
+                return EXIT_ERROR
+            if vc_rc != 0:
+                _write_summary()
+                return vc_rc
+            prefix_out += vc_out.getvalue()
+            final_payload["judge_llm_summary"] = judge_stats.to_dict()
+            final_payload["verify_claims"] = vc_payload
+        summary = _write_summary()
+        final_payload["llm_summary"] = summary
+        if prefix_out:
+            stdout.write(prefix_out)
+        stdout.write(json.dumps(final_payload, sort_keys=True) + "\n")
+        return EXIT_OK
+
     idx_rc = run_index(repo_path, offline=offline, docs_dir=docs_dir, cache_dir=cache_dir)
     if idx_rc not in (EXIT_OK, EXIT_DELTA_DETECTED):
         return idx_rc
@@ -589,9 +623,7 @@ def run_docs_generate(
         json.loads(cache_paths.work_plan_json.read_text(encoding="utf-8")).get("packets") or []
     )
     if not packets:
-        summary = _write_summary()
-        stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
-        return EXIT_OK
+        return _finalize_ok()
 
     drafts_dir = cache_paths.repo_cache_dir / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)
@@ -645,44 +677,7 @@ def run_docs_generate(
             err=asm_err,
         )
         if asm_rc == 0:
-            if judge_config is not None:
-                try:
-                    vc_rc, vc_payload = _run_verify_claims_stage(
-                        repo_path,
-                        writer_model=config.model,
-                        judge_config=judge_config,
-                        docs_dir=docs_dir,
-                        cache_dir=cache_dir,
-                        max_workers=max_workers,
-                        stdout=asm_out,
-                        stderr=stderr,
-                        judge_stats=judge_stats,
-                    )
-                except (LLMRequestError, ValueError) as exc:
-                    _write_summary()
-                    stderr.write(f"Error during verify-claims stage: {exc}\n")
-                    return EXIT_ERROR
-                if vc_rc != 0:
-                    _write_summary()
-                    return vc_rc
-                summary = _write_summary()
-                stdout.write(asm_out.getvalue())
-                stdout.write(
-                    json.dumps(
-                        {
-                            "llm_summary": summary,
-                            "judge_llm_summary": judge_stats.to_dict(),
-                            "verify_claims": vc_payload,
-                        },
-                        sort_keys=True,
-                    )
-                    + "\n"
-                )
-                return EXIT_OK
-            summary = _write_summary()
-            stdout.write(asm_out.getvalue())
-            stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
-            return EXIT_OK
+            return _finalize_ok(asm_out.getvalue())
         if asm_rc != 3 or attempt >= max_retries:
             _write_summary()
             stderr.write(asm_err.getvalue())

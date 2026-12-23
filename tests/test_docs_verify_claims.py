@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from arch_indexer import cli
+from arch_indexer.docs_llm import resolve_llm_config
 
 
 def _mock_server(handler_fn: Any) -> tuple[ThreadingHTTPServer, str]:
@@ -142,3 +143,144 @@ def test_docs_generate_verify_claims_gate_failure_returns_3(
     )
     assert rc == 3 and judge_calls
     assert "contradicted" in capsys.readouterr().err
+
+
+def test_docs_generate_verify_claims_rerun_empty_packets_still_verifies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / "app.py").write_text("def greet(x: str) -> str:\n    return x\n", encoding="utf-8")
+    verdict_mode = ["contradicted"]
+    judge_calls: list[str] = []
+
+    def _w(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert ":generateContent" in path
+        txt = _writer_reply(body["contents"][0]["parts"][0]["text"])
+        return 200, {"candidates": [{"content": {"parts": [{"text": txt}]}}]}
+
+    def _j(_p: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        key = (re.search(r"Verify claim ([^\n.]+)\.", body["messages"][-1]["content"]) or ["", ""])[
+            1
+        ]
+        judge_calls.append(key)
+        rep = json.dumps(
+            {"key": key, "verdict": verdict_mode[0], "evidence": "app.py:1", "note": ""}
+        )
+        return 200, {"choices": [{"message": {"content": rep}}]}
+
+    w_srv, w_url = _mock_server(_w)
+    j_srv, j_url = _mock_server(_j)
+    args = [
+        "docs",
+        "generate",
+        str(repo),
+        "--cache-dir",
+        str(cache_dir),
+        "--provider",
+        "gemini",
+        "--model",
+        "gemini-2.5-flash",
+        "--base-url",
+        w_url,
+        "--verify-claims",
+        "--judge-provider",
+        "openai",
+        "--judge-model",
+        "qwen2.5:14b",
+        "--judge-base-url",
+        j_url,
+    ]
+    try:
+        assert cli.main(args) == 3
+        first_calls = len(judge_calls)
+        assert first_calls > 0
+        capsys.readouterr()
+
+        # Re-run with no source changes (work-plan packets == []): must still verify and fail.
+        assert cli.main(args) == 3
+        assert len(judge_calls) > first_calls
+        capsys.readouterr()
+
+        # Re-run with passing judge on empty packets: must pass and emit verify_claims summary.
+        verdict_mode[0] = "supported"
+        assert cli.main(args) == 0
+        summary = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][-1])
+        assert summary["verify_claims"]["passed"] is True
+        assert "judge_llm_summary" in summary
+    finally:
+        for s in (w_srv, j_srv):
+            s.shutdown()
+            s.server_close()
+
+
+def test_docs_generate_verify_claims_ignores_writer_arch_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, cache_dir = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / "app.py").write_text("def greet(x: str) -> str:\n    return x\n", encoding="utf-8")
+    seen_judge_headers: list[tuple[str | None, str]] = []
+
+    def _w(_p: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        txt = _writer_reply(body["messages"][-1]["content"])
+        return 200, {"choices": [{"message": {"content": txt}}]}
+
+    class _JudgeHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or "{}")
+            seen_judge_headers.append((self.headers.get("x-api-key"), str(body.get("model") or "")))
+            key = (
+                re.search(r"Verify claim ([^\n.]+)\.", body["messages"][-1]["content"]) or ["", ""]
+            )[1]
+            rep = json.dumps({"key": key, "verdict": "supported", "evidence": "app.py:1", "note": ""})
+            data = json.dumps({"content": [{"text": rep}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    w_srv, w_url = _mock_server(_w)
+    j_srv = ThreadingHTTPServer(("127.0.0.1", 0), _JudgeHandler)
+    threading.Thread(target=j_srv.serve_forever, daemon=True).start()
+    j_url = f"http://{j_srv.server_address[0]}:{j_srv.server_address[1]}"
+
+    monkeypatch.setenv("ARCH_INDEXER_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("ARCH_INDEXER_LLM_BASE_URL", w_url)
+    monkeypatch.setenv("ARCH_INDEXER_LLM_API_KEY", "writer-secret-key")
+    monkeypatch.setenv("ARCH_INDEXER_LLM_MODEL", "qwen2.5:14b")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "judge-anthropic-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "judge-gemini-key")
+
+    try:
+        gem_cfg = resolve_llm_config(provider="gemini", use_generic_env=False)
+        assert gem_cfg.base_url == "https://generativelanguage.googleapis.com/v1beta"
+        assert gem_cfg.api_key == "judge-gemini-key"
+        assert gem_cfg.model != "qwen2.5:14b"
+
+        rc = cli.main(
+            [
+                "docs",
+                "generate",
+                str(repo),
+                "--cache-dir",
+                str(cache_dir),
+                "--verify-claims",
+                "--judge-provider",
+                "anthropic",
+                "--judge-base-url",
+                j_url,
+            ]
+        )
+        assert rc == 0
+        assert seen_judge_headers
+        assert all(key == "judge-anthropic-key" for key, _ in seen_judge_headers)
+        assert all(model != "qwen2.5:14b" for _, model in seen_judge_headers)
+    finally:
+        for s in (w_srv, j_srv):
+            s.shutdown()
+            s.server_close()
