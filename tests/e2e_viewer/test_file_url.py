@@ -327,6 +327,7 @@ def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
     from arch_indexer.core.bundle import export_bundle
     from arch_indexer.core.config import RepoCachePaths
     from arch_indexer.core.store import IndexStore
+    from arch_indexer.viewer.renderer import render_viewer_v2
 
     repo = tmp_path / "cov_demo"
     (repo / "web").mkdir(parents=True)
@@ -350,7 +351,12 @@ def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
     ]
     index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
     with IndexStore(index_db, read_only=True) as store:
-        export_bundle(repo, repo / "docs", graph, store=store)
+        bundle_result = export_bundle(repo, repo / "docs", graph, store=store)
+    # export_bundle only writes docs/arch/; the file:// viewer reads the overview embedded
+    # in flow-viewer.html, so re-render it from the fresh overview (as graph.py does).
+    (repo / "docs" / "flow-viewer.html").write_text(
+        render_viewer_v2(bundle_result["overview"]), encoding="utf-8"
+    )
 
     viewer_uri = (repo / "docs" / "flow-viewer.html").resolve().as_uri()
     errors: list[str] = []
