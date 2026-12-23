@@ -76,6 +76,41 @@ def test_measure_viewer_load_removes_listeners_on_error() -> None:
     assert removed == ["console", "pageerror"]
 
 
+def test_measure_viewer_load_ignores_only_optional_overlay_probe_404() -> None:
+    """The viewer's speculative live-overlay probe 404 is not a viewer error,
+    but a failed load of any required asset still is."""
+    listeners: dict[str, Any] = {}
+    page = MagicMock()
+    page.on.side_effect = lambda ev, fn: listeners.__setitem__(ev, fn)
+    failed = "Failed to load resource: the server responded with a status of 404 (Not found)"
+
+    def fake_goto(url: str) -> None:
+        listeners["console"](
+            MagicMock(
+                type="error",
+                text=failed,
+                location={"url": "http://127.0.0.1:1/arch/runtime-overlay.v1.json"},
+            )
+        )
+        if "broken" in url:
+            listeners["console"](
+                MagicMock(type="error", text=failed, location={"url": "http://127.0.0.1:1/app.js"})
+            )
+
+    page.goto.side_effect = fake_goto
+    with (
+        patch("arch_indexer.bench.ui_bench.wait_layout_settled"),
+        patch("arch_indexer.bench.ui_bench.collect_card_boxes", return_value=[]),
+    ):
+        ok = measure_viewer_load(page, "http://127.0.0.1:1/flow-viewer.html", paint_budget_s=5.0)
+        assert ok["console_errors"] == []
+        assert ok["passed"] is True
+
+        bad = measure_viewer_load(page, "http://127.0.0.1:1/broken.html", paint_budget_s=5.0)
+        assert bad["console_errors"] == [failed]
+        assert bad["passed"] is False
+
+
 def _make_drawer_item(path: str, *, hops: int = 2, route_only: bool = False) -> MagicMock:
     item = MagicMock()
     path_loc = MagicMock()

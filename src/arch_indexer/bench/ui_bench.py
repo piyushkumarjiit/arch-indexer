@@ -86,12 +86,35 @@ def collect_card_boxes(page: Any) -> list[dict[str, float]]:
     return list(page.evaluate(_BOXES_JS))
 
 
+# Endpoints the viewer probes speculatively and silently tolerates when absent
+# (e.g. the live runtime overlay is only served by ``serve --live``). The browser
+# still logs a "Failed to load resource" console error for these, which is not
+# a viewer defect.
+_OPTIONAL_PROBE_SUFFIXES: tuple[str, ...] = ("/arch/runtime-overlay.v1.json",)
+
+
+def _is_optional_probe_error(msg: Any) -> bool:
+    if not str(getattr(msg, "text", "")).startswith("Failed to load resource"):
+        return False
+    try:
+        loc = msg.location or {}
+    except Exception:
+        return False
+    url = str(loc.get("url", "") if isinstance(loc, dict) else "").split("?", 1)[0]
+    return url.endswith(_OPTIONAL_PROBE_SUFFIXES)
+
+
 def measure_viewer_load(
     page: Any, url: str, paint_budget_s: float = DEFAULT_PAINT_BUDGET_MED_S
 ) -> dict[str, Any]:
     """Load ``url``, record console/page errors, paint time, and ELK node overlaps."""
     errors: list[str] = []
-    on_console = lambda msg: errors.append(msg.text) if msg.type == "error" else None  # noqa: E731
+
+    def on_console(msg: Any) -> None:
+        if msg.type == "error" and not _is_optional_probe_error(msg):
+            errors.append(msg.text)
+
+
     on_pageerror = lambda exc: errors.append(str(exc))  # noqa: E731
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)
