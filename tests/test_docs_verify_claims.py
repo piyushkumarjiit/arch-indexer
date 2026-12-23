@@ -233,7 +233,9 @@ def test_docs_generate_verify_claims_ignores_writer_arch_env(
             key = (
                 re.search(r"Verify claim ([^\n.]+)\.", body["messages"][-1]["content"]) or ["", ""]
             )[1]
-            rep = json.dumps({"key": key, "verdict": "supported", "evidence": "app.py:1", "note": ""})
+            rep = json.dumps(
+                {"key": key, "verdict": "supported", "evidence": "app.py:1", "note": ""}
+            )
             data = json.dumps({"content": [{"text": rep}]}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
