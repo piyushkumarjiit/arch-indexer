@@ -114,7 +114,6 @@ def measure_viewer_load(
         if msg.type == "error" and not _is_optional_probe_error(msg):
             errors.append(msg.text)
 
-
     on_pageerror = lambda exc: errors.append(str(exc))  # noqa: E731
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)

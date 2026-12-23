@@ -15,9 +15,11 @@ from arch_indexer.bench.ui_bench import (
     _exec_task,
     detect_box_overlaps,
     evaluate_visual_flows,
-    main as ui_bench_main,
     measure_viewer_load,
     run_ui_bench,
+)
+from arch_indexer.bench.ui_bench import (
+    main as ui_bench_main,
 )
 from arch_indexer.cli import EXIT_DELTA_DETECTED, main
 from arch_indexer.viewer import has_viewer_v2_dist
