@@ -2621,7 +2621,7 @@ def _iife_is_boot_caller(
 
 
 def _enclosing_for_in_iterable(node: Node, var_name: str, source_bytes: bytes) -> str | None:
-    """Return the iterable identifier of the nearest enclosing ``for..of/in`` binding ``var_name``."""
+    """Return the iterable identifier of the nearest ``for..of/in`` binding ``var_name``."""
     cur = node.parent
     while cur is not None:
         if cur.type == "for_in_statement":
