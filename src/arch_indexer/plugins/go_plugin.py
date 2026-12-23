@@ -2626,6 +2626,7 @@ class GoPlugin(LanguagePlugin):
         has_net_http = "net/http" in imported_paths
         has_gorilla_mux = any("gorilla/mux" in p for p in imported_paths)
         has_cobra = any("spf13/cobra" in p for p in imported_paths)
+        cobra_cmd_runs: dict[str, str] = {}
         has_pocketbase = _has_pocketbase_import(imported_paths)
 
         seen_refs: set[tuple[str, int, int, str, str]] = set()
@@ -2747,22 +2748,18 @@ class GoPlugin(LanguagePlugin):
             head = parts[0]
             # 1. Local variable / parameter type binding
             if head in local_types:
-                base_type = local_types[head]
-                # Struct field chain: e.g. `s.db.Query` -> resolve `s`'s struct field `db`
-                if len(parts) >= 3 and (base_type, parts[1]) in struct_fields:
-                    field_type = struct_fields[(base_type, parts[1])]
-                    rest = ".".join(parts[2:])
-                    if (promoted := _resolve_promoted_method(field_type, rest)) is not None:
+                cur_type = local_types[head]
+                idx = 1
+                while idx < len(parts) - 1 and (cur_type, parts[idx]) in struct_fields:
+                    cur_type = struct_fields[(cur_type, parts[idx])]
+                    idx += 1
+                if idx < len(parts):
+                    rest = ".".join(parts[idx:])
+                    if (promoted := _resolve_promoted_method(cur_type, rest)) is not None:
                         return promoted
-                    cand = f"{field_type}.{rest}"
+                    cand = f"{cur_type}.{rest}"
                     return cand, cand in known_fqnames
-                if len(parts) >= 2:
-                    rest = ".".join(parts[1:])
-                    if (promoted := _resolve_promoted_method(base_type, rest)) is not None:
-                        return promoted
-                    cand = f"{base_type}.{rest}"
-                    return cand, cand in known_fqnames
-                return base_type, base_type in known_fqnames
+                return cur_type, cur_type in known_fqnames
 
             # 2. Method receiver field shortcut
             if recv_struct_fq and len(parts) >= 2 and (recv_struct_fq, head) in struct_fields:
@@ -2855,6 +2852,26 @@ class GoPlugin(LanguagePlugin):
                 return fn_txt.rsplit(".", 1)[-1], fq
             return None
 
+        def _single_call_in_func_literal(
+            func_lit: Node, local_types: dict[str, str], recv_struct_fq: str | None
+        ) -> tuple[str, str] | None:
+            body = func_lit.child_by_field_name("body")
+            stmts = [c for c in body.named_children if c.type != "comment"] if body else []
+            if len(stmts) != 1:
+                return None
+            expr: Node | None = None
+            if stmts[0].type == "expression_statement" and stmts[0].named_children:
+                expr = stmts[0].named_children[0]
+            elif stmts[0].type == "return_statement":
+                ret_exprs = [c for c in stmts[0].named_children if c.type != "comment"]
+                if len(ret_exprs) == 1 and ret_exprs[0].type == "expression_list":
+                    ret_exprs = [c for c in ret_exprs[0].named_children if c.type != "comment"]
+                if len(ret_exprs) == 1:
+                    expr = ret_exprs[0]
+            if expr is not None and expr.type == "call_expression":
+                return _indexed_callee(expr, local_types, recv_struct_fq)
+            return None
+
         def wrapped_handler(
             call_node: Node, local_types: dict[str, str], recv_struct_fq: str | None
         ) -> tuple[str, str] | None:
@@ -2864,8 +2881,12 @@ class GoPlugin(LanguagePlugin):
                     fq, is_int = resolve_fn_node(arg, local_types, recv_struct_fq)
                     if _is_indexed_callable(fq, is_int):
                         return txt.rsplit(".", 1)[-1], fq
-                elif arg.type == "call_expression" and (
-                    inner := wrapped_handler(arg, local_types, recv_struct_fq)
+                elif (
+                    arg.type == "call_expression"
+                    and (inner := wrapped_handler(arg, local_types, recv_struct_fq))
+                ) or (
+                    arg.type == "func_literal"
+                    and (inner := _single_call_in_func_literal(arg, local_types, recv_struct_fq))
                 ):
                     return inner
             return None
@@ -3211,6 +3232,36 @@ class GoPlugin(LanguagePlugin):
                         h_name, h_fq = resolve_handler(
                             run_node, enclosing_fq, local_types, recv_struct_fq
                         )
+                        if (
+                            h_fq is None
+                            and run_node is not None
+                            and run_node.type == "func_literal"
+                            and (
+                                inner := _single_call_in_func_literal(
+                                    run_node, local_types, recv_struct_fq
+                                )
+                            )
+                            is not None
+                        ):
+                            h_name, h_fq = inner
+                        if h_fq:
+                            cur = node.parent
+                            while cur is not None and cur.type in (
+                                "unary_expression",
+                                "expression_list",
+                            ):
+                                cur = cur.parent
+                            if cur is not None and cur.type in (
+                                "var_spec",
+                                "short_var_declaration",
+                            ):
+                                lhs = cur.child_by_field_name("name") or cur.child_by_field_name(
+                                    "left"
+                                )
+                                if lhs is not None:
+                                    var_name = _get_node_text(lhs, source_bytes).strip()
+                                    if var_name.isidentifier():
+                                        cobra_cmd_runs[var_name] = h_fq
                         add_ep(
                             {
                                 "kind": "cli",
@@ -3234,6 +3285,13 @@ class GoPlugin(LanguagePlugin):
                     line = node.start_point[0] + 1
                     col = node.start_point[1]
                     target_fq, is_internal = resolve_fn_node(fn_node, local_types, recv_struct_fq)
+                    if (
+                        enclosing_fq
+                        and has_cobra
+                        and fn_txt.endswith(".Execute")
+                        and (cmd_var := fn_txt[:-8]) in cobra_cmd_runs
+                    ):
+                        add_ref(cobra_cmd_runs[cmd_var], line, col, "call", "call")
                     role_target = (
                         fn_node.child_by_field_name("field") or fn_node
                         if fn_node.type == "selector_expression"
