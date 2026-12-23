@@ -121,3 +121,135 @@ def test_task_unwrap_method_return_and_parent_namespace(tmp_path: Path) -> None:
     conn.close()
     assert any(c["entrypoint"]["route_or_trigger"] == "/api/My/run" for c in work_chains)
     assert any(c["entrypoint"]["route_or_trigger"] == "/api/My/run" for c in ping_chains)
+
+
+def test_ext_method_rejects_incompatible_receiver_and_base(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
+    (repo / "Models.cs").write_text(
+        "namespace App;\n"
+        "public class Handle {}\n"
+        "public class User {}\n"
+        "public class Order {}\n"
+        "public static class Extensions {\n"
+        "    public static void Dispose(this Handle h) {}\n"
+        "    public static string ToDto(this User u) => \"\";\n"
+        "}\n"
+        "public class BaseService {\n"
+        "    public virtual void Dispose() {}\n"
+        "}\n"
+        "public class MyService : BaseService {\n"
+        "    public void Run(Order order, User user) {\n"
+        "        this.Dispose();\n"
+        "        base.ToDto();\n"
+        "        order.ToDto();\n"
+        "        user.ToDto();\n"
+        "    }\n"
+        "}\n"
+    )
+    (repo / "Program.cs").write_text(
+        "using App;\nvar svc = new MyService();\nsvc.Run(new Order(), new User());\n"
+    )
+    conn, dispose_chains = _reach_chains(repo, tmp_path / "cache", "App.Extensions.Dispose")
+    todto_lines = [
+        r["line"]
+        for r in conn.execute(
+            'SELECT line FROM "references" '
+            "WHERE symbol_fqname = 'App.Extensions.ToDto' AND ref_kind = 'call'"
+        ).fetchall()
+    ]
+    conn.close()
+    assert dispose_chains == []
+    assert todto_lines == [17]
+
+
+def test_ext_method_multiline_and_attributed_params(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "Infra").mkdir(parents=True)
+    (repo / "Web").mkdir(parents=True)
+    (repo / "Infra" / "Infra.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
+    (repo / "Web" / "Web.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk.Web"></Project>\n')
+    (repo / "Infra" / "Extensions.cs").write_text(
+        "using System.Diagnostics.CodeAnalysis;\n"
+        "using Microsoft.AspNetCore.Builder;\n"
+        "using Microsoft.Extensions.DependencyInjection;\n"
+        "namespace App.Infra;\n"
+        "public static class Extensions {\n"
+        "    public static void AddInfra(\n"
+        "        this IServiceCollection services) {}\n"
+        "    public static void UseInfra([NotNull] this WebApplication app) {}\n"
+        "}\n"
+    )
+    (repo / "Web" / "Program.cs").write_text(
+        "using App.Infra;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddInfra();\n"
+        "var app = builder.Build();\n"
+        "app.UseInfra();\n"
+    )
+    conn, add_chains = _reach_chains(repo, tmp_path / "cache", "App.Infra.Extensions.AddInfra")
+    use_chains = query_reach(conn, "App.Infra.Extensions.UseInfra").get("chains", [])
+    conn.close()
+    assert add_chains and use_chains
+
+
+def test_var_decl_this_base_and_conditional_access(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
+    (repo / "Services.cs").write_text(
+        "using System.Threading.Tasks;\n"
+        "namespace App;\n"
+        "public class Alpha { public void RunAlpha() {} }\n"
+        "public class Beta { public void RunBeta() {} }\n"
+        "public class Gamma { public void RunGamma() {} }\n"
+        "public class Holder { public Gamma GetGamma() => new Gamma(); }\n"
+        "public class BaseCtrl {\n"
+        "    protected Beta GetBeta() => new Beta();\n"
+        "}\n"
+        "public class ChildCtrl : BaseCtrl {\n"
+        "    private Task<Alpha> GetAlphaAsync() => Task.FromResult(new Alpha());\n"
+        "    public async Task Execute(Holder? holder) {\n"
+        "        var a = await this.GetAlphaAsync();\n"
+        "        a.RunAlpha();\n"
+        "        var b = base.GetBeta();\n"
+        "        b.RunBeta();\n"
+        "        var g = holder?.GetGamma();\n"
+        "        g?.RunGamma();\n"
+        "    }\n"
+        "}\n"
+    )
+    (repo / "Program.cs").write_text(
+        "using App;\nvar ctrl = new ChildCtrl();\nawait ctrl.Execute(new Holder());\n"
+    )
+    conn, alpha_chains = _reach_chains(repo, tmp_path / "cache", "App.Alpha.RunAlpha")
+    beta_chains = query_reach(conn, "App.Beta.RunBeta").get("chains", [])
+    gamma_chains = query_reach(conn, "App.Gamma.RunGamma").get("chains", [])
+    conn.close()
+    assert alpha_chains and beta_chains and gamma_chains
+
+
+def test_ctor_assignment_only_unwraps_null_coalescing(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
+    (repo / "Service.cs").write_text(
+        "namespace App;\n"
+        "public class Worker { public string Describe() => \"ok\"; }\n"
+        "public class BaseCoord { protected bool HasWorker; }\n"
+        "public class Coord : BaseCoord {\n"
+        "    public Coord(Worker? worker) {\n"
+        "        this.HasWorker = worker != null;\n"
+        "    }\n"
+        "    public void Check() { HasWorker.Describe(); }\n"
+        "}\n"
+    )
+    (repo / "Program.cs").write_text(
+        "using App;\nvar coord = new Coord(new Worker());\ncoord.Check();\n"
+    )
+    conn, chains = _reach_chains(repo, tmp_path / "cache", "App.Worker.Describe")
+    check_chains = query_reach(conn, "App.Coord.Check").get("chains", [])
+    conn.close()
+    assert check_chains
+    assert chains == []

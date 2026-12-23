@@ -1180,16 +1180,20 @@ def run_index(
     symbols_by_language.clear()
 
     csharp_member_types: dict[tuple[str, str], str] = {}
+    csharp_ext_methods: dict[str, list[tuple[str, str]]] = {}
     csharp_plugin = next(
         (p.plugin for p in unit_plans if p.plugin.name == "csharp" and p.action != "skip"),
         None,
     )
     if csharp_plugin is not None:
         raw_member_entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        raw_ext_entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
         for plan in unit_plans:
             if plan.plugin.name == "csharp":
-                raw_member_entries.extend(csharp_plugin.collect_member_types(plan.unit))  # type: ignore[attr-defined]
-        if raw_member_entries:
+                m_entries, e_entries = csharp_plugin.collect_unit_metadata(plan.unit)  # type: ignore[attr-defined]
+                raw_member_entries.extend(m_entries)
+                raw_ext_entries.extend(e_entries)
+        if raw_member_entries or raw_ext_entries:
             cs_fqs = fqnames_by_language.get("csharp", set())
             cs_type_by_name_sets: dict[str, set[str]] = {}
             for fq in cs_fqs:
@@ -1201,6 +1205,19 @@ def run_index(
                 csharp_member_types[(owner_fq, mname)] = csharp_plugin._resolve_base(  # type: ignore[attr-defined]
                     raw_type, ns, imp, ali, cs_fqs, cs_type_by_name
                 )
+            for mname, m_fq, raw_recv, _owner_fq, ns, imp, ali in raw_ext_entries:
+                if m_fq not in cs_fqs:
+                    continue
+                recv_fq = (
+                    csharp_plugin._resolve_base(  # type: ignore[attr-defined]
+                        raw_recv, ns, imp, ali, cs_fqs, cs_type_by_name
+                    )
+                    if raw_recv
+                    else ""
+                )
+                bucket = csharp_ext_methods.setdefault(mname, [])
+                if (recv_fq, m_fq) not in bucket:
+                    bucket.append((recv_fq, m_fq))
 
     symbol_context = {
         "fqnames": fqnames_by_language,
@@ -1214,6 +1231,7 @@ def run_index(
         "file_records": files_by_language,
         "scope_options": scope_options,
         "csharp_member_types": csharp_member_types,
+        "csharp_ext_methods": csharp_ext_methods,
         "unit_files": {
             plan.unit.unit_id: list(plan.unit.files)
             for plan in unit_plans

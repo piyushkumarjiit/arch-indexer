@@ -69,6 +69,7 @@ _MEDIATR_HANDLER_IFACES = frozenset(
 _MEDIATR_RECEIVERS = frozenset({"IMediator", "ISender", "IPublisher", "Mediator"})
 _MEDIATR_DISPATCH_METHODS = frozenset({"Send", "Publish", "CreateStream"})
 _MEDIATR_DISPATCH_BYTES = tuple(m.encode() for m in _MEDIATR_DISPATCH_METHODS)
+_EXT_METHOD_MARKER_RE = re.compile(rb"\(\s*(?:\[[^\]]*\]\s*)*this\s+")
 _MINIMAL_MAP_VERBS = {
     "MapGet": "GET",
     "MapPost": "POST",
@@ -198,6 +199,18 @@ def _unwrap_task_type(raw: str) -> str:
         if s.startswith(prefix) and s.endswith(">"):
             return s[len(prefix) : -1].strip().rstrip("?")
     return s
+
+
+def _split_member_access(node: Node, src: bytes) -> tuple[str, Node | None]:
+    """Return ``(receiver_text, member_name_node)`` for member/conditional access."""
+    if node.type == "member_access_expression":
+        return (
+            _text(node.child_by_field_name("expression"), src).strip(),
+            node.child_by_field_name("name"),
+        )
+    recv = _text(node.child_by_field_name("condition"), src).strip()
+    bind = next((c for c in node.named_children if c.type == "member_binding_expression"), None)
+    return recv, (bind.child_by_field_name("name") if bind is not None else None)
 
 
 def _global_statements(root: Node, src: bytes) -> list[Node]:
@@ -560,19 +573,71 @@ class CSharpPlugin(LanguagePlugin):
                                 )
         return entries
 
-    def collect_member_types(
+    def _collect_tree_extension_methods(
+        self, root_node: Node, src: bytes
+    ) -> list[tuple[str, str, str, str, str, list[str], dict[str, str]]]:
+        """Collect `(mname, m_fq, raw_recv, owner_fq, ns, imports, aliases)` for extension methods."""
+        if not _EXT_METHOD_MARKER_RE.search(src):
+            return []
+        entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
+        imported_ns, aliases = self._collect_usings_only(root_node, src)
+        for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
+            body = tnode.child_by_field_name("body")
+            for member in body.children if body is not None else ():
+                if member.type != "method_declaration":
+                    continue
+                plist = member.child_by_field_name("parameters")
+                p0 = (
+                    next((p for p in plist.named_children if p.type == "parameter"), None)
+                    if plist
+                    else None
+                )
+                if p0 is None or not any(
+                    c.type == "modifier" and _text(c, src).strip() == "this" for c in p0.children
+                ):
+                    continue
+                mname = _text(member.child_by_field_name("name"), src).strip()
+                raw_recv = _strip_generics(_text(p0.child_by_field_name("type"), src)).rstrip("?")
+                if raw_recv == "var":
+                    raw_recv = ""
+                if mname:
+                    entries.append(
+                        (
+                            mname,
+                            f"{child_fq}.{mname}",
+                            raw_recv,
+                            child_fq,
+                            current_ns,
+                            imported_ns,
+                            aliases,
+                        )
+                    )
+        return entries
+
+    def collect_unit_metadata(
         self, unit: IndexUnit
-    ) -> list[tuple[str, str, str, str, list[str], dict[str, str]]]:
-        """Extract accessible property/field raw type entries across all files in ``unit``."""
-        entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+    ) -> tuple[
+        list[tuple[str, str, str, str, list[str], dict[str, str]]],
+        list[tuple[str, str, str, str, str, list[str], dict[str, str]]],
+    ]:
+        """Extract member types and extension methods across all files in ``unit``."""
+        member_entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        ext_entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
         for full_path in unit.files:
             try:
                 src = full_path.read_bytes()
             except OSError:
                 continue
             tree = self._parser.parse(src)
-            entries.extend(self._collect_tree_member_types(tree.root_node, src))
-        return entries
+            member_entries.extend(self._collect_tree_member_types(tree.root_node, src))
+            ext_entries.extend(self._collect_tree_extension_methods(tree.root_node, src))
+        return member_entries, ext_entries
+
+    def collect_member_types(
+        self, unit: IndexUnit
+    ) -> list[tuple[str, str, str, str, list[str], dict[str, str]]]:
+        """Extract accessible property/field raw type entries across all files in ``unit``."""
+        return self.collect_unit_metadata(unit)[0]
 
     def index_unit_tier1(
         self, unit: IndexUnit, limits: dict[str, Any], *args: Any, **kwargs: Any
@@ -807,33 +872,41 @@ class CSharpPlugin(LanguagePlugin):
             tok in rsrc for _, rsrc, *_ in parsed_files for tok in _MEDIATR_DISPATCH_BYTES
         )
         mediatr_markers = (b"IRequestHandler", b"INotificationHandler", b"IStreamRequestHandler")
-        markers = (*(mediatr_markers if need_mediatr else ()), b"(this ")
-        extra_trees = self._extra_unit_trees(
-            repo_root, parsed_files, sibling_parsed, symbol_context, known_type_fqs, markers
-        )
-        all_trees = [
-            (rnode, rsrc, imp, ali)
-            for _r, rsrc, rnode, imp, ali in (*parsed_files, *sibling_parsed)
-        ] + extra_trees
         mediatr_handlers: dict[str, list[str]] = {}
+        if need_mediatr:
+            extra_trees = self._extra_unit_trees(
+                repo_root,
+                parsed_files,
+                sibling_parsed,
+                symbol_context,
+                known_type_fqs,
+                mediatr_markers,
+            )
+            all_trees = [
+                (rnode, rsrc, imp, ali)
+                for _r, rsrc, rnode, imp, ali in (*parsed_files, *sibling_parsed)
+            ] + extra_trees
+            for rnode, rsrc, imp, ali in all_trees:
+                if any(m in rsrc for m in mediatr_markers):
+                    self._collect_mediatr_handlers(
+                        rnode,
+                        rsrc,
+                        imp,
+                        ali,
+                        known_fqs,
+                        known_type_fqs,
+                        type_by_name,
+                        methods_by_type,
+                        base_map,
+                        mediatr_handlers,
+                    )
         ext_methods: dict[str, list[tuple[str, str]]] = {}
-        for rnode, rsrc, imp, ali in all_trees:
-            if need_mediatr and any(m in rsrc for m in mediatr_markers):
-                self._collect_mediatr_handlers(
-                    rnode,
-                    rsrc,
-                    imp,
-                    ali,
-                    known_fqs,
-                    known_type_fqs,
-                    type_by_name,
-                    methods_by_type,
-                    base_map,
-                    mediatr_handlers,
-                )
-            if b"(this " in rsrc:
+        if symbol_context and "csharp_ext_methods" in symbol_context:
+            ext_methods = symbol_context["csharp_ext_methods"]
+        else:
+            for _r, rsrc, rnode, _imp, _ali in (*parsed_files, *sibling_parsed):
                 self._collect_extension_methods(
-                    rnode, rsrc, imp, ali, known_fqs, known_type_fqs, type_by_name, ext_methods
+                    rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
 
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
@@ -1159,46 +1232,36 @@ class CSharpPlugin(LanguagePlugin):
         self,
         root_node: Node,
         src: bytes,
-        imported_ns: list[str],
-        aliases: dict[str, str],
         known_fqs: set[str],
         known_type_fqs: set[str],
         type_by_name: dict[str, list[str]],
         ext_methods: dict[str, list[tuple[str, str]]],
     ) -> None:
         """Map extension method names to ``(receiver_type_fq, method_fq)`` pairs."""
-        for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
-            body = tnode.child_by_field_name("body")
-            for member in body.children if body is not None else ():
-                if member.type != "method_declaration":
-                    continue
-                plist = member.child_by_field_name("parameters")
-                p0 = (
-                    next((p for p in plist.named_children if p.type == "parameter"), None)
-                    if plist
-                    else None
-                )
-                if p0 is None or not any(
-                    c.type == "modifier" and _text(c, src).strip() == "this" for c in p0.children
-                ):
-                    continue
-                mname = _text(member.child_by_field_name("name"), src).strip()
-                m_fq = f"{child_fq}.{mname}"
-                if not mname or m_fq not in known_fqs:
-                    continue
-                recv_fq = self._resolve_type_in_scope(
-                    _text(p0.child_by_field_name("type"), src),
-                    child_fq,
-                    current_ns,
-                    imported_ns,
-                    aliases,
-                    known_fqs,
-                    type_by_name,
-                    known_type_fqs,
-                )
-                bucket = ext_methods.setdefault(mname, [])
-                if (recv_fq, m_fq) not in bucket:
-                    bucket.append((recv_fq, m_fq))
+        for (
+            mname,
+            m_fq,
+            raw_recv,
+            child_fq,
+            current_ns,
+            imported_ns,
+            aliases,
+        ) in self._collect_tree_extension_methods(root_node, src):
+            if m_fq not in known_fqs:
+                continue
+            recv_fq = self._resolve_type_in_scope(
+                raw_recv,
+                child_fq,
+                current_ns,
+                imported_ns,
+                aliases,
+                known_fqs,
+                type_by_name,
+                known_type_fqs,
+            )
+            bucket = ext_methods.setdefault(mname, [])
+            if (recv_fq, m_fq) not in bucket:
+                bucket.append((recv_fq, m_fq))
 
     @staticmethod
     def _resolve_base(
@@ -1297,17 +1360,21 @@ class CSharpPlugin(LanguagePlugin):
 
     @staticmethod
     def _lookup_member_type(
-        start_type: str,
+        start_type: str | Iterable[str],
         member_name: str,
         member_types: dict[tuple[str, str], str],
         base_map: dict[str, list[str]],
         res_type: Any,
         known_fqs: set[str],
     ) -> str:
-        for anc in _ancestors_bfs(start_type, base_map):
-            hit = member_types.get((anc, member_name))
-            if hit:
-                return hit if hit in known_fqs else res_type(hit)
+        starts = [start_type] if isinstance(start_type, str) else list(start_type)
+        for st in starts:
+            if not st:
+                continue
+            for anc in _ancestors_bfs(st, base_map):
+                hit = member_types.get((anc, member_name))
+                if hit:
+                    return hit if hit in known_fqs else res_type(hit)
         return ""
 
     @staticmethod
@@ -1362,15 +1429,19 @@ class CSharpPlugin(LanguagePlugin):
                 )
             elif not declared and val is not None and val.type == "invocation_expression":
                 fn = val.child_by_field_name("function")
+                recv_txt = ""
+                name_node: Node | None = None
+                if fn is not None and fn.type in (
+                    "member_access_expression",
+                    "conditional_access_expression",
+                ):
+                    recv_txt, name_node = _split_member_access(fn, src)
                 gnode = (
                     fn
                     if fn is not None and fn.type == "generic_name"
                     else (
-                        fn.child_by_field_name("name")
-                        if fn is not None
-                        and fn.type == "member_access_expression"
-                        and fn.child_by_field_name("name") is not None
-                        and fn.child_by_field_name("name").type == "generic_name"
+                        name_node
+                        if name_node is not None and name_node.type == "generic_name"
                         else None
                     )
                 )
@@ -1402,19 +1473,20 @@ class CSharpPlugin(LanguagePlugin):
                         "member_access_expression",
                         "conditional_access_expression",
                     ):
-                        recv_t = CSharpPlugin._resolve_receiver_chain(
-                            _text(
-                                fn.child_by_field_name("expression")
-                                or fn.child_by_field_name("condition"),
-                                src,
-                            ),
-                            env,
-                            member_types,
-                            base_map,
-                            res_type,
-                            known_fqs,
-                        )
-                        mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
+                        if recv_txt == "base":
+                            recv_t: str | list[str] = base_map.get(owner_fq, []) if owner_fq else []
+                        elif recv_txt == "this":
+                            recv_t = owner_fq
+                        else:
+                            recv_t = CSharpPlugin._resolve_receiver_chain(
+                                recv_txt,
+                                env,
+                                member_types,
+                                base_map,
+                                res_type,
+                                known_fqs,
+                            )
+                        mname = _strip_generics(_text(name_node, src))
                         if recv_t and mname:
                             vtype = CSharpPlugin._lookup_member_type(
                                 recv_t, mname, member_types, base_map, res_type, known_fqs
@@ -1546,6 +1618,7 @@ class CSharpPlugin(LanguagePlugin):
                             if (
                                 rhs is not None
                                 and rhs.type == "binary_expression"
+                                and _text(rhs.child_by_field_name("operator"), src).strip() == "??"
                                 and rhs.named_children
                             ):
                                 rhs = rhs.child_by_field_name("left") or rhs.named_children[0]
@@ -1662,20 +1735,8 @@ class CSharpPlugin(LanguagePlugin):
                     "member_access_expression",
                     "conditional_access_expression",
                 ):
-                    if fn.type == "member_access_expression":
-                        recv_txt = _text(fn.child_by_field_name("expression"), src).strip()
-                        m_name = _strip_generics(_text(fn.child_by_field_name("name"), src))
-                    else:
-                        recv_txt = _text(fn.child_by_field_name("condition"), src).strip()
-                        bind = next(
-                            (c for c in fn.named_children if c.type == "member_binding_expression"),
-                            None,
-                        )
-                        m_name = (
-                            _strip_generics(_text(bind.child_by_field_name("name"), src))
-                            if bind
-                            else ""
-                        )
+                    recv_txt, name_node = _split_member_access(fn, src)
+                    m_name = _strip_generics(_text(name_node, src))
                     if recv_txt == "base":
                         start_types: str | list[str] = base_map.get(type_fq, [])
                     elif recv_txt == "this":
@@ -1725,14 +1786,19 @@ class CSharpPlugin(LanguagePlugin):
                                                 "ref_role": "mediatr_dispatch",
                                             }
                                         )
-                    if not target_fq and ext_methods and m_name in ext_methods:
+                    if (
+                        not target_fq
+                        and recv_txt != "base"
+                        and ext_methods
+                        and m_name in ext_methods
+                    ):
                         cands = ext_methods[m_name]
                         if isinstance(start_types, str) and start_types:
                             ancs = set(_ancestors_bfs(start_types, base_map))
                             matched = [mfq for rfq, mfq in cands if rfq in ancs]
                             if len(matched) == 1:
                                 target_fq = matched[0]
-                            elif not matched and len(cands) == 1:
+                            elif not matched and len(cands) == 1 and cands[0][0] not in known_fqs:
                                 target_fq = cands[0][1]
                         elif len(cands) == 1:
                             target_fq = cands[0][1]
