@@ -228,12 +228,16 @@ def _norm_mod(target: str | None) -> str:
 
 def _canonical_candidates(canonical: str) -> frozenset[str]:
     c = (canonical or "").strip().lower()
+    if c.endswith(":*"):
+        c = c[:-2]
     if c in _CANONICAL_ALIASES:
         return _CANONICAL_ALIASES[c]
     if c.startswith("ext:host:"):
-        return frozenset({c, f"ext:{c[9:]}", c[9:]})
+        host = c[9:]
+        return frozenset({c, f"ext:{host}", host})
     if c.startswith("ext:"):
-        return frozenset({c, f"ext:host:{c[4:]}", c[4:]})
+        host = c[4:]
+        return frozenset({c, f"ext:host:{host}", host})
     return frozenset({c, c.replace("_", "-")})
 
 
@@ -263,9 +267,16 @@ def _load_emitted(db_path: Path | None) -> tuple[list[dict[str, Any]], list[dict
     return http, other
 
 
-def _score_http_routes(
-    key_routes: list[dict[str, Any]], emitted_routes: list[dict[str, Any]]
-) -> dict[str, Any]:
+def _handler_matches(kr: dict[str, Any], er: dict[str, Any]) -> bool:
+    return _symbols_match(kr.get("handler_symbol"), er["_s"]) or _synthetic_handler_match(kr, er)
+
+
+def _match_http_routes(
+    key_routes: list[dict[str, Any]],
+    emitted_routes: list[dict[str, Any]],
+    *,
+    method_path_only: bool = False,
+) -> tuple[dict[str, Any], int, int]:
     deduped, seen = [], set()
     out_of_scope = []
     for r in key_routes:
@@ -294,12 +305,11 @@ def _score_http_routes(
             if exact
             else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
         )
-        return m_ok and (
-            _symbols_match(kr.get("handler_symbol"), er["_s"]) or _synthetic_handler_match(kr, er)
-        )
+        return m_ok and (method_path_only or _handler_matches(kr, er))
 
     mk: set[int] = set()
     me: set[int] = set()
+    matched_pairs: list[tuple[int, int]] = []
     for exact in (True, False):
         for ki, kr in enumerate(deduped):
             if ki in mk:
@@ -308,6 +318,7 @@ def _score_http_routes(
                 if ei not in me and _route_match(kr, er, exact):
                     mk.add(ki)
                     me.add(ei)
+                    matched_pairs.append((ki, ei))
                     break
     neutral = {
         ei
@@ -318,7 +329,21 @@ def _score_http_routes(
             or any(_route_match(kr, er, False) for kr in out_of_scope)
         )
     }
-    return _pr(len(mk), len(emitted) - len(me) - len(neutral), len(deduped) - len(mk))
+    handler_matched = sum(
+        1 for ki, ei in matched_pairs if _handler_matches(deduped[ki], emitted[ei])
+    )
+    pr = _pr(len(mk), len(emitted) - len(me) - len(neutral), len(deduped) - len(mk))
+    return pr, handler_matched, len(matched_pairs)
+
+
+def _score_http_routes(
+    key_routes: list[dict[str, Any]],
+    emitted_routes: list[dict[str, Any]],
+    *,
+    method_path_only: bool = False,
+) -> dict[str, Any]:
+    pr, _, _ = _match_http_routes(key_routes, emitted_routes, method_path_only=method_path_only)
+    return pr
 
 
 _ENTRYPOINT_KIND_ALIASES = {"management_command": "cli"}
@@ -539,21 +564,25 @@ def score_repo(
     ex = key_data.get("exhaustive") or {}
     audit_scores, unadj = _score_audit(key_data, audit_payload)
     changelog = key_data.get("key_changelog", [])
-    http_scores = _score_http_routes(key_data.get("http_routes", []), eroutes)
+    key_routes = key_data.get("http_routes", [])
+    http_scores, _, _ = _match_http_routes(key_routes, eroutes, method_path_only=False)
+    http_mp_scores, handler_matched, handler_total = _match_http_routes(
+        key_routes, eroutes, method_path_only=True
+    )
+    handler_accuracy = round(handler_matched / handler_total, 4) if handler_total > 0 else None
     raw_diags = graph.get("coverage_diagnostics")
     http_diags = [
         d
         for d in (raw_diags if isinstance(raw_diags, (list, tuple)) else ())
         if isinstance(d, Mapping) and d.get("reason") != "file_scan_skipped"
     ]
-    silent_miss = (
-        (http_scores["tp"] + http_scores["fn"]) > 0
-        and http_scores["recall"] < 0.50
-        and len(http_diags) == 0
-    )
+    low_http_recall = (http_scores["tp"] + http_scores["fn"]) > 0 and http_scores["recall"] < 0.50
+    silent_miss = low_http_recall and len(http_diags) == 0
+    diagnosed_miss = low_http_recall and len(http_diags) > 0
     return {
         "scores": {
             "http_routes": http_scores,
+            "http_routes_method_path_only": http_mp_scores,
             "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
             "data_stores": _score_boundaries(
                 key_data.get("data_stores", []),
@@ -569,10 +598,119 @@ def score_repo(
             ),
             "audit_hygiene": audit_scores,
         },
+        "handler_accuracy": handler_accuracy,
+        "handler_accuracy_counts": {"matched": handler_matched, "total": handler_total},
         "negative_controls": _check_neg_controls(
             key_data.get("negative_controls", []), audit_payload
         ),
         "unadjudicated_count": unadj,
         "key_changelog_count": len(changelog) if isinstance(changelog, list) else 0,
         "silent_miss": silent_miss,
+        "diagnosed_miss": diagnosed_miss,
+    }
+
+
+SCORE_CATEGORIES: tuple[str, ...] = (
+    "http_routes",
+    "http_routes_method_path_only",
+    "entrypoints",
+    "data_stores",
+    "external_sinks",
+    "audit_hygiene",
+)
+
+
+def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute micro and macro totals across repos, excluding empty categories from macro."""
+    categories: dict[str, dict[str, Any]] = {}
+    for cat in SCORE_CATEGORIES:
+        r_tp = r_fn = p_tp = p_fp = 0
+        macro_recalls: list[float] = []
+        macro_precisions: list[float] = []
+        for repo in results.values():
+            scores = repo.get("scores")
+            if not isinstance(scores, Mapping):
+                continue
+            s = scores.get(cat)
+            if not isinstance(s, Mapping):
+                continue
+            tp, fp, fn = int(s.get("tp") or 0), int(s.get("fp") or 0), int(s.get("fn") or 0)
+            r_tp += tp
+            r_fn += fn
+            if s.get("precision") is not None:
+                p_tp += tp
+                p_fp += fp
+            non_empty_recall = (tp + fp) > 0 if cat == "audit_hygiene" else (tp + fn) > 0
+            if non_empty_recall and isinstance(s.get("recall"), (int, float)):
+                macro_recalls.append(float(s["recall"]))
+            if (
+                s.get("precision") is not None
+                and isinstance(s.get("precision"), (int, float))
+                and ((tp + fn) > 0 or (tp + fp) > 0)
+            ):
+                macro_precisions.append(float(s["precision"]))
+
+        r_denom = (r_tp + p_fp) if cat == "audit_hygiene" else (r_tp + r_fn)
+        categories[cat] = {
+            "tp": r_tp,
+            "fp": p_fp,
+            "fn": r_fn,
+            "micro_recall": round(r_tp / r_denom, 4) if r_denom > 0 else None,
+            "micro_precision": round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None,
+            "macro_recall": (
+                round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
+            ),
+            "macro_precision": (
+                round(sum(macro_precisions) / len(macro_precisions), 4)
+                if macro_precisions
+                else None
+            ),
+            "repos_scored_recall": len(macro_recalls),
+            "repos_scored_precision": len(macro_precisions),
+        }
+
+    h_matched = h_total = 0
+    macro_ha: list[float] = []
+    reach_passed = reach_total = 0
+    macro_reach: list[float] = []
+    for repo in results.values():
+        ha = repo.get("handler_accuracy")
+        if isinstance(ha, (int, float)):
+            macro_ha.append(float(ha))
+        hac = repo.get("handler_accuracy_counts")
+        if isinstance(hac, Mapping):
+            h_matched += int(hac.get("matched") or 0)
+            h_total += int(hac.get("total") or 0)
+        reach = repo.get("reach")
+        if isinstance(reach, Mapping) and int(reach.get("queries_total") or 0) > 0:
+            qt = int(reach["queries_total"])
+            qp = int(reach.get("queries_passed") or 0)
+            reach_total += qt
+            reach_passed += qp
+            macro_reach.append(qp / qt)
+
+    return {
+        "categories": categories,
+        "handler_accuracy": {
+            "matched": h_matched,
+            "total": h_total,
+            "micro": round(h_matched / h_total, 4) if h_total > 0 else None,
+            "macro": round(sum(macro_ha) / len(macro_ha), 4) if macro_ha else None,
+            "repos_scored": len(macro_ha),
+        },
+        "reach": {
+            "passed": reach_passed,
+            "total": reach_total,
+            "micro_recall": round(reach_passed / reach_total, 4) if reach_total > 0 else None,
+            "macro_recall": (
+                round(sum(macro_reach) / len(macro_reach), 4) if macro_reach else None
+            ),
+            "repos_scored": len(macro_reach),
+        },
+        "coverage": {
+            "silent_miss_count": sum(1 for r in results.values() if r.get("silent_miss") is True),
+            "diagnosed_miss_count": sum(
+                1 for r in results.values() if r.get("diagnosed_miss") is True
+            ),
+        },
     }

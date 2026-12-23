@@ -22,7 +22,7 @@ from typing import Any
 from arch_indexer.bench.compare import compare_runs
 from arch_indexer.bench.fetch import VALID_TRACKS, CorpusEntry, fetch_repo, load_corpus
 from arch_indexer.bench.reach_bench import benchmark_reach
-from arch_indexer.bench.score import score_repo, verify_key_sha256
+from arch_indexer.bench.score import compute_totals, score_repo, verify_key_sha256
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.source_scope import is_test_path, is_tool_config_file
 from arch_indexer.core.store import IndexStore
@@ -630,6 +630,7 @@ def run_benchmark(
         },
         "key_changelog_total": key_changelog_total,
         "repos": results,
+        "totals": compute_totals(results),
         "summary": {
             "total": len(results),
             "passed": passed_count,

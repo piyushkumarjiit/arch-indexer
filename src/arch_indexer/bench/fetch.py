@@ -20,7 +20,9 @@ VALID_TRACKS = frozenset(
         "holdout_v2",
         "holdout_csharp",
         "holdout_v3a",
+        "holdout_v3a_rust",
         "holdout_v3b",
+        "holdout_v3c",
         "holdout_v3_wild",
     }
 )
