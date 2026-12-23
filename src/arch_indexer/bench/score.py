@@ -16,6 +16,9 @@ General scoring conventions (never repo-specific):
   ``email``, ``cache``, ``vector_store``) map to scorer canonicals.
 - ``not_dead_module`` targets (``mod:<dotted.path>``) normalize ``.`` and ``/``
   separators when matching emitted ``dead_modules``.
+- Local OS primitives (``env``, ``filesystem``, ``stdout``, ``subprocess``,
+  ``libc:*``, ...; see ``LOCAL_OS_PRIMITIVES``) are never external sinks: on
+  both key and emitted sides they are scored as ``local_os_primitives``.
 """
 
 from __future__ import annotations
