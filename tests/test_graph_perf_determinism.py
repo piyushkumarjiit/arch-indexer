@@ -216,7 +216,8 @@ def test_unchanged_fastpath_invalidation_and_doc_state_persistence(tmp_path: Pat
     arch_md = docs / doc_name
     arch_md.write_text(
         "# Architecture\n\n## System Overview\n\n"
-        "<!-- AUTO-DIAGRAM:sys:START -->\n```mermaid\ngraph TD\n  A-->B\n```\n<!-- AUTO-DIAGRAM:sys:END -->\n",
+        "<!-- AUTO-DIAGRAM:sys:START -->\n```mermaid\ngraph TD\n  A-->B\n```\n"
+        "<!-- AUTO-DIAGRAM:sys:END -->\n",
         encoding="utf-8",
     )
     run_index(repo, offline=True, cache_dir=cache, docs_dir="docs", viewer="none")
