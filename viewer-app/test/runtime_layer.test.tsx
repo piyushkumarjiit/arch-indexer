@@ -702,5 +702,134 @@ describe("Slice 7 Runtime layer and TraceReplay", () => {
       );
     });
     expect(container.querySelector('[data-testid="live-errors-pill"]')).toBeNull();
+
+    // Re-introducing errors after an error-free interval must keep the popover closed.
+    await act(async () => {
+      root!.render(
+        <RuntimeLayerControls runtime={multiErrRuntime} overview={overview} runtimeLayerActive activeTraceId={null} onLoadRuntime={() => {}} onStartTrace={onStartTrace} onClearRuntime={() => {}} />,
+      );
+    });
+    expect(container.querySelector('[data-testid="live-errors-pill"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="live-errors-list"]')).toBeNull();
+
+    // Opening the popover, clearing errors, and re-introducing errors also keeps it closed.
+    await act(async () => {
+      (container!.querySelector('[data-testid="live-errors-pill"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="live-errors-list"]')).not.toBeNull();
+    await act(async () => {
+      root!.render(
+        <RuntimeLayerControls runtime={{ ...SAMPLE_RUNTIME, traces: [] }} overview={overview} runtimeLayerActive activeTraceId={null} onLoadRuntime={() => {}} onStartTrace={onStartTrace} onClearRuntime={() => {}} />,
+      );
+    });
+    await act(async () => {
+      root!.render(
+        <RuntimeLayerControls runtime={multiErrRuntime} overview={overview} runtimeLayerActive activeTraceId={null} onLoadRuntime={() => {}} onStartTrace={onStartTrace} onClearRuntime={() => {}} />,
+      );
+    });
+    expect(container.querySelector('[data-testid="live-errors-list"]')).toBeNull();
+  });
+
+  it("rejects malformed trace and span payloads in isRuntimeOverlayPayload", () => {
+    expect(isRuntimeOverlayPayload(SAMPLE_RUNTIME)).toBe(true);
+    const validTrace = SAMPLE_RUNTIME.traces[0];
+    const validSpan = validTrace.spans[0];
+
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ ...validTrace, spans: [null] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ spans: [validSpan] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ ...validTrace, spans: [{ ...validSpan, span_id: undefined }] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ ...validTrace, spans: [{ ...validSpan, dur_ns: Number.NaN }] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ ...validTrace, spans: [{ ...validSpan, node_id: 42 }] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeOverlayPayload({
+        ...SAMPLE_RUNTIME,
+        traces: [{ ...validTrace, spans: [{ ...validSpan, exception_type: 42 }] }],
+      }),
+    ).toBe(false);
+  });
+
+  it("resets live-poll payload dedup when a local file is manually loaded", async () => {
+    const { overview } = loadFqd();
+    const onLoadRuntime = vi.fn();
+    const manualRuntime: RuntimeOverlayData = { ...SAMPLE_RUNTIME, captured_at: "2026-11-26T12:05:00Z" };
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_RUNTIME), {
+            status: 200,
+            headers: { "X-Arch-Overlay-Status": "fresh" },
+          }),
+        ),
+      );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    vi.useFakeTimers();
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(
+          <RuntimeLayerControls runtime={null} overview={overview} runtimeLayerActive={false} activeTraceId={null} autoDetectLive onLoadRuntime={onLoadRuntime} onStartTrace={() => {}} onClearRuntime={() => {}} />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onLoadRuntime).toHaveBeenCalledTimes(1);
+      expect(onLoadRuntime).toHaveBeenLastCalledWith(SAMPLE_RUNTIME);
+
+      // Re-render with loaded runtime so Replace JSON input is mounted.
+      await act(async () => {
+        root!.render(
+          <RuntimeLayerControls runtime={SAMPLE_RUNTIME} overview={overview} runtimeLayerActive activeTraceId={null} autoDetectLive onLoadRuntime={onLoadRuntime} onStartTrace={() => {}} onClearRuntime={() => {}} />,
+        );
+      });
+
+      const fileInput = container.querySelector('[data-testid="runtime-file-input"]') as HTMLInputElement;
+      const manualFile = new File([JSON.stringify(manualRuntime)], "manual.json", { type: "application/json" });
+      Object.defineProperty(fileInput, "files", { value: [manualFile], configurable: true });
+      await act(async () => {
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(onLoadRuntime).toHaveBeenCalledTimes(2);
+      expect(onLoadRuntime).toHaveBeenLastCalledWith(manualRuntime);
+
+      // Next live poll receives SAMPLE_RUNTIME again and must invoke onLoadRuntime.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(onLoadRuntime).toHaveBeenCalledTimes(3);
+      expect(onLoadRuntime).toHaveBeenLastCalledWith(SAMPLE_RUNTIME);
+    } finally {
+      vi.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -29,6 +29,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isRuntimeTraceSpan(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.span_id === "string" &&
+    typeof value.name === "string" &&
+    typeof value.status === "string" &&
+    isFiniteNumber(value.start_ns) &&
+    isFiniteNumber(value.dur_ns) &&
+    (value.node_id === null || typeof value.node_id === "string") &&
+    (value.match_tier === undefined || typeof value.match_tier === "string") &&
+    (value.exception_type === undefined ||
+      value.exception_type === null ||
+      typeof value.exception_type === "string")
+  );
+}
+
+function isRuntimeTrace(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.trace_id === "string" &&
+    (value.root_node_id === undefined ||
+      value.root_node_id === null ||
+      typeof value.root_node_id === "string") &&
+    Array.isArray(value.spans) &&
+    value.spans.every(isRuntimeTraceSpan)
+  );
+}
+
 export function isRuntimeOverlayPayload(value: unknown): value is RuntimeOverlayData {
   if (!isRecord(value)) return false;
   const { source, traces, unmatched } = value;
@@ -41,7 +73,7 @@ export function isRuntimeOverlayPayload(value: unknown): value is RuntimeOverlay
     typeof source.kind === "string" &&
     Array.isArray(source.service_names) &&
     Array.isArray(traces) &&
-    traces.every((trace) => isRecord(trace) && Array.isArray(trace.spans)) &&
+    traces.every(isRuntimeTrace) &&
     isRecord(unmatched) &&
     typeof unmatched.span_count === "number"
   );
@@ -233,6 +265,11 @@ export function RuntimeLayerControls({
   const userToggledRef = useRef(false);
   const lastPayloadTextRef = useRef<string | null>(null);
   const canLivePoll = isHttpServedOrigin();
+  const recentErrors = collectRecentErrorSpans(runtime);
+
+  useEffect(() => {
+    if (recentErrors.total === 0) setErrorsOpen(false);
+  }, [recentErrors.total]);
 
   const applyFetchedOverlay = async (resp: Response, isActive: () => boolean) => {
     const statusHeader = resp.headers?.get?.("X-Arch-Overlay-Status") ?? null;
@@ -300,6 +337,7 @@ export function RuntimeLayerControls({
     if (!file) return;
     try {
       const overlay = await readRuntimeOverlayFile(file);
+      lastPayloadTextRef.current = null;
       setLiveStale(false);
       setLoadError(null);
       onLoadRuntime(overlay);
@@ -352,7 +390,6 @@ export function RuntimeLayerControls({
 
   const matchedNodeCount = Object.keys(runtime.node_metrics ?? {}).length;
   const driftCount = Object.values(runtime.edge_metrics ?? {}).filter((e) => !e.static).length;
-  const recentErrors = collectRecentErrorSpans(runtime);
   const commitMismatch = Boolean(
     runtime.static_commit &&
       overview?.generated_at_commit &&
