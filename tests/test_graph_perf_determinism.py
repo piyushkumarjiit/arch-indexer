@@ -78,7 +78,8 @@ def test_filter_rows_repo_files_cache_and_find_secrets_equivalence(tmp_path: Pat
     assert len(filter_rows(rows, include_tests=False)) == 5
     assert find_secrets("def ok():\n    return 42\n") == []
     assert len(find_secrets('api_key = "supersecretvalue123"\n')) == 1
-    stripe_hits = find_secrets('const stripeKey = "sk_live_0123456789abcdef";\n')
+    fake_stripe_key = "sk_" + "live_" + "x" * 16
+    stripe_hits = find_secrets(f'const stripeKey = "{fake_stripe_key}";\n')
     assert len(stripe_hits) == 1
     assert stripe_hits[0]["kind"] == "openai_or_stripe_key"
 
