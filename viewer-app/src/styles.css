@@ -864,6 +864,36 @@ body,
   text-align: left;
 }
 
+.arch-health-pill--warn { background: #f59e0b; color: #0f172a; }
+.arch-health-pill--ok { background: var(--accent-emerald); color: #0f172a; }
+.arch-health-panel {
+  position: absolute; top: 12px; right: 12px; width: 390px; max-width: calc(100% - 24px); max-height: 75%;
+  background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px;
+  display: flex; flex-direction: column; z-index: 32;
+}
+.arch-health-panel .arch-health-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.arch-health-panel .arch-health-body { padding: 10px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.arch-health-panel .arch-health-group { display: flex; flex-direction: column; gap: 6px; }
+.arch-health-panel .arch-health-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.arch-health-panel .arch-health-empty { font-size: 11px; color: var(--text-secondary); padding: 2px 4px; }
+.arch-health-panel .arch-health-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.arch-health-panel .arch-health-jump {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+  background: var(--bg-primary); border: 1px solid var(--border); border-radius: 5px;
+  padding: 6px 8px; color: var(--text-primary); font-size: 11px; font-family: var(--font-mono);
+  cursor: pointer; text-align: left;
+}
+.arch-health-panel .arch-health-item-label,
+.arch-health-panel .arch-health-item-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arch-health-panel .arch-health-item-detail { font-size: 10px; color: var(--text-secondary); }
+.arch-health-panel .arch-health-copy { flex-shrink: 0; }
+
 .arch-search-backdrop {
   position: fixed;
   inset: 0;
