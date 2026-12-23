@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -615,6 +616,7 @@ class IndexStore:
         self.db_path = Path(db_path)
         self.read_only = read_only
         self._closed = False
+        self._batch_depth = 0
         self._extra_tables: dict[str, TableSpec] = {}
         self.needs_full_rebuild = False
         if read_only:
@@ -624,12 +626,19 @@ class IndexStore:
                 uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
                 self.conn = sqlite3.connect(uri, uri=True)
             self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA temp_store=MEMORY")
+            self.conn.execute("PRAGMA cache_size=-8192")
             self._check_schema_read_only()
             return
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        if str(self.db_path) != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA temp_store=MEMORY")
+        self.conn.execute("PRAGMA cache_size=-16384")
         self.init_schema()
 
     def _check_schema_read_only(self) -> None:
@@ -727,11 +736,44 @@ class IndexStore:
 
     def set_meta(self, key: str, value: str) -> None:
         """Write a metadata value in the ``meta`` table."""
-        with self.conn:
+        with self._tx():
             self.conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                 (key, value),
             )
+
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        """Coalesce nested store writes into a single SQLite transaction."""
+        if self._batch_depth == 0:
+            with self.conn:
+                self._batch_depth += 1
+                try:
+                    yield
+                finally:
+                    self._batch_depth -= 1
+        else:
+            self._batch_depth += 1
+            try:
+                yield
+            finally:
+                self._batch_depth -= 1
+
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        if self._batch_depth > 0:
+            yield
+        else:
+            with self.conn:
+                yield
+
+    def query_dicts(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        """Execute a SELECT and return rows as dicts without sqlite3.Row overhead."""
+        cursor = self.conn.cursor()
+        cursor.row_factory = None
+        cursor.execute(sql, params)
+        cols = [desc[0] for desc in cursor.description]
+        return [dict(zip(cols, row, strict=False)) for row in cursor.fetchall()]
 
     def clear_all(self) -> None:
         """Drop all tables and recreate schema v2 for a clean full index."""
@@ -746,6 +788,10 @@ class IndexStore:
         if self._closed:
             return
         self._closed = True
+        if not self.read_only and str(self.db_path) != ":memory:":
+            with suppress(sqlite3.Error):
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.conn.execute("PRAGMA journal_mode=DELETE")
         self.conn.close()
 
     def __enter__(self) -> IndexStore:
@@ -756,7 +802,7 @@ class IndexStore:
 
     def upsert_rows(self, table_name: str, rows: Iterable[dict[str, Any]]) -> None:
         """Insert or replace rows in deterministic order for any registered table."""
-        with self.conn:
+        with self._tx():
             self._upsert_rows(table_name, rows)
 
     def _upsert_rows(self, table_name: str, rows: Iterable[dict[str, Any]]) -> None:
@@ -838,15 +884,13 @@ class IndexStore:
 
     def get_symbol_relation_records(self) -> list[dict[str, Any]]:
         """Return every symbol relation row in deterministic order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT source_fqname, target_fqname, kind, file_path, line, tier
             FROM symbol_relations
             ORDER BY source_fqname, kind, target_fqname, file_path, line
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def insert_resources(self, resources: Iterable[dict[str, Any]]) -> None:
         """Insert shared resource records in deterministic row order."""
@@ -854,15 +898,13 @@ class IndexStore:
 
     def get_resource_records(self) -> list[dict[str, Any]]:
         """Return every shared resource record in deterministic order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT id, kind, value, role, symbol_fqname, file_path, line, rule_id
             FROM resources
             ORDER BY id, role, file_path, line, symbol_fqname
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def replace_resources(self, resources: Iterable[dict[str, Any]]) -> None:
         """Replace the whole resources table, leaving it untouched when nothing changed."""
@@ -884,7 +926,7 @@ class IndexStore:
         )
         if rows == self.get_resource_records():
             return
-        with self.conn:
+        with self._tx():
             self.conn.execute("DELETE FROM resources")
             self._upsert_rows("resources", rows)
 
@@ -894,15 +936,13 @@ class IndexStore:
 
     def get_synthetic_symbol_records(self) -> list[dict[str, Any]]:
         """Return every synthetic symbol row in deterministic order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT fqname, kind, file_path, start_line, start_col, end_line, end_col
             FROM synthetic_symbols
             ORDER BY file_path, start_line, start_col, fqname
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def replace_synthetic_symbols(self, symbols: Iterable[dict[str, Any]]) -> None:
         """Replace the whole synthetic table, leaving it untouched when nothing changed."""
@@ -923,21 +963,19 @@ class IndexStore:
         )
         if rows == self.get_synthetic_symbol_records():
             return
-        with self.conn:
+        with self._tx():
             self.conn.execute("DELETE FROM synthetic_symbols")
             self._upsert_rows("synthetic_symbols", rows)
 
     def get_call_edge_records(self) -> list[dict[str, Any]]:
         """Return every persisted call edge in deterministic order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT caller_fqname, callee_fqname, file_path, line, edge_kind
             FROM call_edges
             ORDER BY file_path, line, caller_fqname, callee_fqname, edge_kind
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def replace_call_edges(self, edges: Iterable[dict[str, Any]]) -> None:
         """Replace the whole call_edges table deterministically in one transaction."""
@@ -954,22 +992,20 @@ class IndexStore:
             ),
             key=TABLE_REGISTRY["call_edges"].sort_key,
         )
-        with self.conn:
+        with self._tx():
             self.conn.execute("DELETE FROM call_edges")
             if rows:
                 self._upsert_rows("call_edges", rows)
 
     def get_symbol_role_records(self) -> list[dict[str, Any]]:
         """Return every persisted symbol role in deterministic fqname order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT fqname, role, reason
             FROM symbol_roles
             ORDER BY fqname
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def replace_symbol_roles(self, roles: Iterable[dict[str, Any]]) -> None:
         """Replace the whole symbol_roles table deterministically in one transaction."""
@@ -984,20 +1020,19 @@ class IndexStore:
             ),
             key=TABLE_REGISTRY["symbol_roles"].sort_key,
         )
-        with self.conn:
+        with self._tx():
             self.conn.execute("DELETE FROM symbol_roles")
             if rows:
                 self._upsert_rows("symbol_roles", rows)
 
     def get_dataflow_edges(self, *, entry_ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
         """Return persisted dataflow edges in deterministic order."""
-        cursor = self.conn.cursor()
         entry_filter = (
             sorted({str(eid) for eid in entry_ids if eid}) if entry_ids is not None else None
         )
         if entry_filter:
             placeholders = ", ".join("?" for _ in entry_filter)
-            cursor.execute(
+            return self.query_dicts(
                 f"""
                 SELECT id, tool, tool_version, rule_id, entry_id, source_fqname, source_file,
                        source_line, sink_fqname, sink_file, sink_line, sink_boundary_id,
@@ -1009,18 +1044,16 @@ class IndexStore:
                 """,
                 tuple(entry_filter),
             )
-        else:
-            cursor.execute(
-                """
-                SELECT id, tool, tool_version, rule_id, entry_id, source_fqname, source_file,
-                       source_line, sink_fqname, sink_file, sink_line, sink_boundary_id,
-                       path_json, payload_hint, sarif_fingerprint
-                FROM dataflow_edges
-                ORDER BY entry_id, source_file, source_line, sink_file, sink_line,
-                         sink_boundary_id, id
-                """
-            )
-        return [dict(row) for row in cursor.fetchall()]
+        return self.query_dicts(
+            """
+            SELECT id, tool, tool_version, rule_id, entry_id, source_fqname, source_file,
+                   source_line, sink_fqname, sink_file, sink_line, sink_boundary_id,
+                   path_json, payload_hint, sarif_fingerprint
+            FROM dataflow_edges
+            ORDER BY entry_id, source_file, source_line, sink_file, sink_line,
+                     sink_boundary_id, id
+            """
+        )
 
     def replace_dataflow_edges(
         self,
@@ -1056,7 +1089,7 @@ class IndexStore:
             ),
             key=spec.sort_key,
         )
-        with self.conn:
+        with self._tx():
             if entry_ids is None:
                 self.conn.execute("DELETE FROM dataflow_edges")
             else:
@@ -1096,7 +1129,7 @@ class IndexStore:
             batches["files"] = [
                 {**f, "unit_id": f.get("unit_id") or unit_id} for f in batches["files"]
             ]
-        with self.conn:
+        with self._tx():
             for table_name in self._registered_tables():
                 rows = batches.get(table_name)
                 if rows:
@@ -1135,20 +1168,17 @@ class IndexStore:
 
     def get_unit_records(self) -> list[dict[str, Any]]:
         """Return every unit's tier and fallback detail in deterministic unit-id order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT unit_id, language, tier, files_count, fallback_reason, message
             FROM units
             ORDER BY unit_id
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def get_unit_states(self) -> list[dict[str, Any]]:
         """Return every unit's full incremental state record in deterministic unit-id order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT unit_id, language, tier, files_count, fallback_reason, message,
                    manifest_sha256, files_sha256, indexed_at_commit
@@ -1156,21 +1186,17 @@ class IndexStore:
             ORDER BY unit_id
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def get_file_records(self, *, include_unit_id: bool = False) -> list[dict[str, Any]]:
         """Return every indexed file record in deterministic path order."""
         cols = "path, language, sha256, line_count, module, tier, fallback_reason"
         if include_unit_id:
             cols += ", unit_id"
-        cursor = self.conn.cursor()
-        cursor.execute(f"SELECT {cols} FROM files ORDER BY path")
-        return [dict(row) for row in cursor.fetchall()]
+        return self.query_dicts(f"SELECT {cols} FROM files ORDER BY path")
 
     def get_entrypoint_records(self) -> list[dict[str, Any]]:
         """Return every entrypoint in deterministic file/line order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT kind, name, method, route_or_trigger, file_path, line, symbol_fqname,
                    auth_symbols_json, col, block_end_line, confidence, rule_id
@@ -1178,12 +1204,10 @@ class IndexStore:
             ORDER BY file_path, line, kind, name
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def get_symbol_records(self) -> list[dict[str, Any]]:
         """Return every indexed symbol record in deterministic order."""
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self.query_dicts(
             """
             SELECT fqname, name, kind, file_path, start_line, end_line, body_sha256,
                    visibility, decorators_json
@@ -1191,7 +1215,6 @@ class IndexStore:
             ORDER BY file_path, start_line, end_line, fqname, kind
             """
         )
-        return [dict(row) for row in cursor.fetchall()]
 
     def _file_keyed_tables(self) -> list[TableSpec]:
         specs = [spec for spec in self._registered_tables().values() if spec.file_column]
@@ -1229,7 +1252,7 @@ class IndexStore:
         purged = sorted({str(path) for path in paths if path})
         if not purged:
             return []
-        with self.conn:
+        with self._tx():
             self._purge_files_in_tx(purged, exclude_tables=exclude_tables)
         return purged
 
@@ -1238,7 +1261,7 @@ class IndexStore:
         purged = sorted({str(path) for path in paths if path})
         if not purged:
             return []
-        with self.conn:
+        with self._tx():
             self.conn.executemany(
                 'DELETE FROM "infra_artifacts" WHERE "file_path" = ?',
                 [(path,) for path in purged],
@@ -1262,7 +1285,7 @@ class IndexStore:
             (unit_id,),
         ).fetchall()
         purged = [row[0] for row in rows]
-        with self.conn:
+        with self._tx():
             self._purge_files_in_tx(purged, exclude_tables=exclude_tables)
             for spec in self._unit_keyed_tables():
                 if spec.name == "units" and not remove_unit:
@@ -1282,7 +1305,7 @@ class IndexStore:
         rule-derived rows deleted.
         """
         cols = ", ".join(TABLE_REGISTRY["entrypoints"].columns)
-        with self.conn:
+        with self._tx():
             cursor = self.conn.execute(
                 "DELETE FROM entrypoints WHERE rule_id IS NOT NULL AND rule_id NOT LIKE 'scip:%'"
             )

@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -375,7 +376,7 @@ def _load_previous_index(
     if force_full or not db_path.is_file():
         return True, False, {}, {}, {}, False
 
-    with IndexStore(db_path) as store:
+    with IndexStore(db_path, read_only=True) as store:
         if store.needs_full_rebuild:
             return True, False, {}, {}, {}, False
         stored_scope = store.get_meta("include_tests")
@@ -601,7 +602,7 @@ def _query_impacted_files(
     if not removed_fqs and not added_fqs and not http_route_config_changed:
         return set()
     impacted: set[str] = set()
-    with IndexStore(db_path) as store:
+    with IndexStore(db_path, read_only=True) as store:
         if removed_fqs:
             fq_list = sorted(removed_fqs)
             for chunk_start in range(0, len(fq_list), 500):
@@ -943,14 +944,11 @@ def _populate_call_edges_and_roles(
         ]
     )
 
-    caller_symbols = [
-        dict(r)
-        for r in store.conn.execute(
-            "SELECT fqname, name, kind, file_path, start_line, end_line, "
-            "start_col, end_col, visibility "
-            "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
-        ).fetchall()
-    ]
+    caller_symbols = store.query_dicts(
+        "SELECT fqname, name, kind, file_path, start_line, end_line, "
+        "start_col, end_col, visibility "
+        "FROM symbols ORDER BY file_path, start_line, end_line, fqname"
+    )
     callers_by_file = build_caller_index(caller_symbols, synth_rows, include_variables=True)
     call_edge_rows: list[dict[str, Any]] = []
     for ref in ref_recs:
@@ -1304,6 +1302,7 @@ def run_index(
     phase_timings["tier1_scip"] = round(max(0.0, time.perf_counter() - t_phase), 6)
 
     t_phase = time.perf_counter()
+    t_tier2 = t_phase
     tier2_results = _execute_tier2_plans(
         unit_plans,
         tier1_results,
@@ -1311,12 +1310,17 @@ def run_index(
         include_tests=include_tests,
         max_workers=tier2_workers,
     )
+    tier2_extract_sec = round(max(0.0, time.perf_counter() - t_tier2), 6)
 
     # Phase 2b: Apply purges and upserts serially in deterministic all_units order
-    with IndexStore(cache_paths.index_db) as store:
+    with ExitStack() as store_stack:
+        store = store_stack.enter_context(IndexStore(cache_paths.index_db))
         if needs_clear:
             store.clear_all()
-        else:
+        persist_stack = store_stack.enter_context(ExitStack())
+        persist_stack.enter_context(store.batch())
+        t_purge = time.perf_counter()
+        if not needs_clear:
             store.replace_call_edges([])
             store.replace_symbol_roles([])
             current_unit_ids = {plan.unit.unit_id for plan in unit_plans}
@@ -1333,6 +1337,8 @@ def run_index(
                 store.purge_files(deleted_file_paths)
 
         store.set_meta("include_tests", "true" if include_tests else "false")
+        purge_sec = max(0.0, time.perf_counter() - t_purge)
+        upsert_sec = 0.0
 
         for idx, plan in enumerate(unit_plans):
             if plan.action == "skip":
@@ -1340,35 +1346,42 @@ def run_index(
                 plan.file_records = []
                 plan.symbol_records = []
                 continue
-            non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
-            py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
-            if plan.plugin.name == "infra":
-                store.purge_files(non_py_purge)
-                store.purge_infra_artifacts(py_purge)
-            else:
-                store.purge_files(non_py_purge)
-                store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
 
+            if not needs_clear and plan.changed_rel_paths:
+                t_p = time.perf_counter()
+                non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
+                py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
+                if non_py_purge:
+                    store.purge_files(non_py_purge)
+                if py_purge:
+                    if plan.plugin.name == "infra":
+                        store.purge_infra_artifacts(py_purge)
+                    else:
+                        store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
+                purge_sec += max(0.0, time.perf_counter() - t_p)
+
+            t_u = time.perf_counter()
             if plan.action == "partial_tier2":
                 prev_u = prev_units[plan.unit.unit_id]
                 unit_reason = prev_u.get("fallback_reason")
                 unit_message = prev_u.get("message") or ""
                 if plan.changed_rel_paths:
-                    res = tier2_results.pop(idx)
-                    if plan.plugin.has_tier1_indexer and unit_reason:
-                        for f in res.files:
-                            f["fallback_reason"] = unit_reason
-                    store.insert_unit_data(
-                        unit_id=plan.unit.unit_id,
-                        files=res.files,
-                        symbols=res.symbols,
-                        references=res.references,
-                        entrypoints=res.entrypoints,
-                        infra_artifacts=res.infra_artifacts,
-                        unresolved_refs=res.unresolved_refs,
-                        facts=res.facts,
-                        symbol_relations=res.symbol_relations,
-                    )
+                    res = tier2_results.pop(idx, None)
+                    if res is not None:
+                        if plan.plugin.has_tier1_indexer and unit_reason:
+                            for f in res.files:
+                                f["fallback_reason"] = unit_reason
+                        store.insert_unit_data(
+                            unit_id=plan.unit.unit_id,
+                            files=res.files,
+                            symbols=res.symbols,
+                            references=res.references,
+                            entrypoints=res.entrypoints,
+                            infra_artifacts=res.infra_artifacts,
+                            unresolved_refs=res.unresolved_refs,
+                            facts=res.facts,
+                            symbol_relations=res.symbol_relations,
+                        )
                 store.insert_unit_record(
                     unit_id=plan.unit.unit_id,
                     language=plan.plugin.name,
@@ -1380,58 +1393,68 @@ def run_index(
                     files_sha256=plan.files_hash,
                     indexed_at_commit=head_commit,
                 )
-                plan.tier2_definitions = None
-                plan.file_records = []
-                plan.symbol_records = []
-                continue
-
-            tier1_res = tier1_results.pop(idx)
-            if isinstance(tier1_res, FallbackSignal):
-                res = tier2_results.pop(idx)
-                unit_reason = tier1_res.reason
-                unit_message = truncate_fallback_message(tier1_res.message)
-                if plan.plugin.has_tier1_indexer:
-                    for f in res.files:
-                        f["fallback_reason"] = tier1_res.reason
-                    if _all_files_fell_back(res):
-                        _warn_full_unit_fallback(
-                            plan.unit, tier1_res.reason, unit_message, len(res.files)
-                        )
+                tier1_results.pop(idx, None)
+                tier2_results.pop(idx, None)
             else:
-                res = tier1_res
-                unit_reason = _unit_fallback_reason(res)
-                unit_message = ""
-                if plan.plugin.has_tier1_indexer and _all_files_fell_back(res):
-                    _warn_full_unit_fallback(
-                        plan.unit, unit_reason or "unknown", unit_message, len(res.files)
-                    )
+                tier1_res = tier1_results.pop(idx, None)
+                if isinstance(tier1_res, FallbackSignal):
+                    res = tier2_results.pop(idx, None)
+                    unit_reason = tier1_res.reason
+                    unit_message = truncate_fallback_message(tier1_res.message)
+                    if res is not None and plan.plugin.has_tier1_indexer:
+                        for f in res.files:
+                            f["fallback_reason"] = tier1_res.reason
+                        if _all_files_fell_back(res):
+                            _warn_full_unit_fallback(
+                                plan.unit, tier1_res.reason, unit_message, len(res.files)
+                            )
+                else:
+                    res = tier1_res
+                    tier2_results.pop(idx, None)
+                    unit_reason = _unit_fallback_reason(res) if res is not None else None
+                    unit_message = ""
+                    if (
+                        res is not None
+                        and plan.plugin.has_tier1_indexer
+                        and _all_files_fell_back(res)
+                    ):
+                        _warn_full_unit_fallback(
+                            plan.unit, unit_reason or "unknown", unit_message, len(res.files)
+                        )
 
-            store.insert_unit_data(
-                unit_id=plan.unit.unit_id,
-                files=res.files,
-                symbols=res.symbols,
-                references=res.references,
-                entrypoints=res.entrypoints,
-                infra_artifacts=res.infra_artifacts,
-                unresolved_refs=res.unresolved_refs,
-                facts=res.facts,
-                symbol_relations=res.symbol_relations,
-            )
-            unit_tier = IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
-            store.insert_unit_record(
-                unit_id=plan.unit.unit_id,
-                language=plan.plugin.name,
-                tier=unit_tier,
-                files_count=len(res.files),
-                fallback_reason=unit_reason,
-                message=unit_message,
-                manifest_sha256=plan.manifest_hash,
-                files_sha256=plan.files_hash,
-                indexed_at_commit=head_commit,
-            )
+                if res is not None:
+                    store.insert_unit_data(
+                        unit_id=plan.unit.unit_id,
+                        files=res.files,
+                        symbols=res.symbols,
+                        references=res.references,
+                        entrypoints=res.entrypoints,
+                        infra_artifacts=res.infra_artifacts,
+                        unresolved_refs=res.unresolved_refs,
+                        facts=res.facts,
+                        symbol_relations=res.symbol_relations,
+                    )
+                    unit_tier = (
+                        IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
+                    )
+                    store.insert_unit_record(
+                        unit_id=plan.unit.unit_id,
+                        language=plan.plugin.name,
+                        tier=unit_tier,
+                        files_count=len(res.files),
+                        fallback_reason=unit_reason,
+                        message=unit_message,
+                        manifest_sha256=plan.manifest_hash,
+                        files_sha256=plan.files_hash,
+                        indexed_at_commit=head_commit,
+                    )
+            upsert_sec += max(0.0, time.perf_counter() - t_u)
             plan.tier2_definitions = None
             plan.file_records = []
             plan.symbol_records = []
+
+        purge_sec = round(purge_sec, 6)
+        upsert_sec = round(upsert_sec, 6)
 
         symbol_context.clear()
         fqnames_by_language.clear()
@@ -1447,50 +1470,47 @@ def run_index(
             load_builtin_entrypoint_rules(), repo_config.entrypoint_rules
         )
         store.purge_rule_entrypoints()
-        file_recs = filter_rows(
-            store.get_file_records(),
-            True,
-            key="path",
-            scope_options=scope_options,
-        )
-        existing_eps = filter_rows(
-            store.get_entrypoint_records(),
-            True,
-            scope_options=scope_options,
-        )
-        symbol_recs = filter_rows(
-            store.get_symbol_records(),
-            True,
-            scope_options=scope_options,
-        )
-        rel_recs = filter_rows(
-            store.get_symbol_relation_records(),
-            True,
-            scope_options=scope_options,
-        )
-        fact_recs = filter_rows(
-            [
-                dict(r)
-                for r in store.conn.execute(
-                    "SELECT kind, file_path, line, col, end_line, enclosing_fqname, "
-                    "name_text, name_fqname, receiver_text, args_json, extra_json "
-                    "FROM facts ORDER BY file_path, line, col, kind"
-                ).fetchall()
-            ],
-            True,
-            scope_options=scope_options,
-        )
-        ref_recs = filter_rows(
-            [
-                dict(r)
-                for r in store.conn.execute(
-                    "SELECT symbol_fqname, file_path, line, col, ref_kind "
-                    'FROM "references" ORDER BY file_path, line, col, symbol_fqname'
-                ).fetchall()
-            ],
-            True,
-            scope_options=scope_options,
-        )
+
+        t_rules_load = time.perf_counter()
+        in_scope_cache: dict[str, bool] = {}
+
+        def _in_scope_cached(path: str) -> bool:
+            cached = in_scope_cache.get(path)
+            if cached is None:
+                cached = in_scope(path, True, scope_options=scope_options)
+                in_scope_cache[path] = cached
+            return cached
+
+        file_recs = [r for r in store.get_file_records() if _in_scope_cached(str(r["path"]))]
+        existing_eps = [
+            r for r in store.get_entrypoint_records() if _in_scope_cached(str(r["file_path"]))
+        ]
+        symbol_recs = [
+            r for r in store.get_symbol_records() if _in_scope_cached(str(r["file_path"]))
+        ]
+        rel_recs = [
+            r for r in store.get_symbol_relation_records() if _in_scope_cached(str(r["file_path"]))
+        ]
+        fact_recs = [
+            r
+            for r in store.query_dicts(
+                "SELECT kind, file_path, line, col, end_line, enclosing_fqname, "
+                "name_text, name_fqname, receiver_text, args_json, extra_json "
+                "FROM facts ORDER BY file_path, line, col, kind"
+            )
+            if _in_scope_cached(str(r["file_path"]))
+        ]
+        ref_recs = [
+            r
+            for r in store.query_dicts(
+                "SELECT symbol_fqname, file_path, line, col, ref_kind "
+                'FROM "references" ORDER BY file_path, line, col, symbol_fqname'
+            )
+            if _in_scope_cached(str(r["file_path"]))
+        ]
+        rules_load_sec = round(max(0.0, time.perf_counter() - t_rules_load), 6)
+
+        t_rules_eval = time.perf_counter()
         # Exclude api_call frontend_callers from rule-based HTTP entry discovery;
         # real wrappers are already identified in graph.py.
         new_entries = evaluate_entrypoint_rules(
@@ -1524,11 +1544,12 @@ def run_index(
                     for ep in new_entries
                 ]
             )
-            existing_eps = filter_rows(
-                store.get_entrypoint_records(),
-                True,
-                scope_options=scope_options,
-            )
+            existing_eps = [
+                r for r in store.get_entrypoint_records() if _in_scope_cached(str(r["file_path"]))
+            ]
+        rules_eval_sec = round(max(0.0, time.perf_counter() - t_rules_eval), 6)
+
+        t_route_sources = time.perf_counter()
         existing_eps = _run_route_sources(
             DEFAULT_ROUTE_SOURCES,
             target_repo,
@@ -1537,7 +1558,10 @@ def run_index(
             existing_eps,
             scope_options,
         )
+        route_sources_sec = round(max(0.0, time.perf_counter() - t_route_sources), 6)
         phase_timings["persist_and_rules"] = round(max(0.0, time.perf_counter() - t_phase), 6)
+        persist_stack.close()
+        store_stack.enter_context(store.batch())
 
         t_phase = time.perf_counter()
         synth_rows = build_synthetic_symbols(file_recs, existing_eps)
@@ -1643,11 +1667,24 @@ def run_index(
             module_depth=module_depth,
             scope_options=scope_options,
         )
+        persist_profile = {
+            "tier2_extract_sec": tier2_extract_sec,
+            "purge_sec": purge_sec,
+            "upsert_sec": upsert_sec,
+            "rules_load_sec": rules_load_sec,
+            "rules_eval_sec": rules_eval_sec,
+            "route_sources_sec": route_sources_sec,
+            "call_edges_sec": phase_timings["call_edges"],
+            "graph_sec": phase_timings["graph"],
+            "bundle_sec": phase_timings["bundle"],
+        }
         master_index["phase_timings"] = dict(phase_timings)
+        master_index["persist_profile"] = dict(persist_profile)
         if peak_rss_mb is not None:
             master_index["peak_rss_mb"] = round(peak_rss_mb, 2)
             store.set_meta("peak_rss_mb", f"{peak_rss_mb:.2f}")
         store.set_meta("phase_timings_json", json.dumps(phase_timings, sort_keys=True))
+        store.set_meta("persist_profile_json", json.dumps(persist_profile, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
 
     # Test files stay in state.json (they are indexed for references), but they must not
