@@ -188,12 +188,12 @@ GLOBAL_CALLABLE_SYMBOLS: frozenset[str] = frozenset({"axios"})
 
 
 def _matches(fqname: str, pattern: str) -> bool:
-    """True when fqname is exactly pattern or ends with ``.pattern`` (case-insensitive)."""
+    """True when fqname is pattern or ends with ``.pattern`` / ``/pattern`` (case-insensitive)."""
     lowered = fqname.lower()
     pattern = pattern.lower()
     if pattern in GLOBAL_CALLABLE_SYMBOLS:
         return lowered == pattern
-    return lowered == pattern or lowered.endswith(f".{pattern}")
+    return lowered == pattern or lowered.endswith((f".{pattern}", f"/{pattern}"))
 
 
 def classify_sink(fqname: str) -> str | None:

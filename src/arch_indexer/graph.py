@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import re
@@ -339,6 +340,24 @@ def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
         return True
     leaf = name_text.rsplit(".", 1)[-1]
     return leaf in _SKIP_URL_CALL_NAMES or leaf.startswith("equals")
+
+
+def _python_docstring_lines(source: str) -> set[int]:
+    """Return 1-based line numbers belonging to standalone Python string statements."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            end = node.end_lineno or node.lineno
+            lines.update(range(node.lineno, end + 1))
+    return lines
 
 
 def _should_skip_url_line(line: str, url_start: int) -> bool:
@@ -1382,26 +1401,17 @@ def _collect_infra_boundaries(
         if not full.is_file():
             continue
         try:
-            lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        lines = text.splitlines()
         file_lines_by_path[rel] = lines
 
         cfg_prefixes: list[str] = []
-        in_py_docstring = False
-        is_py_file = rel.endswith(".py")
+        py_docstring_lines = _python_docstring_lines(text) if rel.endswith(".py") else set()
         for idx, line in enumerate(lines, start=1):
-            if is_py_file:
-                stripped_py = line.lstrip()
-                if in_py_docstring:
-                    if '"""' in line or "'''" in line:
-                        in_py_docstring = False
-                    continue
-                if stripped_py.startswith(('"""', "'''", 'r"""', "r'''")):
-                    delim = '"""' if '"""' in stripped_py else "'''"
-                    if stripped_py.count(delim) % 2 == 1:
-                        in_py_docstring = True
-                    continue
+            if idx in py_docstring_lines:
+                continue
             pm = _CFG_PROPS_PREFIX_RE.search(line)
             if pm:
                 cfg_prefixes.append(pm.group(1))
@@ -1452,14 +1462,23 @@ def _collect_infra_boundaries(
                             )
                             ident = _extract_env_lhs_ident(line, um.start(), rel)
                             if not ident:
+                                depth = 0
                                 for back in range(idx - 2, max(-1, idx - 12), -1):
-                                    m_lhs = re.match(
-                                        r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[\{\[]",
-                                        lines[back],
+                                    prev = lines[back]
+                                    depth += (
+                                        prev.count("}")
+                                        + prev.count("]")
+                                        - prev.count("{")
+                                        - prev.count("[")
                                     )
-                                    if m_lhs:
-                                        ident = m_lhs.group(1)
-                                        break
+                                    if depth < 0:
+                                        m_lhs = re.match(
+                                            r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[\{\[]",
+                                            prev,
+                                        )
+                                        if m_lhs:
+                                            ident = m_lhs.group(1)
+                                            break
                             if ident:
                                 file_host_idents.setdefault((rel, idx, host_l), set()).add(ident)
 
@@ -1608,6 +1627,13 @@ def _collect_infra_boundaries(
                 return host, {"path": ev_path, "line": line_no}
         return None
 
+    def _has_resolvable_host(source_fq: str, file_path: str, line: int | None = None) -> bool:
+        hit = best_host_for(source_fq, file_path, line)
+        if hit is None:
+            return False
+        host, _ev = hit
+        return host in sidecars_by_host or host not in _LOCAL_HOSTS
+
     # Propagate ext:http through up to 4 hops of backend helper wrappers when the caller's
     # file/symbol has a concrete non-local host binding.
     wrapper_syms: set[str] = {
@@ -1615,14 +1641,15 @@ def _collect_infra_boundaries(
         for c in boundary_candidates
         if c.get("target") == "ext:http"
         and c.get("source_fqname")
-        and not symbol_host_bindings.get(str(c["source_fqname"]))
-        and not any(
-            h[0] not in _LOCAL_HOSTS for h in file_host_bindings.get(str(c.get("file") or ""), ())
+        and not _has_resolvable_host(
+            str(c["source_fqname"]), str(c.get("file") or ""), c.get("line")
         )
     }
     if wrapper_syms:
-        existing_http_syms = {
-            str(c["source_fqname"]) for c in boundary_candidates if c.get("target") == "ext:http"
+        existing_http_sites = {
+            (str(c["source_fqname"]), str(c.get("file") or ""), int(c.get("line") or 0))
+            for c in boundary_candidates
+            if c.get("target") == "ext:http"
         }
         calls_by_callee: dict[str, list[tuple[str, str, int]]] = {}
         for row in ref_rows:
@@ -1644,11 +1671,10 @@ def _collect_infra_boundaries(
             next_frontier: set[str] = set()
             for callee_fq in frontier:
                 for caller_fq, cfile, cline in calls_by_callee.get(callee_fq, ()):
-                    has_host = bool(symbol_host_bindings.get(caller_fq)) or any(
-                        h[0] not in _LOCAL_HOSTS for h in file_host_bindings.get(cfile, ())
-                    )
-                    if has_host and caller_fq not in existing_http_syms:
-                        existing_http_syms.add(caller_fq)
+                    has_host = _has_resolvable_host(caller_fq, cfile, cline)
+                    site = (caller_fq, cfile, cline)
+                    if has_host and site not in existing_http_sites:
+                        existing_http_sites.add(site)
                         boundary_candidates.append(
                             {
                                 "source_fqname": caller_fq,
