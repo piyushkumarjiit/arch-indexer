@@ -316,6 +316,12 @@ export interface DescriptionsData {
   entries: Record<string, DescriptionEntry>;
 }
 
+export interface RuntimeErrorFrame {
+  file: string;
+  line: number;
+  fqname?: string;
+}
+
 export interface RuntimeNodeMetric {
   span_count: number;
   error_count: number;
@@ -323,7 +329,7 @@ export interface RuntimeNodeMetric {
   p95_ms: number;
   match_tier: string;
   top_exceptions?: Array<[string, number]>;
-  error_frames?: Array<{ file: string; line: number; fqname?: string }>;
+  error_frames?: RuntimeErrorFrame[];
 }
 
 export interface RuntimeEdgeMetric {
@@ -344,6 +350,7 @@ export interface RuntimeTraceSpan {
   status: string;
   match_tier: string;
   exception_type?: string;
+  error_frames?: RuntimeErrorFrame[];
 }
 
 export interface RuntimeTrace {

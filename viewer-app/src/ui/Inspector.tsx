@@ -10,6 +10,7 @@ import type {
   FlowIndexEntry,
   OverviewData,
   PartChunk,
+  RuntimeErrorFrame,
   RuntimeOverlayData,
   SearchTuple,
   ViewEdgeData,
@@ -239,10 +240,12 @@ export function Inspector({
   runtime,
   dataflow,
   searchIndex,
+  focusedFrame,
   onClose,
   onSelectNode,
   onDrillNode,
   onStartFlow,
+  onJumpToFrame,
 }: {
   open: boolean;
   overview: OverviewData | null;
@@ -255,10 +258,12 @@ export function Inspector({
   runtime: RuntimeOverlayData | null;
   dataflow: DataflowData | null;
   searchIndex?: SearchTuple[] | null;
+  focusedFrame?: RuntimeErrorFrame | null;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
   onDrillNode?: (node: ViewNodeData) => void;
   onStartFlow: (flowId: string, partId?: string) => void;
+  onJumpToFrame?: (frame: RuntimeErrorFrame) => void;
 }) {
   const [copiedCitation, setCopiedCitation] = useState<string | null>(null);
   const [foldedFilter, setFoldedFilter] = useState("");
@@ -551,6 +556,41 @@ export function Inspector({
         </div>
       </div>
       <div className="arch-inspector-body">
+        {focusedFrame && (
+          <div className="arch-detail-block arch-focused-frame" data-testid="inspector-focused-frame">
+            <div className="arch-detail-label">Exception Frame</div>
+            {focusedFrame.fqname && (
+              <div className="arch-detail-mono">{focusedFrame.fqname}</div>
+            )}
+            {(() => {
+              const ev: Evidence = {
+                file: focusedFrame.file,
+                line: focusedFrame.line,
+                source: "runtime",
+              };
+              const cite = formatEvidenceCitation(ev);
+              const href = buildEditorHref(ev, overview?.editor_url);
+              return (
+                <div className="arch-evidence-row">
+                  {href ? (
+                    <a href={href} className="arch-evidence-cite">
+                      {cite}
+                    </a>
+                  ) : (
+                    <span className="arch-evidence-cite">{cite}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="arch-mini-btn"
+                    onClick={() => copyCitation(cite)}
+                  >
+                    {copiedCitation === cite ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        )}
         <div className="arch-detail-block">
           <div className="arch-inspector-title">{resolvedNode.label}</div>
           <div className="arch-detail-mono">{resolvedNode.id}</div>
@@ -733,10 +773,25 @@ export function Inspector({
                   const href = buildEditorHref(ev, overview?.editor_url);
                   return (
                     <div key={`${cite}-${idx}`} className="arch-evidence-row">
-                      {href ? (
+                      {onJumpToFrame ? (
+                        <button
+                          type="button"
+                          className="arch-link-btn arch-evidence-cite"
+                          data-testid="inspector-error-frame-jump"
+                          title={fr.fqname ? `${fr.fqname} (${cite})` : cite}
+                          onClick={() => onJumpToFrame(fr)}
+                        >
+                          {cite}
+                        </button>
+                      ) : href ? (
                         <a href={href} className="arch-evidence-cite">{cite}</a>
                       ) : (
                         <span className="arch-evidence-cite">{cite}</span>
+                      )}
+                      {onJumpToFrame && href && (
+                        <a href={href} className="arch-mini-btn">
+                          Open
+                        </a>
                       )}
                       <button
                         type="button"

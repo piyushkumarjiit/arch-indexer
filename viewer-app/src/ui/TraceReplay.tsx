@@ -1,4 +1,9 @@
-import type { RuntimeTrace, RuntimeTraceSpan } from "../types/bundle";
+import type {
+  RuntimeErrorFrame,
+  RuntimeOverlayData,
+  RuntimeTrace,
+  RuntimeTraceSpan,
+} from "../types/bundle";
 
 export function sortTraceSpans(spans: RuntimeTraceSpan[]): RuntimeTraceSpan[] {
   return [...spans].sort(
@@ -6,20 +11,37 @@ export function sortTraceSpans(spans: RuntimeTraceSpan[]): RuntimeTraceSpan[] {
   );
 }
 
+export function resolveSpanErrorFrames(
+  span: RuntimeTraceSpan,
+  runtime?: RuntimeOverlayData | null,
+): RuntimeErrorFrame[] {
+  if (span.error_frames && span.error_frames.length > 0) {
+    return span.error_frames;
+  }
+  if (span.node_id) {
+    return runtime?.node_metrics?.[span.node_id]?.error_frames ?? [];
+  }
+  return [];
+}
+
 export function TraceReplay({
   trace,
   spanIndex,
+  runtime,
   onPrev,
   onNext,
   onExit,
   onFocusNode,
+  onJumpToFrame,
 }: {
   trace: RuntimeTrace | null;
   spanIndex: number;
+  runtime?: RuntimeOverlayData | null;
   onPrev: () => void;
   onNext: () => void;
   onExit: () => void;
   onFocusNode?: (nodeId: string) => void;
+  onJumpToFrame?: (frame: RuntimeErrorFrame, fallbackNodeId?: string | null) => void;
 }) {
   if (!trace || trace.spans.length === 0) return null;
 
@@ -29,6 +51,23 @@ export function TraceReplay({
   const span = sortedSpans[clampedIdx];
   const durMs = (span.dur_ns / 1_000_000).toFixed(2);
   const isError = span.status === "ERROR";
+  const errorFrames = resolveSpanErrorFrames(span, runtime);
+
+  const handleFrameJump = (frame: RuntimeErrorFrame) => {
+    if (onJumpToFrame) {
+      onJumpToFrame(frame, span.node_id);
+    } else if (span.node_id) {
+      onFocusNode?.(span.node_id);
+    }
+  };
+
+  const handleExceptionClick = () => {
+    if (errorFrames.length > 0) {
+      handleFrameJump(errorFrames[0]);
+    } else if (span.node_id) {
+      onFocusNode?.(span.node_id);
+    }
+  };
 
   return (
     <div
@@ -59,8 +98,38 @@ export function TraceReplay({
         <span className="arch-badge arch-badge--layer-runtime" data-testid="trace-replay-tier">
           {span.match_tier}
         </span>
-        {span.exception_type && (
-          <span className="arch-badge arch-badge--rt-error">{span.exception_type}</span>
+        {span.exception_type &&
+          (errorFrames.length > 0 || span.node_id ? (
+            <button
+              type="button"
+              className="arch-badge arch-badge--rt-error arch-trace-replay__exc-btn"
+              data-testid="trace-replay-exception"
+              title="Jump to exception frame in Inspector"
+              onClick={handleExceptionClick}
+            >
+              {span.exception_type}
+            </button>
+          ) : (
+            <span className="arch-badge arch-badge--rt-error" data-testid="trace-replay-exception">
+              {span.exception_type}
+            </span>
+          ))}
+        {errorFrames.length > 0 && (
+          <div className="arch-trace-replay__frames" data-testid="trace-replay-frames">
+            {errorFrames.map((fr, idx) => (
+              <button
+                key={`${fr.file}:${fr.line}:${fr.fqname ?? ""}:${idx}`}
+                type="button"
+                className="arch-link-btn arch-trace-replay__frame"
+                data-testid="trace-replay-frame"
+                title={fr.fqname ? `${fr.fqname} (${fr.file}:${fr.line})` : `${fr.file}:${fr.line}`}
+                onClick={() => handleFrameJump(fr)}
+              >
+                {fr.fqname ? `${fr.fqname} ` : ""}
+                {fr.file}:{fr.line}
+              </button>
+            ))}
+          </div>
         )}
       </div>
       <div className="arch-trace-replay__actions">
