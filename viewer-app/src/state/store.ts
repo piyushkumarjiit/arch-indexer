@@ -874,6 +874,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       }
     }
 
+    set({ selectedNodeId: null, selectedEdgeId: null });
     if (fallbackNodeId) {
       await get().navigateToNodeId(fallbackNodeId);
     }

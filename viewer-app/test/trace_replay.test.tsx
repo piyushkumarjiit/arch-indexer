@@ -219,7 +219,7 @@ describe("TraceReplay exception frame jump (D-2b)", () => {
     container?.remove();
     container = null;
 
-    store.selectEdge("part:api->part:db");
+    store.selectNode("ep:POST:/items", false);
     await act(async () => {
       await useViewerStore.getState().jumpToErrorFrame({ file: "external/lib.py", line: 42 }, null);
     });
@@ -245,6 +245,16 @@ describe("TraceReplay exception frame jump (D-2b)", () => {
       />,
     );
     expect(unmatchedEl.querySelector('[data-testid="inspector-focused-frame"]')?.textContent).toContain("external/lib.py:42");
+    expect(unmatchedEl.textContent).not.toContain("POST /items");
+
+    store.selectEdge("part:api->part:db");
+    await act(async () => {
+      await useViewerStore.getState().jumpToErrorFrame({ file: "external/other.py", line: 7 }, "missing:node");
+    });
+    state = useViewerStore.getState();
+    expect(state.selectedEdgeId).toBeNull();
+    expect(state.selectedNodeId).toBeNull();
+    expect(state.focusedFrame).toEqual({ file: "external/other.py", line: 7 });
   });
 
   it("clears focusedFrame on trace stepping, trace start, and runtime overlay reset", async () => {
