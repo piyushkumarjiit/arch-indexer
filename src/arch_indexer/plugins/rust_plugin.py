@@ -19,7 +19,12 @@ from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
-from arch_indexer.facts.extract import _rust_rewrite_path, _rust_unwrap_type, _rust_use_paths
+from arch_indexer.facts.extract import (
+    _RUST_CHAIN_WRAPPERS,
+    _rust_rewrite_path,
+    _rust_unwrap_type,
+    _rust_use_paths,
+)
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -1181,6 +1186,301 @@ class _RustRouteCollector:
         )
 
 
+def _last_rust_ident(node: Node | None, src: bytes) -> str:
+    if node is None or node.type == "identifier":
+        return _node_text(node, src) if node else ""
+    stack, last = [node], ""
+    while stack:
+        cur = stack.pop()
+        if cur.type == "identifier" and (t := _node_text(cur, src)) not in (
+            "Some",
+            "Ok",
+            "Err",
+            "None",
+        ):
+            last = t
+        elif cur.type != "identifier":
+            stack.extend(reversed(cur.named_children))
+    return last
+
+
+def _iter_rust_fns(
+    container: Node, mod_fq: str, src: bytes, cls: str | None = None, imp: Node | None = None
+):
+    for ch in container.named_children:
+        if ch.type == "function_item" and (name := _node_text(ch.child_by_field_name("name"), src)):
+            yield ch, mod_fq, cls, (f"{cls}.{name}" if cls else f"{mod_fq}.{name}"), imp
+        elif ch.type == "impl_item" and (body := ch.child_by_field_name("body")):
+            if tname := _rust_unwrap_type(ch.child_by_field_name("type"), src):
+                yield from _iter_rust_fns(body, mod_fq, src, f"{mod_fq}.{tname}", ch)
+        elif (
+            ch.type == "mod_item"
+            and (body := ch.child_by_field_name("body"))
+            and (sub := _node_text(ch.child_by_field_name("name"), src))
+        ):
+            yield from _iter_rust_fns(body, f"{mod_fq}.{sub}", src)
+
+
+class _RustReachIndex:
+    """Resolves Rust turbofish, re-exports, trait bounds, return types, and macro calls."""
+
+    def __init__(
+        self,
+        known: set[str],
+        names: dict[str, str],
+        reexp: dict[str, str],
+        fields: dict[tuple[str, str], str],
+        crate: str,
+        ws: dict[str, str],
+        method_fqnames: set[str],
+    ) -> None:
+        self.known, self.names, self.reexp, self.fields, self.crate, self.ws = (
+            known,
+            names,
+            reexp,
+            fields,
+            crate,
+            ws,
+        )
+        self.fn_ret: dict[str, str] = {}
+        tails: dict[tuple[str, str], str | None] = {}
+        methods: dict[str, str | None] = {}
+        for fq in known:
+            if "." not in fq:
+                continue
+            cr, _, rest = fq.partition(".")
+            parts = rest.split(".")
+            for i in range(1, len(parts)):
+                k = (cr, ".".join(parts[i:]))
+                tails[k] = fq if k not in tails else None
+            if fq in method_fqnames and ".tests." not in fq and not fq.startswith("tests."):
+                methods[parts[-1]] = fq if parts[-1] not in methods else None
+        self.tails = {k: v for k, v in tails.items() if v is not None}
+        self.uniq = {k: v for k, v in methods.items() if v is not None}
+
+    def resolve_fq(self, cand: str | None) -> str | None:
+        cur = cand
+        for _ in range(6):
+            if not cur or cur in self.known:
+                return cur or None
+            nxt = self.reexp.get(cur)
+            if not nxt or nxt == cur:
+                break
+            cur = nxt
+        if cur and "." in cur:
+            cr, _, tail = cur.partition(".")
+            if (cr, tail) in self.tails:
+                return self.tails[(cr, tail)]
+            if "." in tail:
+                sub, _, rest = tail.partition(".")
+                if f"{cr}_{sub}" in self.ws:
+                    return self.resolve_fq(f"{cr}_{sub}.{rest}")
+        return None
+
+    def resolve_path(self, raw: str, mod: str, imp: dict[str, str]) -> str | None:
+        clean = _strip_turbofish(raw.strip()).replace("::", ".")
+        if not clean:
+            return None
+        head, _, rest = clean.partition(".")
+        suf = f".{rest}" if rest else ""
+        cands = [_rust_rewrite_path(clean, mod, self.crate, self.ws)]
+        if head in imp:
+            t = imp[head] + suf
+            cands.extend([_rust_rewrite_path(t, mod, self.crate, self.ws), t])
+        cands.append(f"{mod}.{clean}")
+        if head in self.names:
+            cands.append(self.names[head] + suf)
+        return next((h for c in cands if (h := self.resolve_fq(c))), None)
+
+    def collect_fn_returns(self, root: Node, mod: str, src: bytes, imp: dict[str, str]) -> None:
+        for fn, fmod, _cls, enc, _imp in _iter_rust_fns(root, mod, src):
+            if (ret := fn.child_by_field_name("return_type")) is not None:
+                raw = _rust_unwrap_type(ret, src, keep_scope=True, unwrap_wrappers=True)
+                if raw and (rfq := self.resolve_path(raw, fmod, imp)):
+                    self.fn_ret[enc] = rfq
+
+    def _bounds(
+        self, node: Node | None, mod: str, src: bytes, imp: dict[str, str]
+    ) -> dict[str, str]:
+        out: dict[str, str] = {}
+        tp = node.child_by_field_name("type_parameters") if node else None
+        for p in tp.named_children if tp else ():
+            pname = (
+                _node_text(
+                    next((c for c in p.named_children if c.type == "type_identifier"), None), src
+                )
+                if p.type == "constrained_type_parameter"
+                else ""
+            )
+            tb = (
+                next((c for c in p.named_children if c.type == "trait_bounds"), None)
+                if pname
+                else None
+            )
+            for bc in tb.named_children if tb else ():
+                if bc.type in ("type_identifier", "scoped_type_identifier", "generic_type"):
+                    raw = _rust_unwrap_type(bc, src, keep_scope=True, unwrap_wrappers=True)
+                    if raw and (tfq := self.resolve_path(raw, mod, imp)):
+                        out[pname] = tfq
+                        break
+        return out
+
+    def _expr_type(self, node: Node | None) -> str | None:
+        cur = node
+        while cur is not None and cur.type in (
+            "reference_expression",
+            "try_expression",
+            "await_expression",
+            "parenthesized_expression",
+        ):
+            cur = cur.child_by_field_name("value") or (
+                cur.named_children[0] if cur.named_children else None
+            )
+        if cur is None:
+            return None
+        if cur.type in ("identifier", "self"):
+            return self._cls if (n := _node_text(cur, self._src)) == "self" else self._loc.get(n)
+        if cur.type == "struct_expression":
+            raw = _rust_unwrap_type(cur.child_by_field_name("name"), self._src, keep_scope=True)
+            return self.resolve_path(raw, self._mod, self._imp) if raw else None
+        if cur.type == "field_expression":
+            bfq = self._expr_type(cur.child_by_field_name("value"))
+            fld = _node_text(cur.child_by_field_name("field"), self._src)
+            return self.fields.get((bfq, fld)) if (bfq and fld) else None
+        if cur.type == "call_expression":
+            fn = _unwrap_generic_fn(cur.child_by_field_name("function"))
+            if (
+                fn
+                and fn.type == "field_expression"
+                and f"{_strip_turbofish(_node_text(fn.child_by_field_name('field'), self._src))}()"
+                in _RUST_CHAIN_WRAPPERS
+            ):
+                return self._expr_type(fn.child_by_field_name("value"))
+            callee = self._call_target(cur)
+            return self.fn_ret.get(callee) if callee else None
+        return None
+
+    def _call_target(self, node: Node) -> str | None:
+        fn = _unwrap_generic_fn(node.child_by_field_name("function"))
+        if fn is None:
+            return None
+        if fn.type == "field_expression":
+            m = _strip_turbofish(_node_text(fn.child_by_field_name("field"), self._src))
+            if not m:
+                return None
+            rfq = self._expr_type(fn.child_by_field_name("value"))
+            return self.resolve_fq(f"{rfq}.{m}") if rfq else self.uniq.get(m)
+        raw = _strip_turbofish(_node_text(fn, self._src))
+        if "::" in raw and (h := raw.split("::", 1)[0]) in self._bnd:
+            return self.resolve_fq(f"{self._bnd[h]}.{raw.split('::', 1)[1].replace('::', '.')}")
+        return self.resolve_path(raw, self._mod, self._imp)
+
+    def _scan_macro(
+        self,
+        tt: Node | None,
+        rel: str,
+        enc: str,
+        seen: set[tuple[str, int, str, str]],
+        out: list[dict[str, Any]],
+    ) -> None:
+        chs = (
+            [c for c in tt.children if c.type not in ("line_comment", "block_comment")]
+            if tt
+            else []
+        )
+        for i, ch in enumerate(chs):
+            if ch.type == "token_tree":
+                self._scan_macro(ch, rel, enc, seen, out)
+            elif (
+                ch.type in ("identifier", "scoped_identifier")
+                and (i == 0 or chs[i - 1].type not in (".", "::"))
+                and i + 1 < len(chs)
+                and chs[i + 1].type == "token_tree"
+                and self._src[chs[i + 1].start_byte : chs[i + 1].start_byte + 1] == b"("
+                and (tgt := self.resolve_path(_node_text(ch, self._src), self._mod, self._imp))
+            ):
+                line = ch.start_point[0] + 1
+                if (k := (rel, line, enc, tgt)) not in seen:
+                    seen.add(k)
+                    out.append(
+                        {
+                            "file_path": rel,
+                            "line": line,
+                            "col": ch.start_point[1],
+                            "symbol_fqname": tgt,
+                            "ref_kind": "call",
+                            "enclosing_fqname": enc,
+                            "ref_role": "method_call",
+                        }
+                    )
+
+    def collect_extra_calls(
+        self,
+        root: Node,
+        mod: str,
+        rel: str,
+        src: bytes,
+        imp: dict[str, str],
+        seen: set[tuple[str, int, str, str]],
+        out: list[dict[str, Any]],
+    ) -> None:
+        self._src, self._imp = src, imp
+        for fn, fmod, cls, enc, imp_n in _iter_rust_fns(root, mod, src):
+            if (body := fn.child_by_field_name("body")) is None:
+                continue
+            self._mod, self._cls = fmod, cls
+            self._bnd = {**self._bounds(imp_n, fmod, src, imp), **self._bounds(fn, fmod, src, imp)}
+            self._loc: dict[str, str] = {}
+            for p in (
+                fn.child_by_field_name("parameters").named_children
+                if fn.child_by_field_name("parameters")
+                else ()
+            ):
+                if p.type == "parameter":
+                    pn = _last_rust_ident(p.child_by_field_name("pattern"), src)
+                    rt = _rust_unwrap_type(
+                        p.child_by_field_name("type"), src, keep_scope=True, unwrap_wrappers=True
+                    )
+                    if pn and rt and (tfq := self.resolve_path(rt, fmod, imp)):
+                        self._loc[pn] = tfq
+            stack = [body]
+            while stack:
+                cur = stack.pop()
+                if (
+                    cur.type in ("let_declaration", "let_condition")
+                    and (vn := _last_rust_ident(cur.child_by_field_name("pattern"), src))
+                    and (val := cur.child_by_field_name("value"))
+                    and (tfq := self._expr_type(val))
+                ):
+                    self._loc[vn] = tfq
+                elif cur.type == "call_expression":
+                    if tgt := self._call_target(cur):
+                        line = cur.start_point[0] + 1
+                        if (k := (rel, line, enc, tgt)) not in seen:
+                            seen.add(k)
+                            out.append(
+                                {
+                                    "file_path": rel,
+                                    "line": line,
+                                    "col": cur.start_point[1],
+                                    "symbol_fqname": tgt,
+                                    "ref_kind": "call",
+                                    "enclosing_fqname": enc,
+                                    "ref_role": "method_call",
+                                }
+                            )
+                elif cur.type == "macro_invocation":
+                    self._scan_macro(
+                        cur.child_by_field_name("token_tree")
+                        or next((c for c in cur.named_children if c.type == "token_tree"), None),
+                        rel,
+                        enc,
+                        seen,
+                        out,
+                    )
+                stack.extend(reversed(cur.named_children))
+
+
 class RustPlugin(LanguagePlugin):
     """Tier-2 Tree-sitter Rust language plugin."""
 
@@ -1605,6 +1905,8 @@ class RustPlugin(LanguagePlugin):
                     )
             elif child.type == "mod_item":
                 submod = _node_text(child.child_by_field_name("name"), source_bytes)
+                if submod:
+                    explicit_imports.setdefault(submod, f"{current_module}.{submod}")
                 body = child.child_by_field_name("body")
                 if body is not None:
                     next_mod = f"{current_module}.{submod}" if submod else current_module
@@ -1679,32 +1981,59 @@ class RustPlugin(LanguagePlugin):
             if child.type == "struct_item":
                 sname = _node_text(child.child_by_field_name("name"), source_bytes)
                 body = child.child_by_field_name("body")
-                if not sname or body is None or body.type != "field_declaration_list":
+                if not sname or body is None:
                     continue
                 struct_fq = f"{module_name}.{sname}"
-                for fdecl in body.named_children:
-                    if fdecl.type != "field_declaration":
-                        continue
-                    fname = _node_text(fdecl.child_by_field_name("name"), source_bytes)
-                    raw_type = _rust_unwrap_type(
-                        fdecl.child_by_field_name("type"),
-                        source_bytes,
-                        keep_scope=True,
-                        unwrap_wrappers=True,
-                    )
-                    if not fname or not raw_type:
-                        continue
-                    resolved = self._resolve_rust_type_fq(
-                        raw_type,
-                        module_name,
-                        explicit_imports,
-                        crate_name,
-                        ws_crates,
-                        known_fqnames,
-                        known_names,
-                    )
-                    if resolved:
-                        out[(struct_fq, fname)] = resolved
+                if body.type == "field_declaration_list":
+                    for fdecl in body.named_children:
+                        if fdecl.type != "field_declaration":
+                            continue
+                        fname = _node_text(fdecl.child_by_field_name("name"), source_bytes)
+                        raw_type = _rust_unwrap_type(
+                            fdecl.child_by_field_name("type"),
+                            source_bytes,
+                            keep_scope=True,
+                            unwrap_wrappers=True,
+                        )
+                        if not fname or not raw_type:
+                            continue
+                        resolved = self._resolve_rust_type_fq(
+                            raw_type,
+                            module_name,
+                            explicit_imports,
+                            crate_name,
+                            ws_crates,
+                            known_fqnames,
+                            known_names,
+                        )
+                        if resolved:
+                            out[(struct_fq, fname)] = resolved
+                elif body.type == "ordered_field_declaration_list":
+                    idx = 0
+                    for elem in body.named_children:
+                        if elem.type in (
+                            "visibility_modifier",
+                            "attribute_item",
+                            "line_comment",
+                            "block_comment",
+                        ):
+                            continue
+                        raw_type = _rust_unwrap_type(
+                            elem, source_bytes, keep_scope=True, unwrap_wrappers=True
+                        )
+                        if raw_type:
+                            resolved = self._resolve_rust_type_fq(
+                                raw_type,
+                                module_name,
+                                explicit_imports,
+                                crate_name,
+                                ws_crates,
+                                known_fqnames,
+                                known_names,
+                            )
+                            if resolved:
+                                out[(struct_fq, str(idx))] = resolved
+                        idx += 1
             elif (
                 child.type == "mod_item"
                 and (body := child.child_by_field_name("body"))
@@ -1887,6 +2216,37 @@ class RustPlugin(LanguagePlugin):
         for root_node, mod_name, rel_path, src_bytes, exp_imps, f_crates in pending_route_files:
             route_collector.collect_file(
                 root_node, mod_name, rel_path, src_bytes, exp_imps, f_crates
+            )
+
+        reexport_map = {r["source_fqname"]: r["target_fqname"] for r in reexports}
+        unit_fqnames = {s["fqname"] for s in symbol_records}
+        method_fqnames = {s["fqname"] for s in symbol_records if s.get("kind") == "method"} | {
+            fq
+            for fq in known_fqnames - unit_fqnames
+            if "." in fq
+            and (parent := fq.rsplit(".", 1)[0]) in known_fqnames
+            and parent.rsplit(".", 1)[-1][:1].isupper()
+        }
+        reach_idx = _RustReachIndex(
+            known_fqnames,
+            known_names,
+            reexport_map,
+            struct_fields,
+            crate_name,
+            ws_crates,
+            method_fqnames,
+        )
+        for _rel, src_bytes, tree, mod_name, exp_imps, _fc in parsed_files:
+            reach_idx.collect_fn_returns(tree.root_node, mod_name, src_bytes, exp_imps)
+
+        seen_call_refs: set[tuple[str, int, str, str]] = {
+            (r["file_path"], int(r["line"]), str(r["enclosing_fqname"]), str(r["symbol_fqname"]))
+            for r in references
+            if r.get("ref_kind") == "call"
+        }
+        for rel_path, src_bytes, tree, mod_name, exp_imps, _fc in parsed_files:
+            reach_idx.collect_extra_calls(
+                tree.root_node, mod_name, rel_path, src_bytes, exp_imps, seen_call_refs, references
             )
 
         relations = relations_from_inherits_facts(facts) + reexports
