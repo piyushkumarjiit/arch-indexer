@@ -189,7 +189,7 @@ The assembly command automatically:
 7. Deletes the consumed `*.md` drafts from `docs/.drafts/` (and the directory itself once empty) only after all enforcing gates pass; a failed gate exits `3` and keeps the drafts for the targeted fix pass.
 
 #### 3d. Gate Verification, Cross-Model Claim Check & Targeted Fixes
-- If `assemble` exits `0`: run cross-model claim verification under the **M3(a) Repo-Reading Judge Contract** (see [judge-rubric.md](judge-rubric.md); `src/arch_indexer/` stays strictly 0-LLM):
+- If `assemble` exits `0`: run cross-model claim verification under the **M3(a) Repo-Reading Judge Contract** (see [judge-rubric.md](judge-rubric.md); `verify-claims plan`/`gate` stay strictly 0-LLM, and these orchestrator-dispatched workers are distinct from the opt-in `docs generate --verify-claims` HTTP judge):
   ```bash
   arch-indexer verify-claims plan <repo> --docs-dir docs
   ```
