@@ -146,7 +146,8 @@ jobs:
       - name: Run browser end-to-end test
         run: |
           set -o pipefail
-          pytest -v -rs -m browser tests/e2e_viewer/test_file_url.py | tee /tmp/pytest-browser.log
+          pytest -v -rs -m browser tests/e2e_viewer/test_file_url.py tests/test_ui_bench.py \
+            | tee /tmp/pytest-browser.log
           grep -q " passed" /tmp/pytest-browser.log
           ! grep -q " skipped" /tmp/pytest-browser.log
 
