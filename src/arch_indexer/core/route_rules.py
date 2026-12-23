@@ -1488,6 +1488,71 @@ def _resolve_handler_symbol(
     return None, None
 
 
+_TS_WRAPPER_TYPES = frozenset(
+    {
+        "parenthesized_expression",
+        "as_expression",
+        "type_assertion",
+        "satisfies_expression",
+        "non_null_expression",
+    }
+)
+_TS_INLINE_FN_TYPES = frozenset({"arrow_function", "function_expression", "function"})
+
+
+def _unwrap_ts_expr(node: Node | None) -> Node | None:
+    while node is not None and node.type in _TS_WRAPPER_TYPES:
+        inner = node.child_by_field_name("expression")
+        if inner is None:
+            inner = next(
+                (c for c in node.named_children if c.type not in ("comment", "type_arguments")),
+                None,
+            )
+        if inner is None:
+            break
+        node = inner
+    return node
+
+
+def _ts_inline_callback(node: Node | None) -> Node | None:
+    """Return an inline TS/JS function node directly or inside a wrapper call."""
+    unwrapped = _unwrap_ts_expr(node)
+    if unwrapped is None:
+        return None
+    if unwrapped.type in _TS_INLINE_FN_TYPES:
+        return unwrapped
+    if unwrapped.type == "call_expression":
+        for arg in _ts_args(unwrapped):
+            inner = _unwrap_ts_expr(arg)
+            if inner is not None and inner.type in _TS_INLINE_FN_TYPES:
+                return inner
+    return None
+
+
+def _resolve_fluent_handler(
+    handler_node: Node | None,
+    file_symbols: Mapping[str, str],
+    src: bytes,
+    module_fqname: str | None,
+    call_node: Node,
+    language: str,
+    shared_suffix: str = "",
+) -> tuple[str | None, str | None, Node]:
+    """Resolve a fluent route handler to ``(name, symbol_fqname, span_node)``."""
+    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, src)
+    if hfq is not None or language not in ("typescript", "javascript"):
+        return hn, hfq, call_node
+    cb = _ts_inline_callback(handler_node)
+    if cb is None:
+        return hn, hfq, call_node
+    if not hn:
+        cb_name_n = cb.child_by_field_name("name")
+        if cb_name_n is not None:
+            hn = _ts_text(cb_name_n, src).strip() or None
+    cb_fq = f"{module_fqname}#L{cb.start_point[0] + 1}{shared_suffix}" if module_fqname else None
+    return hn, cb_fq, cb
+
+
 def _extract_spec_routes(
     spec_node: Node,
     handler_wrappers: Mapping[str, str],
@@ -1524,6 +1589,8 @@ def _extract_fluent_routes_from_bytes(
     source_bytes: bytes,
     file_path: str,
     file_symbols: Mapping[str, str],
+    module_fqname: str | None = None,
+    shared_suffix: str = "",
 ) -> list[dict[str, Any]]:
     lang_key = pack.language
     if lang_key == "typescript" and file_path.lower().endswith((".tsx", ".jsx")):
@@ -1771,10 +1838,18 @@ def _extract_fluent_routes_from_bytes(
                     mw_auth = _extract_auth_middleware(
                         mw_nodes, pack.auth_middleware_patterns, source_bytes
                     )
-                    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, source_bytes)
+                    hn, hfq, span_node = _resolve_fluent_handler(
+                        handler_node,
+                        file_symbols,
+                        source_bytes,
+                        module_fqname,
+                        call_node,
+                        pack.language,
+                        shared_suffix=shared_suffix,
+                    )
                     for meth in methods:
                         dest.append(
-                            _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
+                            _make_route(meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth])
                         )
                 elif args:
                     pos_args = [a for a in args if a.type != "keyword_argument"]
@@ -1792,7 +1867,15 @@ def _extract_fluent_routes_from_bytes(
                     mw_auth = _extract_auth_middleware(
                         mw_nodes, pack.auth_middleware_patterns, source_bytes
                     )
-                    hn, hfq = _resolve_handler_symbol(handler_node, file_symbols, source_bytes)
+                    hn, hfq, span_node = _resolve_fluent_handler(
+                        handler_node,
+                        file_symbols,
+                        source_bytes,
+                        module_fqname,
+                        call_node,
+                        pack.language,
+                        shared_suffix=shared_suffix,
+                    )
                     methods_kw = _extract_kwarg_node(args, ("methods",), source_bytes)
                     methods_list = (
                         [m.upper() for m in _ts_str_or_list(methods_kw, source_bytes) if m]
@@ -1801,7 +1884,7 @@ def _extract_fluent_routes_from_bytes(
                     ) or [spec]
                     for meth in methods_list:
                         dest.append(
-                            _make_route(meth, full_p, hn, hfq, call_node, [*cur_auth, *mw_auth])
+                            _make_route(meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth])
                         )
         if out_dest is None:
             if target_var:
@@ -2045,6 +2128,13 @@ def _extract_fluent_builder_pack(
     ):
         file_symbols.setdefault(str(fp), {})[str(name)] = str(fq)
 
+    all_file_rows = [
+        {"path": str(fp), "module": str(mod), "language": str(lang)}
+        for fp, mod, lang in conn.execute("SELECT path, module, language FROM files")
+    ]
+    shared_mods = shared_module_names(all_file_rows)
+    file_modules = {row["path"]: row["module"] for row in all_file_rows}
+
     routes: list[dict[str, Any]] = []
     for (fp,) in conn.execute(
         "SELECT path FROM files WHERE language = ? ORDER BY path",
@@ -2064,8 +2154,18 @@ def _extract_fluent_builder_pack(
             continue
         if not any(ctor.encode("utf-8") in source_bytes for ctor in pack.builder_constructors):
             continue
+        mod_name = file_modules.get(fp_s)
+        module_fq = module_symbol_fqname(mod_name, fp_s, shared=False) if mod_name else None
+        shared_suffix = f"@{fp_s}" if (mod_name and mod_name in shared_mods) else ""
         routes.extend(
-            _extract_fluent_routes_from_bytes(pack, source_bytes, fp_s, file_symbols.get(fp_s, {}))
+            _extract_fluent_routes_from_bytes(
+                pack,
+                source_bytes,
+                fp_s,
+                file_symbols.get(fp_s, {}),
+                module_fqname=module_fq,
+                shared_suffix=shared_suffix,
+            )
         )
     return routes
 
