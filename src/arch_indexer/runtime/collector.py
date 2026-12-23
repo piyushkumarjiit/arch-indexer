@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import gzip
 import io
+import ipaddress
 import json
 import sqlite3
+import sys
 import threading
 import time
 import zlib
@@ -35,6 +37,65 @@ DEFAULT_OTLP_PORT = 4318
 DEFAULT_MAX_SPANS = 50_000
 RUNTIME_DB_NAME = "runtime.db"
 MAX_OTLP_BODY_BYTES = 16 * 1024 * 1024
+
+
+def _strip_host_port(raw: str) -> str | None:
+    """Return normalized hostname from a Host header or bind address, or None if invalid."""
+    value = raw.strip().lower()
+    if not value or "@" in value or any(ch.isspace() for ch in value):
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            return None
+        host = value[1:end]
+        rest = value[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return None
+        return host or None
+    if value.count(":") == 1:
+        host, port = value.split(":", 1)
+        if not port.isdigit():
+            return None
+        return host or None
+    if ":" in value:
+        return value
+    return value
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True when ``host`` refers to a local loopback address."""
+    norm = _strip_host_port(host)
+    if norm is None:
+        return False
+    if norm == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(norm).is_loopback
+    except ValueError:
+        return False
+
+
+def is_allowed_host_header(host_header: str | None, *, bound_host: str) -> bool:
+    """Validate an HTTP ``Host`` header against DNS-rebinding attacks."""
+    if not host_header:
+        return False
+    norm = _strip_host_port(host_header)
+    if norm is None:
+        return False
+    if is_loopback_host(norm):
+        return True
+    bound_norm = _strip_host_port(bound_host)
+    if bound_norm is None or is_loopback_host(bound_norm):
+        return False
+    if bound_norm in ("0.0.0.0", "::"):
+        try:
+            ipaddress.ip_address(norm)
+            return True
+        except ValueError:
+            return False
+    return norm == bound_norm
+
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runtime_spans (
@@ -351,13 +412,23 @@ def create_otlp_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _check_host(self) -> bool:
+            if is_allowed_host_header(self.headers.get("Host"), bound_host=host):
+                return True
+            self._send(HTTPStatus.FORBIDDEN, "application/json", b'{"error":"forbidden host"}')
+            return False
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
             if self.path.split("?", 1)[0] == "/health":
                 self._send(HTTPStatus.OK, "application/json", b'{"status":"ok"}')
                 return
             self._send(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not found"}')
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
             if self.path.split("?", 1)[0] != "/v1/traces":
                 self._send(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not found"}')
                 return
@@ -448,6 +519,12 @@ def listen_otlp(
     max_spans: int = DEFAULT_MAX_SPANS,
 ) -> int:
     """Run passive local OTLP/HTTP collector and/or NDJSON ingestion."""
+    if not is_loopback_host(host):
+        print(
+            f"WARNING: Binding OTLP collector to non-loopback host {host!r}; "
+            "trace ingestion is exposed beyond localhost.",
+            file=sys.stderr,
+        )
     store = RuntimeSpanStore(repo_path, cache_dir=cache_dir, max_spans=max_spans)
     try:
         if ndjson_path is not None:

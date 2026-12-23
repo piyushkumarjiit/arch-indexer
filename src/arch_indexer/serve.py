@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.config import RepoCachePaths
-from arch_indexer.runtime.collector import RuntimeSpanStore, runtime_db_path
+from arch_indexer.runtime.collector import (
+    RuntimeSpanStore,
+    is_allowed_host_header,
+    runtime_db_path,
+)
 from arch_indexer.runtime.jaeger import fetch_traces
 from arch_indexer.runtime.join import join, load_bundle_for_join
 from arch_indexer.store import IndexStore
@@ -27,6 +31,18 @@ DEFAULT_POLL_INTERVAL_S = 15
 DEFAULT_RUNTIME_DB_POLL_INTERVAL_S = 0.5
 
 _LIVE_OVERLAY_PATHS = frozenset({"arch/runtime-overlay.v1.json", "arch/runtime-overlay.v1.js"})
+
+_VIEWER_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "worker-src 'self' blob:; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
 
 _MIME_OVERRIDES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -180,7 +196,7 @@ class LiveOverlayState:
 
 
 def _make_handler(
-    docs_root: Path, live_state: LiveOverlayState | None
+    docs_root: Path, live_state: LiveOverlayState | None, *, bound_host: str = DEFAULT_SERVE_HOST
 ) -> type[BaseHTTPRequestHandler]:
     resolved_root = docs_root.resolve()
 
@@ -198,6 +214,8 @@ def _make_handler(
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", _VIEWER_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
             if no_store:
                 self.send_header("Cache-Control", "no-store")
             for name, value in (headers or {}).items():
@@ -207,6 +225,14 @@ def _make_handler(
                 self.wfile.write(body)
 
         def _handle_read(self, *, send_body: bool) -> None:
+            if not is_allowed_host_header(self.headers.get("Host"), bound_host=bound_host):
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    "text/plain; charset=utf-8",
+                    b"Forbidden: invalid Host header\n",
+                    send_body=send_body,
+                )
+                return
             raw_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
             if "\x00" in raw_path:
                 self.send_error(HTTPStatus.BAD_REQUEST, "Invalid path")
@@ -292,8 +318,17 @@ def _make_handler(
             self._handle_read(send_body=False)
 
         def _reject_write(self) -> None:
+            if not is_allowed_host_header(self.headers.get("Host"), bound_host=bound_host):
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    "text/plain; charset=utf-8",
+                    b"Forbidden: invalid Host header\n",
+                    send_body=True,
+                )
+                return
             self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
             self.send_header("Allow", "GET, HEAD")
+            self.send_header("Content-Security-Policy", _VIEWER_CSP)
             self.end_headers()
 
         do_POST = _reject_write
@@ -352,7 +387,7 @@ def create_server(
     elif live_state.is_runtime_db_active():
         live_state.refresh_from_runtime_db()
 
-    handler_cls = _make_handler(docs, live_state)
+    handler_cls = _make_handler(docs, live_state, bound_host=host)
     server = ThreadingHTTPServer((host, port), handler_cls)
     return server, live_state
 
