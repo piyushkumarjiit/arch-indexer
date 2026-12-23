@@ -1,0 +1,176 @@
+"""Unit tests for B-0b key schema v2.2 & exhaustive/FE->BE/flow scorers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from arch_indexer.bench.score import (
+    compute_totals,
+    is_local_os_primitive,
+    score_repo,
+    validate_key_schema,
+)
+
+
+def _v22_key() -> dict:
+    return {
+        "schema_version": "2.2",
+        "exhaustive": {
+            "http_routes": True,
+            "entrypoints": True,
+            "data_stores": True,
+            "external_sinks": True,
+        },
+        "data_stores": [{"id": "DS-1", "canonical": "postgres", "file": "app/db.py"}],
+        "external_sinks": [
+            {"id": "EXT-1", "canonical": "ext:api.stripe.com:*", "file": "app/pay.py"}
+        ],
+        "local_os_primitives": [{"id": "OS-1", "canonical": "subprocess", "file": "app/cli.py"}],
+        "fe_be_links": [{"fe_file": "web/Orders.tsx", "method": "POST", "be_path": "/api/orders"}],
+        "visual_flows": [
+            {"id": "VF-1", "entry": {"method": "POST", "path": "/api/orders"}, "ends_at": "ds:sql"}
+        ],
+    }
+
+
+def test_validate_key_schema_v22() -> None:
+    assert validate_key_schema(_v22_key()) == []
+    v21 = {"schema_version": "2.1", "exhaustive": {"data_stores": False, "external_sinks": False}}
+    assert validate_key_schema(v21, require_v22=False) == []
+    bad = _v22_key()
+    bad["schema_version"] = "2.1"
+    bad["exhaustive"]["external_sinks"] = False
+    bad["external_sinks"].append({"id": "EXT-2", "canonical": "subprocess", "file": "app/run.py"})
+    del bad["fe_be_links"], bad["visual_flows"]
+    errs = "\n".join(validate_key_schema(bad, require_v22=True))
+    for msg in (
+        "schema_version",
+        "exhaustive.external_sinks",
+        "local OS",
+        "fe_be_links",
+        "visual_flows",
+    ):
+        assert msg in errs
+
+
+def test_exhaustive_precision_and_local_os_separation(tmp_path: Path) -> None:
+    assert is_local_os_primitive("subprocess") and is_local_os_primitive("ext:filesystem:*")
+    assert is_local_os_primitive("libc:gethostname") and not is_local_os_primitive("ext:stripe")
+    key = _v22_key()
+    key["exhaustive"] = {"data_stores": False, "external_sinks": False}
+    files = [
+        {"path": f, "module_id": f"mod:{f}"}
+        for f in ("app/db.py", "app/pay.py", "app/cli.py", "app/x.py")
+    ]
+    edges = [
+        {"source": "fn:a", "target": t, "file": f}
+        for t, f in (
+            ("ds:postgres", "app/db.py"),
+            ("ds:redis", "app/x.py"),
+            ("ext:host:api.stripe.com", "app/pay.py"),
+            ("ext:subprocess", "app/cli.py"),
+            ("ext:filesystem", "app/x.py"),
+        )
+    ]
+    scores = score_repo(
+        key, graph={"files": files, "nodes": [], "edges": edges}, db_path=tmp_path / "x.db"
+    )["scores"]
+    assert (
+        scores["data_stores"]["tp"],
+        scores["data_stores"]["fp"],
+        scores["data_stores"]["precision"],
+    ) == (1, 1, 0.5)
+    assert (
+        scores["external_sinks"]["tp"],
+        scores["external_sinks"]["fp"],
+        scores["external_sinks"]["precision"],
+    ) == (1, 0, 1.0)
+    assert (
+        scores["local_os_primitives"]["tp"],
+        scores["local_os_primitives"]["fp"],
+        scores["local_os_primitives"]["precision"],
+    ) == (1, 1, 0.5)
+
+
+def test_fe_be_links_f1_and_totals(tmp_path: Path) -> None:
+    key = _v22_key()
+    key["fe_be_links"] = [
+        {"fe_file": "web/Orders.tsx", "method": "POST", "be_path": "/api/orders/:id"},
+        {"fe_file": "web/Users.tsx", "method": "ANY", "be_path": "/api/users"},
+        {"fe_file": "web/Admin.tsx", "method": "DELETE", "be_path": "/api/admin"},
+    ]
+    nodes = [
+        {
+            "id": f"ep:{m}:{r}",
+            "kind": "entrypoint",
+            "metadata": {"kind": "http", "method": m, "route": r},
+        }
+        for m, r in (("POST", "/api/orders/{id}"), ("GET", "/api/users"), ("GET", "/api/bogus"))
+    ]
+    edges = [
+        {"source": "fe", "target": tgt, "kind": "http_request", "file": fp}
+        for tgt, fp in (
+            ("ep:POST:/api/orders/{id}", "web/Orders.tsx"),
+            ("ep:GET:/api/users", "web/Users.tsx"),
+            ("ep:GET:/api/bogus", "web/Other.tsx"),
+            ("ep:GET:/api/bogus", "examples/demo.tsx"),
+        )
+    ]
+    res = score_repo(
+        key, graph={"files": [], "nodes": nodes, "edges": edges}, db_path=tmp_path / "x.db"
+    )
+    fb = res["scores"]["fe_be_links"]
+    assert (fb["tp"], fb["fp"], fb["fn"]) == (2, 1, 1)
+    assert fb["f1"] == pytest.approx(2 / 3, abs=1e-4)
+    totals = compute_totals({"r1": res})["categories"]["fe_be_links"]
+    assert totals["micro_f1"] == pytest.approx(2 / 3, abs=1e-4)
+
+
+def test_visual_flows_denominator_scorer(tmp_path: Path) -> None:
+    key = _v22_key()
+    key["visual_flows"] = [
+        {
+            "id": "VF-1",
+            "entry": {"method": "POST", "path": "/api/orders/:id"},
+            "ends_at": "ds:sql",
+            "via": ["createOrder"],
+        },
+        {
+            "id": "VF-2",
+            "entry": {"symbol": "syncJob", "file": "app/jobs.py"},
+            "ends_at": "ext:stripe",
+        },
+        {"id": "VF-3", "entry": {"method": "GET", "path": "/api/health"}, "ends_at": "ds:redis"},
+    ]
+    overview = {
+        "flows": [
+            {
+                "id": "flow:1",
+                "entry_id": "ep:POST:/api/orders/{id}",
+                "steps": [
+                    {"node_id": "ep:POST:/api/orders/{id}", "file": "app/routes.py"},
+                    {"node_id": "sym:app.orders.createOrder", "file": "app/orders.py"},
+                    {"node_id": "ds:sqlalchemy", "file": "app/db.py"},
+                ],
+                "ends_at": "ds:sqlalchemy",
+                "end_reason": "boundary",
+            },
+            {
+                "id": "flow:2",
+                "entry_id": "ep:job:syncJob",
+                "steps": [{"node_id": "sym:app.jobs.syncJob", "file": "app/jobs.py"}],
+                "ends_at": "sym:app.jobs.syncJob",
+                "end_reason": "no-outgoing-edges",
+            },
+        ]
+    }
+    vf = score_repo(
+        key,
+        graph={"files": [], "nodes": [], "edges": []},
+        db_path=tmp_path / "x.db",
+        overview_payload=overview,
+    )["scores"]["visual_flows"]
+    assert (vf["tp"], vf["fp"], vf["fn"], vf["denominator"]) == (1, 0, 2, 3)
+    assert vf["recall"] == pytest.approx(1 / 3, abs=1e-4) and vf["precision"] is None

@@ -30,6 +30,103 @@ from typing import Any
 
 from arch_indexer.core.entrypoints import list_entrypoints
 
+KEY_SCHEMA_VERSIONS: frozenset[str] = frozenset({"2.1", "2.2"})
+LOCAL_OS_PRIMITIVES: frozenset[str] = frozenset(
+    {
+        "env",
+        "filesystem",
+        "go_plugin",
+        "mmap",
+        "stdin",
+        "stdout",
+        "stderr",
+        "subprocess",
+        "unix_socket",
+    }
+)
+
+
+def is_local_os_primitive(canonical: str | None) -> bool:
+    """Return True when ``canonical`` is a local OS primitive rather than a network/cloud sink."""
+    c = (canonical or "").strip().lower()
+    c = c[4:] if c.startswith("ext:") else c
+    c = c[:-2] if c.endswith(":*") else c
+    return c in LOCAL_OS_PRIMITIVES or c.startswith("libc:")
+
+
+def validate_key_schema(key_data: Mapping[str, Any], *, require_v22: bool = True) -> list[str]:
+    """Validate a blind key dict against schema v2.1 / v2.2; return list of error strings."""
+    errors: list[str] = []
+    ver = str(key_data.get("schema_version") or "").strip()
+    is_v22 = ver == "2.2" or require_v22
+    if (require_v22 and ver != "2.2") or (not require_v22 and ver not in KEY_SCHEMA_VERSIONS):
+        errors.append(f"invalid schema_version {ver!r}")
+
+    ex = key_data.get("exhaustive")
+    if not isinstance(ex, Mapping):
+        errors.append("exhaustive must be a mapping")
+    else:
+        for flag in ("data_stores", "external_sinks"):
+            if not isinstance(ex.get(flag), bool):
+                errors.append(f"exhaustive.{flag} must be a boolean")
+            elif is_v22 and ex.get(flag) is not True:
+                errors.append(f"exhaustive.{flag} must be true in schema v2.2")
+        for flag in ("http_routes", "entrypoints"):
+            if flag in ex and not isinstance(ex[flag], bool):
+                errors.append(f"exhaustive.{flag} must be a boolean")
+
+    def _chk_list(name: str, req: bool) -> list[Any]:
+        val = key_data.get(name)
+        if val is None:
+            if req:
+                errors.append(f"{name} must be a list in schema v2.2")
+            return []
+        if not isinstance(val, list):
+            errors.append(f"{name} must be a list")
+            return []
+        return val
+
+    for sec, req in (
+        ("data_stores", is_v22),
+        ("external_sinks", is_v22),
+        ("local_os_primitives", False),
+    ):
+        for i, it in enumerate(_chk_list(sec, req)):
+            if not isinstance(it, Mapping):
+                errors.append(f"{sec}[{i}] must be an object")
+                continue
+            canon = str(it.get("canonical") or "").strip()
+            if not canon or not str(it.get("file") or "").strip():
+                errors.append(f"{sec}[{i}] requires canonical and file")
+            if sec == "external_sinks" and canon and is_local_os_primitive(canon):
+                errors.append(f"external_sinks[{i}] {canon!r} is a local OS primitive")
+            if sec == "local_os_primitives" and canon and not is_local_os_primitive(canon):
+                errors.append(f"local_os_primitives[{i}] {canon!r} is not a local OS primitive")
+
+    for i, it in enumerate(_chk_list("fe_be_links", is_v22)):
+        if not isinstance(it, Mapping) or not (
+            (it.get("fe_file") or it.get("source_file") or it.get("file"))
+            and (it.get("be_path") or it.get("path") or it.get("route"))
+        ):
+            errors.append(f"fe_be_links[{i}] requires fe_file and be_path")
+
+    for i, it in enumerate(_chk_list("visual_flows", is_v22)):
+        if not isinstance(it, Mapping):
+            errors.append(f"visual_flows[{i}] must be an object")
+            continue
+        ent = it.get("entry")
+        has_ent = (isinstance(ent, str) and bool(ent.strip())) or (
+            isinstance(ent, Mapping)
+            and any(ent.get(k) for k in ("id", "entry_id", "path", "symbol", "file"))
+        )
+        if not str(it.get("id") or "").strip() or (not has_ent and not it.get("entry_id")):
+            errors.append(f"visual_flows[{i}] requires id and entry")
+        if not it.get("ends_at") and not (isinstance(it.get("steps"), list) and it["steps"]):
+            errors.append(f"visual_flows[{i}] requires ends_at or non-empty steps")
+
+    return errors
+
+
 _CANONICAL_ALIASES: dict[str, frozenset[str]] = {
     "azure_blob": frozenset({"azure-blob", "azure_blob"}),
     "spring-data-jpa": frozenset({"jpa", "spring-data-jpa"}),
@@ -554,12 +651,165 @@ def _check_neg_controls(
     }
 
 
+def _f1_score(recall: float | None, precision: float | None) -> float | None:
+    if recall is None or precision is None:
+        return None
+    return (
+        round(2.0 * precision * recall / (precision + recall), 4)
+        if (precision + recall) > 0
+        else 0.0
+    )
+
+
+def _score_fe_be_links(
+    key_links: list[dict[str, Any]], graph: Mapping[str, Any], *, with_precision: bool = True
+) -> dict[str, Any]:
+    nodes = {
+        str(n["id"]): n for n in graph.get("nodes", ()) if isinstance(n, Mapping) and n.get("id")
+    }
+    emitted: list[dict[str, str]] = []
+    seen_e: set[tuple[str, str, str]] = set()
+    for edge in graph.get("edges", ()):
+        if not isinstance(edge, Mapping) or edge.get("kind") != "http_request":
+            continue
+        tid = str(edge.get("target") or "")
+        tn = nodes.get(tid, {})
+        meta = tn.get("metadata") if isinstance(tn.get("metadata"), Mapping) else {}
+        fe_file = _norm_file(
+            str(edge.get("file") or nodes.get(str(edge.get("source") or ""), {}).get("file") or "")
+        )
+        m, r = str(meta.get("method") or "").strip(), str(meta.get("route") or "").strip()
+        if (not m or not r) and tid.startswith("ep:") and len(tid.split(":", 2)) == 3:
+            _, p_m, p_r = tid.split(":", 2)
+            m, r = m or p_m, r or p_r
+        sig = (fe_file, _norm_method(m), normalize_route_path(r))
+        if fe_file and r and sig not in seen_e:
+            seen_e.add(sig)
+            emitted.append({"file": sig[0], "m": sig[1], "p": sig[2]})
+
+    deduped, seen_k, oos = [], set(), []
+    for it in key_links:
+        ff = _norm_file(str(it.get("fe_file") or it.get("source_file") or it.get("file") or ""))
+        bp = normalize_route_path(str(it.get("be_path") or it.get("path") or it.get("route") or ""))
+        mm = _norm_method(it.get("method"))
+        norm = {"file": ff, "m": mm, "p": bp}
+        if not _in_scope({"file": ff, "note": it.get("note")}):
+            oos.append(norm)
+        elif (ff, mm, bp) not in seen_k:
+            seen_k.add((ff, mm, bp))
+            deduped.append(norm)
+
+    def _m(kl: dict[str, str], el: dict[str, str], exact: bool) -> bool:
+        return (
+            kl["p"] == el["p"]
+            and _files_match(kl["file"], el["file"])
+            and (
+                kl["m"] == el["m"] if exact else ("ANY" in {kl["m"], el["m"]} or kl["m"] == el["m"])
+            )
+        )
+
+    mk, me = set(), set()
+    for exact in (True, False):
+        for ki, kl in enumerate(deduped):
+            if ki not in mk:
+                for ei, el in enumerate(emitted):
+                    if ei not in me and _m(kl, el, exact):
+                        mk.add(ki)
+                        me.add(ei)
+                        break
+    neutral = {
+        ei
+        for ei, el in enumerate(emitted)
+        if ei not in me and (_is_example_path(el["file"]) or any(_m(kl, el, False) for kl in oos))
+    }
+    fp = len(emitted) - len(me) - len(neutral) if with_precision else 0
+    res = _pr(len(mk), fp, len(deduped) - len(mk), with_precision=with_precision)
+    res["f1"] = _f1_score(res["recall"], res["precision"])
+    return res
+
+
+def _flow_ends_match(key_end: str, emitted_end: str) -> bool:
+    ke, ee = key_end.strip().lower(), emitted_end.strip().lower()
+    if not ke or ke == ee:
+        return True
+    for pfx in ("ds:", "ext:", "res:"):
+        if ke.startswith(pfx) and ee.startswith(pfx):
+            return ee[len(pfx) :] in _canonical_candidates(ke[len(pfx) :])
+    return ee.split(":", 1)[-1] in _canonical_candidates(ke)
+
+
+def _is_steppable_flow(kf: Mapping[str, Any], ef: Mapping[str, Any]) -> bool:
+    steps = ef.get("steps")
+    if (
+        not isinstance(steps, list)
+        or not steps
+        or any(not isinstance(s, Mapping) or not str(s.get("node_id") or "").strip() for s in steps)
+    ):
+        return False
+    entry, eid, s0 = kf.get("entry"), str(ef.get("entry_id") or ""), steps[0]
+    if isinstance(entry, str):
+        if entry.strip() not in {eid, str(s0.get("node_id") or "")}:
+            return False
+    elif isinstance(entry, Mapping):
+        if entry.get("id") or entry.get("entry_id"):
+            if str(entry.get("id") or entry.get("entry_id")).strip() != eid:
+                return False
+        elif entry.get("path"):
+            parts = eid.split(":", 2) if eid.startswith("ep:") else []
+            if len(parts) != 3 or normalize_route_path(parts[2]) != normalize_route_path(
+                str(entry["path"])
+            ):
+                return False
+            km, em = _norm_method(entry.get("method")), _norm_method(parts[1])
+            if not ("ANY" in {km, em} or km == em):
+                return False
+        elif not (entry.get("file") or entry.get("symbol")):
+            return False
+        if entry.get("file") and not _files_match(str(entry["file"]), str(s0.get("file") or "")):
+            return False
+        if entry.get("symbol") and not _symbols_match(
+            str(entry["symbol"]), str(s0.get("node_id") or "")
+        ):
+            return False
+    elif str(kf.get("entry_id") or "").strip() != eid:
+        return False
+
+    ke = str(kf.get("ends_at") or "").strip()
+    ee = str(ef.get("ends_at") or steps[-1].get("node_id") or "").strip()
+    if ke and (
+        not _flow_ends_match(ke, ee)
+        or (ef.get("end_reason") == "no-outgoing-edges" and len(steps) < 2)
+    ):
+        return False
+    snodes = [str(s.get("node_id") or "").lower() for s in steps]
+    sfiles = [_norm_file(str(s.get("file") or "")) for s in steps]
+    return all(
+        any(
+            str(r).strip().lower() in n or str(r).strip().lower() == f
+            for n, f in zip(snodes, sfiles, strict=True)
+        )
+        for r in (kf.get("via") or kf.get("required_steps") or ())
+        if str(r).strip()
+    )
+
+
+def _score_visual_flows(
+    key_flows: list[dict[str, Any]], emitted_flows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    filtered = [f for f in key_flows if _in_scope(f)]
+    matched = sum(1 for kf in filtered if any(_is_steppable_flow(kf, ef) for ef in emitted_flows))
+    res = _pr(matched, 0, len(filtered) - matched, with_precision=False)
+    res["denominator"] = len(filtered)
+    return res
+
+
 def score_repo(
     key_data: dict[str, Any],
     *,
     graph: dict[str, Any],
     db_path: Path | None = None,
     audit_payload: dict[str, Any] | None = None,
+    overview_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score indexed outputs for one repo against its verified blind key."""
     eroutes, eeps = _load_emitted(db_path)
@@ -569,6 +819,24 @@ def score_repo(
         if isinstance(f, dict)
     }
     ex = key_data.get("exhaustive") or {}
+    is_v22 = str(key_data.get("schema_version") or "").strip() == "2.2"
+    ds_exhaustive = is_v22 or bool(ex.get("data_stores", False))
+    ext_exhaustive = is_v22 or bool(ex.get("external_sinks", False))
+    raw_key_sinks = list(key_data.get("external_sinks", []))
+    key_ext_sinks = [s for s in raw_key_sinks if not is_local_os_primitive(s.get("canonical"))]
+    key_os_sinks = list(key_data.get("local_os_primitives", [])) + [
+        s for s in raw_key_sinks if is_local_os_primitive(s.get("canonical"))
+    ]
+    raw_emitted_sinks = _extract_boundaries(
+        graph, "ext:", ("external_sinks", "unlinked_external_sinks")
+    )
+    emitted_ext_sinks = [e for e in raw_emitted_sinks if not is_local_os_primitive(e[0])]
+    emitted_os_sinks = [e for e in raw_emitted_sinks if is_local_os_primitive(e[0])]
+    emitted_flows = (
+        list(overview_payload.get("flows", ()))
+        if isinstance(overview_payload, Mapping)
+        else list(graph.get("flows", ()))
+    )
     audit_scores, unadj = _score_audit(key_data, audit_payload)
     changelog = key_data.get("key_changelog", [])
     key_routes = key_data.get("http_routes", [])
@@ -586,6 +854,8 @@ def score_repo(
     low_http_recall = (http_scores["tp"] + http_scores["fn"]) > 0 and http_scores["recall"] < 0.50
     silent_miss = low_http_recall and len(http_diags) == 0
     diagnosed_miss = low_http_recall and len(http_diags) > 0
+    fe_be_present = "fe_be_links" in key_data or is_v22
+    fe_be_exhaustive = fe_be_present and ex.get("fe_be_links") is not False
     return {
         "scores": {
             "http_routes": http_scores,
@@ -595,13 +865,28 @@ def score_repo(
                 key_data.get("data_stores", []),
                 _extract_boundaries(graph, "ds:", ("data_stores",)),
                 f2m=f2m,
-                exhaustive=bool(ex.get("data_stores", False)),
+                exhaustive=ds_exhaustive,
             ),
             "external_sinks": _score_boundaries(
-                key_data.get("external_sinks", []),
-                _extract_boundaries(graph, "ext:", ("external_sinks", "unlinked_external_sinks")),
+                key_ext_sinks,
+                emitted_ext_sinks,
                 f2m=f2m,
-                exhaustive=bool(ex.get("external_sinks", False)),
+                exhaustive=ext_exhaustive,
+            ),
+            "local_os_primitives": _score_boundaries(
+                key_os_sinks,
+                emitted_os_sinks,
+                f2m=f2m,
+                exhaustive=bool(ex.get("local_os_primitives", ext_exhaustive)),
+            ),
+            "fe_be_links": _score_fe_be_links(
+                key_data.get("fe_be_links", []),
+                graph,
+                with_precision=fe_be_exhaustive,
+            ),
+            "visual_flows": _score_visual_flows(
+                key_data.get("visual_flows", []),
+                emitted_flows,
             ),
             "audit_hygiene": audit_scores,
         },
@@ -623,6 +908,9 @@ SCORE_CATEGORIES: tuple[str, ...] = (
     "entrypoints",
     "data_stores",
     "external_sinks",
+    "local_os_primitives",
+    "fe_be_links",
+    "visual_flows",
     "audit_hygiene",
 )
 
@@ -658,20 +946,22 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
                 macro_precisions.append(float(s["precision"]))
 
         r_denom = (r_tp + r_fn) if has_recall else 0
+        micro_r = round(r_tp / r_denom, 4) if r_denom > 0 else None
+        micro_p = round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None
+        macro_r = round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
+        macro_p = (
+            round(sum(macro_precisions) / len(macro_precisions), 4) if macro_precisions else None
+        )
         categories[cat] = {
             "tp": r_tp,
             "fp": p_fp,
             "fn": r_fn,
-            "micro_recall": round(r_tp / r_denom, 4) if r_denom > 0 else None,
-            "micro_precision": round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None,
-            "macro_recall": (
-                round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
-            ),
-            "macro_precision": (
-                round(sum(macro_precisions) / len(macro_precisions), 4)
-                if macro_precisions
-                else None
-            ),
+            "micro_recall": micro_r,
+            "micro_precision": micro_p,
+            "micro_f1": _f1_score(micro_r, micro_p),
+            "macro_recall": macro_r,
+            "macro_precision": macro_p,
+            "macro_f1": _f1_score(macro_r, macro_p),
             "repos_scored_recall": len(macro_recalls),
             "repos_scored_precision": len(macro_precisions),
         }
