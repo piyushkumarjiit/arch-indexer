@@ -37,7 +37,11 @@ def _v22_key() -> dict:
 
 def test_validate_key_schema_v22() -> None:
     assert validate_key_schema(_v22_key()) == []
-    v21 = {"schema_version": "2.1", "exhaustive": {"data_stores": False, "external_sinks": False}}
+    v21 = {
+        "schema_version": "2.1",
+        "exhaustive": {"data_stores": False, "external_sinks": False},
+        "external_sinks": [{"id": "EXT-1", "canonical": "subprocess", "file": "app/run.py"}],
+    }
     assert validate_key_schema(v21, require_v22=False) == []
     bad = _v22_key()
     bad["schema_version"] = "2.1"
@@ -174,3 +178,100 @@ def test_visual_flows_denominator_scorer(tmp_path: Path) -> None:
     )["scores"]["visual_flows"]
     assert (vf["tp"], vf["fp"], vf["fn"], vf["denominator"]) == (1, 0, 2, 3)
     assert vf["recall"] == pytest.approx(1 / 3, abs=1e-4) and vf["precision"] is None
+
+
+def test_visual_flows_real_graph_and_edge_cases(tmp_path: Path) -> None:
+    key = _v22_key()
+    key["fe_be_links"] = [
+        {"fe_file": "web/Health.tsx", "method": "GET", "be_path": "/health"},
+    ]
+    key["visual_flows"] = [
+        {
+            "id": "VF-EXT-HOST",
+            "entry": {"method": "POST", "path": "/pay"},
+            "ends_at": "ext:api.stripe.com:*",
+        },
+        {
+            "id": "VF-CROSS-PFX",
+            "entry": {"method": "GET", "path": "/cache"},
+            "ends_at": "ext:redis",
+        },
+        {
+            "id": "VF-JOB",
+            "entry": {"symbol": "syncJob", "file": "app/jobs.py"},
+            "ends_at": "ext:host:api.stripe.com",
+        },
+        {
+            "id": "VF-STEPS-ONLY",
+            "entry": "ep:GET:/health",
+            "steps": ["sym:check_db", "ds:postgres"],
+        },
+        {
+            "id": "VF-NO-OUTGOING",
+            "entry": "ep:GET:/empty",
+            "steps": ["ep:GET:/empty"],
+        },
+    ]
+    nodes = [
+        {
+            "id": "ep:POST:/pay",
+            "kind": "entrypoint",
+            "file": "app/pay.py",
+            "line": 1,
+            "metadata": {"kind": "http", "method": "POST", "route": "/pay"},
+        },
+        {
+            "id": "ep:GET:/cache",
+            "kind": "entrypoint",
+            "file": "app/cache.py",
+            "line": 1,
+            "metadata": {"kind": "http", "method": "GET", "route": "/cache"},
+        },
+        {
+            "id": "ep:job:syncJob",
+            "kind": "entrypoint",
+            "file": "app/jobs.py",
+            "line": 1,
+            "metadata": {"kind": "job"},
+        },
+        {
+            "id": "ep:GET:/health@app/health.py:5",
+            "kind": "entrypoint",
+            "file": "app/health.py",
+            "line": 5,
+            "metadata": {"kind": "http"},
+        },
+        {
+            "id": "ep:GET:/empty",
+            "kind": "entrypoint",
+            "file": "app/empty.py",
+            "line": 1,
+            "metadata": {"kind": "http", "method": "GET", "route": "/empty"},
+        },
+        {"id": "sym:check_db", "kind": "symbol", "file": "app/health.py", "line": 10},
+        {"id": "ext:host:api.stripe.com", "kind": "external", "file": "app/pay.py", "line": 2},
+        {"id": "ds:redis", "kind": "data_store", "file": "app/cache.py", "line": 2},
+        {"id": "ds:postgres", "kind": "data_store", "file": "app/health.py", "line": 12},
+    ]
+    edges = [
+        {"source": "ep:POST:/pay", "target": "ext:host:api.stripe.com", "kind": "calls"},
+        {"source": "ep:GET:/cache", "target": "ds:redis", "kind": "calls"},
+        {"source": "ep:job:syncJob", "target": "ext:host:api.stripe.com", "kind": "calls"},
+        {"source": "ep:GET:/health@app/health.py:5", "target": "sym:check_db", "kind": "calls"},
+        {"source": "sym:check_db", "target": "ds:postgres", "kind": "calls"},
+        {
+            "source": "fe",
+            "target": "ep:GET:/health@app/health.py:5",
+            "kind": "http_request",
+            "file": "web/Health.tsx",
+        },
+    ]
+    res = score_repo(
+        key,
+        graph={"files": [], "nodes": nodes, "edges": edges},
+        db_path=tmp_path / "x.db",
+        overview_payload={"flow_index": []},
+    )
+    assert res["scores"]["fe_be_links"]["tp"] == 1
+    vf = res["scores"]["visual_flows"]
+    assert (vf["tp"], vf["fn"], vf["denominator"]) == (3, 2, 5)

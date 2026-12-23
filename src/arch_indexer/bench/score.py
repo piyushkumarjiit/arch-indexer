@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.bundle import build_flows
 from arch_indexer.core.entrypoints import list_entrypoints
 
 KEY_SCHEMA_VERSIONS: frozenset[str] = frozenset({"2.1", "2.2"})
@@ -98,7 +99,7 @@ def validate_key_schema(key_data: Mapping[str, Any], *, require_v22: bool = True
             canon = str(it.get("canonical") or "").strip()
             if not canon or not str(it.get("file") or "").strip():
                 errors.append(f"{sec}[{i}] requires canonical and file")
-            if sec == "external_sinks" and canon and is_local_os_primitive(canon):
+            if is_v22 and sec == "external_sinks" and canon and is_local_os_primitive(canon):
                 errors.append(f"external_sinks[{i}] {canon!r} is a local OS primitive")
             if sec == "local_os_primitives" and canon and not is_local_os_primitive(canon):
                 errors.append(f"local_os_primitives[{i}] {canon!r} is not a local OS primitive")
@@ -200,10 +201,24 @@ def _norm_method(method: str | None) -> str:
     return "ANY" if m in {"*", "ALL", "ANY", ""} else m
 
 
+def _parse_ep_id(node_id: str) -> tuple[str, str] | None:
+    if not node_id.startswith("ep:"):
+        return None
+    parts = node_id.split(":", 2)
+    if len(parts) != 3:
+        return None
+    return parts[1], parts[2].split("@", 1)[0]
+
+
 def _norm_sym(sym: str | None) -> str:
     if not sym:
         return ""
-    s = sym.strip().replace("(*)", "").replace("()", "")
+    s = sym.strip()
+    if s.startswith("sym:"):
+        s = s[4:]
+    elif (ep := _parse_ep_id(s)) is not None:
+        s = ep[1]
+    s = s.replace("(*)", "").replace("()", "")
     return s.replace("::", ".").replace("/", ".").strip(".").lower()
 
 
@@ -679,9 +694,8 @@ def _score_fe_be_links(
             str(edge.get("file") or nodes.get(str(edge.get("source") or ""), {}).get("file") or "")
         )
         m, r = str(meta.get("method") or "").strip(), str(meta.get("route") or "").strip()
-        if (not m or not r) and tid.startswith("ep:") and len(tid.split(":", 2)) == 3:
-            _, p_m, p_r = tid.split(":", 2)
-            m, r = m or p_m, r or p_r
+        if (not m or not r) and (ep := _parse_ep_id(tid)) is not None:
+            m, r = m or ep[0], r or ep[1]
         sig = (fe_file, _norm_method(m), normalize_route_path(r))
         if fe_file and r and sig not in seen_e:
             seen_e.add(sig)
@@ -732,9 +746,13 @@ def _flow_ends_match(key_end: str, emitted_end: str) -> bool:
     ke, ee = key_end.strip().lower(), emitted_end.strip().lower()
     if not ke or ke == ee:
         return True
-    for pfx in ("ds:", "ext:", "res:"):
+    if ke.startswith("ext:") and ee.startswith("ext:"):
+        return ee in _canonical_candidates(ke) or ee[4:] in _canonical_candidates(ke[4:])
+    for pfx in ("ds:", "res:"):
         if ke.startswith(pfx) and ee.startswith(pfx):
             return ee[len(pfx) :] in _canonical_candidates(ke[len(pfx) :])
+    if ke.startswith(("ds:", "ext:", "res:")) and ee.startswith(("ds:", "ext:", "res:")):
+        return False
     return ee.split(":", 1)[-1] in _canonical_candidates(ke)
 
 
@@ -747,20 +765,23 @@ def _is_steppable_flow(kf: Mapping[str, Any], ef: Mapping[str, Any]) -> bool:
     ):
         return False
     entry, eid, s0 = kf.get("entry"), str(ef.get("entry_id") or ""), steps[0]
+    eid_base = eid.split("@", 1)[0] if eid.startswith("ep:") else eid
+    s0_id = str(s0.get("node_id") or "")
+    s0_base = s0_id.split("@", 1)[0] if s0_id.startswith("ep:") else s0_id
     if isinstance(entry, str):
-        if entry.strip() not in {eid, str(s0.get("node_id") or "")}:
+        if entry.strip() not in {eid, eid_base, s0_id, s0_base}:
             return False
     elif isinstance(entry, Mapping):
         if entry.get("id") or entry.get("entry_id"):
-            if str(entry.get("id") or entry.get("entry_id")).strip() != eid:
+            if str(entry.get("id") or entry.get("entry_id")).strip() not in {eid, eid_base}:
                 return False
         elif entry.get("path"):
-            parts = eid.split(":", 2) if eid.startswith("ep:") else []
-            if len(parts) != 3 or normalize_route_path(parts[2]) != normalize_route_path(
+            ep = _parse_ep_id(eid)
+            if ep is None or normalize_route_path(ep[1]) != normalize_route_path(
                 str(entry["path"])
             ):
                 return False
-            km, em = _norm_method(entry.get("method")), _norm_method(parts[1])
+            km, em = _norm_method(entry.get("method")), _norm_method(ep[0])
             if not ("ANY" in {km, em} or km == em):
                 return False
         elif not (entry.get("file") or entry.get("symbol")):
@@ -771,26 +792,28 @@ def _is_steppable_flow(kf: Mapping[str, Any], ef: Mapping[str, Any]) -> bool:
             str(entry["symbol"]), str(s0.get("node_id") or "")
         ):
             return False
-    elif str(kf.get("entry_id") or "").strip() != eid:
+    elif str(kf.get("entry_id") or "").strip() not in {eid, eid_base}:
         return False
 
+    if ef.get("end_reason") == "no-outgoing-edges" and len(steps) < 2:
+        return False
     ke = str(kf.get("ends_at") or "").strip()
     ee = str(ef.get("ends_at") or steps[-1].get("node_id") or "").strip()
-    if ke and (
-        not _flow_ends_match(ke, ee)
-        or (ef.get("end_reason") == "no-outgoing-edges" and len(steps) < 2)
-    ):
+    if ke and not _flow_ends_match(ke, ee):
         return False
     snodes = [str(s.get("node_id") or "").lower() for s in steps]
     sfiles = [_norm_file(str(s.get("file") or "")) for s in steps]
-    return all(
-        any(
-            str(r).strip().lower() in n or str(r).strip().lower() == f
-            for n, f in zip(snodes, sfiles, strict=True)
-        )
-        for r in (kf.get("via") or kf.get("required_steps") or ())
-        if str(r).strip()
-    )
+    req_steps = [
+        *(kf.get("via") or ()),
+        *(kf.get("required_steps") or ()),
+        *(kf.get("steps") or ()),
+    ]
+    for r in req_steps:
+        rv = (r.get("node_id") or r.get("file") or r.get("symbol") or "") if isinstance(r, Mapping) else r
+        rs = str(rv).strip().lower()
+        if rs and not any(rs in n or rs == f for n, f in zip(snodes, sfiles, strict=True)):
+            return False
+    return True
 
 
 def _score_visual_flows(
@@ -832,11 +855,17 @@ def score_repo(
     )
     emitted_ext_sinks = [e for e in raw_emitted_sinks if not is_local_os_primitive(e[0])]
     emitted_os_sinks = [e for e in raw_emitted_sinks if is_local_os_primitive(e[0])]
-    emitted_flows = (
-        list(overview_payload.get("flows", ()))
-        if isinstance(overview_payload, Mapping)
-        else list(graph.get("flows", ()))
+    raw_flows = (
+        overview_payload.get("flows")
+        if isinstance(overview_payload, Mapping) and "flows" in overview_payload
+        else graph.get("flows")
     )
+    if isinstance(raw_flows, (list, tuple)):
+        emitted_flows = list(raw_flows)
+    elif graph.get("nodes"):
+        emitted_flows = build_flows(graph)
+    else:
+        emitted_flows = []
     audit_scores, unadj = _score_audit(key_data, audit_payload)
     changelog = key_data.get("key_changelog", [])
     key_routes = key_data.get("http_routes", [])
