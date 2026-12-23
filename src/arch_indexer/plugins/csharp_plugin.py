@@ -305,10 +305,6 @@ class CSharpPlugin(LanguagePlugin):
     def name(self) -> str:
         return "csharp"
 
-    @property
-    def has_tier1_indexer(self) -> bool:
-        return False
-
     def partial_reindex_paths(
         self, path_by_rel: dict[str, Path], changed_rels: list[str]
     ) -> list[str]:
@@ -643,10 +639,35 @@ class CSharpPlugin(LanguagePlugin):
         return self.collect_unit_metadata(unit)[0]
 
     def index_unit_tier1(
-        self, unit: IndexUnit, limits: dict[str, Any], *args: Any, **kwargs: Any
+        self,
+        unit: IndexUnit,
+        limits: dict[str, Any],
+        symbol_context: dict[str, Any] | None = None,
+        definitions: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> IndexResult | FallbackSignal:
-        del unit, limits, args, kwargs
-        return FallbackSignal(reason="tool_unavailable", message="C# uses Tier-2 tree-sitter")
+        """Attempt Tier 1 C# indexing via ``scip-dotnet`` when dotnet + tool exist."""
+        from arch_indexer.plugins.scip import run_scip_tool_tier1
+
+        csproj = unit.metadata.get("csproj_path") if isinstance(unit.metadata, dict) else None
+        work_dir = (unit.root_dir / csproj).parent if csproj else unit.root_dir
+        if not any(work_dir.glob("*.sln")) and not any(work_dir.glob("*.csproj")):
+            work_dir = unit.root_dir
+        return run_scip_tool_tier1(
+            unit,
+            tool_name="scip-dotnet",
+            runtime_name="dotnet",
+            work_dir=work_dir,
+            cmd_builder=lambda exe, out: [str(exe), "index", "--output", str(out)],
+            limits=limits,
+            tier2_fn=lambda: self.index_unit_tier2(
+                unit,
+                symbol_context=symbol_context,
+                definitions=definitions,
+                include_tests=bool(limits.get("include_tests")),
+            ),
+            symbol_context=symbol_context,
+            cwd_scip_fallback=True,
+        )
 
     def _extract_file_usings(
         self,

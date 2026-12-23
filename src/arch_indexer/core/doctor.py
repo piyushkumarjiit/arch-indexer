@@ -20,6 +20,17 @@ _LANG_TO_TOOL: dict[str, str] = {
     "javascript": "scip-typescript",
     "java": "scip-java",
     "go": "scip-go",
+    "csharp": "scip-dotnet",
+    "rust": "rust-analyzer",
+}
+
+_LANG_TO_RUNTIME: dict[str, str] = {
+    "typescript": "node",
+    "javascript": "node",
+    "java": "java",
+    "go": "go",
+    "csharp": "dotnet",
+    "rust": "cargo",
 }
 
 
@@ -226,11 +237,25 @@ def run_doctor(repo_path: str | Path, *, cache_dir: str | Path | None = None) ->
     dependencies.extend(_check_java_build(repo, active_langs, report.runtimes))
 
     fix_commands = _collect_fix_commands(report, dependencies)
+    capabilities: dict[str, str] = {}
+    for lang in report.detected_languages:
+        tool_name = _LANG_TO_TOOL.get(lang)
+        if not tool_name:
+            continue
+        rt_name = _LANG_TO_RUNTIME.get(lang)
+        rt_ok = (
+            True
+            if not rt_name
+            else bool(report.runtimes.get(rt_name) and report.runtimes[rt_name].available)
+        )
+        tool_ok = bool(report.tools.get(tool_name) and report.tools[tool_name].installed)
+        capabilities[lang] = "tier1" if (rt_ok and tool_ok) else "tier2"
 
     return {
         "repo_path": str(repo),
         "cache_dir": str(report.cache_dir),
         "detected_languages": list(report.detected_languages),
+        "capabilities": capabilities,
         "runtimes": {
             name: {
                 "available": rt.available,
@@ -264,8 +289,10 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         "",
         "Detected Languages:",
     ]
+    caps = report.get("capabilities", {})
     for lang in report.get("detected_languages", []):
-        lines.append(f"  - {lang}")
+        cap = caps.get(lang)
+        lines.append(f"  - {lang} ({cap})" if cap else f"  - {lang}")
 
     lines.append("")
     lines.append("Runtimes:")

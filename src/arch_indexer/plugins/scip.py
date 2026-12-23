@@ -6,7 +6,8 @@ import functools
 import hashlib
 import os
 import re
-from collections.abc import Iterator
+import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
@@ -38,6 +39,7 @@ from arch_indexer.core.scip_pb2 import (
     UTF16CodeUnitOffsetFromLineStart,
     UTF32CodeUnitOffsetFromLineStart,
 )
+from arch_indexer.plugins.base import FallbackSignal
 from arch_indexer.plugins.scip_routes import enrich_scip_entrypoints
 
 _DESC_PATTERN = re.compile(
@@ -163,7 +165,14 @@ def parse_scip_symbol(symbol_str: str) -> tuple[str, str, str, str]:
 
 _STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
-_LINE_COMMENT = {"python": "#", "java": "//", "typescript": "//", "go": "//"}
+_LINE_COMMENT = {
+    "python": "#",
+    "java": "//",
+    "typescript": "//",
+    "go": "//",
+    "csharp": "//",
+    "rust": "//",
+}
 
 
 def _code_only(stripped: str, language: str) -> str:
@@ -185,6 +194,10 @@ def _starts_import(stripped: str, language: str) -> bool:
         return re.match(r"import(?![\w.(])", stripped) is not None
     if language in ("java", "go"):
         return re.match(r"import\b", stripped) is not None
+    if language == "csharp":
+        return re.match(r"(?:global\s+)?using\b", stripped) is not None
+    if language == "rust":
+        return re.match(r"(?:pub(?:\s*\([^)]*\))?\s+)?use\b", stripped) is not None
     return False
 
 
@@ -1331,6 +1344,79 @@ def ingest_scip(
         )
     finally:
         scip_path.unlink(missing_ok=True)
+
+
+def run_scip_tool_tier1(
+    unit: IndexUnit,
+    *,
+    tool_name: str,
+    runtime_name: str,
+    work_dir: Path,
+    cmd_builder: Callable[[Path, Path], list[str]],
+    limits: dict[str, Any],
+    tier2_fn: Callable[[], IndexResult],
+    symbol_context: dict[str, Any] | None = None,
+    cwd_scip_fallback: bool = False,
+) -> IndexResult | FallbackSignal:
+    """Run an external SCIP CLI tool for Tier 1 indexing or return a FallbackSignal."""
+    from arch_indexer.core.toolchain import check_host_runtimes, check_tool_status, get_cache_dir
+
+    cache_dir = get_cache_dir(limits.get("cache_dir"))
+    rt = check_host_runtimes(unit.root_dir).get(runtime_name)
+    if rt is None or not rt.available:
+        detail = rt.message if rt else f"{runtime_name} not found in PATH"
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{runtime_name} runtime unavailable ({detail}); using Tier-2 tree-sitter",
+        )
+    tool_status = check_tool_status(tool_name, cache_dir=cache_dir)
+    if not tool_status.installed or not tool_status.install_path:
+        return FallbackSignal(
+            reason="tool_unavailable",
+            message=f"{tool_name} is not installed; using Tier-2 tree-sitter",
+        )
+    scip_file = scip_output_path(limits.get("scip_tmp_dir"), unit, cache_dir)
+    scip_file.unlink(missing_ok=True)
+    cwd_scip = work_dir / "index.scip"
+    timeout = int(limits.get("unit_timeout_sec", 120))
+    try:
+        proc = subprocess.run(
+            cmd_builder(tool_status.install_path, scip_file),
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        scip_file.unlink(missing_ok=True)
+        if cwd_scip_fallback:
+            cwd_scip.unlink(missing_ok=True)
+        return FallbackSignal(reason="timeout", message=f"{tool_name} timed out after {timeout}s")
+    except OSError as exc:
+        scip_file.unlink(missing_ok=True)
+        return FallbackSignal(reason="build_failure", message=f"Failed to run {tool_name}: {exc}")
+    if cwd_scip_fallback and not scip_file.is_file() and cwd_scip.is_file():
+        cwd_scip.replace(scip_file)
+    elif cwd_scip_fallback:
+        cwd_scip.unlink(missing_ok=True)
+    if proc.returncode != 0 or not scip_file.is_file() or scip_file.stat().st_size == 0:
+        scip_file.unlink(missing_ok=True)
+        out = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+        return FallbackSignal(
+            reason="build_failure", message=out or f"{tool_name} exit {proc.returncode}"
+        )
+    try:
+        return ingest_scip(
+            scip_file,
+            unit,
+            work_dir=work_dir,
+            tier2_result=tier2_fn(),
+            symbol_context=symbol_context,
+        )
+    except Exception as exc:
+        scip_file.unlink(missing_ok=True)
+        return FallbackSignal(reason="build_failure", message=f"SCIP ingest failed: {exc}")
 
 
 def _parse_scip_payload(

@@ -454,6 +454,48 @@ def _maven_status(
     )
 
 
+def _check_cli_runtime(
+    name: str, args: list[str], pattern: str, min_version: str, label: str
+) -> RuntimeStatus:
+    """Check a CLI runtime via ``shutil.which`` and compare its parsed version."""
+    cmd = shutil.which(name)
+    if not cmd:
+        return RuntimeStatus(
+            name=name,
+            available=False,
+            min_version=min_version,
+            message=f"{name} executable not found in PATH",
+        )
+    try:
+        res = subprocess.run([cmd, *args], capture_output=True, text=True, check=False)
+        raw = (res.stdout or res.stderr).strip()
+        m = re.search(pattern, raw)
+        if not m:
+            return RuntimeStatus(
+                name=name,
+                available=False,
+                version=raw,
+                min_version=min_version,
+                message=f"Unable to parse {label} version from {raw}",
+            )
+        ver = m.group(1)
+        ok = compare_versions(ver, min_version) >= 0
+        return RuntimeStatus(
+            name=name,
+            available=ok,
+            version=ver,
+            min_version=min_version,
+            message="OK" if ok else f"{label} {ver} < {min_version}",
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return RuntimeStatus(
+            name=name,
+            available=False,
+            min_version=min_version,
+            message=f"Failed to execute {name}: {exc}",
+        )
+
+
 def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, RuntimeStatus]:
     """Check host runtimes against the pinned minimums and the repo's Maven requirement."""
     manifest = load_toolchain_manifest()
@@ -461,6 +503,8 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
     node_min = runtime_cfg["node_min_version"]
     java_min = runtime_cfg["java_min_version"]
     go_min = runtime_cfg.get("go_min_version", "1.21")
+    dotnet_min = runtime_cfg.get("dotnet_min_version", "8.0")
+    cargo_min = runtime_cfg.get("cargo_min_version", "1.75")
     maven_pin = runtime_cfg.get("maven", {}).get("version")
     maven_requirement = detect_maven_requirement(repo_path)
     runtimes: dict[str, RuntimeStatus] = {}
@@ -636,6 +680,13 @@ def check_host_runtimes(repo_path: str | Path | None = None) -> dict[str, Runtim
             min_version=go_min,
             message="go executable not found in PATH",
         )
+
+    runtimes["dotnet"] = _check_cli_runtime(
+        "dotnet", ["--version"], r"(\d+\.\d+(?:\.\d+)?)", dotnet_min, ".NET SDK"
+    )
+    runtimes["cargo"] = _check_cli_runtime(
+        "cargo", ["--version"], r"\bcargo\s+(\d+\.\d+(?:\.\d+)?)", cargo_min, "Cargo"
+    )
 
     # Gradle
     gradle_pin = runtime_cfg.get("gradle", {}).get("version")
@@ -1783,6 +1834,29 @@ def check_tool_status(
             message="Not installed in cache (install with `toolchain ensure --with joern`)",
         )
 
+    if tool_name in ("scip-dotnet", "rust-analyzer"):
+        install_dir = tool_info.get("install_dir", "")
+        cache_bin = (
+            get_cache_dir(cache_dir) / "tools" / install_dir / tool_name if install_dir else None
+        )
+        found = shutil.which(tool_name)
+        bin_path = (
+            cache_bin if (cache_bin and cache_bin.is_file()) else (Path(found) if found else None)
+        )
+        installed = bool(
+            bin_path and bin_path.is_file() and _tool_version_ok(bin_path, "--version", env=env)
+        )
+        return ToolStatus(
+            name=tool_name,
+            package_or_tag=pkg_or_tag,
+            pinned_version=pinned_version,
+            installed=installed,
+            install_path=bin_path if (bin_path and bin_path.is_file()) else None,
+            message="Installed"
+            if installed
+            else f"{tool_name} not available; Tier-2 tree-sitter indexing active",
+        )
+
     return ToolStatus(
         name=tool_name,
         package_or_tag=pkg_or_tag,
@@ -1818,6 +1892,8 @@ def get_toolchain_status(
         tools[tool_name] = check_tool_status(tool_name, cache_dir=c_dir)
     tools["scip-java"] = check_tool_status("scip-java", cache_dir=c_dir, env=java_env)
     tools["scip-go"] = check_tool_status("scip-go", cache_dir=c_dir)
+    tools["scip-dotnet"] = check_tool_status("scip-dotnet", cache_dir=c_dir)
+    tools["rust-analyzer"] = check_tool_status("rust-analyzer", cache_dir=c_dir)
     tools["opengrep"] = check_tool_status("opengrep", cache_dir=c_dir)
     tools["joern"] = check_tool_status("joern", cache_dir=c_dir, env=java_env)
 
@@ -1848,7 +1924,7 @@ def format_status_report(report: ToolchainStatusReport) -> str:
 
     lines.append("")
     lines.append("Runtimes:")
-    for name in ("python", "node", "java", "mvn", "go", "gradle"):
+    for name in ("python", "node", "java", "mvn", "go", "gradle", "dotnet", "cargo"):
         rt = report.runtimes.get(name)
         if rt:
             ver = rt.version or "not found"
@@ -1872,6 +1948,8 @@ def format_status_report(report: ToolchainStatusReport) -> str:
         if tool_name in OPTIONAL_DATAFLOW_TOOLS:
             continue
         state_str = "INSTALLED" if status.installed else "MISSING"
+        if not status.installed and tool_name in ("scip-dotnet", "rust-analyzer"):
+            state_str = "MISSING (Tier-2 tree-sitter fallback)"
         path_str = f" ({status.install_path})" if status.installed and status.install_path else ""
         lines.append(f"  - {tool_name:16} (pinned {status.pinned_version}): {state_str}{path_str}")
 
