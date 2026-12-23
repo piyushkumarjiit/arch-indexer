@@ -211,3 +211,44 @@ def test_shared_module_inline_fluent_handlers_disambiguate_and_reach(tmp_path: P
         c.get("entrypoint", {}).get("route_or_trigger") == "/js-only"
         for c in reach["src.handlers.handleJs"]["chains"]
     )
+
+
+def test_ts_type_assertion_inline_fluent_handler_reaches(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    _write(
+        repo / "package.json",
+        '{"name": "demo-ts-assertion", "dependencies": {"elysia": "^1.0.0"}}\n',
+    )
+    _write(
+        repo / "src" / "handlers.ts",
+        "export function runAsserted(): string { return 'ok'; }\n",
+    )
+    _write(
+        repo / "src" / "routes.ts",
+        (
+            "import { Elysia } from 'elysia';\n"
+            "import { runAsserted } from './handlers';\n\n"
+            "type Handler = () => string;\n"
+            "export const app = new Elysia().get(\n"
+            "  '/asserted',\n"
+            "  <Handler>(() => {\n"
+            "    return runAsserted();\n"
+            "  }),\n"
+            ");\n"
+        ),
+    )
+
+    eps, reach = _index_and_query(repo, cache, ["src.handlers.runAsserted"])
+    http_eps = {ep["route_or_trigger"]: ep for ep in eps if ep["kind"] == "http"}
+    assert set(http_eps) == {"/asserted"}
+    ep = http_eps["/asserted"]
+    assert ep["line"] == 7
+    assert ep["block_end_line"] == 9
+    assert ep["symbol_fqname"] == "src.routes.<module>#L7"
+
+    assert reach["src.handlers.runAsserted"]["count"] >= 1
+    assert any(
+        c.get("entrypoint", {}).get("route_or_trigger") == "/asserted"
+        for c in reach["src.handlers.runAsserted"]["chains"]
+    )

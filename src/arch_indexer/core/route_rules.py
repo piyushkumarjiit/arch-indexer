@@ -1504,7 +1504,10 @@ def _unwrap_ts_expr(node: Node | None) -> Node | None:
     while node is not None and node.type in _TS_WRAPPER_TYPES:
         inner = node.child_by_field_name("expression")
         if inner is None:
-            inner = next((c for c in node.named_children if c.type != "comment"), None)
+            inner = next(
+                (c for c in node.named_children if c.type not in ("comment", "type_arguments")),
+                None,
+            )
         if inner is None:
             break
         node = inner
