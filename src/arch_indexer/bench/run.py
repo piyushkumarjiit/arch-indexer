@@ -217,13 +217,14 @@ def _run_index(
     offline: bool = True,
     rss_file: Path | None = None,
 ) -> tuple[int, float, float | None, bool, str]:
+    unit_timeout = "120" if offline else "60"
     cmd = [
         *prefix,
         "index",
         str(repo_dir),
         *(["--offline"] if offline else []),
         "--unit-timeout-sec",
-        "120",
+        unit_timeout,
         "--cache-dir",
         str(cache_dir),
         "--docs-dir",
@@ -582,7 +583,7 @@ def run_benchmark(
     *,
     track: str | None = None,
     repos: list[str] | None = None,
-    timeout_sec: int = 300,
+    timeout_sec: int | None = None,
     cmd_prefix: list[str] | None = None,
     edit_sample: int = 1,
     edit_seed: int = 0,
@@ -597,13 +598,14 @@ def run_benchmark(
     repo_root = (
         resolved_corpus.parent.parent if resolved_corpus.parent.name == "benchmarks" else Path.cwd()
     )
+    effective_timeout = (600 if tier1 else 300) if timeout_sec is None else timeout_sec
     results: dict[str, dict[str, Any]] = {}
     for e in entries:
         try:
             results[e.slug] = benchmark_repo(
                 e,
                 scratch_dir,
-                timeout_sec,
+                effective_timeout,
                 cmd_prefix,
                 repo_root=repo_root,
                 edit_sample=edit_sample,
@@ -656,7 +658,12 @@ def main(argv: list[str] | None = None) -> int:
         default=2.0,
         help="Max allowed recall/precision drop in percentage points (0.0 for strict mode)",
     )
-    parser.add_argument("--timeout-sec", type=int, default=300)
+    parser.add_argument(
+        "--timeout-sec",
+        type=int,
+        default=None,
+        help="Per-repo timeout in seconds (default: 600 with --tier1, 300 otherwise)",
+    )
     parser.add_argument(
         "--edit-sample",
         type=int,
