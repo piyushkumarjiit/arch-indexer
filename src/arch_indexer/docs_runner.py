@@ -73,11 +73,14 @@ def _load_checkpoint(path: Path) -> dict[str, Any]:
     return {"completed_describe": [], "completed_packets": []}
 
 
-def _save_checkpoint(path: Path, data: dict[str, Any], lock: threading.Lock) -> None:
-    with lock:
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        tmp.replace(path)
+def _write_json_atomic(path: Path, data: Any, *, ensure_ascii: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps(data, indent=2, sort_keys=True, ensure_ascii=ensure_ascii) + "\n",
+        encoding="utf-8",
+    )
+    tmp.replace(path)
 
 
 def _run_describe_stage(
@@ -128,17 +131,17 @@ def _run_describe_stage(
         except (OSError, ValueError):
             pass
 
-    def _describe_packet(pkt: dict[str, Any]) -> dict[str, Any]:
+    def _describe_packet(pkt: dict[str, Any]) -> None:
         pkt_id = str(pkt.get("packet_id") or "")
         targets = pkt.get("targets") or []
         entry_ids = [str(t.get("id", "")) for t in targets if t.get("id")]
-        if (
-            resume
-            and pkt_id
-            and pkt_id in checkpoint["completed_describe"]
-            and all(eid in desc_data["entries"] for eid in entry_ids)
-        ):
-            return {}
+        if resume and pkt_id:
+            with checkpoint_lock:
+                already_done = pkt_id in checkpoint["completed_describe"] and all(
+                    eid in desc_data["entries"] for eid in entry_ids
+                )
+            if already_done:
+                return
         prompt = (
             f"Generate descriptions.json entries.\nENTRY_IDS: {json.dumps(entry_ids)}\n"
             f"TARGETS:\n{json.dumps(targets, indent=2)}\n"
@@ -150,23 +153,19 @@ def _run_describe_stage(
         )
         entries = parsed.get("entries")
         result = entries if isinstance(entries, dict) else parsed
-        if pkt_id:
-            with checkpoint_lock:
+        with checkpoint_lock:
+            desc_data["entries"].update(result)
+            _write_json_atomic(desc_path, desc_data, ensure_ascii=False)
+            if pkt_id:
                 if pkt_id not in checkpoint["completed_describe"]:
                     checkpoint["completed_describe"].append(pkt_id)
-            _save_checkpoint(checkpoint_path, checkpoint, checkpoint_lock)
-        return result
+                _write_json_atomic(checkpoint_path, checkpoint)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for entries in pool.map(_describe_packet, packets):
-            desc_data["entries"].update(entries)
+        list(pool.map(_describe_packet, packets))
 
-    desc_path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(max_retries + 1):
-        desc_path.write_text(
-            json.dumps(desc_data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        _write_json_atomic(desc_path, desc_data, ensure_ascii=False)
         chk_out = io.StringIO()
         chk_rc = run_describe_check(
             repo_path,
@@ -233,15 +232,25 @@ def _build_packet_prompt(
         "using only real file:line spans from source_excerpts.\n"
     )
     if errors:
-        prompt = (
-            f"Repair this draft packet to fix all validation gate errors.\n{header}\n"
-            f"{schema_rules}\n"
-            "GATE ERRORS:\n" + "\n".join(f"- {e}" for e in errors) + "\n\n"
-            f"CURRENT DRAFT:\n{draft}\n\n"
-            f"SOURCE EXCERPTS:\n{json.dumps(pkt.get('source_excerpts') or [], indent=2)}\n\n"
-            f"WRITING CONTEXT:\n{json.dumps(pkt.get('writing_context') or {}, indent=2)}\n"
-        )
-    if not errors:
+        excerpts = list(pkt.get("source_excerpts") or [])
+        writing_ctx = pkt.get("writing_context") or {}
+
+        def _render_repair(src_excerpts: list[Any]) -> str:
+            return (
+                f"Repair this draft packet to fix all validation gate errors.\n{header}\n"
+                f"{schema_rules}\n"
+                "GATE ERRORS:\n" + "\n".join(f"- {e}" for e in errors) + "\n\n"
+                f"CURRENT DRAFT:\n{draft}\n\n"
+                f"SOURCE EXCERPTS:\n{json.dumps(src_excerpts, indent=2)}\n\n"
+                f"WRITING CONTEXT:\n{json.dumps(writing_ctx, indent=2)}\n"
+            )
+
+        prompt = _render_repair(excerpts)
+        if context_budget is not None:
+            while excerpts and len(prompt) > context_budget * 4:
+                excerpts.pop()
+                prompt = _render_repair(excerpts)
+    else:
         ctx = {
             k: pkt.get(k) or ({} if k in ("writing_context", "verified_descriptions") else [])
             for k in (
@@ -469,27 +478,27 @@ def run_docs_generate(
     def _write_packet(pkt: dict[str, Any], errors: list[str] | None = None) -> None:
         pkt_id = str(pkt["packet_id"])
         draft_path = drafts_dir / f"{pkt_id}.md"
-        if (
-            not errors
-            and resume
-            and pkt_id in checkpoint["completed_packets"]
-            and draft_path.is_file()
-        ):
-            return
+        if not errors and resume:
+            with checkpoint_lock:
+                already_done = pkt_id in checkpoint["completed_packets"]
+            if already_done and draft_path.is_file():
+                return
         existing = (
             draft_path.read_text(encoding="utf-8") if (errors and draft_path.is_file()) else ""
         )
         prompt = _build_packet_prompt(
             pkt, errors=errors, draft=existing, context_budget=context_budget
         )
-        draft_path.write_text(
+        tmp_draft = draft_path.with_suffix(".tmp")
+        tmp_draft.write_text(
             _strip_code_fence(call_llm(config, system=_PACKET_SYSTEM, prompt=prompt, stats=stats)),
             encoding="utf-8",
         )
+        tmp_draft.replace(draft_path)
         with checkpoint_lock:
             if pkt_id not in checkpoint["completed_packets"]:
                 checkpoint["completed_packets"].append(pkt_id)
-        _save_checkpoint(checkpoint_path, checkpoint, checkpoint_lock)
+            _write_json_atomic(checkpoint_path, checkpoint)
 
     try:
         with ThreadPoolExecutor(max_workers=effective_workers) as pool:

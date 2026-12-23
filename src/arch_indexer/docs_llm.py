@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -46,6 +47,17 @@ class LLMConfig:
     max_tokens: int = 4096
     http_max_retries: int = 3
     retry_backoff_s: float = 0.5
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise LLMConfigError(
+                f"timeout_s must be a finite positive number, got {self.timeout_s!r}"
+            )
 
 
 @dataclass
@@ -140,11 +152,17 @@ def resolve_llm_config(
     resolved_model = (
         model or os.environ.get("ARCH_INDEXER_LLM_MODEL", "") or _DEFAULT_MODELS[raw_provider]
     ).strip()
-    resolved_timeout = (
-        float(timeout_s)
-        if timeout_s is not None
-        else (LOCAL_TIMEOUT_S if is_localhost_url(resolved_base) else DEFAULT_TIMEOUT_S)
-    )
+    if timeout_s is not None:
+        if isinstance(timeout_s, bool):
+            raise LLMConfigError(f"timeout_s must be a finite positive number, got {timeout_s!r}")
+        try:
+            resolved_timeout = float(timeout_s)
+        except (TypeError, ValueError) as exc:
+            raise LLMConfigError(
+                f"timeout_s must be a finite positive number, got {timeout_s!r}"
+            ) from exc
+    else:
+        resolved_timeout = LOCAL_TIMEOUT_S if is_localhost_url(resolved_base) else DEFAULT_TIMEOUT_S
     return LLMConfig(
         provider=raw_provider,
         model=resolved_model,
@@ -209,7 +227,9 @@ def _retry_delay_s(exc: urllib.error.HTTPError, base_s: float, attempt: int) -> 
     retry_after = exc.headers.get("Retry-After") if exc.headers else None
     if retry_after is not None:
         try:
-            return max(0.0, min(float(retry_after), 30.0))
+            delay = float(retry_after)
+            if math.isfinite(delay):
+                return max(0.0, min(delay, 30.0))
         except ValueError:
             pass
     return max(0.0, base_s * (2**attempt))

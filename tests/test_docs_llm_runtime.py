@@ -17,6 +17,7 @@ from arch_indexer.docs_llm import (
     DEFAULT_TIMEOUT_S,
     LOCAL_TIMEOUT_S,
     LLMConfig,
+    LLMConfigError,
     LLMRequestError,
     LLMStats,
     call_llm,
@@ -281,3 +282,165 @@ def test_resume_after_crash(tmp_path: Path) -> None:
         next(cache_dir.rglob("docs-generate-checkpoint.json")).read_text(encoding="utf-8")
     )
     assert len(ckpt["completed_packets"]) >= 2 and ckpt["completed_packets"][0] not in seen_run2
+
+
+def test_timeout_s_rejects_nonfinite_and_nonpositive() -> None:
+    parser = cli.build_parser()
+    for bad in ("nan", "inf", "-inf", "0", "-5"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["docs", "generate", ".", "--timeout-s", bad])
+
+    for bad_num in (float("nan"), float("inf"), float("-inf"), 0, -1.5, True):
+        with pytest.raises(LLMConfigError):
+            resolve_llm_config(
+                provider="openai", base_url="http://127.0.0.1:8080/v1", timeout_s=bad_num
+            )
+        with pytest.raises(LLMConfigError):
+            LLMConfig(
+                provider="openai", model="m", base_url="http://127.0.0.1:8080/v1", timeout_s=bad_num
+            )
+
+
+def test_repair_prompt_trims_excerpts_before_writing_context() -> None:
+    pkt = {
+        "packet_id": "pkt-repair",
+        "target_doc": "DESIGN.md",
+        "section_ids": ["design-sec2"],
+        "source_excerpts": [
+            {"file": "app.py", "line": i, "snippet": "x" * 1500} for i in range(1, 8)
+        ],
+        "writing_context": {"symbols": ["greet", "helper"]},
+    }
+    budget = 650
+    repaired = _build_packet_prompt(
+        pkt,
+        errors=["FACT-01 (DESIGN.md:3): unknown symbol `bogus`"],
+        draft="The `bogus` helper runs.",
+        context_budget=budget,
+    )
+    assert len(repaired) <= budget * 4
+    assert "WRITING CONTEXT:" in repaired
+    assert '"greet"' in repaired
+    assert '"helper"' in repaired
+    assert "[truncated to context_budget]" not in repaired
+
+
+def test_describe_resume_persists_entries_before_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, cache_dir = tmp_path / "repo_desc_resume", tmp_path / "cache_desc_resume"
+    _sample_repo(repo)
+    desc_path = repo / "docs" / "arch" / "descriptions.json"
+    desc_path.parent.mkdir(parents=True, exist_ok=True)
+    desc_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "writer_model": "old",
+                "entries": {
+                    "mod:a": {
+                        "summary": "STALE A",
+                        "details": "STALE",
+                        "status": "fresh",
+                        "citations": ["app.py:1"],
+                    },
+                    "mod:b": {
+                        "summary": "STALE B",
+                        "details": "STALE",
+                        "status": "fresh",
+                        "citations": ["util.py:1"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_describe_plan(
+        _repo: Path, *, out_path: Path, **_kwargs: Any
+    ) -> int:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(
+                {
+                    "packets": [
+                        {"packet_id": "desc-1", "targets": [{"id": "mod:a"}]},
+                        {"packet_id": "desc-2", "targets": [{"id": "mod:b"}]},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr("arch_indexer.docs_runner.run_describe_plan", _fake_describe_plan)
+    monkeypatch.setattr("arch_indexer.docs_runner.run_describe_check", lambda *_a, **_kw: 0)
+
+    fail_second = True
+    seen_describe_run2: list[list[str]] = []
+
+    def _handle(req: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
+        prompt = "\n".join(str(m.get("content", "")) for m in req["body"].get("messages", []))
+        if "descriptions.json" in prompt:
+            ids = json.loads((re.search(r"ENTRY_IDS:\s*(\[[^\n]+\])", prompt) or ["", "[]"])[1])
+            if fail_second and ids == ["mod:b"]:
+                return 400, {"error": "simulated describe crash"}, {}
+            if not fail_second:
+                seen_describe_run2.append(ids)
+            return (
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "entries": {
+                                            eid: {
+                                                "summary": f"FRESH {eid}",
+                                                "details": "Updated.",
+                                                "status": "fresh",
+                                                "citations": ["app.py:1"],
+                                            }
+                                            for eid in ids
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+                {},
+            )
+        return 200, {"choices": [{"message": {"content": _ok_reply(prompt)}}]}, {}
+
+    srv, base = _mock_server(_handle)
+    try:
+        args = [
+            "docs",
+            "generate",
+            str(repo),
+            "--offline",
+            "--cache-dir",
+            str(cache_dir),
+            "--provider",
+            "openai",
+            "--model",
+            "m",
+            "--base-url",
+            f"{base}/v1",
+            "--resume",
+        ]
+        assert cli.main(args) == 1
+        mid_desc = json.loads(desc_path.read_text(encoding="utf-8"))
+        assert mid_desc["entries"]["mod:a"]["summary"] == "FRESH mod:a"
+        fail_second = False
+        assert cli.main(args) == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    final_desc = json.loads(desc_path.read_text(encoding="utf-8"))
+    assert final_desc["entries"]["mod:a"]["summary"] == "FRESH mod:a"
+    assert final_desc["entries"]["mod:b"]["summary"] == "FRESH mod:b"
+    assert seen_describe_run2 == [["mod:b"]]
