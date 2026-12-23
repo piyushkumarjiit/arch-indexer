@@ -13,6 +13,12 @@ from typing import Any, TextIO
 
 from arch_indexer.assembler import assemble
 from arch_indexer.checks.citations import run_check_citations
+from arch_indexer.checks.claims import (
+    JudgeWriterConflictError,
+    _resolve_family,
+    run_verify_claims_gate,
+    run_verify_claims_plan,
+)
 from arch_indexer.checks.mermaid import run_check_mermaid
 from arch_indexer.checks.style import run_check_style
 from arch_indexer.config import DEFAULT_DOCS_DIR, RepoCachePaths
@@ -43,6 +49,12 @@ _PACKET_SYSTEM = (
     "Mermaid code blocks; diagram slots are owned and injected by the canonical document. "
     "Follow check-style rules (active voice, present tense, concise sentences) and cite only "
     "real file:line locations from source_excerpts with [^n] footnotes."
+)
+_JUDGE_SYSTEM = (
+    "Verify each documentation claim against its cited source span and context hints. "
+    'Return strict JSON: {"key": "...", "verdict": '
+    '"supported|partial|contradicted|bad-citation|unprovable", '
+    '"evidence": "...", "note": "..."}.'
 )
 
 
@@ -370,6 +382,103 @@ def _collect_gate_errors(
     return by_doc
 
 
+def _validate_cross_family_judge(writer_model: str, judge_model: str) -> None:
+    """Fail fast when writer and judge share a model family (mirrors claims.gate_claims)."""
+    w_family = _resolve_family(writer_model, None, role="writer")
+    j_family = _resolve_family(judge_model, None, role="judge")
+    if j_family == w_family:
+        raise JudgeWriterConflictError(
+            f"Refusing gate: judge_model ({judge_model!r}, family {j_family!r}) "
+            f"must differ in family from writer_model ({writer_model!r}, family {w_family!r})"
+        )
+
+
+def _run_verify_claims_stage(
+    repo_path: Path,
+    *,
+    writer_model: str,
+    judge_config: LLMConfig,
+    docs_dir: str,
+    cache_dir: str | Path | None,
+    max_workers: int | None,
+    stdout: TextIO,
+    stderr: TextIO,
+    judge_stats: LLMStats,
+) -> tuple[int, dict[str, Any] | None]:
+    """Run ``verify-claims plan -> LLM judge -> verify-claims gate``."""
+    cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
+    plan_path = cache_paths.repo_cache_dir / "claims-plan.json"
+    verdicts_path = cache_paths.repo_cache_dir / "claims-verdicts.jsonl"
+    rc = run_verify_claims_plan(
+        repo_path,
+        docs_dir=docs_dir,
+        cache_dir=cache_dir,
+        out_path=plan_path,
+        out=io.StringIO(),
+        err=stderr,
+    )
+    if rc != 0:
+        return rc, None
+    claims = list(json.loads(plan_path.read_text(encoding="utf-8")).get("claims") or [])
+    workers = (
+        max_workers
+        if max_workers is not None
+        else (1 if is_localhost_url(judge_config.base_url) else 4)
+    )
+
+    def _judge(claim: dict[str, Any]) -> dict[str, str]:
+        key = str(claim["key"])
+        prompt = (
+            f"Verify claim {key}.\nCLAIM:\n{json.dumps(claim, indent=2, ensure_ascii=False)}\n"
+            'Return JSON: {"key": "...", '
+            '"verdict": "supported|partial|contradicted|bad-citation|unprovable", '
+            '"evidence": "...", "note": "..."}.'
+        )
+        parsed = _parse_json_object(
+            call_llm(judge_config, system=_JUDGE_SYSTEM, prompt=prompt, stats=judge_stats)
+        )
+        return {
+            "key": key,
+            "verdict": str(parsed.get("verdict") or "").strip().lower(),
+            "judge_model": judge_config.model,
+            "evidence": str(parsed.get("evidence") or ""),
+            "note": str(parsed.get("note") or ""),
+        }
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        rows = list(pool.map(_judge, claims)) if claims else []
+    verdicts_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = verdicts_path.with_suffix(".tmp")
+    tmp.write_text(
+        "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    tmp.replace(verdicts_path)
+
+    gate_out = io.StringIO()
+    gate_rc = run_verify_claims_gate(
+        repo_path,
+        verdicts=[verdicts_path],
+        writer_model=writer_model,
+        judge_model=judge_config.model,
+        plan_path=plan_path,
+        docs_dir=docs_dir,
+        cache_dir=cache_dir,
+        output_format="json",
+        out=gate_out,
+        err=stderr,
+    )
+    payload = json.loads(gate_out.getvalue()) if gate_out.getvalue().strip() else None
+    if gate_rc != 0:
+        if gate_rc == 3 and payload:
+            stderr.write(f"verify-claims gate FAILED: {payload.get('reason') or 'gate failed'}\n")
+        return gate_rc, payload
+    stdout.write(
+        f"verify-claims gate: PASS ({payload.get('total_claims', 0) if payload else 0} claims)\n"
+    )
+    return EXIT_OK, payload
+
+
 def run_docs_generate(
     repo: str | Path,
     *,
@@ -384,6 +493,10 @@ def run_docs_generate(
     timeout_s: float | None = None,
     context_budget: int | None = None,
     resume: bool = False,
+    verify_claims: bool = False,
+    judge_provider: str | None = None,
+    judge_model: str | None = None,
+    judge_base_url: str | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -397,7 +510,16 @@ def run_docs_generate(
         config = resolve_llm_config(
             provider=provider, model=model, base_url=base_url, timeout_s=timeout_s
         )
-    except LLMConfigError as exc:
+        judge_config: LLMConfig | None = None
+        if verify_claims:
+            judge_config = resolve_llm_config(
+                provider=judge_provider,
+                model=judge_model,
+                base_url=judge_base_url,
+                timeout_s=timeout_s,
+            )
+            _validate_cross_family_judge(config.model, judge_config.model)
+    except (LLMConfigError, ValueError) as exc:
         stderr.write(f"Error: {exc}\n")
         return EXIT_ERROR
 
@@ -405,6 +527,7 @@ def run_docs_generate(
         max_workers if max_workers is not None else (1 if is_localhost_url(config.base_url) else 4)
     )
     stats = LLMStats()
+    judge_stats = LLMStats()
     cache_paths = RepoCachePaths.from_repo(repo_path, cache_dir_override=cache_dir)
     cache_paths.repo_cache_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = cache_paths.repo_cache_dir / "docs-generate-checkpoint.json"
@@ -522,6 +645,40 @@ def run_docs_generate(
             err=asm_err,
         )
         if asm_rc == 0:
+            if judge_config is not None:
+                try:
+                    vc_rc, vc_payload = _run_verify_claims_stage(
+                        repo_path,
+                        writer_model=config.model,
+                        judge_config=judge_config,
+                        docs_dir=docs_dir,
+                        cache_dir=cache_dir,
+                        max_workers=max_workers,
+                        stdout=asm_out,
+                        stderr=stderr,
+                        judge_stats=judge_stats,
+                    )
+                except (LLMRequestError, ValueError) as exc:
+                    _write_summary()
+                    stderr.write(f"Error during verify-claims stage: {exc}\n")
+                    return EXIT_ERROR
+                if vc_rc != 0:
+                    _write_summary()
+                    return vc_rc
+                summary = _write_summary()
+                stdout.write(asm_out.getvalue())
+                stdout.write(
+                    json.dumps(
+                        {
+                            "llm_summary": summary,
+                            "judge_llm_summary": judge_stats.to_dict(),
+                            "verify_claims": vc_payload,
+                        },
+                        sort_keys=True,
+                    )
+                    + "\n"
+                )
+                return EXIT_OK
             summary = _write_summary()
             stdout.write(asm_out.getvalue())
             stdout.write(json.dumps({"llm_summary": summary}, sort_keys=True) + "\n")
