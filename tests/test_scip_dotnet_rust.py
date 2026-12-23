@@ -263,3 +263,71 @@ def test_check_cli_runtime_nonzero_exit_is_unavailable(tmp_path: Path) -> None:
         runtimes = check_host_runtimes(tmp_path)
     assert runtimes["dotnet"].available is False
     assert runtimes["cargo"].available is False
+
+
+def test_rust_tier1_passes_output_and_preserves_preexisting_index(tmp_path: Path) -> None:
+    rs = tmp_path / "main.rs"
+    rs.write_text("fn main() {}\n")
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "app"\nversion = "0.1.0"\n')
+    preexisting = tmp_path / "index.scip"
+    preexisting.write_bytes(b"preexisting-user-data")
+    unit = IndexUnit("rust:root", "root", "rust", tmp_path, [rs], metadata={"cargo_toml": "Cargo.toml"})
+    plugin = RustPlugin()
+
+    def ok_run(cmd, cwd, **_kw):
+        assert "--output" in cmd
+        out_path = Path(cmd[cmd.index("--output") + 1])
+        _write_scip(
+            out_path,
+            "main.rs",
+            "rust-analyzer cargo c 1 main/main().",
+            "rust-analyzer cargo c 1 main/main().",
+            1,
+        )
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"cargo": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
+    ):
+        res = plugin.index_unit_tier1(unit, {"cache_dir": str(tmp_path / "cache")})
+    assert not isinstance(res, FallbackSignal)
+    assert res.tier == IndexingTier.TIER1
+    assert preexisting.read_bytes() == b"preexisting-user-data"
+
+
+def test_csharp_using_statements_not_classified_as_imports() -> None:
+    assert _starts_import("using System;", "csharp")
+    assert _starts_import("global using static System.Math;", "csharp")
+    assert _starts_import("using Alias = System.Text.StringBuilder;", "csharp")
+    assert not _starts_import("using (var s = Open()) {", "csharp")
+    assert not _starts_import("using(var s = Open()) {", "csharp")
+    assert not _starts_import("using var s = Open();", "csharp")
+    assert not _starts_import("using StreamReader sr = Open();", "csharp")
+    assert not _starts_import("using System.IO.StreamReader sr = Open();", "csharp")
+
+
+def test_doctor_reports_tier2_for_python_when_node_missing(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("def main():\n    pass\n")
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={
+                "python": type("R", (), {"available": True, "version": "3.12", "min_version": "3.10", "required": True, "pinned_version": None, "message": "OK"})(),
+                "node": type("R", (), {"available": False, "version": None, "min_version": "18", "required": True, "pinned_version": None, "message": "node missing"})(),
+            },
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "version": "0.6.0", "install_path": Path("/tmp/scip-python"), "source": "cache", "managed": True, "message": "OK"})(),
+        ),
+    ):
+        doc = run_doctor(tmp_path, cache_dir=tmp_path / "cache")
+    assert doc["capabilities"]["python"] == "tier2"

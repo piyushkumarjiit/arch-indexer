@@ -196,7 +196,13 @@ def _starts_import(stripped: str, language: str) -> bool:
     if language in ("java", "go"):
         return re.match(r"import\b", stripped) is not None
     if language == "csharp":
-        return re.match(r"(?:global\s+)?using\b", stripped) is not None
+        return (
+            re.match(
+                r"(?:global\s+)?using\s+(?:static\s+[A-Za-z_]\w*|[A-Za-z_]\w*\s*=|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:;|$))",
+                stripped,
+            )
+            is not None
+        )
     if language == "rust":
         return re.match(r"(?:pub(?:\s*\([^)]*\))?\s+)?use\b", stripped) is not None
     return False

@@ -27,6 +27,7 @@ _LANG_TO_TOOL: dict[str, str] = {
 _ENSURE_MANAGED_TOOLS = frozenset({"scip-python", "scip-typescript", "scip-java", "scip-go"})
 
 _LANG_TO_RUNTIME: dict[str, str] = {
+    "python": "node",
     "typescript": "node",
     "javascript": "node",
     "java": "java",

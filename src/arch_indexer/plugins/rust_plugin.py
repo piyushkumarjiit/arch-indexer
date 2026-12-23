@@ -1810,7 +1810,7 @@ class RustPlugin(LanguagePlugin):
             tool_name="rust-analyzer",
             runtime_name="cargo",
             work_dir=work_dir,
-            cmd_builder=lambda exe, _out: [str(exe), "scip", "."],
+            cmd_builder=lambda exe, out: [str(exe), "scip", ".", "--output", str(out)],
             limits=limits,
             tier2_fn=lambda: self.index_unit_tier2(
                 unit,
