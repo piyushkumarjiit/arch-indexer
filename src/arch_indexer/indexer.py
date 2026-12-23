@@ -5,7 +5,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -36,6 +36,7 @@ from arch_indexer.core.config import (
     resolve_repo_config_path,
 )
 from arch_indexer.core.entrypoints import list_entrypoint_files
+from arch_indexer.core.route_rules import _MANIFEST_NAMES as _ROUTE_MANIFEST_NAMES
 from arch_indexer.core.route_rules import DeclarativeRouteSource
 from arch_indexer.core.source_scope import (
     is_minified_or_bundled_js,
@@ -47,8 +48,9 @@ from arch_indexer.core.spec_openapi import (
     RouteSource,
     deduplicate_route_entrypoints,
     delete_superseded_handlerless_entrypoints,
+    discover_openapi_specs,
 )
-from arch_indexer.core.spec_proto import ProtoRouteSource
+from arch_indexer.core.spec_proto import ProtoRouteSource, discover_proto_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
 from arch_indexer.core.toolchain import is_python_config_file, repo_files_cache
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
@@ -1027,10 +1029,37 @@ def _run_inputs_fingerprint(
     viewer: str,
     docs_dir: str,
     include_tests: bool,
+    unit_roots: Iterable[Path] = (),
 ) -> str:
-    """Return a stable digest of run-level inputs and repo config affecting outputs."""
+    """Return a stable digest of run-level inputs and repo config affecting outputs.
+
+    Besides run options and repo config, this covers inputs the route sources read
+    outside any unit's file list (``.proto`` services, OpenAPI specs, and framework
+    manifests), so an edit to one of those defeats the unchanged-refresh fast path.
+    """
     cfg_file = resolve_repo_config_path(target_repo)
     cfg_sha256 = hashlib.sha256(cfg_file.read_bytes()).hexdigest() if cfg_file.is_file() else ""
+    spec_digest = hashlib.sha256()
+    for rel, proto in discover_proto_files(target_repo):
+        spec_digest.update(f"proto\0{rel}\0{proto!r}\0".encode())
+    for rel, _doc, text in discover_openapi_specs(target_repo):
+        spec_digest.update(f"openapi\0{rel}\0".encode())
+        spec_digest.update(hashlib.sha256(text.encode("utf-8", "replace")).digest())
+    seen_roots: set[Path] = set()
+    for root in (target_repo, *unit_roots):
+        root = Path(root)
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        for name in _ROUTE_MANIFEST_NAMES:
+            mpath = root / name
+            try:
+                data = mpath.read_bytes() if mpath.is_file() else None
+            except OSError:
+                data = None
+            if data is not None:
+                spec_digest.update(f"manifest\0{mpath}\0".encode())
+                spec_digest.update(hashlib.sha256(data).digest())
     payload = {
         "module_depth": module_depth,
         "viewer": viewer,
@@ -1038,6 +1067,7 @@ def _run_inputs_fingerprint(
         "include_tests": include_tests,
         "config_path": str(cfg_file),
         "config_sha256": cfg_sha256,
+        "route_inputs_sha256": spec_digest.hexdigest(),
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1190,6 +1220,7 @@ def run_index(
         viewer=viewer,
         docs_dir=docs_dir,
         include_tests=include_tests,
+        unit_roots=[p.unit.root_dir for p in unit_plans],
     )
 
     if (
