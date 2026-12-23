@@ -111,6 +111,42 @@ def _extract_descriptor_string(symbol_str: str) -> str:
     return symbol_str.rsplit(" ", 1)[-1]
 
 
+def _rust_crate_qualified_symbol(symbol_str: str) -> str:
+    """Prefix a crate-relative rust-analyzer symbol with its crate ident.
+
+    rust-analyzer descriptors are relative to the crate root (``util/helper().``),
+    while module names are crate-qualified (``demo.util.helper``).
+    """
+    if not symbol_str or symbol_str.startswith("local "):
+        return symbol_str
+    fields: list[str] = []
+    start = pos = 0
+    while pos < len(symbol_str) and len(fields) < 4:
+        if symbol_str[pos] == " ":
+            if pos + 1 < len(symbol_str) and symbol_str[pos + 1] == " ":
+                pos += 2
+                continue
+            fields.append(symbol_str[start:pos].replace("  ", " "))
+            start = pos + 1
+        pos += 1
+    if len(fields) < 4 or fields[2] in ("", "."):
+        return symbol_str
+    crate_ident = fields[2].replace("-", "_")
+    return f"{symbol_str[:start]}{crate_ident}/{symbol_str[start:]}"
+
+
+def _qualify_rust_symbols(msg: Any) -> None:
+    infos = [msg] if isinstance(msg, SymbolInformation) else list(msg.symbols)
+    if isinstance(msg, Document):
+        for occ in msg.occurrences:
+            occ.symbol = _rust_crate_qualified_symbol(occ.symbol)
+    for info in infos:
+        info.symbol = _rust_crate_qualified_symbol(info.symbol)
+        info.enclosing_symbol = _rust_crate_qualified_symbol(info.enclosing_symbol)
+        for rel in info.relationships:
+            rel.symbol = _rust_crate_qualified_symbol(rel.symbol)
+
+
 def parse_scip_descriptors(desc_str: str) -> list[tuple[str, str]]:
     """Parse SCIP descriptor string into a list of (name, suffix) tuples."""
     descriptors: list[tuple[str, str]] = []
@@ -953,6 +989,13 @@ def _read_varint(stream: Any, first: bytes = b"") -> int:
             raise ValueError("Invalid varint in SCIP file")
 
 
+def _iter_unit_scip(scip_path: Path, language: str) -> Iterator[tuple[int, Any]]:
+    for field_num, msg in iter_scip_file(scip_path):
+        if language == "rust" and field_num in (2, 3):
+            _qualify_rust_symbols(msg)
+        yield field_num, msg
+
+
 def iter_scip_file(scip_path: Path | str) -> Iterator[tuple[int, Any]]:
     """Stream chunks from an index.scip binary protobuf file.
 
@@ -1484,7 +1527,7 @@ def _parse_scip_payload(
     metadata_encoding = 0
     defined_by_doc: dict[str, set[str]] = {}
     ext_sym_kind_by_str: dict[str, int] = {}
-    for field_num, msg in iter_scip_file(scip_path):
+    for field_num, msg in _iter_unit_scip(scip_path, unit.language):
         if field_num == 1:
             metadata_encoding = msg.text_document_encoding
             if msg.project_root:
@@ -1595,7 +1638,7 @@ def _parse_scip_payload(
     seen_relations: set[tuple[str, str, str]] = set()
     doc_sym_kind_by_str: dict[str, int] = {}
 
-    for field_num, doc in iter_scip_file(scip_path):
+    for field_num, doc in _iter_unit_scip(scip_path, unit.language):
         if field_num != 2:
             continue
         resolved = _resolve_relative_path(doc.relative_path, unit, search_roots)
@@ -1624,8 +1667,11 @@ def _parse_scip_payload(
         doc_rel = doc.relative_path.replace("\\", "/")
         while doc_rel.startswith("./"):
             doc_rel = doc_rel[2:]
-        doc_prefix = _doc_module_prefix(doc) or _scip_module_prefix(
-            unit.language, doc_rel or rel_path
+        # Rust symbols are already crate-qualified; a doc prefix would be a ``mod`` it declares.
+        doc_prefix = (
+            ""
+            if unit.language == "rust"
+            else _doc_module_prefix(doc) or _scip_module_prefix(unit.language, doc_rel or rel_path)
         )
         if doc_prefix and module and doc_prefix != module:
             renames[doc_prefix] = module

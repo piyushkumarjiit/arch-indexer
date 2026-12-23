@@ -339,3 +339,56 @@ def test_doctor_reports_tier2_for_python_when_node_missing(tmp_path: Path) -> No
     ):
         doc = run_doctor(tmp_path, cache_dir=tmp_path / "cache")
     assert doc["capabilities"]["python"] == "tier2"
+
+
+def test_rust_tier1_qualifies_crate_relative_symbols_with_crate_module(tmp_path: Path) -> None:
+    # rust-analyzer emits crate-relative descriptors ("util/helper().", "run().");
+    # the stored names must be crate-qualified like Rust paths demo::util::helper / demo::run.
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n')
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text("pub mod util;\n\npub fn run() {\n    util::helper();\n}\n")
+    (src / "util.rs").write_text("pub fn helper() {}\n")
+    plugin = RustPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    mod_sym = "rust-analyzer cargo demo 0.1.0 util/"
+    run_sym = "rust-analyzer cargo demo 0.1.0 run()."
+    helper_sym = "rust-analyzer cargo demo 0.1.0 util/helper()."
+
+    def ok_run(cmd, cwd, **_kw):
+        idx = scip_pb2.Index()
+        idx.metadata.text_document_encoding = scip_pb2.UTF8
+        lib = idx.documents.add(relative_path="src/lib.rs")
+        lib.symbols.add(symbol=run_sym, kind=scip_pb2.SymbolInformation.Kind.Function)
+        lib.occurrences.add(range=[0, 8, 0, 12], symbol=mod_sym, symbol_roles=scip_pb2.Definition)
+        lib.occurrences.add(range=[2, 7, 2, 10], symbol=run_sym, symbol_roles=scip_pb2.Definition)
+        lib.occurrences.add(range=[3, 4, 3, 8], symbol=mod_sym, symbol_roles=0)
+        lib.occurrences.add(range=[3, 10, 3, 16], symbol=helper_sym, symbol_roles=0)
+        util = idx.documents.add(relative_path="src/util.rs")
+        util.symbols.add(symbol=helper_sym, kind=scip_pb2.SymbolInformation.Kind.Function)
+        util.occurrences.add(
+            range=[0, 7, 0, 13], symbol=helper_sym, symbol_roles=scip_pb2.Definition
+        )
+        Path(cmd[cmd.index("--output") + 1]).write_bytes(idx.SerializeToString())
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with (
+        patch(
+            "arch_indexer.core.toolchain.check_host_runtimes",
+            return_value={"cargo": type("R", (), {"available": True, "message": "OK"})()},
+        ),
+        patch(
+            "arch_indexer.core.toolchain.check_tool_status",
+            return_value=type("T", (), {"installed": True, "install_path": Path("rust-analyzer")})(),
+        ),
+        patch("arch_indexer.plugins.scip.subprocess.run", side_effect=ok_run),
+    ):
+        res = plugin.index_unit_tier1(units[0], {"cache_dir": str(tmp_path / "cache")})
+    assert not isinstance(res, FallbackSignal)
+    assert res.tier == IndexingTier.TIER1
+    defs = {(s["file_path"], s["name"]): s["fqname"] for s in res.symbols}
+    assert defs[("src/util.rs", "helper")] == "demo.util.helper"
+    assert defs[("src/lib.rs", "run")] == "demo.run"
+    call_targets = {r["symbol_fqname"] for r in res.references if r["file_path"] == "src/lib.rs"}
+    assert "demo.util.helper" in call_targets
