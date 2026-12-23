@@ -626,10 +626,7 @@ def _collect_boundaries(
             b_sym is None
             and fp in go_http_do_files
             and rk == "call"
-            and (
-                _is_go_http_do_call(str(raw_sym))
-                or raw_sym in _GO_HTTP_NEW_REQUEST_SYMS
-            )
+            and (_is_go_http_do_call(str(raw_sym)) or raw_sym in _GO_HTTP_NEW_REQUEST_SYMS)
             and classify(raw_sym, ecos.get(fp)) is None
         ):
             b_sym = "net/http.Client.Do"

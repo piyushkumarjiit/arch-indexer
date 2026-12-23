@@ -80,7 +80,7 @@ def test_python_multiline_strings_and_docstrings_preserve_url_bindings(tmp_path:
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "client.py").write_text(
-        '"""\nDoc with \'\'\'embedded\'\'\' quotes and http://example.org\n"""\n'
+        "\"\"\"\nDoc with '''embedded''' quotes and http://example.org\n\"\"\"\n"
         'PROMPT = """\nhello\n"""\n'
         'API_URL = "https://api.openai.com/v1/chat"\n\n'
         "import requests\n\n"
@@ -165,7 +165,8 @@ def test_go_unrelated_do_not_classified_as_http_sink(tmp_path: Path) -> None:
         'package svc\n\nimport (\n    "context"\n    "net/http"\n)\n\n'
         "type APIClient struct{ httpClient *http.Client }\n\n"
         "func (c *APIClient) Send(ctx context.Context) error {\n"
-        '    req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/user", nil)\n'
+        '    req, err := http.NewRequestWithContext(ctx, "GET", '
+        '"https://api.github.com/user", nil)\n'
         "    if err != nil {\n        return err\n    }\n"
         "    _, err = c.httpClient.Do(req)\n"
         "    return err\n"
