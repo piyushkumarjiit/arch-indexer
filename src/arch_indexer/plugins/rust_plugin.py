@@ -1232,6 +1232,7 @@ class _RustReachIndex:
         fields: dict[tuple[str, str], str],
         crate: str,
         ws: dict[str, str],
+        method_fqnames: set[str],
     ) -> None:
         self.known, self.names, self.reexp, self.fields, self.crate, self.ws = (
             known,
@@ -1252,7 +1253,7 @@ class _RustReachIndex:
             for i in range(1, len(parts)):
                 k = (cr, ".".join(parts[i:]))
                 tails[k] = fq if k not in tails else None
-            if ".tests." not in fq and not fq.startswith("tests."):
+            if fq in method_fqnames and ".tests." not in fq and not fq.startswith("tests."):
                 methods[parts[-1]] = fq if parts[-1] not in methods else None
         self.tails = {k: v for k, v in tails.items() if v is not None}
         self.uniq = {k: v for k, v in methods.items() if v is not None}
@@ -1365,10 +1366,10 @@ class _RustReachIndex:
             return None
         if fn.type == "field_expression":
             m = _strip_turbofish(_node_text(fn.child_by_field_name("field"), self._src))
-            rfq = self._expr_type(fn.child_by_field_name("value")) if m else None
-            return (self.resolve_fq(f"{rfq}.{m}") if rfq else None) or (
-                self.uniq.get(m) if m else None
-            )
+            if not m:
+                return None
+            rfq = self._expr_type(fn.child_by_field_name("value"))
+            return self.resolve_fq(f"{rfq}.{m}") if rfq else self.uniq.get(m)
         raw = _strip_turbofish(_node_text(fn, self._src))
         if "::" in raw and (h := raw.split("::", 1)[0]) in self._bnd:
             return self.resolve_fq(f"{self._bnd[h]}.{raw.split('::', 1)[1].replace('::', '.')}")
@@ -2218,8 +2219,22 @@ class RustPlugin(LanguagePlugin):
             )
 
         reexport_map = {r["source_fqname"]: r["target_fqname"] for r in reexports}
+        unit_fqnames = {s["fqname"] for s in symbol_records}
+        method_fqnames = {s["fqname"] for s in symbol_records if s.get("kind") == "method"} | {
+            fq
+            for fq in known_fqnames - unit_fqnames
+            if "." in fq
+            and (parent := fq.rsplit(".", 1)[0]) in known_fqnames
+            and parent.rsplit(".", 1)[-1][:1].isupper()
+        }
         reach_idx = _RustReachIndex(
-            known_fqnames, known_names, reexport_map, struct_fields, crate_name, ws_crates
+            known_fqnames,
+            known_names,
+            reexport_map,
+            struct_fields,
+            crate_name,
+            ws_crates,
+            method_fqnames,
         )
         for _rel, src_bytes, tree, mod_name, exp_imps, _fc in parsed_files:
             reach_idx.collect_fn_returns(tree.root_node, mod_name, src_bytes, exp_imps)

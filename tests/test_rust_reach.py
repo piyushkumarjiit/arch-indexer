@@ -207,3 +207,36 @@ def test_rust_bare_call_and_macro_method_call_precision(tmp_path: Path) -> None:
         assert worker_run_calls == 1
     finally:
         conn.close()
+
+
+def test_rust_uniq_fallback_methods_only_and_known_receiver(tmp_path: Path) -> None:
+    conn = _index_crate(
+        tmp_path,
+        "uniq_demo",
+        {
+            "src/main.rs": (
+                "pub fn parse() -> i32 { 1 }\n"
+                "pub struct Other {}\n"
+                "impl Other { pub fn clone(&self) -> i32 { 2 } }\n"
+                "pub struct Worker {}\n"
+                "impl Worker { pub fn work(&self) {} }\n"
+                "pub struct Store;\n"
+                "impl Store { pub fn create_task_in(&self) {} }\n"
+                "fn with_store<F: FnOnce(&Store)>(f: F) { f(&Store); }\n"
+                "fn main() {\n"
+                '    let _ = "42".parse();\n'
+                "    let w = Worker {};\n"
+                "    let _ = w.clone();\n"
+                "    w.work();\n"
+                "    with_store(|s| s.create_task_in());\n"
+                "}\n"
+            )
+        },
+    )
+    try:
+        assert query_reach(conn, "uniq_demo.parse")["count"] == 0
+        assert query_reach(conn, "uniq_demo.Other.clone")["count"] == 0
+        assert query_reach(conn, "uniq_demo.Worker.work")["count"] >= 1
+        assert query_reach(conn, "uniq_demo.Store.create_task_in")["count"] >= 1
+    finally:
+        conn.close()
