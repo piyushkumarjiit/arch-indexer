@@ -511,6 +511,7 @@ export function App() {
           overview={overview}
           runtimeLayerActive={layers.runtime}
           activeTraceId={activeTraceId}
+          autoDetectLive
           onLoadRuntime={setRuntimeOverlay}
           onStartTrace={startTrace}
           onClearRuntime={() => setRuntimeOverlay(null)}

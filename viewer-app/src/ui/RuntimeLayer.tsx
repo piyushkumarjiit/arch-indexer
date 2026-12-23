@@ -9,6 +9,8 @@ import type {
 export type RuntimeHeatLevel = "none" | "ok" | "slow" | "error";
 
 const SLOW_P95_THRESHOLD_MS = 250;
+export const LIVE_POLL_INTERVAL_MS = 1500;
+const MAX_LIVE_ERROR_ITEMS = 10;
 const TIER_PRECEDENCE: Record<string, number> = {
   code: 0,
   route: 1,
@@ -169,6 +171,36 @@ export function projectRuntimeNodeMetrics(
   return null;
 }
 
+export interface RecentErrorSpan {
+  traceId: string;
+  spanId: string;
+  name: string;
+  nodeId: string | null;
+  exceptionType?: string;
+  startNs: number;
+  durMs: number;
+}
+
+export function collectRecentErrorSpans(
+  runtime: RuntimeOverlayData | null,
+  limit = MAX_LIVE_ERROR_ITEMS,
+): { total: number; items: RecentErrorSpan[] } {
+  if (!runtime) return { total: 0, items: [] };
+  const all: RecentErrorSpan[] = [];
+  for (const trace of runtime.traces ?? []) {
+    for (const span of trace.spans ?? []) {
+      if (span.status !== "ERROR" && !span.exception_type) continue;
+      all.push({
+        traceId: trace.trace_id, spanId: span.span_id, name: span.name,
+        nodeId: span.node_id, exceptionType: span.exception_type,
+        startNs: span.start_ns, durMs: span.dur_ns / 1_000_000,
+      });
+    }
+  }
+  all.sort((a, b) => b.startNs - a.startNs || a.traceId.localeCompare(b.traceId) || a.spanId.localeCompare(b.spanId));
+  return { total: all.length, items: all.slice(0, limit) };
+}
+
 export function isHttpServedOrigin(): boolean {
   if (typeof window === "undefined") return false;
   return window.location.protocol === "http:" || window.location.protocol === "https:";
@@ -179,6 +211,7 @@ export function RuntimeLayerControls({
   overview,
   runtimeLayerActive,
   activeTraceId,
+  autoDetectLive = false,
   onLoadRuntime,
   onStartTrace,
   onClearRuntime,
@@ -187,6 +220,7 @@ export function RuntimeLayerControls({
   overview: OverviewData | null;
   runtimeLayerActive: boolean;
   activeTraceId: string | null;
+  autoDetectLive?: boolean;
   onLoadRuntime: (overlay: RuntimeOverlayData) => void;
   onStartTrace: (traceId: string) => void;
   onClearRuntime: () => void;
@@ -195,46 +229,71 @@ export function RuntimeLayerControls({
   const [livePoll, setLivePoll] = useState(false);
   const [liveStale, setLiveStale] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [errorsOpen, setErrorsOpen] = useState(false);
+  const userToggledRef = useRef(false);
+  const lastPayloadTextRef = useRef<string | null>(null);
   const canLivePoll = isHttpServedOrigin();
 
+  const applyFetchedOverlay = async (resp: Response, isActive: () => boolean) => {
+    const statusHeader = resp.headers?.get?.("X-Arch-Overlay-Status") ?? null;
+    const pollStale = statusHeader === "stale";
+    const rawText = typeof resp.text === "function" ? await resp.text() : JSON.stringify(await resp.json());
+    const parsed: unknown = JSON.parse(rawText);
+    if (!isActive()) return;
+    if (!isRuntimeOverlayPayload(parsed)) {
+      setLiveStale(true);
+      setLoadError("Live runtime overlay payload is invalid");
+      return;
+    }
+    if (rawText !== lastPayloadTextRef.current) {
+      lastPayloadTextRef.current = rawText;
+      onLoadRuntime(parsed);
+    }
+    setLiveStale(pollStale);
+    setLoadError(pollStale ? "Live runtime overlay is stale" : null);
+  };
+
   useEffect(() => {
-    if (!livePoll || !canLivePoll) return;
+    if (!autoDetectLive || !canLivePoll || userToggledRef.current || typeof fetch !== "function") return;
     let active = true;
+    void (async () => {
+      try {
+        const resp = await fetch("arch/runtime-overlay.v1.json", { cache: "no-store" });
+        if (!active || userToggledRef.current || !resp.headers?.get?.("X-Arch-Overlay-Status")) return;
+        if (resp.ok) await applyFetchedOverlay(resp, () => active && !userToggledRef.current);
+        if (active && !userToggledRef.current) setLivePoll(true);
+      } catch { /* Silent when live overlay endpoint is absent. */ }
+    })();
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoDetectLive, canLivePoll]);
+
+  useEffect(() => {
+    if (!livePoll || !canLivePoll || typeof fetch !== "function") return;
+    let active = true;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const resp = await fetch("arch/runtime-overlay.v1.json", { cache: "no-store" });
         if (!resp.ok) {
-          if (active) {
-            setLiveStale(true);
-            setLoadError(`Live runtime overlay unavailable (HTTP ${resp.status})`);
-          }
+          if (active) { setLiveStale(true); setLoadError(`Live runtime overlay unavailable (HTTP ${resp.status})`); }
           return;
         }
-        const pollStale = resp.headers.get("X-Arch-Overlay-Status") === "stale";
-        const parsed: unknown = await resp.json();
-        if (!active) return;
-        if (!isRuntimeOverlayPayload(parsed)) {
-          setLiveStale(true);
-          setLoadError("Live runtime overlay payload is invalid");
-          return;
-        }
-        onLoadRuntime(parsed);
-        setLiveStale(pollStale);
-        setLoadError(pollStale ? "Live runtime overlay is stale" : null);
+        await applyFetchedOverlay(resp, () => active);
       } catch (err) {
         if (!active) return;
         setLiveStale(true);
-        setLoadError(
-          err instanceof Error ? `Live overlay poll failed: ${err.message}` : "Live overlay poll failed",
-        );
+        setLoadError(err instanceof Error ? `Live overlay poll failed: ${err.message}` : "Live overlay poll failed");
+      } finally {
+        inFlight = false;
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
+    const timer = window.setInterval(() => void poll(), LIVE_POLL_INTERVAL_MS);
+    return () => { active = false; window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [livePoll, canLivePoll, onLoadRuntime]);
 
   const handleFileChange = async (file: File | undefined) => {
@@ -266,7 +325,10 @@ export function RuntimeLayerControls({
               type="checkbox"
               data-testid="runtime-live-poll-toggle"
               checked={livePoll}
-              onChange={(e) => setLivePoll(e.target.checked)}
+              onChange={(e) => {
+                userToggledRef.current = true;
+                setLivePoll(e.target.checked);
+              }}
             />
             <span>Live poll</span>
           </label>
@@ -290,6 +352,7 @@ export function RuntimeLayerControls({
 
   const matchedNodeCount = Object.keys(runtime.node_metrics ?? {}).length;
   const driftCount = Object.values(runtime.edge_metrics ?? {}).filter((e) => !e.static).length;
+  const recentErrors = collectRecentErrorSpans(runtime);
   const commitMismatch = Boolean(
     runtime.static_commit &&
       overview?.generated_at_commit &&
@@ -330,6 +393,49 @@ export function RuntimeLayerControls({
       </div>
 
       <div className="arch-runtime-bar__controls">
+        {recentErrors.total > 0 && (
+          <div className="arch-runtime-errors-wrap">
+            <button
+              type="button"
+              className="arch-badge arch-badge--rt-error arch-live-errors-pill"
+              data-testid="live-errors-pill"
+              aria-expanded={errorsOpen}
+              onClick={() => setErrorsOpen((open) => !open)}
+            >
+              Live Errors ({recentErrors.total})
+            </button>
+            {errorsOpen && (
+              <div
+                className="arch-live-errors-popover"
+                role="region"
+                aria-label="Recent error spans"
+                data-testid="live-errors-list"
+              >
+                {recentErrors.items.map((item) => (
+                  <button
+                    key={`${item.traceId}:${item.spanId}`}
+                    type="button"
+                    className="arch-live-errors-item"
+                    data-testid="live-errors-item"
+                    onClick={() => {
+                      setErrorsOpen(false);
+                      onStartTrace(item.traceId);
+                    }}
+                  >
+                    <span className="arch-live-errors-item__title">
+                      {item.exceptionType ? `${item.exceptionType}: ` : ""}
+                      {item.name}
+                    </span>
+                    <span className="arch-live-errors-item__meta">
+                      {item.nodeId ?? item.traceId.slice(0, 8)} &middot; {item.durMs.toFixed(1)} ms
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {runtime.traces.length > 0 && (
           <select
             className="arch-runtime-select"
@@ -360,7 +466,10 @@ export function RuntimeLayerControls({
               type="checkbox"
               data-testid="runtime-live-poll-toggle"
               checked={livePoll}
-              onChange={(e) => setLivePoll(e.target.checked)}
+              onChange={(e) => {
+                userToggledRef.current = true;
+                setLivePoll(e.target.checked);
+              }}
             />
             <span>Live poll</span>
           </label>
@@ -378,6 +487,9 @@ export function RuntimeLayerControls({
           className="arch-mini-btn arch-runtime-btn"
           data-testid="runtime-clear-btn"
           onClick={() => {
+            userToggledRef.current = true;
+            lastPayloadTextRef.current = null;
+            setErrorsOpen(false);
             setLivePoll(false);
             setLiveStale(false);
             setLoadError(null);
