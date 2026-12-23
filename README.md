@@ -101,11 +101,13 @@ arch-indexer assemble /path/to/repo --drafts-dir docs/.drafts [--docs-dir docs] 
 arch-indexer describe plan /path/to/repo [--top-flows 10] [--docs-dir docs]
 arch-indexer describe check /path/to/repo [--input docs/arch/descriptions.json] [--format text|json]
 
-# Cross-model claim verification (offline; gate exits 3 on a failed gate and 1 on invalid input)
+# Cross-model claim verification (offline; gate and calibrate exit 3 on a failed check and 1 on invalid input)
 arch-indexer verify-claims plan /path/to/repo [--docs-dir docs] [--descriptions <path>]
 arch-indexer verify-claims gate /path/to/repo --verdicts <jsonl> [--verdicts <jsonl>]... \
   --writer-model <id> [--judge-model <id>] [--writer-family <family>] [--judge-family <family>] \
   [--judges 1] [--max-partial 0.05] [--format text|json]
+arch-indexer verify-claims calibrate --ground-truth <json> --verdicts <jsonl> \
+  [--doc-count <n>] [--min-precision 0.90] [--min-recall 0.90] [--format text|json]
 
 # Opt-in one-step LLM documentation generation (calls the configured LLM provider)
 arch-indexer docs generate /path/to/repo [--provider openai|gemini|anthropic] [--model <id>] \
