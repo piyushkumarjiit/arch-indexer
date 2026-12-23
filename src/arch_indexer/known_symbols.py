@@ -167,6 +167,18 @@ EXTERNAL_SINK_CLIENT_SYMBOLS: tuple[str, ...] = (
     "net/http.Client.Post",
     "net/http.DefaultClient.Do",
     "resty.New",
+    "pycurl.Curl",
+    "aiohttp.ClientSession.get",
+    "aiohttp.ClientSession.post",
+    "aiohttp.ClientSession.request",
+    "urllib3.PoolManager.request",
+    "undici.request",
+    "undici.fetch",
+    "node-fetch",
+    "ureq.get",
+    "ureq.post",
+    "RestSharp.RestClient.ExecuteAsync",
+    "oauth2.Config.Exchange",
 )
 
 DATA_STORE = "datastore"

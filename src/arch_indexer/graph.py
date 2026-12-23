@@ -344,7 +344,7 @@ def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
 def _should_skip_url_line(line: str, url_start: int) -> bool:
     """Return True when a URL at ``url_start`` is in a comment or non-host call."""
     stripped = line.lstrip()
-    if stripped.startswith(("//", "#", "/*", "*")):
+    if stripped.startswith(("//", "#", "/*", "*", ">>>")):
         return True
     prefix = line[:url_start]
     if re.search(r"(?:^|\s)(?://|#)", prefix):
@@ -1033,6 +1033,7 @@ def _collect_infra_boundaries(
     rules: list[BoundaryRule] | tuple[BoundaryRule, ...] | None = None,
     include_tests: bool = False,
     scope_options: ScopeOptions | None = None,
+    ref_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -1387,7 +1388,20 @@ def _collect_infra_boundaries(
         file_lines_by_path[rel] = lines
 
         cfg_prefixes: list[str] = []
+        in_py_docstring = False
+        is_py_file = rel.endswith(".py")
         for idx, line in enumerate(lines, start=1):
+            if is_py_file:
+                stripped_py = line.lstrip()
+                if in_py_docstring:
+                    if '"""' in line or "'''" in line:
+                        in_py_docstring = False
+                    continue
+                if stripped_py.startswith(('"""', "'''", 'r"""', "r'''")):
+                    delim = '"""' if '"""' in stripped_py else "'''"
+                    if stripped_py.count(delim) % 2 == 1:
+                        in_py_docstring = True
+                    continue
             pm = _CFG_PROPS_PREFIX_RE.search(line)
             if pm:
                 cfg_prefixes.append(pm.group(1))
@@ -1437,6 +1451,15 @@ def _collect_infra_boundaries(
                                 (host_l, um.group(0), idx, rel)
                             )
                             ident = _extract_env_lhs_ident(line, um.start(), rel)
+                            if not ident:
+                                for back in range(idx - 2, max(-1, idx - 12), -1):
+                                    m_lhs = re.match(
+                                        r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[\{\[]",
+                                        lines[back],
+                                    )
+                                    if m_lhs:
+                                        ident = m_lhs.group(1)
+                                        break
                             if ident:
                                 file_host_idents.setdefault((rel, idx, host_l), set()).add(ident)
 
@@ -1561,6 +1584,20 @@ def _collect_infra_boundaries(
                         file_path, h, call_line, call_tokens
                     ):
                         return h[0], {"path": h[3], "line": h[2]}
+        if sym_hits and line is not None:
+            best_near: tuple[int, str, dict[str, Any]] | None = None
+            for host, ev in sym_hits:
+                ev_line = ev.get("line")
+                if (
+                    ev.get("path") == file_path
+                    and ev_line is not None
+                    and 0 <= line - int(ev_line) <= 3
+                ):
+                    dist = line - int(ev_line)
+                    if best_near is None or dist < best_near[0]:
+                        best_near = (dist, host, ev)
+            if best_near is not None:
+                return best_near[1], best_near[2]
         if sym_hits:
             return sym_hits[0]
         for host, _k, line_no, ev_path in eligible:
@@ -1570,6 +1607,69 @@ def _collect_infra_boundaries(
             if host not in _LOCAL_HOSTS:
                 return host, {"path": ev_path, "line": line_no}
         return None
+
+    # Propagate ext:http through up to 4 hops of backend helper wrappers when the caller's
+    # file/symbol has a concrete non-local host binding.
+    wrapper_syms: set[str] = {
+        str(c["source_fqname"])
+        for c in boundary_candidates
+        if c.get("target") == "ext:http"
+        and c.get("source_fqname")
+        and not symbol_host_bindings.get(str(c["source_fqname"]))
+        and not any(
+            h[0] not in _LOCAL_HOSTS for h in file_host_bindings.get(str(c.get("file") or ""), ())
+        )
+    }
+    if wrapper_syms:
+        existing_http_syms = {
+            str(c["source_fqname"]) for c in boundary_candidates if c.get("target") == "ext:http"
+        }
+        calls_by_callee: dict[str, list[tuple[str, str, int]]] = {}
+        for row in ref_rows:
+            if row.get("ref_kind") != "call":
+                continue
+            callee_fq = str(row.get("symbol_fqname") or "")
+            if not callee_fq:
+                continue
+            caller_sym = _enclosing_symbol(
+                symbols_by_file, row["file_path"], int(row["line"]), row.get("col")
+            )
+            if caller_sym and caller_sym["fqname"] != callee_fq:
+                calls_by_callee.setdefault(callee_fq, []).append(
+                    (caller_sym["fqname"], row["file_path"], int(row["line"]))
+                )
+        frontier = set(wrapper_syms)
+        seen_wrappers = set(wrapper_syms)
+        for _hop in range(4):
+            next_frontier: set[str] = set()
+            for callee_fq in frontier:
+                for caller_fq, cfile, cline in calls_by_callee.get(callee_fq, ()):
+                    has_host = bool(symbol_host_bindings.get(caller_fq)) or any(
+                        h[0] not in _LOCAL_HOSTS for h in file_host_bindings.get(cfile, ())
+                    )
+                    if has_host and caller_fq not in existing_http_syms:
+                        existing_http_syms.add(caller_fq)
+                        boundary_candidates.append(
+                            {
+                                "source_fqname": caller_fq,
+                                "target": "ext:http",
+                                "kind": "http_request",
+                                "boundary": "sink",
+                                "boundary_kind": "http_api",
+                                "canonical": "http",
+                                "label": "HTTP API",
+                                "rule_id": "builtin:http",
+                                "token": callee_fq,
+                                "file": cfile,
+                                "line": cline,
+                            }
+                        )
+                    elif not has_host and caller_fq not in seen_wrappers:
+                        seen_wrappers.add(caller_fq)
+                        next_frontier.add(caller_fq)
+            if not next_frontier:
+                break
+            frontier = next_frontier
 
     for cand in boundary_candidates:
         if cand["target"] != "ext:http":
@@ -2337,6 +2437,7 @@ def build_graph(
             rules=active_boundary_rules,
             include_tests=include_tests,
             scope_options=scope_options,
+            ref_rows=reference_rows,
         )
     )
     config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
