@@ -312,3 +312,73 @@ def test_file_url_health_panel_drawer_jump_and_copy(tmp_path: Path) -> None:
         page.wait_for_selector('[data-testid="health-drawer"]', state="detached")
         browser.close()
     assert errors == []
+
+
+def test_file_url_coverage_banner_non_blocking(tmp_path: Path) -> None:
+    if not has_viewer_v2_dist():
+        pytest.skip("viewer/dist is absent")
+    if not _chromium_available():
+        pytest.skip("Chromium / Playwright not available on host")
+
+    import json
+
+    from playwright.sync_api import sync_playwright
+
+    from arch_indexer.core.bundle import export_bundle
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.core.store import IndexStore
+    from arch_indexer.viewer.renderer import render_viewer_v2
+
+    repo = tmp_path / "cov_demo"
+    (repo / "web").mkdir(parents=True)
+    (repo / "web" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    assert (
+        main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)])
+        == EXIT_DELTA_DETECTED
+    )
+    graph_path = repo / "docs" / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["coverage_diagnostics"] = [
+        {"unit_id": "mod:web", "reason": "unsupported_framework", "framework": "sveltekit"},
+        {
+            "unit_id": "typescript:root",
+            "reason": "file_scan_skipped",
+            "file": "web/vendor.js",
+            "size_bytes": 2048,
+        },
+        {"unit_id": "repo", "reason": "low_route_coverage", "framework": "fastapi"},
+    ]
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        bundle_result = export_bundle(repo, repo / "docs", graph, store=store)
+    # export_bundle only writes docs/arch/; the file:// viewer reads the overview embedded
+    # in flow-viewer.html, so re-render it from the fresh overview (as graph.py does).
+    (repo / "docs" / "flow-viewer.html").write_text(
+        render_viewer_v2(bundle_result["overview"]), encoding="utf-8"
+    )
+
+    viewer_uri = (repo / "docs" / "flow-viewer.html").resolve().as_uri()
+    errors: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1180, "height": 800})
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(viewer_uri)
+        page.wait_for_selector('[data-testid="coverage-banner"]')
+        assert (
+            "1 unsupported framework"
+            in page.locator('[data-testid="coverage-summary"]').inner_text()
+        )
+        canvas_box = page.locator(".arch-canvas-wrap").bounding_box()
+        assert canvas_box is not None and canvas_box["height"] > 200
+        page.locator('[data-testid="coverage-toggle-btn"]').click()
+        page.wait_for_selector('[data-testid="coverage-details"]')
+        assert page.locator(".arch-coverage-unit-label").inner_text() == "repo"
+        page.locator("button.arch-coverage-unit-btn").first.click()
+        page.locator('[data-testid="coverage-collapse-btn"]').click()
+        page.wait_for_selector('[data-testid="coverage-pill"]')
+        browser.close()
+
+    assert errors == []

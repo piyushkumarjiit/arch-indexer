@@ -1378,3 +1378,49 @@ body,
 }
 .arch-flows-drawer-hops, .arch-flows-drawer-store, .arch-flows-drawer-auth { font-size: 11px; color: var(--text-secondary); }
 .arch-flows-drawer-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--text-muted); }
+
+.arch-coverage-banner {
+  background: rgba(245, 158, 11, 0.12); border-bottom: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a; padding: 6px 16px; font-size: 12px;
+}
+.arch-coverage-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.arch-coverage-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arch-coverage-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  flex-shrink: 0; border-radius: 50%; background: var(--accent-amber); color: #0f172a; font-weight: 800; font-size: 11px;
+}
+.arch-coverage-link-btn {
+  appearance: none; background: transparent; border: none; color: #93c5fd;
+  cursor: pointer; font-size: 12px; padding: 0 4px; text-decoration: underline;
+}
+.arch-coverage-collapse-btn { margin-left: auto; }
+.arch-coverage-collapsed {
+  display: flex; align-items: center; padding: 4px 16px;
+  background: rgba(15, 23, 42, 0.9); border-bottom: 1px solid var(--border);
+}
+.arch-coverage-pill {
+  display: inline-flex; align-items: center; gap: 6px; background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55); color: #fde68a; border-radius: 999px;
+  padding: 2px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.arch-coverage-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 150px; overflow-y: auto; }
+.arch-coverage-item {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 11px;
+  padding: 3px 8px; border-radius: 4px; background: rgba(15, 23, 42, 0.55);
+}
+.arch-coverage-reason { font-weight: 600; color: #fcd34d; }
+.arch-coverage-fw, .arch-coverage-file {
+  font-family: var(--font-mono); color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.arch-coverage-meta { color: var(--text-secondary); font-family: var(--font-mono); }
+.arch-coverage-unit-btn {
+  appearance: none; margin-left: auto; background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.45); color: #bfdbfe; border-radius: 4px;
+  padding: 1px 6px; font-size: 11px; font-family: var(--font-mono); cursor: pointer;
+}
+.arch-coverage-unit-label {
+  margin-left: auto; color: var(--text-secondary);
+  padding: 1px 6px; font-size: 11px; font-family: var(--font-mono);
+}
+.arch-coverage-more { font-size: 11px; color: #fde68a; }
