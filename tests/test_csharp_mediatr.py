@@ -160,3 +160,53 @@ public class ItemsController(ISender sender) : ControllerBase {
     chains = result.get("chains", [])
     assert chains, f"Expected reach chain from /api/items, got: {result}"
     assert any(c["entrypoint"].get("route_or_trigger") == "/api/items" for c in chains)
+
+
+def test_resolve_type_in_scope_ignores_constructors_and_methods(tmp_path: Path) -> None:
+    res = _index_cs(
+        tmp_path,
+        {
+            "Shop/Order.cs": """namespace Shop;
+public class Order {
+  public Order() {}
+  public void Validate() {}
+  public void Copy(Order other) {
+    other.Validate();
+  }
+}""",
+            "App/Users.cs": """using MediatR;
+namespace App;
+public record CreateUser(string Name) : IRequest<int>;
+public class CreateUserHandler : IRequestHandler<CreateUser, int> {
+  public Task<int> Handle(CreateUser r, CancellationToken ct) => Task.FromResult(1);
+}
+public class UsersController(ISender sender) {
+  public Task<int> CreateUser(CreateUser cmd) => sender.Send(cmd);
+}""",
+        },
+    )
+    calls = {(r["enclosing_fqname"], r["symbol_fqname"]) for r in res.references}
+    assert ("Shop.Order.Copy", "Shop.Order.Validate") in calls
+    assert ("App.UsersController.CreateUser", "App.CreateUserHandler.Handle") in calls
+
+
+def test_global_stmts_minimal_api_dispatches_to_mediatr_handler(tmp_path: Path) -> None:
+    res = _index_cs(
+        tmp_path,
+        {
+            "Todo.cs": """using MediatR;
+namespace App.Todo;
+public record CreateTodoCommand(string Title) : IRequest<int>;
+public class CreateTodoCommandHandler : IRequestHandler<CreateTodoCommand, int> {
+  public Task<int> Handle(CreateTodoCommand r, CancellationToken ct) => Task.FromResult(1);
+}""",
+            "Program.cs": """using MediatR;
+using App.Todo;
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+app.MapPost("/todos", (ISender s, CreateTodoCommand cmd) => s.Send(cmd));
+app.Run();""",
+        },
+    )
+    calls = {r["symbol_fqname"] for r in res.references}
+    assert "App.Todo.CreateTodoCommandHandler.Handle" in calls
