@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import io
 import socket
+import traceback
 import urllib.error
 from pathlib import Path
 from unittest.mock import patch
@@ -53,6 +54,12 @@ def test_serve_blocks_dns_rebinding_host_headers(tmp_path: Path) -> None:
         for bad_host in ("evil.com", f"evil.com:{port}", "localhost.evil.com", "192.168.1.50"):
             status, _headers, _body = _raw_http_request(port, "GET", "/", {"Host": bad_host})
             assert status == 403, f"Expected 403 for Host={bad_host!r}, got {status}"
+
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            status, headers, body = _raw_http_request(port, method, "/", {"Host": "evil.com"})
+            assert status == 403, f"Expected 403 for {method} Host='evil.com', got {status}"
+            assert int(headers["content-length"]) == len(body)
+            assert b"Forbidden" in body
 
         # Missing Host header must also be rejected
         with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
@@ -126,8 +133,9 @@ def test_docs_llm_redacts_secrets_in_http_error_excerpts() -> None:
         f"goog={google_secret}"
     ).encode()
 
+    url_secret = "http-url-cred-secret"
     err = urllib.error.HTTPError(
-        url="https://api.openai.com/v1/chat/completions",
+        url=f"https://user:{url_secret}@api.openai.com/v1/chat/completions",
         code=401,
         msg="Unauthorized",
         hdrs=None,  # type: ignore[arg-type]
@@ -147,10 +155,16 @@ def test_docs_llm_redacts_secrets_in_http_error_excerpts() -> None:
         call_llm(cfg, system="sys", prompt="hi")
 
     msg = str(exc_info.value)
+    formatted = "".join(traceback.format_exception(exc_info.value))
     assert sk_secret not in msg
     assert custom_secret not in msg
     assert google_secret not in msg
     assert "[REDACTED]" in msg
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
+    assert url_secret not in formatted
+    assert sk_secret not in formatted
+    assert custom_secret not in formatted
 
 
 def test_docs_llm_redacts_url_credentials_in_urlerror() -> None:
@@ -169,5 +183,9 @@ def test_docs_llm_redacts_url_credentials_in_urlerror() -> None:
         call_llm(cfg, system="sys", prompt="hi")
 
     msg = str(exc_info.value)
+    formatted = "".join(traceback.format_exception(exc_info.value))
     assert "supersecretpass" not in msg
+    assert "supersecretpass" not in formatted
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
     assert "[REDACTED]" in msg

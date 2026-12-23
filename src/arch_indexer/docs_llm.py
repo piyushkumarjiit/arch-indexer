@@ -270,10 +270,10 @@ def call_llm(config: LLMConfig, *, system: str, prompt: str, stats: LLMStats | N
                 continue
             raw_detail = exc.read().decode("utf-8", errors="replace")[:1000]
             detail = _redact_error_detail(raw_detail, config.api_key)[:300]
-            raise LLMRequestError(f"LLM HTTP {exc.code} from {config.provider}: {detail}") from exc
+            raise LLMRequestError(f"LLM HTTP {exc.code} from {config.provider}: {detail}") from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             detail = _redact_error_detail(str(exc), config.api_key)
-            raise LLMRequestError(f"LLM request failed ({config.provider}): {detail}") from exc
+            raise LLMRequestError(f"LLM request failed ({config.provider}): {detail}") from None
 
     try:
         payload = json.loads(raw)

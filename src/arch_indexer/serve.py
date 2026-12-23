@@ -323,7 +323,7 @@ def _make_handler(
                     HTTPStatus.FORBIDDEN,
                     "text/plain; charset=utf-8",
                     b"Forbidden: invalid Host header\n",
-                    send_body=False,
+                    send_body=True,
                 )
                 return
             self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
