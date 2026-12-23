@@ -135,3 +135,75 @@ def test_rust_return_type_struct_literal_and_closure_reach(tmp_path: Path) -> No
         assert query_reach(conn, "ret_demo.leaf_store")["count"] >= 1
     finally:
         conn.close()
+
+
+def test_rust_chain_wrappers_and_annotated_tuple_struct_reach(tmp_path: Path) -> None:
+    conn = _index_crate(
+        tmp_path,
+        "chain_demo",
+        {
+            "src/main.rs": (
+                "pub trait Provider { fn ping(&self); }\n"
+                "pub struct PgProvider;\n"
+                "impl Provider for PgProvider { fn ping(&self) { leaf_ping(); } }\n"
+                "pub fn leaf_ping() {}\n"
+                "pub struct Queue(\n"
+                "    /// primary provider\n"
+                "    #[allow(dead_code)]\n"
+                "    pub Box<dyn Provider>,\n"
+                "    /* tag */\n"
+                "    u32,\n"
+                ");\n"
+                "impl Queue { pub fn ping(&self) { self.0.ping(); } }\n"
+                "pub struct Ctx { pub queue: Option<Queue> }\n"
+                "fn run_chain(ctx: &Ctx) {\n"
+                "    ctx.queue.as_ref().unwrap().ping();\n"
+                "}\n"
+                "fn main() {\n"
+                "    let ctx = Ctx { queue: None };\n"
+                "    run_chain(&ctx);\n"
+                "}\n"
+            )
+        },
+    )
+    try:
+        assert query_reach(conn, "chain_demo.leaf_ping")["count"] >= 1
+    finally:
+        conn.close()
+
+
+def test_rust_bare_call_and_macro_method_call_precision(tmp_path: Path) -> None:
+    conn = _index_crate(
+        tmp_path,
+        "prec_demo",
+        {
+            "src/main.rs": (
+                "pub fn free_leaf() {}\n"
+                "pub fn run() { free_leaf(); }\n"
+                "pub struct Worker {}\n"
+                "impl Worker {\n"
+                "    pub fn run(&self) { run(); }\n"
+                "}\n"
+                "pub fn parse() -> i32 { 1 }\n"
+                "pub fn format_val(s: &str) {\n"
+                '    println!("{}", s.parse());\n'
+                '    let _ = json!({ "v": s.parse(), "n": other_mod::parse() });\n'
+                "}\n"
+                "fn main() {\n"
+                "    let w = Worker {};\n"
+                "    w.run();\n"
+                '    format_val("42");\n'
+                "}\n"
+            )
+        },
+    )
+    try:
+        assert query_reach(conn, "prec_demo.free_leaf")["count"] >= 1
+        assert query_reach(conn, "prec_demo.parse")["count"] == 0
+        worker_run_calls = conn.execute(
+            'SELECT COUNT(*) FROM "references" WHERE symbol_fqname = ?',
+            ("prec_demo.Worker.run",),
+        ).fetchone()[0]
+        assert worker_run_calls == 1
+    finally:
+        conn.close()

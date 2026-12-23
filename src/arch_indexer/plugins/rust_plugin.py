@@ -1276,9 +1276,7 @@ class _RustReachIndex:
                     return self.resolve_fq(f"{cr}_{sub}.{rest}")
         return None
 
-    def resolve_path(
-        self, raw: str, mod: str, imp: dict[str, str], cls: str | None = None
-    ) -> str | None:
+    def resolve_path(self, raw: str, mod: str, imp: dict[str, str]) -> str | None:
         clean = _strip_turbofish(raw.strip()).replace("::", ".")
         if not clean:
             return None
@@ -1288,8 +1286,6 @@ class _RustReachIndex:
         if head in imp:
             t = imp[head] + suf
             cands.extend([_rust_rewrite_path(t, mod, self.crate, self.ws), t])
-        if cls and "." not in clean:
-            cands.append(f"{cls}.{clean}")
         cands.append(f"{mod}.{clean}")
         if head in self.names:
             cands.append(self.names[head] + suf)
@@ -1351,11 +1347,11 @@ class _RustReachIndex:
             fld = _node_text(cur.child_by_field_name("field"), self._src)
             return self.fields.get((bfq, fld)) if (bfq and fld) else None
         if cur.type == "call_expression":
-            fn = cur.child_by_field_name("function")
+            fn = _unwrap_generic_fn(cur.child_by_field_name("function"))
             if (
                 fn
                 and fn.type == "field_expression"
-                and _strip_turbofish(_node_text(fn.child_by_field_name("field"), self._src))
+                and f"{_strip_turbofish(_node_text(fn.child_by_field_name('field'), self._src))}()"
                 in _RUST_CHAIN_WRAPPERS
             ):
                 return self._expr_type(fn.child_by_field_name("value"))
@@ -1364,12 +1360,7 @@ class _RustReachIndex:
         return None
 
     def _call_target(self, node: Node) -> str | None:
-        fn = node.child_by_field_name("function")
-        fn = (
-            (fn.child_by_field_name("function") or fn)
-            if (fn and fn.type == "generic_function")
-            else fn
-        )
+        fn = _unwrap_generic_fn(node.child_by_field_name("function"))
         if fn is None:
             return None
         if fn.type == "field_expression":
@@ -1381,7 +1372,7 @@ class _RustReachIndex:
         raw = _strip_turbofish(_node_text(fn, self._src))
         if "::" in raw and (h := raw.split("::", 1)[0]) in self._bnd:
             return self.resolve_fq(f"{self._bnd[h]}.{raw.split('::', 1)[1].replace('::', '.')}")
-        return self.resolve_path(raw, self._mod, self._imp, self._cls)
+        return self.resolve_path(raw, self._mod, self._imp)
 
     def _scan_macro(
         self,
@@ -1391,20 +1382,21 @@ class _RustReachIndex:
         seen: set[tuple[str, int, str, str]],
         out: list[dict[str, Any]],
     ) -> None:
-        chs = tt.named_children if tt else ()
+        chs = (
+            [c for c in tt.children if c.type not in ("line_comment", "block_comment")]
+            if tt
+            else []
+        )
         for i, ch in enumerate(chs):
             if ch.type == "token_tree":
                 self._scan_macro(ch, rel, enc, seen, out)
             elif (
                 ch.type in ("identifier", "scoped_identifier")
+                and (i == 0 or chs[i - 1].type not in (".", "::"))
                 and i + 1 < len(chs)
                 and chs[i + 1].type == "token_tree"
                 and self._src[chs[i + 1].start_byte : chs[i + 1].start_byte + 1] == b"("
-                and (
-                    tgt := self.resolve_path(
-                        _node_text(ch, self._src), self._mod, self._imp, self._cls
-                    )
-                )
+                and (tgt := self.resolve_path(_node_text(ch, self._src), self._mod, self._imp))
             ):
                 line = ch.start_point[0] + 1
                 if (k := (rel, line, enc, tgt)) not in seen:
@@ -2018,7 +2010,12 @@ class RustPlugin(LanguagePlugin):
                 elif body.type == "ordered_field_declaration_list":
                     idx = 0
                     for elem in body.named_children:
-                        if elem.type == "visibility_modifier":
+                        if elem.type in (
+                            "visibility_modifier",
+                            "attribute_item",
+                            "line_comment",
+                            "block_comment",
+                        ):
                             continue
                         raw_type = _rust_unwrap_type(
                             elem, source_bytes, keep_scope=True, unwrap_wrappers=True
