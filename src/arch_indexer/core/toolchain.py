@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import tomllib
 import urllib.request
 import zipfile
@@ -153,9 +154,30 @@ def is_path_excluded(
     return False
 
 
+_REPO_FILES_CACHE_TL = threading.local()
+
+
+@contextlib.contextmanager
+def repo_files_cache() -> Any:
+    """Cache ``get_repo_files`` results within a single indexing pass."""
+    prev = getattr(_REPO_FILES_CACHE_TL, "cache", None)
+    _REPO_FILES_CACHE_TL.cache = {} if prev is None else prev
+    try:
+        yield
+    finally:
+        _REPO_FILES_CACHE_TL.cache = prev
+
+
 def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> list[str]:
     """Collect candidate repository files respecting .gitignore when in a git repo."""
     repo = Path(repo_path).resolve()
+    active_cache: dict[tuple[Path, bool], list[str]] | None = getattr(
+        _REPO_FILES_CACHE_TL, "cache", None
+    )
+    if active_cache is not None:
+        cached = active_cache.get((repo, include_tests))
+        if cached is not None:
+            return list(cached)
     if not repo.is_dir():
         raise NotADirectoryError(f"Repository is not a readable directory: {repo}")
 
@@ -194,7 +216,10 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
                         and (repo / rel_path).is_file()
                     ):
                         files.append(rel_path)
-                return sorted(files)
+                result = sorted(files)
+                if active_cache is not None:
+                    active_cache[(repo, include_tests)] = result
+                return list(result)
 
     # Fallback to filesystem walk
     files = []
@@ -209,9 +234,12 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
                 continue
             files.append(rel)
     bundle_dirs = _generated_bundle_dirs(files)
-    return sorted(
+    result = sorted(
         rel for rel in files if not is_path_excluded(rel, bundle_dirs, include_tests=include_tests)
     )
+    if active_cache is not None:
+        active_cache[(repo, include_tests)] = result
+    return list(result)
 
 
 _CONFIG_PATTERNS = (

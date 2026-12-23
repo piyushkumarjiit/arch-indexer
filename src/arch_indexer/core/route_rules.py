@@ -3175,9 +3175,45 @@ class DeclarativeRouteSource:
                     except ValueError:
                         excluded_unit_files.add(f.as_posix())
 
+        tokens_by_lang: dict[str, set[str]] = {}
+        for sql in (
+            "SELECT DISTINCT u.raw_symbol, f.language FROM unresolved_refs u "
+            "JOIN files f ON f.path = u.file_path WHERE u.ref_kind = 'import'",
+            'SELECT DISTINCT r.symbol_fqname, f.language FROM "references" r '
+            "JOIN files f ON f.path = r.file_path",
+            "SELECT DISTINCT sr.target_fqname, f.language FROM symbol_relations sr "
+            "JOIN files f ON f.path = sr.file_path",
+        ):
+            for tok, lang in conn.execute(sql):
+                if tok and lang:
+                    tokens_by_lang.setdefault(str(lang), set()).add(str(tok))
+
+        roots = [repo_root]
+        for u in units:
+            if u.root_dir not in roots:
+                roots.append(u.root_dir)
+        manifest_texts: list[str] = []
+        for root in roots:
+            for name in _MANIFEST_NAMES:
+                mpath = root / name
+                if not mpath.is_file():
+                    continue
+                try:
+                    manifest_texts.append(
+                        mpath.read_text(encoding="utf-8", errors="replace").lower()
+                    )
+                except OSError:
+                    continue
+
         routes: list[dict[str, Any]] = []
         for pack in self._packs:
-            if not _is_pack_active(pack, repo_root, conn, units):
+            lang_tokens = tokens_by_lang.get(pack.language, ())
+            active = any(_matches_prefix(t, pack.import_prefixes) for t in lang_tokens) or any(
+                _manifest_has_package(text, pkg)
+                for text in manifest_texts
+                for pkg in pack.manifest_packages
+            )
+            if not active:
                 continue
             excluded = excluded_unit_files if pack.kind == "http" else frozenset()
             if pack.primitive == "controller_decorator":

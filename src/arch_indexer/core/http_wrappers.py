@@ -399,17 +399,28 @@ def _analyze_http_wrappers(
         if rfq in prefix_fns_by_fqname:
             imported_helpers_by_file.setdefault(rpath, {})[ident] = prefix_fns_by_fqname[rfq]
 
+    http_root_cache: dict[tuple[str | None, str], bool] = {}
+
     def is_http_root_call(fact: Mapping[str, Any]) -> bool:
         name = str(fact.get("name_text") or "")
+        name_fq = fact.get("name_fqname")
+        cache_key = (str(name_fq) if name_fq else None, name)
+        cached = http_root_cache.get(cache_key)
+        if cached is not None:
+            return cached
         lowered = name.lower()
+        res = False
         if lowered in _HTTP_ROOT_EXACT or lowered.startswith("axios."):
-            return True
-        for candidate in (fact.get("name_fqname"), name):
-            if candidate:
-                cls = classify(str(candidate), ecosystem="npm")
-                if cls is not None and cls[1] == "http_api":
-                    return True
-        return False
+            res = True
+        else:
+            for candidate in (name_fq, name):
+                if candidate:
+                    cls = classify(str(candidate), ecosystem="npm")
+                    if cls is not None and cls[1] == "http_api":
+                        res = True
+                        break
+        http_root_cache[cache_key] = res
+        return res
 
     call_facts = [
         f for f in all_facts if f.get("kind") == "call" and in_wrapper_scope(f["file_path"])

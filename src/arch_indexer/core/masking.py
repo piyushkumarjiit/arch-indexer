@@ -59,6 +59,11 @@ _PLACEHOLDER_VAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FIND_SECRETS_CANDIDATE_RE = re.compile(
+    rf"(?:-----BEGIN |AKIA|ASIA|gh[pous]_|github_pat_|sk-|[ps]k_live_|xox[baprs]-|AIza|://|{_SECRET_KEY_WORDS})",
+    re.IGNORECASE,
+)
+
 
 def _is_secret_key_name(key: str) -> bool:
     if _NON_SECRET_SUFFIX_RE.search(key):
@@ -79,13 +84,16 @@ def find_secrets(
     """Detect hardcoded secret literals in source or config text (MIT floorplan port)."""
     del file_path
     findings: list[dict[str, Any]] = []
-    if not text:
+    if not text or (not in_pem_block and not _FIND_SECRETS_CANDIDATE_RE.search(text)):
         return findings
 
     lines = text.splitlines(keepends=True)
     offset = 0
     for line_no, raw_line in enumerate(lines, start=1):
         line = raw_line.rstrip("\r\n")
+        if not in_pem_block and not _FIND_SECRETS_CANDIDATE_RE.search(line):
+            offset += len(raw_line)
+            continue
         if in_pem_block or _PEM_BEGIN_RE.search(line):
             in_pem_block = not bool(_PEM_END_RE.search(line))
             if line.strip():

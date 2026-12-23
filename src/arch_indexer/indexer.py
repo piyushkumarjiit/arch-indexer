@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -29,8 +30,13 @@ from arch_indexer.config import (
     DEFAULT_MAX_PARALLEL_UNITS,
     RepoCachePaths,
 )
-from arch_indexer.core.config import effective_jvm_heap_mb, effective_node_heap_mb
+from arch_indexer.core.config import (
+    effective_jvm_heap_mb,
+    effective_node_heap_mb,
+    resolve_repo_config_path,
+)
 from arch_indexer.core.entrypoints import list_entrypoint_files
+from arch_indexer.core.route_rules import _MANIFEST_NAMES as _ROUTE_MANIFEST_NAMES
 from arch_indexer.core.route_rules import DeclarativeRouteSource
 from arch_indexer.core.source_scope import (
     is_minified_or_bundled_js,
@@ -42,10 +48,11 @@ from arch_indexer.core.spec_openapi import (
     RouteSource,
     deduplicate_route_entrypoints,
     delete_superseded_handlerless_entrypoints,
+    discover_openapi_specs,
 )
-from arch_indexer.core.spec_proto import ProtoRouteSource
+from arch_indexer.core.spec_proto import ProtoRouteSource, discover_proto_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
-from arch_indexer.core.toolchain import is_python_config_file
+from arch_indexer.core.toolchain import is_python_config_file, repo_files_cache
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
     _CALLBACK_LANGUAGES,
@@ -1015,6 +1022,58 @@ def _populate_call_edges_and_roles(
     store.set_meta("call_edges_has_registers", "1")
 
 
+def _run_inputs_fingerprint(
+    target_repo: Path,
+    *,
+    module_depth: int | None,
+    viewer: str,
+    docs_dir: str,
+    include_tests: bool,
+    unit_roots: Iterable[Path] = (),
+) -> str:
+    """Return a stable digest of run-level inputs and repo config affecting outputs.
+
+    Besides run options and repo config, this covers inputs the route sources read
+    outside any unit's file list (``.proto`` services, OpenAPI specs, and framework
+    manifests), so an edit to one of those defeats the unchanged-refresh fast path.
+    """
+    cfg_file = resolve_repo_config_path(target_repo)
+    cfg_sha256 = hashlib.sha256(cfg_file.read_bytes()).hexdigest() if cfg_file.is_file() else ""
+    spec_digest = hashlib.sha256()
+    for rel, proto in discover_proto_files(target_repo):
+        spec_digest.update(f"proto\0{rel}\0{proto!r}\0".encode())
+    for rel, _doc, text in discover_openapi_specs(target_repo):
+        spec_digest.update(f"openapi\0{rel}\0".encode())
+        spec_digest.update(hashlib.sha256(text.encode("utf-8", "replace")).digest())
+    seen_roots: set[Path] = set()
+    for root in (target_repo, *unit_roots):
+        root = Path(root)
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        for name in _ROUTE_MANIFEST_NAMES:
+            mpath = root / name
+            try:
+                data = mpath.read_bytes() if mpath.is_file() else None
+            except OSError:
+                data = None
+            if data is not None:
+                spec_digest.update(f"manifest\0{mpath}\0".encode())
+                spec_digest.update(hashlib.sha256(data).digest())
+    payload = {
+        "module_depth": module_depth,
+        "viewer": viewer,
+        "docs_dir": docs_dir,
+        "include_tests": include_tests,
+        "config_path": str(cfg_file),
+        "config_sha256": cfg_sha256,
+        "route_inputs_sha256": spec_digest.hexdigest(),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def run_index(
     repo_path: str | Path,
     *,
@@ -1077,36 +1136,39 @@ def run_index(
     claimed_files: dict[str, str] = {}
     vendor_excluded_count = 0
     skipped_minified: list[str] = []
-    for plugin in plugins:
-        units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
-        for u in units:
-            if u.files:
-                deduped_files: list[Path] = []
-                for f in u.files:
-                    rel = _rel_posix(f, target_repo)
-                    if is_excluded_by_scope(rel, scope_options):
-                        if is_vendor_path(rel):
-                            vendor_excluded_count += 1
-                        continue
-                    if u.language == "typescript" and is_minified_or_bundled_js(rel, full_path=f):
-                        skipped_minified.append(rel)
-                        continue
-                    owner = claimed_files.get(rel)
-                    if owner is not None:
-                        if u.language == "infra" and is_python_config_file(rel):
-                            deduped_files.append(f)
+    with repo_files_cache():
+        for plugin in plugins:
+            units = plugin.detect(target_repo, chunk_files=chunk_files, include_tests=include_tests)
+            for u in units:
+                if u.files:
+                    deduped_files: list[Path] = []
+                    for f in u.files:
+                        rel = _rel_posix(f, target_repo)
+                        if is_excluded_by_scope(rel, scope_options):
+                            if is_vendor_path(rel):
+                                vendor_excluded_count += 1
                             continue
-                        sys.stderr.write(
-                            f"Warning: duplicate unit ownership for {rel}: "
-                            f"kept {owner}, dropped from {u.unit_id}\n"
-                        )
+                        if u.language == "typescript" and is_minified_or_bundled_js(
+                            rel, full_path=f
+                        ):
+                            skipped_minified.append(rel)
+                            continue
+                        owner = claimed_files.get(rel)
+                        if owner is not None:
+                            if u.language == "infra" and is_python_config_file(rel):
+                                deduped_files.append(f)
+                                continue
+                            sys.stderr.write(
+                                f"Warning: duplicate unit ownership for {rel}: "
+                                f"kept {owner}, dropped from {u.unit_id}\n"
+                            )
+                            continue
+                        claimed_files[rel] = u.unit_id
+                        deduped_files.append(f)
+                    u.files = deduped_files
+                    if not u.files:
                         continue
-                    claimed_files[rel] = u.unit_id
-                    deduped_files.append(f)
-                u.files = deduped_files
-                if not u.files:
-                    continue
-            all_units.append((plugin, u))
+                all_units.append((plugin, u))
     if vendor_excluded_count > 0:
         sys.stderr.write(
             f"excluded {vendor_excluded_count} file(s) under vendor/ "
@@ -1151,6 +1213,112 @@ def run_index(
         _promote_impacted_dependents(
             cache_paths.index_db, unit_plans, prev_units, prev_files, prev_symbols
         )
+
+    run_inputs_fp = _run_inputs_fingerprint(
+        target_repo,
+        module_depth=module_depth,
+        viewer=viewer,
+        docs_dir=docs_dir,
+        include_tests=include_tests,
+        unit_roots=[p.unit.root_dir for p in unit_plans],
+    )
+
+    if (
+        not force_full
+        and not auto_relocate_citations
+        and incremental_available
+        and not version_changed
+        and all(p.action == "skip" for p in unit_plans)
+    ):
+        current_unit_ids = {p.unit.unit_id for p in unit_plans}
+        repo_files_now = {f["path"] for p in unit_plans for f in p.file_records}
+        docs_target = Path(docs_dir) if Path(docs_dir).is_absolute() else target_repo / docs_dir
+        graph_file = docs_target / "graph.json"
+        viewer_file = docs_target / "flow-viewer.html"
+        overview_file = docs_target / "arch" / "overview.json"
+        deps_file = docs_target / "arch" / "dependencies.json"
+        prev_state = read_json(cache_paths.state_json)
+        prev_master = read_json(cache_paths.master_index_json)
+        prev_state_files = prev_state.get("files") if isinstance(prev_state, dict) else None
+        with IndexStore(cache_paths.index_db, read_only=True) as ro_store:
+            prev_inputs_fp = ro_store.get_meta("run_inputs_fingerprint")
+            fast_path_ok = (
+                current_unit_ids == set(prev_units)
+                and repo_files_now == set(prev_files)
+                and isinstance(prev_state, dict)
+                and isinstance(prev_state_files, dict)
+                and set(prev_state_files) == repo_files_now
+                and all(
+                    isinstance(prev_state_files[p], dict)
+                    and prev_state_files[p].get("sha256") == prev_files[p].get("sha256")
+                    for p in repo_files_now
+                )
+                and prev_master is not None
+                and (prev_master.get("generated_at_commit") or "") == head_commit
+                and prev_master.get("include_tests") == include_tests
+                and prev_inputs_fp == run_inputs_fp
+                and graph_file.is_file()
+                and (viewer == "none" or viewer_file.is_file())
+                and overview_file.is_file()
+                and deps_file.is_file()
+            )
+            if fast_path_ok:
+                cached_summary = ro_store.get_meta("last_summary_text")
+                summary_out = (
+                    cached_summary
+                    if cached_summary
+                    else ro_store.format_summary(
+                        include_tests=include_tests, scope_options=scope_options
+                    )
+                )
+        if fast_path_ok:
+            print(summary_out)
+            peak_rss_mb = _peak_rss_mb()
+            if peak_rss_mb is not None:
+                print(f"Peak RSS: {peak_rss_mb:.1f} MB")
+            empty_delta = Delta()
+            module_by_file = {
+                path: record["module"]
+                for path, record in (prev_state.get("files") or {}).items()
+                if isinstance(record, dict)
+                and record.get("module")
+                and in_scope(path, include_tests, scope_options=scope_options)
+            }
+            report = compute_impacted_sections(
+                docs_dir=docs_dir,
+                doc_texts=_read_doc_texts(target_repo, docs_dir),
+                delta=empty_delta,
+                previous_state=prev_state,
+                module_by_file=module_by_file,
+            )
+            next_module_sections = {
+                module: sorted(section_keys)
+                for module, section_keys in sorted(report.module_sections.items())
+            }
+            next_diagram_hashes = {
+                doc: {
+                    section_id: dict(sorted(hashes.items()))
+                    for section_id, hashes in sorted(sections.items())
+                }
+                for doc, sections in sorted(report.diagram_hashes.items())
+            }
+            if (
+                prev_state.get("module_sections") != next_module_sections
+                or prev_state.get("diagram_hashes") != next_diagram_hashes
+            ):
+                updated_state = dict(prev_state)
+                updated_state["module_sections"] = next_module_sections
+                updated_state["diagram_hashes"] = next_diagram_hashes
+                write_json(cache_paths.state_json, updated_state)
+            write_json(cache_paths.index_delta_json, empty_delta.to_payload(cache_paths.repo_id))
+            write_json(
+                cache_paths.impacted_sections_json,
+                report.to_payload(empty_delta, docs_dir=docs_dir),
+            )
+            _print_run_summary(empty_delta, report)
+            if not report.sections and not report.missing_sections:
+                return EXIT_OK
+            return EXIT_DELTA_DETECTED
 
     repo_files: set[str] = set()
     fqnames_by_language: dict[str, set[str]] = {}
@@ -1652,7 +1820,11 @@ def run_index(
 
         # Print the summary line and per-unit tiers to stdout. Scope the counts exactly as
         # master-index.json/graph.json do so the log and the artifacts always agree.
-        print(store.format_summary(include_tests=include_tests, scope_options=scope_options))
+        summary_text = store.format_summary(
+            include_tests=include_tests, scope_options=scope_options
+        )
+        print(summary_text)
+        store.set_meta("last_summary_text", summary_text)
         peak_rss_mb = _peak_rss_mb()
         if peak_rss_mb is not None:
             print(f"Peak RSS: {peak_rss_mb:.1f} MB")
@@ -1686,6 +1858,7 @@ def run_index(
         store.set_meta("phase_timings_json", json.dumps(phase_timings, sort_keys=True))
         store.set_meta("persist_profile_json", json.dumps(persist_profile, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
+        store.set_meta("run_inputs_fingerprint", run_inputs_fp)
 
     # Test files stay in state.json (they are indexed for references), but they must not
     # route requirements into worker packets unless tests are explicitly in scope (gap S5).

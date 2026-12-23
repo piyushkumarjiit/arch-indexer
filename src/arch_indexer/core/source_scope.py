@@ -322,6 +322,14 @@ def filter_rows(
     scope_options: ScopeOptions | None = None,
 ) -> list[dict[str, Any]]:
     """Keep only rows whose ``key`` path belongs in architecture outputs."""
-    return [
-        row for row in rows if in_scope(str(row[key]), include_tests, scope_options=scope_options)
-    ]
+    cache: dict[str, bool] = {}
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        path = str(row[key])
+        ok = cache.get(path)
+        if ok is None:
+            ok = in_scope(path, include_tests, scope_options=scope_options)
+            cache[path] = ok
+        if ok:
+            out.append(row)
+    return out
