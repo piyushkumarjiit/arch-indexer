@@ -527,6 +527,8 @@ Generated deterministically by `arch-indexer index` (zero LLM involvement):
   - `flow_index[]`: ordered for boundary diversity: flows ending at a boundary or resource are taken from the `id`-sorted list round-robin across the categories `ds`, `ext`, `svc`, `res` (in that order), followed by every other flow in `id` order; one summary per deterministic flow (`id` as `flow:<entry_id>#<n>`, `entry_id`, `part_id`, `step_count`, `ends_at`, `end_reason` in `boundary | resource | no-outgoing-edges | depth-cap | no-boundary-detected`).
   - `delta`: `{ changed_files, new_files }` (sorted, deduplicated paths; empty lists when no delta is supplied).
   - `chunks`: map of `part_id -> { file, sha256, bytes }` computed over the exact UTF-8 bytes of each formatted chunk script.
+  - `health`: the `check-arch --ai-audit` findings (§8.6) computed at export time (against `index.db` when present) plus module cycles: `unprotected_mutating_routes`, `dead_fe_routes` and `unwired_handlers` (each sorted by `(file, line, method, route, symbol_fqname)`), `potential_secrets` (`{ file, line, kind }` sorted by those fields, with no raw secret text; any `snippet` is secret-masked), and `sccs` (`{ modules, size, edge_count, sample_edges }` from the `check-arch` cycle detection, sorted by `(size, modules)`).
+  - `coverage_diagnostics[]`: the audit's `coverage_diagnostics` (§6.1), sorted by `(unit_id, reason, framework, file, phase, size_bytes)`.
 
 - **Chunk & search JSONP files (`docs/arch/chunks/`)**:
   - **Naming**: parts are ordered by `id`, stripping the `part:` prefix to form `<slug>.js`; collisions append `-2`, `-3`, ... before `.js`.
