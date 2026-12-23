@@ -671,11 +671,6 @@ def _synthesized_files_from_nodes(nodes: list[dict[str, Any]]) -> list[dict[str,
     return [by_path[p] for p in sorted(by_path)]
 
 
-_RAW_SECRET_FIELDS = frozenset(
-    {"match_text", "raw", "value", "secret", "token", "password", "credential"}
-)
-
-
 def _mask_potential_secret(entry: Mapping[str, Any]) -> dict[str, Any]:
     """Return a masked secret finding dict with zero raw secret values."""
     fp = str(entry.get("file") or "")
@@ -687,11 +682,6 @@ def _mask_potential_secret(entry: Mapping[str, Any]) -> dict[str, Any]:
     snippet = entry.get("snippet")
     if isinstance(snippet, str) and snippet:
         out["snippet"] = mask_secrets(snippet, file_path=fp)
-    for k, v in entry.items():
-        if k in out or k in _RAW_SECRET_FIELDS:
-            continue
-        if isinstance(v, str):
-            out[k] = mask_secrets(v, file_path=fp)
     return out
 
 

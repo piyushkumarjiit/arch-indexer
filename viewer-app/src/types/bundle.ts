@@ -194,6 +194,7 @@ export interface CoverageDiagnostic {
   candidate_route_files?: string[];
   file?: string;
   size_bytes?: number;
+  limit_bytes?: number;
   phase?: string;
 }
 

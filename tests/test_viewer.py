@@ -208,6 +208,8 @@ def test_overview_health_and_coverage_diagnostics_schema_and_determinism(tmp_pat
     """overview.json deterministically embeds masked health and coverage_diagnostics."""
     from arch_indexer.cli import EXIT_DELTA_DETECTED, main
     from arch_indexer.core.bundle import export_bundle
+    from arch_indexer.core.config import RepoCachePaths
+    from arch_indexer.core.store import IndexStore
 
     repo = tmp_path / "repo"
     (repo / "src" / "a").mkdir(parents=True)
@@ -252,11 +254,13 @@ def test_overview_health_and_coverage_diagnostics_schema_and_determinism(tmp_pat
         },
     ]
 
-    r1 = export_bundle(repo, repo / "docs", graph)
-    bytes1 = r1["overview_path"].read_bytes()
-    graph["coverage_diagnostics"].reverse()
-    r2 = export_bundle(repo, repo / "docs", graph)
-    bytes2 = r2["overview_path"].read_bytes()
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        r1 = export_bundle(repo, repo / "docs", graph, store=store)
+        bytes1 = r1["overview_path"].read_bytes()
+        graph["coverage_diagnostics"].reverse()
+        r2 = export_bundle(repo, repo / "docs", graph, store=store)
+        bytes2 = r2["overview_path"].read_bytes()
     assert bytes1 == bytes2
 
     raw_text = bytes1.decode("utf-8")
@@ -270,6 +274,7 @@ def test_overview_health_and_coverage_diagnostics_schema_and_determinism(tmp_pat
         "potential_secrets",
         "sccs",
     }
+    assert any(s["file"] == "src/a/cfg.py" for s in health["potential_secrets"])
     assert len(health["sccs"]) == 1
     assert health["sccs"][0]["modules"] == ["mod:a", "mod:b"]
     assert any(d["route"] == "/api/nonexistent" for d in health["dead_fe_routes"])
@@ -281,6 +286,7 @@ def test_overview_secret_masking_regression() -> None:
     from arch_indexer.core.bundle import build_bundle
 
     raw_secret = "sk-" + "raw-leak-" + "9876543210abcdef"
+    standalone_secret = "plain-standalone-secret-value-xyz"
     graph: dict[str, Any] = {"repo_name": "sec", "modules": [], "nodes": [], "edges": []}
     parts = [
         {
@@ -303,13 +309,22 @@ def test_overview_secret_masking_regression() -> None:
                     "line": 4,
                     "kind": "hardcoded_secret",
                     "match_text": raw_secret,
+                    "api_key": standalone_secret,
                     "snippet": f'API_KEY = "{raw_secret}"',
-                }
+                },
+                {
+                    "file": "empty.py",
+                    "line": 1,
+                    "kind": "hardcoded_secret",
+                    "snippet": "",
+                },
             ]
         },
     )
     serialized = json.dumps(overview)
     assert raw_secret not in serialized
-    sec = overview["health"]["potential_secrets"][0]
-    assert "match_text" not in sec
+    assert standalone_secret not in serialized
+    sec, empty_sec = overview["health"]["potential_secrets"]
+    assert set(sec.keys()) == {"file", "line", "kind", "snippet"}
     assert "[REDACTED]" in sec["snippet"]
+    assert set(empty_sec.keys()) == {"file", "line", "kind"}
