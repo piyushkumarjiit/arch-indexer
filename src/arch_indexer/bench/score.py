@@ -201,13 +201,20 @@ def _norm_method(method: str | None) -> str:
     return "ANY" if m in {"*", "ALL", "ANY", ""} else m
 
 
+_EP_DISAMBIG_RE = re.compile(r"@[^@]+:\d+(?:#\d+)?$")
+
+
+def _strip_ep_disambig(node_id: str) -> str:
+    return _EP_DISAMBIG_RE.sub("", node_id) if node_id.startswith("ep:") else node_id
+
+
 def _parse_ep_id(node_id: str) -> tuple[str, str] | None:
     if not node_id.startswith("ep:"):
         return None
-    parts = node_id.split(":", 2)
+    parts = _strip_ep_disambig(node_id).split(":", 2)
     if len(parts) != 3:
         return None
-    return parts[1], parts[2].split("@", 1)[0]
+    return parts[1], parts[2]
 
 
 def _norm_sym(sym: str | None) -> str:
@@ -751,7 +758,7 @@ def _flow_ends_match(key_end: str, emitted_end: str) -> bool:
     for pfx in ("ds:", "res:"):
         if ke.startswith(pfx) and ee.startswith(pfx):
             return ee[len(pfx) :] in _canonical_candidates(ke[len(pfx) :])
-    if ke.startswith(("ds:", "ext:", "res:")) and ee.startswith(("ds:", "ext:", "res:")):
+    if ke.startswith(("ds:", "ext:", "res:")):
         return False
     return ee.split(":", 1)[-1] in _canonical_candidates(ke)
 
@@ -765,9 +772,9 @@ def _is_steppable_flow(kf: Mapping[str, Any], ef: Mapping[str, Any]) -> bool:
     ):
         return False
     entry, eid, s0 = kf.get("entry"), str(ef.get("entry_id") or ""), steps[0]
-    eid_base = eid.split("@", 1)[0] if eid.startswith("ep:") else eid
+    eid_base = _strip_ep_disambig(eid)
     s0_id = str(s0.get("node_id") or "")
-    s0_base = s0_id.split("@", 1)[0] if s0_id.startswith("ep:") else s0_id
+    s0_base = _strip_ep_disambig(s0_id)
     if isinstance(entry, str):
         if entry.strip() not in {eid, eid_base, s0_id, s0_base}:
             return False
@@ -862,7 +869,7 @@ def score_repo(
     )
     if isinstance(raw_flows, (list, tuple)):
         emitted_flows = list(raw_flows)
-    elif graph.get("nodes"):
+    elif key_data.get("visual_flows") and graph.get("nodes"):
         emitted_flows = build_flows(graph)
     else:
         emitted_flows = []

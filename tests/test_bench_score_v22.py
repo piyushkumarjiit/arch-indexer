@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from arch_indexer.bench import score as score_mod
 from arch_indexer.bench.score import (
     compute_totals,
     is_local_os_primitive,
@@ -275,3 +276,78 @@ def test_visual_flows_real_graph_and_edge_cases(tmp_path: Path) -> None:
     assert res["scores"]["fe_be_links"]["tp"] == 1
     vf = res["scores"]["visual_flows"]
     assert (vf["tp"], vf["fn"], vf["denominator"]) == (3, 2, 5)
+
+
+def test_flow_ends_rejects_non_boundary_symbol_and_preserves_at_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = _v22_key()
+    key["fe_be_links"] = [
+        {"fe_file": "web/Profile.tsx", "method": "GET", "be_path": "/users/@me"},
+    ]
+    key["visual_flows"] = [
+        {
+            "id": "VF-NON-BOUNDARY",
+            "entry": {"method": "POST", "path": "/charge"},
+            "ends_at": "ext:stripe",
+        },
+        {
+            "id": "VF-AT-PATH",
+            "entry": {"method": "GET", "path": "/users/@me"},
+            "ends_at": "ds:postgres",
+        },
+        {
+            "id": "VF-AT-ID",
+            "entry": "ep:GET:/users/@me",
+            "ends_at": "ds:postgres",
+        },
+    ]
+    nodes = [
+        {
+            "id": "ep:POST:/charge",
+            "kind": "entrypoint",
+            "file": "app/pay.py",
+            "line": 1,
+            "metadata": {"kind": "http", "method": "POST", "route": "/charge"},
+        },
+        {"id": "sym:stripe", "kind": "symbol", "file": "app/pay.py", "line": 5},
+        {
+            "id": "ep:GET:/users/@me@app/users.py:10",
+            "kind": "entrypoint",
+            "file": "app/users.py",
+            "line": 10,
+            "metadata": {"kind": "http"},
+        },
+        {"id": "ds:postgres", "kind": "data_store", "file": "app/users.py", "line": 20},
+    ]
+    edges = [
+        {"source": "ep:POST:/charge", "target": "sym:stripe", "kind": "calls"},
+        {"source": "ep:GET:/users/@me@app/users.py:10", "target": "ds:postgres", "kind": "calls"},
+        {
+            "source": "fe",
+            "target": "ep:GET:/users/@me@app/users.py:10",
+            "kind": "http_request",
+            "file": "web/Profile.tsx",
+        },
+    ]
+    res = score_repo(
+        key,
+        graph={"files": [], "nodes": nodes, "edges": edges},
+        db_path=tmp_path / "x.db",
+    )
+    assert res["scores"]["fe_be_links"]["tp"] == 1
+    vf = res["scores"]["visual_flows"]
+    assert (vf["tp"], vf["fn"], vf["denominator"]) == (2, 1, 3)
+
+    v21_key = {"schema_version": "2.1", "exhaustive": {}}
+
+    def _boom(_graph: dict) -> list:
+        raise AssertionError("build_flows should not run when visual_flows is empty")
+
+    monkeypatch.setattr(score_mod, "build_flows", _boom)
+    res_no_vf = score_repo(
+        v21_key,
+        graph={"files": [], "nodes": nodes, "edges": edges},
+        db_path=tmp_path / "x.db",
+    )
+    assert res_no_vf["scores"]["visual_flows"]["denominator"] == 0
