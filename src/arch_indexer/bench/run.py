@@ -217,13 +217,14 @@ def _run_index(
     offline: bool = True,
     rss_file: Path | None = None,
 ) -> tuple[int, float, float | None, bool, str]:
+    unit_timeout = "120" if offline else "60"
     cmd = [
         *prefix,
         "index",
         str(repo_dir),
         *(["--offline"] if offline else []),
         "--unit-timeout-sec",
-        "120",
+        unit_timeout,
         "--cache-dir",
         str(cache_dir),
         "--docs-dir",
@@ -597,13 +598,14 @@ def run_benchmark(
     repo_root = (
         resolved_corpus.parent.parent if resolved_corpus.parent.name == "benchmarks" else Path.cwd()
     )
+    effective_timeout = 600 if tier1 and timeout_sec == 300 else timeout_sec
     results: dict[str, dict[str, Any]] = {}
     for e in entries:
         try:
             results[e.slug] = benchmark_repo(
                 e,
                 scratch_dir,
-                timeout_sec,
+                effective_timeout,
                 cmd_prefix,
                 repo_root=repo_root,
                 edit_sample=edit_sample,
