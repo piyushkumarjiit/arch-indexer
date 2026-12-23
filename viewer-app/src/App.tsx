@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useViewerStore } from "./state/store";
 import type { OverviewData, PartChunk } from "./types/bundle";
 import {
@@ -8,6 +8,7 @@ import {
 } from "./ui/ChangeBadges";
 import { DataFlowLayer } from "./ui/DataFlowLayer";
 import { FlowBanner } from "./ui/FlowBanner";
+import { FlowsDrawer } from "./ui/FlowsDrawer";
 import { Inspector } from "./ui/Inspector";
 import { LayerToggles } from "./ui/LayerToggles";
 import { RuntimeLayerControls, isRuntimeOverlayPayload } from "./ui/RuntimeLayer";
@@ -82,6 +83,7 @@ export function App() {
   const traceSpanIndex = useViewerStore((s) => s.traceSpanIndex);
   const searchOpen = useViewerStore((s) => s.searchOpen);
   const recentBoardOpen = useViewerStore((s) => s.recentBoardOpen);
+  const flowsDrawerOpen = useViewerStore((s) => s.flowsDrawerOpen);
   const chunkError = useViewerStore((s) => s.chunkError);
 
   const initFromOverview = useViewerStore((s) => s.initFromOverview);
@@ -92,7 +94,9 @@ export function App() {
   const openSearch = useViewerStore((s) => s.openSearch);
   const closeSearch = useViewerStore((s) => s.closeSearch);
   const ensureSearchIndex = useViewerStore((s) => s.ensureSearchIndex);
+  const ensurePartLoaded = useViewerStore((s) => s.ensurePartLoaded);
   const toggleRecentBoard = useViewerStore((s) => s.toggleRecentBoard);
+  const toggleFlowsDrawer = useViewerStore((s) => s.toggleFlowsDrawer);
   const goToBreadcrumb = useViewerStore((s) => s.goToBreadcrumb);
   const goUp = useViewerStore((s) => s.goUp);
   const drillToPart = useViewerStore((s) => s.drillToPart);
@@ -114,12 +118,51 @@ export function App() {
   const navigateToNodeId = useViewerStore((s) => s.navigateToNodeId);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [drawerLoadingChunks, setDrawerLoadingChunks] = useState(false);
+  const [drawerChunkError, setDrawerChunkError] = useState<string | null>(null);
 
   // Cross-part callee rows resolve entrypoint labels and parts from the search
-  // index, so load it as soon as the Inspector is shown.
+  // index, so load it as soon as the Inspector or FlowsDrawer is shown.
+  // FlowsDrawer also needs part chunks loaded for auth/route metadata.
   useEffect(() => {
-    if (inspectorOpen && overview) void ensureSearchIndex();
-  }, [inspectorOpen, overview, ensureSearchIndex]);
+    if ((inspectorOpen || flowsDrawerOpen) && overview) void ensureSearchIndex();
+  }, [inspectorOpen, flowsDrawerOpen, overview, ensureSearchIndex]);
+
+  useEffect(() => {
+    if (!flowsDrawerOpen || !overview) {
+      setDrawerLoadingChunks(false);
+      return;
+    }
+    const loaded = useViewerStore.getState().chunks;
+    const pendingParts = overview.parts.filter(
+      (part) => !loaded[part.id] && overview.chunks?.[part.id],
+    );
+    if (pendingParts.length === 0) {
+      setDrawerLoadingChunks(false);
+      setDrawerChunkError(null);
+      return;
+    }
+    let cancelled = false;
+    setDrawerLoadingChunks(true);
+    setDrawerChunkError(null);
+    void Promise.allSettled(pendingParts.map((part) => ensurePartLoaded(part.id))).then(
+      (results) => {
+        if (cancelled) return;
+        setDrawerLoadingChunks(false);
+        const failed = results.some(
+          (r) => r.status === "rejected" || (r.status === "fulfilled" && r.value === null),
+        );
+        if (failed) {
+          setDrawerChunkError(
+            useViewerStore.getState().chunkError ?? "Failed to load part details.",
+          );
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [flowsDrawerOpen, overview, ensurePartLoaded]);
 
   useEffect(() => {
     const initial = readEmbeddedOverview();
@@ -249,6 +292,8 @@ export function App() {
           exitFlow();
         } else if (activeTrace) {
           exitTrace();
+        } else if (flowsDrawerOpen) {
+          toggleFlowsDrawer(false);
         } else if (inspectorOpen) {
           closeInspector();
         }
@@ -313,6 +358,8 @@ export function App() {
     prevTraceSpan,
     searchOpen,
     selectedNode,
+    flowsDrawerOpen,
+    toggleFlowsDrawer,
   ]);
 
   const handleLoadJsonFile = async (file: File) => {
@@ -387,6 +434,16 @@ export function App() {
         </div>
 
         <div className="arch-topbar-right">
+          {overview && (
+            <button
+              type="button"
+              className={flowsDrawerOpen ? "arch-btn arch-btn--active" : "arch-btn"}
+              data-testid="flows-drawer-toggle"
+              onClick={() => toggleFlowsDrawer()}
+            >
+              Flows ({overview.flow_index.length})
+            </button>
+          )}
           <ChangeOverlayButton
             count={changeItems.length}
             active={recentBoardOpen}
@@ -493,6 +550,19 @@ export function App() {
             onClose={() => toggleRecentBoard(false)}
           />
         )}
+
+        <FlowsDrawer
+          open={flowsDrawerOpen}
+          overview={overview}
+          chunks={chunks}
+          searchIndex={searchIndex}
+          descriptions={descriptions}
+          loadingChunks={drawerLoadingChunks}
+          chunkError={drawerChunkError}
+          onStartFlow={(fid, pid) => void startFlow(fid, pid)}
+          onSelectNode={(id) => void navigateToNodeId(id)}
+          onClose={() => toggleFlowsDrawer(false)}
+        />
 
         <FlowBanner
           flow={activeFlow}

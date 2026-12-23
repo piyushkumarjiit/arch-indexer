@@ -58,6 +58,7 @@ export interface ViewerStoreState {
 
   searchOpen: boolean;
   recentBoardOpen: boolean;
+  flowsDrawerOpen: boolean;
 
   initFromOverview: (overview: OverviewData) => void;
   upsertChunk: (chunk: PartChunk) => void;
@@ -69,6 +70,7 @@ export interface ViewerStoreState {
   ensureSearchIndex: () => Promise<void>;
   closeSearch: () => void;
   toggleRecentBoard: (open?: boolean) => void;
+  toggleFlowsDrawer: (open?: boolean) => void;
 
   goToOverview: () => void;
   drillToPart: (partId: string) => Promise<void>;
@@ -258,6 +260,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
 
   searchOpen: false,
   recentBoardOpen: false,
+  flowsDrawerOpen: false,
 
   initFromOverview: (overview) => {
     clearChunkCache();
@@ -290,6 +293,7 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
       traceSpanIndex: 0,
       searchOpen: false,
       recentBoardOpen: false,
+      flowsDrawerOpen: false,
       layers: {
         control: true,
         data: true,
@@ -375,6 +379,9 @@ export const useViewerStore = create<ViewerStoreState>((set, get) => ({
 
   toggleRecentBoard: (open) =>
     set((s) => ({ recentBoardOpen: open !== undefined ? open : !s.recentBoardOpen })),
+
+  toggleFlowsDrawer: (open) =>
+    set((s) => ({ flowsDrawerOpen: open !== undefined ? open : !s.flowsDrawerOpen })),
 
   goToOverview: () => {
     const repoName = get().overview?.repo_name || "Overview";

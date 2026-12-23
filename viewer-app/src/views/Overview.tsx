@@ -22,6 +22,7 @@ export function OverviewView() {
   const selectEdge = useViewerStore((s) => s.selectEdge);
   const drillToPart = useViewerStore((s) => s.drillToPart);
   const startFlow = useViewerStore((s) => s.startFlow);
+  const toggleFlowsDrawer = useViewerStore((s) => s.toggleFlowsDrawer);
 
   const activeTrace = useMemo(
     () => (activeTraceId ? runtime?.traces.find((t) => t.trace_id === activeTraceId) ?? null : null),
@@ -107,6 +108,14 @@ export function OverviewView() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              className="arch-btn"
+              data-testid="overview-explore-flows"
+              onClick={() => toggleFlowsDrawer(true)}
+            >
+              Explore all ({overview.flow_index.length})
+            </button>
           </div>
         )}
       </div>
