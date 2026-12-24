@@ -767,8 +767,9 @@ class _TsAnalyzer:
                 rv = self._eval_cond(rhs, st)
                 if rv is short or _is_ctrl(rv):
                     return rv
-                if lv is (not short) and rv is (not short):
-                    return not short
+                full = not short
+                if lv is full and rv is full:
+                    return full
                 return _UNRES if _UNRES in {lv, rv} else "both"
             if lhs and rhs:
                 lid, rid = self._check_id(lhs, st), self._check_id(rhs, st)
