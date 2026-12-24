@@ -1,13 +1,13 @@
 {
   "schema_version": "2.1",
   "tier": "2-only",
-  "timestamp_utc": "2026-12-22T23:14:44.063240+00:00",
+  "timestamp_utc": "2026-12-24T18:04:40.447950+00:00",
   "host": {
     "nproc": 16,
     "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
     "runner_label": "agentic-dev"
   },
-  "key_changelog_total": 0,
+  "key_changelog_total": 3,
   "repos": {
     "aspnetcore-realworld": {
       "slug": "aspnetcore-realworld",
@@ -16,11 +16,11 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 7.208,
-        "peak_rss_mb": 64.61,
+        "wall_time_sec": 4.812,
+        "peak_rss_mb": 66.59,
         "files": 90,
-        "nodes": 96,
-        "edges": 168
+        "nodes": 98,
+        "edges": 194
       },
       "incremental_noop": {
         "passed": true,
@@ -60,18 +60,32 @@
       },
       "scores": {
         "http_routes": {
-          "tp": 0,
-          "fp": 19,
-          "fn": 19,
-          "recall": 0.0,
-          "precision": 0.0
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "http_routes_method_path_only": {
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "login": {
+          "tp": 12,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0
         },
         "entrypoints": {
           "tp": 1,
-          "fp": 3,
+          "fp": 0,
           "fn": 0,
           "recall": 1.0,
-          "precision": 0.25
+          "precision": 1.0
         },
         "data_stores": {
           "tp": 4,
@@ -87,69 +101,139 @@
           "recall": 1.0,
           "precision": null
         },
+        "local_os_primitives": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "fe_be_links": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null,
+          "f1": null
+        },
+        "visual_flows": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null,
+          "denominator": 0
+        },
         "audit_hygiene": {
           "tp": 0,
           "fp": 0,
           "fn": 0,
-          "recall": null,
-          "precision": null,
-          "unadjudicated_count": 18
+          "recall": 1.0,
+          "precision": 1.0,
+          "unadjudicated_count": 0
         }
+      },
+      "login_details": {
+        "labels": {
+          "total": 19,
+          "out_of_scope": 0,
+          "duplicates": 0,
+          "in_scope": 19
+        },
+        "counts": {
+          "required": 12,
+          "public": 4,
+          "optional": 3,
+          "conditional": 0
+        },
+        "missed_shown_public": 0,
+        "missed_route_not_found": 0,
+        "public_shown_protected": 0
+      },
+      "handler_accuracy": 1.0,
+      "handler_accuracy_counts": {
+        "matched": 19,
+        "total": 19
       },
       "negative_controls": {
         "total": 5,
-        "passed": 5,
+        "passed": 3,
+        "allowlist_passed": 0,
+        "not_tested": 2,
+        "not_tested_reasons": {
+          "file_skipped": 2,
+          "route_not_found": 0,
+          "shown_protected": 0,
+          "non_mutating": 0
+        },
+        "not_tested_details": [
+          {
+            "id": "NC-01",
+            "kind": "not_unprotected_route",
+            "method": "POST",
+            "path": "/api/users",
+            "reason": "file_skipped"
+          },
+          {
+            "id": "NC-02",
+            "kind": "not_unprotected_route",
+            "method": "POST",
+            "path": "/api/users/login",
+            "reason": "file_skipped"
+          }
+        ],
         "failed": 0,
         "failures": []
       },
-      "unadjudicated_count": 18,
-      "key_changelog_count": 0,
-      "silent_miss": true,
+      "unadjudicated_count": 0,
+      "key_changelog_count": 3,
+      "silent_miss": false,
+      "diagnosed_miss": false,
       "reach": {
-        "passed": false,
+        "passed": true,
         "queries_total": 5,
-        "queries_passed": 0,
-        "max_median_ms": 11.304,
+        "queries_passed": 5,
+        "max_median_ms": 13.183,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "Conduit.Infrastructure.DatabaseInitializer.InitializeAsync",
-            "passed": false,
-            "median_ms": 5.318,
-            "chains_found": 4,
-            "cli_wall_ms": 641.0
+            "passed": true,
+            "median_ms": 4.772,
+            "chains_found": 1,
+            "cli_wall_ms": 565.0
           },
           {
             "id": "RC-02",
             "target_symbol": "Conduit.ServicesExtensions.AddConduitDatabase",
-            "passed": false,
-            "median_ms": 6.046,
-            "chains_found": 0,
-            "cli_wall_ms": 659.0
+            "passed": true,
+            "median_ms": 4.608,
+            "chains_found": 1,
+            "cli_wall_ms": 884.0
           },
           {
             "id": "RC-03",
             "target_symbol": "Conduit.ServicesExtensions.AddJwt",
-            "passed": false,
-            "median_ms": 4.846,
-            "chains_found": 0,
-            "cli_wall_ms": 701.0
+            "passed": true,
+            "median_ms": 9.797,
+            "chains_found": 1,
+            "cli_wall_ms": 593.0
           },
           {
             "id": "RC-04",
             "target_symbol": "Conduit.Infrastructure.Security.PasswordHasher.Hash",
-            "passed": false,
-            "median_ms": 8.192,
-            "chains_found": 0,
-            "cli_wall_ms": 845.0
+            "passed": true,
+            "median_ms": 13.183,
+            "chains_found": 3,
+            "cli_wall_ms": 623.0
           },
           {
             "id": "RC-05",
             "target_symbol": "Conduit.Infrastructure.Security.JwtTokenGenerator.CreateToken",
-            "passed": false,
-            "median_ms": 11.304,
-            "chains_found": 0,
-            "cli_wall_ms": 683.0
+            "passed": true,
+            "median_ms": 10.721,
+            "chains_found": 4,
+            "cli_wall_ms": 1060.0
           }
         ]
       }
@@ -161,11 +245,11 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 9.976,
-        "peak_rss_mb": 65.69,
+        "wall_time_sec": 2.711,
+        "peak_rss_mb": 67.34,
         "files": 121,
-        "nodes": 116,
-        "edges": 99
+        "nodes": 136,
+        "edges": 141
       },
       "incremental_noop": {
         "passed": true,
@@ -205,11 +289,25 @@
       },
       "scores": {
         "http_routes": {
-          "tp": 0,
-          "fp": 6,
-          "fn": 12,
-          "recall": 0.0,
-          "precision": 0.0
+          "tp": 10,
+          "fp": 0,
+          "fn": 2,
+          "recall": 0.8333,
+          "precision": 1.0
+        },
+        "http_routes_method_path_only": {
+          "tp": 10,
+          "fp": 0,
+          "fn": 2,
+          "recall": 0.8333,
+          "precision": 1.0
+        },
+        "login": {
+          "tp": 10,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": 1.0
         },
         "entrypoints": {
           "tp": 2,
@@ -232,72 +330,296 @@
           "recall": 1.0,
           "precision": null
         },
+        "local_os_primitives": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        },
+        "fe_be_links": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null,
+          "f1": null
+        },
+        "visual_flows": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null,
+          "denominator": 0
+        },
         "audit_hygiene": {
           "tp": 0,
           "fp": 0,
           "fn": 0,
           "recall": null,
           "precision": null,
-          "unadjudicated_count": 3
+          "unadjudicated_count": 1
         }
+      },
+      "login_details": {
+        "labels": {
+          "total": 13,
+          "out_of_scope": 1,
+          "duplicates": 0,
+          "in_scope": 12
+        },
+        "counts": {
+          "required": 10,
+          "public": 2,
+          "optional": 0,
+          "conditional": 0
+        },
+        "missed_shown_public": 0,
+        "missed_route_not_found": 0,
+        "public_shown_protected": 0
+      },
+      "handler_accuracy": 1.0,
+      "handler_accuracy_counts": {
+        "matched": 10,
+        "total": 10
       },
       "negative_controls": {
         "total": 4,
         "passed": 4,
+        "allowlist_passed": 0,
+        "not_tested": 0,
+        "not_tested_reasons": {
+          "file_skipped": 0,
+          "route_not_found": 0,
+          "shown_protected": 0,
+          "non_mutating": 0
+        },
+        "not_tested_details": [],
         "failed": 0,
         "failures": []
       },
-      "unadjudicated_count": 3,
+      "unadjudicated_count": 1,
       "key_changelog_count": 0,
-      "silent_miss": true,
+      "silent_miss": false,
+      "diagnosed_miss": false,
       "reach": {
-        "passed": false,
+        "passed": true,
         "queries_total": 5,
-        "queries_passed": 0,
-        "max_median_ms": 8.814,
+        "queries_passed": 5,
+        "max_median_ms": 6.343,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.InitialiseAsync",
-            "passed": false,
-            "median_ms": 5.0,
-            "chains_found": 0,
-            "cli_wall_ms": 704.0
+            "passed": true,
+            "median_ms": 6.343,
+            "chains_found": 1,
+            "cli_wall_ms": 901.0
           },
           {
             "id": "RC-02",
             "target_symbol": "CleanArchitecture.Infrastructure.Data.ApplicationDbContextInitialiser.TrySeedAsync",
-            "passed": false,
-            "median_ms": 4.844,
-            "chains_found": 0,
-            "cli_wall_ms": 693.0
+            "passed": true,
+            "median_ms": 4.729,
+            "chains_found": 1,
+            "cli_wall_ms": 647.0
           },
           {
             "id": "RC-03",
             "target_symbol": "Microsoft.Extensions.DependencyInjection.DependencyInjection.AddInfrastructureServices",
-            "passed": false,
-            "median_ms": 5.121,
-            "chains_found": 0,
-            "cli_wall_ms": 789.0
+            "passed": true,
+            "median_ms": 5.042,
+            "chains_found": 1,
+            "cli_wall_ms": 627.0
           },
           {
             "id": "RC-04",
             "target_symbol": "CleanArchitecture.Application.TodoItems.Commands.CreateTodoItem.CreateTodoItemCommandHandler.Handle",
-            "passed": false,
-            "median_ms": 8.814,
-            "chains_found": 0,
-            "cli_wall_ms": 862.0
+            "passed": true,
+            "median_ms": 5.906,
+            "chains_found": 1,
+            "cli_wall_ms": 599.0
           },
           {
             "id": "RC-05",
             "target_symbol": "CleanArchitecture.Application.TodoLists.Queries.GetTodos.GetTodosQueryHandler.Handle",
-            "passed": false,
-            "median_ms": 5.196,
-            "chains_found": 0,
-            "cli_wall_ms": 711.0
+            "passed": true,
+            "median_ms": 5.64,
+            "chains_found": 1,
+            "cli_wall_ms": 634.0
           }
         ]
       }
+    }
+  },
+  "totals": {
+    "categories": {
+      "http_routes": {
+        "tp": 29,
+        "fp": 0,
+        "fn": 2,
+        "micro_recall": 0.9355,
+        "micro_precision": 1.0,
+        "micro_f1": 0.9667,
+        "macro_recall": 0.9166,
+        "macro_precision": 1.0,
+        "macro_f1": 0.9565,
+        "repos_scored_recall": 2,
+        "repos_scored_precision": 2
+      },
+      "http_routes_method_path_only": {
+        "tp": 29,
+        "fp": 0,
+        "fn": 2,
+        "micro_recall": 0.9355,
+        "micro_precision": 1.0,
+        "micro_f1": 0.9667,
+        "macro_recall": 0.9166,
+        "macro_precision": 1.0,
+        "macro_f1": 0.9565,
+        "repos_scored_recall": 2,
+        "repos_scored_precision": 2
+      },
+      "login": {
+        "tp": 22,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": 1.0,
+        "micro_precision": 1.0,
+        "micro_f1": 1.0,
+        "macro_recall": 1.0,
+        "macro_precision": 1.0,
+        "macro_f1": 1.0,
+        "repos_scored_recall": 2,
+        "repos_scored_precision": 2
+      },
+      "entrypoints": {
+        "tp": 3,
+        "fp": 1,
+        "fn": 0,
+        "micro_recall": 1.0,
+        "micro_precision": 0.75,
+        "micro_f1": 0.8571,
+        "macro_recall": 1.0,
+        "macro_precision": 0.8334,
+        "macro_f1": 0.9091,
+        "repos_scored_recall": 2,
+        "repos_scored_precision": 2
+      },
+      "data_stores": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 4,
+        "micro_recall": 0.5,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": 0.5,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 2,
+        "repos_scored_precision": 0
+      },
+      "external_sinks": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      },
+      "local_os_primitives": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      },
+      "fe_be_links": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      },
+      "visual_flows": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      },
+      "audit_hygiene": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      }
+    },
+    "handler_accuracy": {
+      "matched": 29,
+      "total": 29,
+      "micro": 1.0,
+      "macro": 1.0,
+      "repos_scored": 2
+    },
+    "reach": {
+      "passed": 10,
+      "total": 10,
+      "micro_recall": 1.0,
+      "macro_recall": 1.0,
+      "repos_scored": 2
+    },
+    "coverage": {
+      "silent_miss_count": 0,
+      "diagnosed_miss_count": 0
+    },
+    "login": {
+      "labels": {
+        "total": 32,
+        "out_of_scope": 1,
+        "duplicates": 0,
+        "in_scope": 31
+      },
+      "counts": {
+        "required": 22,
+        "public": 6,
+        "optional": 3,
+        "conditional": 0
+      },
+      "missed_shown_public": 0,
+      "missed_route_not_found": 0,
+      "public_shown_protected": 0
     }
   },
   "summary": {

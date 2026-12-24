@@ -10,7 +10,32 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-01",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/Conduit/Features/Articles/List.cs:32",
+      "reason": "Calls currentUserAccessor.GetCurrentPersonId() (JWT optional); anonymous calls succeed"
+    },
+    {
+      "id": "RT-03",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/Conduit/Features/Articles/Details.cs:37",
+      "reason": "Calls currentUserAccessor.GetCurrentPersonId() (JWT optional); anonymous calls succeed"
+    },
+    {
+      "id": "RT-14",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/Conduit/Features/Profiles/ProfileReader.cs:22",
+      "reason": "Calls currentUserAccessor.GetCurrentPersonId() (JWT optional); anonymous calls succeed"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-01",
@@ -20,7 +45,8 @@
       "file": "src/Conduit/Features/Articles/ArticlesController.cs",
       "line": 15,
       "auth_expected": false,
-      "note": "Prefixed with /api via ApiRoutePrefixConvention (Program.cs:53)"
+      "note": "Prefixed with /api via ApiRoutePrefixConvention (Program.cs:53)",
+      "auth_level": "optional"
     },
     {
       "id": "RT-02",
@@ -38,7 +64,8 @@
       "handler_symbol": "Conduit.Features.Articles.ArticlesController.Get",
       "file": "src/Conduit/Features/Articles/ArticlesController.cs",
       "line": 40,
-      "auth_expected": false
+      "auth_expected": false,
+      "auth_level": "optional"
     },
     {
       "id": "RT-04",
@@ -137,7 +164,8 @@
       "handler_symbol": "Conduit.Features.Profiles.ProfilesController.Get",
       "file": "src/Conduit/Features/Profiles/ProfilesController.cs",
       "line": 12,
-      "auth_expected": false
+      "auth_expected": false,
+      "auth_level": "optional"
     },
     {
       "id": "RT-15",

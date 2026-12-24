@@ -10,7 +10,16 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-025",
+      "field": "auth_level",
+      "from": "none",
+      "to": "required",
+      "source": "src/app/api/2fa/verify/route.ts:33",
+      "reason": "Requires valid signed partial-auth bearer token (getBearerToken); returns 401 Unauthorized to anonymous callers"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-001",
@@ -255,7 +264,8 @@
       "file": "src/app/api/2fa/verify/route.ts",
       "line": 23,
       "auth_expected": false,
-      "note": "parseRequest(..., { skipAuth: true })"
+      "note": "parseRequest(..., { skipAuth: true })",
+      "auth_level": "required"
     },
     {
       "id": "RT-026",

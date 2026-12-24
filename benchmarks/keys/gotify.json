@@ -10,7 +10,32 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-05",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "router/router.go:138",
+      "reason": "authentication.OptionalClientCookie identifies client if present; anonymous calls succeed (api/oidc.go:195-210)"
+    },
+    {
+      "id": "RT-06",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "router/router.go:139",
+      "reason": "authentication.OptionalClientCookie identifies client if present; anonymous calls succeed (api/oidc.go:241-247)"
+    },
+    {
+      "id": "RT-19",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "router/router.go:168",
+      "reason": "authentication.OptionalAdmin identifies admin if present; anonymous calls succeed when Registration=true (api/user.go:188-237)"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-01",
@@ -60,7 +85,8 @@
       "file": "router/router.go",
       "line": 138,
       "auth_expected": false,
-      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie (auth/authentication.go:167), so unauthenticated requests pass. Uncertain auth classification."
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie (auth/authentication.go:167), so unauthenticated requests pass. Uncertain auth classification.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-06",
@@ -70,7 +96,8 @@
       "file": "router/router.go",
       "line": 139,
       "auth_expected": false,
-      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie; starts an IdP redirect, does not itself mutate state. Uncertain auth classification."
+      "note": "Registered only when conf.OIDC.Enabled (router/router.go:131); middleware is auth.OptionalClientCookie; starts an IdP redirect, does not itself mutate state. Uncertain auth classification.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-07",
@@ -192,7 +219,8 @@
       "file": "router/router.go",
       "line": 168,
       "auth_expected": false,
-      "note": "auth.OptionalAdmin: anonymous allowed only when conf.Registration is true and non-admin (api/user.go:207-215); authenticated callers must be admin. Intentional self-registration endpoint."
+      "note": "auth.OptionalAdmin: anonymous allowed only when conf.Registration is true and non-admin (api/user.go:207-215); authenticated callers must be admin. Intentional self-registration endpoint.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-20",

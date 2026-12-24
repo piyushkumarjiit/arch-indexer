@@ -10,7 +10,304 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-01",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-02",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-03",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-04",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-05",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-06",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-07",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-08",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-09",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-10",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-11",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-12",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-13",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-14",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-15",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-16",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-17",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-18",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-19",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-20",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-21",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-22",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-23",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-24",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-25",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-26",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-27",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-28",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-29",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-30",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-31",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-32",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-33",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-34",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-35",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-36",
+      "field": "auth_level",
+      "from": "required",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:19",
+      "reason": "BasicAuthenticationConfig + @PreAuthorize enforced only when petclinic.security.enable=true (default false in application.properties)"
+    },
+    {
+      "id": "RT-37",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "src/main/java/org/springframework/samples/petclinic/security/BasicAuthenticationConfig.java:39",
+      "reason": "anyRequest().authenticated() enforced only when petclinic.security.enable=true (default false in application.properties)"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-01",
@@ -20,7 +317,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 75,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-02",
@@ -30,7 +328,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 90,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-03",
@@ -40,7 +339,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 100,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-04",
@@ -50,7 +350,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 111,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-05",
@@ -60,7 +361,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 128,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-06",
@@ -70,7 +372,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 139,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-07",
@@ -80,7 +383,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 157,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-08",
@@ -90,7 +394,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 174,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-09",
@@ -100,7 +405,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/OwnerRestControllerV1.java",
       "line": 189,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-10",
@@ -110,7 +416,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetRestControllerV1.java",
       "line": 54,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-11",
@@ -120,7 +427,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetRestControllerV1.java",
       "line": 64,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-12",
@@ -130,7 +438,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetRestControllerV1.java",
       "line": 75,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-13",
@@ -140,7 +449,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetRestControllerV1.java",
       "line": 89,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-14",
@@ -150,7 +460,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetTypeRestControllerV1.java",
       "line": 52,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-15",
@@ -160,7 +471,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetTypeRestControllerV1.java",
       "line": 62,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-16",
@@ -170,7 +482,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetTypeRestControllerV1.java",
       "line": 72,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-17",
@@ -180,7 +493,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetTypeRestControllerV1.java",
       "line": 82,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-18",
@@ -190,7 +504,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/PetTypeRestControllerV1.java",
       "line": 95,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-19",
@@ -200,7 +515,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/SpecialtyRestControllerV1.java",
       "line": 54,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-20",
@@ -210,7 +526,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/SpecialtyRestControllerV1.java",
       "line": 65,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-21",
@@ -220,7 +537,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/SpecialtyRestControllerV1.java",
       "line": 75,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-22",
@@ -230,7 +548,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/SpecialtyRestControllerV1.java",
       "line": 85,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-23",
@@ -240,7 +559,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/SpecialtyRestControllerV1.java",
       "line": 98,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-24",
@@ -250,7 +570,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/UserRestControllerV1.java",
       "line": 48,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-25",
@@ -260,7 +581,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VetRestControllerV1.java",
       "line": 57,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-26",
@@ -270,7 +592,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VetRestControllerV1.java",
       "line": 67,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-27",
@@ -280,7 +603,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VetRestControllerV1.java",
       "line": 77,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-28",
@@ -290,7 +614,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VetRestControllerV1.java",
       "line": 91,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-29",
@@ -300,7 +625,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VetRestControllerV1.java",
       "line": 113,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-30",
@@ -310,7 +636,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VisitRestControllerV1.java",
       "line": 56,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-31",
@@ -320,7 +647,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VisitRestControllerV1.java",
       "line": 66,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-32",
@@ -330,7 +658,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VisitRestControllerV1.java",
       "line": 76,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-33",
@@ -340,7 +669,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VisitRestControllerV1.java",
       "line": 87,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-34",
@@ -350,7 +680,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/VisitRestControllerV1.java",
       "line": 101,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-35",
@@ -360,7 +691,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v2/OwnerRestControllerV2.java",
       "line": 33,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-36",
@@ -370,7 +702,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v2/PetRestControllerV2.java",
       "line": 33,
       "auth_expected": true,
-      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386)."
+      "note": "Method has @PreAuthorize role check; enforced only when petclinic.security.enable=true (BasicAuthenticationConfig.java:19-20). Default application.properties sets it false -> DisableSecurityConfig permitAll. Path = context-path /petclinic + class @RequestMapping(\"api\") + openapi.yml path from generated *Api interface (interfaceOnly=true, pom.xml:386).",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-37",
@@ -380,7 +713,8 @@
       "file": "src/main/java/org/springframework/samples/petclinic/rest/controller/v1/RootRestControllerV1.java",
       "line": 42,
       "auth_expected": false,
-      "note": "@RequestMapping(value=\"/\") with no method attribute: Spring maps ALL HTTP methods; GET listed as canonical. Class @RequestMapping(\"/\") under servlet context-path /petclinic/ (application.properties:25). Only authenticated when petclinic.security.enable=true (anyRequest().authenticated(), BasicAuthenticationConfig.java:39)."
+      "note": "@RequestMapping(value=\"/\") with no method attribute: Spring maps ALL HTTP methods; GET listed as canonical. Class @RequestMapping(\"/\") under servlet context-path /petclinic/ (application.properties:25). Only authenticated when petclinic.security.enable=true (anyRequest().authenticated(), BasicAuthenticationConfig.java:39).",
+      "auth_level": "conditional"
     }
   ],
   "data_stores": [
