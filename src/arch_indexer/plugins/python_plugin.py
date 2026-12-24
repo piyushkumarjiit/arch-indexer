@@ -4356,9 +4356,7 @@ class PythonPlugin(LanguagePlugin):
             params, source_bytes
         )
         found: list[tuple[str, str, str, Node]] = [
-            (marker, text, module_name, node)
-            for marker, text, node in raw_deps
-            if text
+            (marker, text, module_name, node) for marker, text, node in raw_deps if text
         ]
         for name, name_node in _annotation_names(params, source_bytes):
             found.extend(
@@ -4424,9 +4422,7 @@ class PythonPlugin(LanguagePlugin):
                     if h_fn is not None
                     else _node_reads_auth_signals(func_node, source_bytes)
                 )
-                reason: str | None = (
-                    AUTH_REASON_UNRESOLVED_GUARD if reads_signals else None
-                )
+                reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if reads_signals else None
                 if reason is None:
                     all_deps = (
                         [(text, where) for _m, text, where, _a in found]
@@ -4597,19 +4593,18 @@ class PythonPlugin(LanguagePlugin):
         if deps_val is not None:
             for m, t, n in _dependency_calls(deps_val, source_bytes):
                 mount_deps.append((m, t, module_name))
-                if t:
-                    if record_ref:
-                        sym_fq = resolver.resolve_dependency_fqname(module_name, t)
-                        references.append(
-                            {
-                                "symbol_fqname": sym_fq,
-                                "file_path": rel_path,
-                                "line": n.start_point[0] + 1,
-                                "col": n.start_point[1],
-                                "ref_kind": "call",
-                                "ref_role": _python_ref_role(n, source_bytes),
-                            }
-                        )
+                if t and record_ref:
+                    sym_fq = resolver.resolve_dependency_fqname(module_name, t)
+                    references.append(
+                        {
+                            "symbol_fqname": sym_fq,
+                            "file_path": rel_path,
+                            "line": n.start_point[0] + 1,
+                            "col": n.start_point[1],
+                            "ref_kind": "call",
+                            "ref_role": _python_ref_role(n, source_bytes),
+                        }
+                    )
         if record_mount:
             resolver.record_mount(parent_target, target, attr, prefix, mount_deps)
 

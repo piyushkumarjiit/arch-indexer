@@ -555,7 +555,7 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
     cs_repo = tmp_path / "cs_inc"
     cs_repo.mkdir()
     (cs_repo / "App.csproj").write_text(
-        "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>"
+        '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup>'
         "<TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
         encoding="utf-8",
     )
@@ -563,7 +563,8 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
     prog.write_text(
         "var builder = WebApplication.CreateBuilder(args);\n"
         "builder.Services.AddAuthorization(o => {\n"
-        "    o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();\n"
+        "    o.FallbackPolicy = new AuthorizationPolicyBuilder()"
+        ".RequireAuthenticatedUser().Build();\n"
         "});\n",
         encoding="utf-8",
     )
@@ -574,10 +575,10 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
         "using Microsoft.AspNetCore.Mvc;\n"
         "namespace App.Controllers;\n"
         "[ApiController]\n"
-        "[Route(\"items\")]\n"
+        '[Route("items")]\n'
         "public class ItemsController : ControllerBase {\n"
         "    [HttpGet]\n"
-        "    public string Get() => \"ok\";\n"
+        '    public string Get() => "ok";\n'
         "}\n",
         encoding="utf-8",
     )
@@ -589,10 +590,10 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
         "using Microsoft.AspNetCore.Mvc;\n"
         "namespace App.Controllers;\n"
         "[ApiController]\n"
-        "[Route(\"items\")]\n"
+        '[Route("items")]\n'
         "public class ItemsController : ControllerBase {\n"
         "    [HttpGet]\n"
-        "    public string Get() => \"v2\";\n"
+        '    public string Get() => "v2";\n'
         "}\n",
         encoding="utf-8",
     )
@@ -646,9 +647,7 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
         assert s.get_entrypoint_records()[0]["auth_status"] == "not_determined"
 
     mod.write_text(
-        "import { Module } from '@nestjs/common';\n"
-        "@Module({})\n"
-        "export class AppModule {}\n",
+        "import { Module } from '@nestjs/common';\n@Module({})\nexport class AppModule {}\n",
         encoding="utf-8",
     )
     run_index(ts_repo, cache_dir=ts_cache, offline=True)
@@ -657,7 +656,8 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
 
 
 def test_fastapi_factory_handler_and_implicit_depends_not_determined(tmp_path: Path) -> None:
-    """FastAPI nested factory handlers with auth signals and implicit Depends() are not_determined."""
+    """FastAPI nested factory handlers with auth signals and implicit Depends() are
+    not_determined."""
     repo = tmp_path / "fastapi_edge"
     repo.mkdir()
     (repo / "pyproject.toml").write_text(
@@ -692,7 +692,7 @@ def test_fastapi_factory_handler_and_implicit_depends_not_determined(tmp_path: P
     try:
         inv = build_inventory(store.conn, graph)
         empty_refs = store.conn.execute(
-            'SELECT COUNT(*) FROM "references" WHERE symbol_fqname = \'\''
+            "SELECT COUNT(*) FROM \"references\" WHERE symbol_fqname = ''"
         ).fetchone()[0]
         assert empty_refs == 0
     finally:
@@ -723,7 +723,8 @@ def test_old_22_index_allow_anonymous_in_graph_and_query(tmp_path: Path) -> None
             fallback_reason TEXT, unit_id TEXT, ecosystem TEXT
         );
         INSERT INTO files VALUES (
-            'Controllers/PublicController.cs', 'csharp', 'abc', 10, 'root', 'tree-sitter', NULL, 'u1', 'dotnet'
+            'Controllers/PublicController.cs', 'csharp', 'abc', 10, 'root', 'tree-sitter',
+            NULL, 'u1', 'dotnet'
         );
         CREATE TABLE symbols (
             fqname TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL,
