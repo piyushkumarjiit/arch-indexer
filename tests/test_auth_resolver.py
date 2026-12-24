@@ -934,3 +934,132 @@ def test_length_comparisons_and_reassignment_state_clearing():
         framework=FASTIFY_HOOK_SEMANTICS,
     )
     assert res_clear.status == AUTH_STATUS_OPTIONAL
+
+
+def test_headers_get_and_short_circuit_skip_auth():
+    """headers.get('authorization') reads identity; short-circuited && does not."""
+    hdr_get_src = """
+    export function authCheck(request) {
+      if (!request.headers.get("authorization")) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+    }
+    """
+    res_hdr = resolve_guards(
+        [GuardRef(name="authCheck", file_path="routes.ts")],
+        resolve_name=_make_resolver({"hg.ts": hdr_get_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_hdr.status == AUTH_STATUS_PROTECTED
+
+    factory_sc_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        if (!options?.skipAuth && !req.user) {
+          return res.status(401).end();
+        }
+        next();
+      };
+    }
+    """
+    res_fsc = resolve_guards(
+        [
+            GuardRef(
+                name="makeGuard",
+                file_path="routes.ts",
+                call_text="makeGuard({ skipAuth: true })",
+            )
+        ],
+        resolve_name=_make_resolver({"fsc.ts": factory_sc_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_fsc.status == AUTH_STATUS_PUBLIC
+
+
+def test_statement_helper_wrapper_two_step_send_and_var_return():
+    """Statement-called wrappers, two-step res.status(401); res.json(), and return err."""
+    wrapper_src = """
+    export function guard(req, res, next) {
+      requireAuth(req, res, next);
+    }
+    export function requireAuth(req, res, next) {
+      if (!req.user) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"w.ts": wrapper_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    setting_wrap_src = """
+    export function guard(req, res, next) {
+      if (settings.disableAuth) {
+        allowThrough(req, res, next);
+        return;
+      }
+      if (!req.user) {
+        sendUnauthorized(res);
+        return;
+      }
+      next();
+    }
+    export function allowThrough(req, res, next) {
+      return next();
+    }
+    export function sendUnauthorized(res) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    """
+    res_sw = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"sw.ts": setting_wrap_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_sw.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_sw.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    two_step_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        res.status(401);
+        res.json({ error: "Unauthorized" });
+        return;
+      }
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"ts.ts": two_step_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    var_ret_src = """
+    export function guard(req) {
+      let err;
+      if (!req.headers.authorization) {
+        err = NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      if (err) {
+        return err;
+      }
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"vr.ts": var_ret_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )

@@ -395,7 +395,7 @@ class _TsAnalyzer:
             fn = self._txt(_f(expr, "function")).strip()
             if fn in self.ctx.framework.next_names:
                 return [self._next_call(expr, ns)]
-            if (so := self._resp_send(expr)) is not None:
+            if (so := self._resp_send(expr, ns.sent)) is not None:
                 ns.sent = so
                 return [(None, ns, None)]
             if (hs := self._helper_detail(expr)) is not None:
@@ -414,6 +414,10 @@ class _TsAnalyzer:
                                 st_c.sent = r[1].sent
                             out_prs.append((None, st_c, None))
                     return out_prs or [(None, ns, None)]
+                return [
+                    (None, _clone(ns), o if o in {_REF_AUTH, _STOP} else None)
+                    for o in dict.fromkeys(outs)
+                ] or [(None, ns, None)]
         return [(None, ns, None)]
 
     def eval_ret(self, expr: Node, st: _PathState) -> list[_PR]:
@@ -428,6 +432,10 @@ class _TsAnalyzer:
                         return [(o, st, None) for o in st.var_out[nm]]
             return [(_CONT, st, None)]
         self._is_id(expr, st)
+        if (so := self._resp_send(expr, st.sent)) is not None:
+            ns = _clone(st)
+            ns.sent = so
+            return [(so, ns, None)]
         if (refs := self._refusal_out(expr, st)) is not None:
             return [(o, st, None) for o in refs]
         fn = self._txt(_f(expr, "function")).strip() if expr.type == "call_expression" else ""
@@ -436,21 +444,30 @@ class _TsAnalyzer:
         return [(st.sent or self._fall, st, None)]
 
     def _next_call(self, expr: Node, st: _PathState) -> _PR:
+        ns = _clone(st)
         if (args := _f(expr, "arguments")) and (arg0 := _first(args)):
             at = self._txt(arg0)
             is_auth = bool(_AUTH_ERR_RE.search(at) or _status_code(at) in {401, 403})
-            return (_REF_AUTH if is_auth else _STOP, st, None)
-        st.sent = None
-        return (_CONT, st, None)
+            ns.sent = _REF_AUTH if is_auth else _STOP
+            return (ns.sent, ns, None)
+        ns.sent = _CONT
+        return (_CONT, ns, None)
 
     def _refusal_out(self, expr: Node, st: _PathState) -> list[str] | None:
         expr = _unwrap_await(expr)
+        if expr.type == "identifier" and (nm := self._txt(expr).strip()) in st.var_out:
+            return st.var_out[nm]
+        if (
+            expr.type == "call_expression"
+            and (fn := self._txt(_f(expr, "function")).strip()) in st.var_out
+        ):
+            return st.var_out[fn]
         if expr.type == "arrow_function" and (body := _f(expr, "body")):
             return self._refusal_out(body, st)
         if expr.type == "statement_block":
             outs = [r[2] or r[0] or r[1].sent or _CONT for r in self.eval_block(expr, [_clone(st)])]
             return outs if outs and any(o != _CONT for o in outs) else None
-        if (so := self._resp_send(expr)) is not None:
+        if (so := self._resp_send(expr, st.sent)) is not None:
             return [so]
         txt = self._txt(expr)
         if re.search(r"\b(NextResponse|Response)\b", txt):
@@ -461,7 +478,7 @@ class _TsAnalyzer:
             return hs[0] if hs[0] and any(o != _CONT for o in hs[0]) else None
         return None
 
-    def _resp_send(self, expr: Node) -> str | None:
+    def _resp_send(self, expr: Node, prev_sent: str | None = None) -> str | None:
         if expr.type != "call_expression":
             return None
         txt, fn = self._txt(expr), self._txt(_f(expr, "function"))
@@ -473,7 +490,9 @@ class _TsAnalyzer:
             return _REF_AUTH if _LOGIN_REDIR_RE.search(txt) else _STOP
         if any(m in fn for m in (".status", ".sendStatus", ".code", ".json", ".send", ".end")):
             c = _status_code(txt)
-            return _REF_AUTH if c in {401, 403} else _STOP
+            if c is not None:
+                return _REF_AUTH if c in {401, 403} else _STOP
+            return prev_sent if prev_sent is not None else _STOP
         return None
 
     def _helper_detail(self, expr: Node) -> tuple[list[str], list[_PR] | None, bool] | None:
@@ -502,8 +521,10 @@ class _TsAnalyzer:
         if _CSRF_RE.search(txt) or re.search(rf"\b{rp}\.body\b", txt):
             return False
         hdr_m = re.search(
-            rf"\b{rp}\.headers(?:\?\.|\.)([A-Za-z0-9_-]+)\b|\b{rp}\.headers\[['\"]([^'\"]+)['\"]\]|"
-            rf"\b{rp}\.(?:header|get)\(['\"]([^'\"]+)['\"]\)|\b{rp}\.headers\.get\(['\"]([^'\"]+)['\"]\)",
+            rf"\b{rp}\.headers(?:\?\.|\.)get\(['\"]([^'\"]+)['\"]\)|"
+            rf"\b{rp}\.headers(?:\?\.|\.)([A-Za-z0-9_-]+)(?!\s*\()|"
+            rf"\b{rp}\.headers\[['\"]([^'\"]+)['\"]\]|"
+            rf"\b{rp}\.(?:header|get)\(['\"]([^'\"]+)['\"]\)",
             txt,
         )
         direct = bool(
@@ -534,8 +555,11 @@ class _TsAnalyzer:
         if t == "binary_expression":
             op, lhs, rhs = self._txt(_f(cond, "operator")), _f(cond, "left"), _f(cond, "right")
             if op in {"&&", "||"} and lhs and rhs:
-                lv, rv, short = self._eval_cond(lhs, st), self._eval_cond(rhs, st), op == "||"
-                if lv is short or rv is short:
+                lv, short = self._eval_cond(lhs, st), op == "||"
+                if lv is short:
+                    return short
+                rv = self._eval_cond(rhs, st)
+                if rv is short:
                     return short
                 other = not short
                 if lv is other and rv is other:
