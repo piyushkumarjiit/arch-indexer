@@ -1063,3 +1063,132 @@ def test_statement_helper_wrapper_two_step_send_and_var_return():
         ).status
         == AUTH_STATUS_PROTECTED
     )
+
+
+def test_two_hop_statement_helper_and_default_params():
+    """Two-hop statement helper preserves sent; omitted default params are bound."""
+    two_hop_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        rejectAnon(res);
+        return;
+      }
+      next();
+    }
+    export function rejectAnon(res) {
+      return sendUnauthorized(res);
+    }
+    export function sendUnauthorized(res) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"th.ts": two_hop_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    default_bool_src = """
+    export function makeGuard(required = true) {
+      return (req, res, next) => {
+        if (required && !req.user) {
+          return res.status(401).end();
+        }
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard()")],
+            resolve_name=_make_resolver({"db.ts": default_bool_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    default_obj_src = """
+    export function makeGuard(options = { required: true }) {
+      return (req, res, next) => {
+        if (!req.user && options?.required) {
+          return res.status(401).end();
+        }
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard()")],
+            resolve_name=_make_resolver({"do.ts": default_obj_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_destructured_id_chained_call_and_empty_string_neq():
+    """Object destructuring, chained call args, and !== '' behave per contract."""
+    destr_src = """
+    export function guard(req, res, next) {
+      const { user } = req;
+      if (!user) {
+        return res.status(401).end();
+      }
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"d1.ts": destr_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    destr_hdr_src = """
+    export function guard(req, res, next) {
+      const { authorization: tok } = req.headers;
+      if (tok !== "") {
+        return next();
+      }
+      return res.status(401).end();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"d2.ts": destr_hdr_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    chained_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        if (!options?.skipAuth && !req.user) {
+          return res.status(401).end();
+        }
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [
+                GuardRef(
+                    name="makeGuard",
+                    file_path="routes.ts",
+                    call_text="authFactory().makeGuard({ skipAuth: true })",
+                )
+            ],
+            resolve_name=_make_resolver({"ch.ts": chained_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )

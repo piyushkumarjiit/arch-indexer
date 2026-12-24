@@ -197,9 +197,11 @@ def _parse_lit(n: Node, src: bytes) -> Any:
 
 def _parse_call_args_ts(call_text: str) -> list[Any]:
     src = call_text.encode("utf-8")
-    args_n = next(
-        (n for n in _walk(_ts_parser("a.ts").parse(src).root_node) if n.type == "arguments"), None
+    call_n = next(
+        (n for n in _walk(_ts_parser("a.ts").parse(src).root_node) if n.type == "call_expression"),
+        None,
     )
+    args_n = _f(call_n, "arguments") if call_n else None
     return [_parse_lit(c, src) for c in args_n.named_children] if args_n else []
 
 
@@ -220,13 +222,15 @@ def _find_fn_node(root: Node, src: bytes, sym: str | None) -> Node | None:
     return None
 
 
-def _param_names(fn: Node, src: bytes) -> list[str]:
+def _param_names(fn: Node, src: bytes) -> list[tuple[str, Node | None]]:
     pn, out = _f(fn, "parameters"), []
     for c in pn.named_children if pn else ():
         if c.type in {"required_parameter", "optional_parameter"}:
-            out.append(_ntxt(_f(c, "pattern") or _first(c), src))
-        elif c.type in {"identifier", "assignment_pattern"}:
-            out.append(_ntxt(_f(c, "left") if c.type == "assignment_pattern" else c, src))
+            out.append((_ntxt(_f(c, "pattern") or _first(c), src), _f(c, "value")))
+        elif c.type == "assignment_pattern":
+            out.append((_ntxt(_f(c, "left"), src), _f(c, "right")))
+        elif c.type == "identifier":
+            out.append((_ntxt(c, src), None))
     return out
 
 
@@ -262,15 +266,20 @@ class TypeScriptReader:
             st = _PathState()
             if guard.call_text:
                 args = _parse_call_args_ts(guard.call_text)
-                for idx, p in enumerate(_param_names(fn, src)):
-                    if idx >= len(args):
+                for idx, (p, dflt) in enumerate(_param_names(fn, src)):
+                    if idx < len(args):
+                        val = args[idx]
+                    elif dflt is not None:
+                        val = _parse_lit(dflt, src)
+                    else:
                         st.falsy = st.falsy | {p}
-                    elif isinstance(args[idx], dict):
+                        continue
+                    if isinstance(val, dict):
                         st.props.update(
-                            {f"{p}.{k}": v for k, v in args[idx].items() if v is not _UNSET}
+                            {f"{p}.{k}": v for k, v in val.items() if v is not _UNSET}
                         )
-                    elif args[idx] is not _UNSET:
-                        st.props[p] = args[idx]
+                    elif val is not _UNSET:
+                        st.props[p] = val
             if depth == 0 and body.type == "statement_block":
                 stmts = [c for c in body.named_children if c.type != "comment"]
                 if (
@@ -315,12 +324,15 @@ class _TsAnalyzer:
                 active = nxt
         return done + [(None, s, None) for s in active]
 
-    def _assign(self, name: str, val: Node | None, st: _PathState) -> None:
+    def _clear_var(self, name: str, st: _PathState) -> None:
         st.falsy = st.falsy - {name}
         st.truthy = st.truthy - {name}
         st.id_vars = st.id_vars - {name}
         st.var_out.pop(name, None)
         st.props.pop(name, None)
+
+    def _assign(self, name: str, val: Node | None, st: _PathState) -> None:
+        self._clear_var(name, st)
         if val is None or val.type in {"false", "null", "undefined"}:
             st.falsy = st.falsy | {name}
             return
@@ -331,6 +343,23 @@ class _TsAnalyzer:
             st.id_vars = st.id_vars | {name}
         if (ref := self._refusal_out(val, st)) is not None:
             st.var_out[name], st.truthy = ref, st.truthy | {name}
+
+    def _assign_pattern(self, pat: Node, val: Node | None, st: _PathState) -> None:
+        rhs_txt = self._txt(val).strip() if val is not None else ""
+        rhs_is_id = val is not None and self._is_id(val, st)
+        for c in pat.named_children:
+            prop, target = None, None
+            if c.type == "shorthand_property_identifier_pattern":
+                prop = target = self._txt(c).strip()
+            elif c.type == "pair_pattern" and (k := _f(c, "key")) and (v := _f(c, "value")):
+                prop = self._txt(k).strip().strip("\"'")
+                v_node = _f(v, "left") if v.type == "assignment_pattern" else v
+                target = self._txt(v_node).strip() if v_node is not None else None
+            if not target:
+                continue
+            self._clear_var(target, st)
+            if rhs_is_id or (rhs_txt and prop and self._is_id_txt(f"{rhs_txt}.{prop}", st)):
+                st.id_vars = st.id_vars | {target}
 
     def eval_stmt(self, stmt: Node, st: _PathState) -> list[_PR]:
         t = stmt.type
@@ -351,7 +380,10 @@ class _TsAnalyzer:
             ns = _clone(st)
             for d in stmt.named_children:
                 if d.type == "variable_declarator" and (nm := _f(d, "name")):
-                    self._assign(self._txt(nm), _f(d, "value"), ns)
+                    if nm.type == "object_pattern":
+                        self._assign_pattern(nm, _f(d, "value"), ns)
+                    else:
+                        self._assign(self._txt(nm), _f(d, "value"), ns)
             return [(None, ns, None)]
         if t == "expression_statement" and (e := _first(stmt)):
             return self._eval_expr(e, st)
@@ -414,10 +446,13 @@ class _TsAnalyzer:
                                 st_c.sent = r[1].sent
                             out_prs.append((None, st_c, None))
                     return out_prs or [(None, ns, None)]
-                return [
-                    (None, _clone(ns), o if o in {_REF_AUTH, _STOP} else None)
-                    for o in dict.fromkeys(outs)
-                ] or [(None, ns, None)]
+                out_prs = []
+                for o in dict.fromkeys(outs):
+                    st_c = _clone(ns)
+                    if o in {_REF_AUTH, _STOP, _CONT}:
+                        st_c.sent = o
+                    out_prs.append((None, st_c, None))
+                return out_prs or [(None, ns, None)]
         return [(None, ns, None)]
 
     def eval_ret(self, expr: Node, st: _PathState) -> list[_PR]:
@@ -436,6 +471,34 @@ class _TsAnalyzer:
             ns = _clone(st)
             ns.sent = so
             return [(so, ns, None)]
+        if (
+            expr.type == "call_expression"
+            and self._txt(_f(expr, "function")).strip() not in st.var_out
+            and (hs := self._helper_detail(expr)) is not None
+        ):
+            outs, detail, reads_id = hs
+            self.reads_identity = self.reads_identity or reads_id
+            if _UNRES in outs:
+                return [(_UNRES, st, None)]
+            if detail is not None:
+                out_prs: list[_PR] = []
+                for r in detail:
+                    ns = _clone(st)
+                    if r[1].sent is not None:
+                        ns.sent = r[1].sent
+                    out_prs.append(
+                        (None, ns, r[2])
+                        if r[2] is not None
+                        else (r[0] or r[1].sent or self._fall, ns, None)
+                    )
+                return out_prs or [(st.sent or self._fall, st, None)]
+            out_prs = []
+            for o in dict.fromkeys(outs):
+                ns = _clone(st)
+                if o in {_REF_AUTH, _STOP, _CONT}:
+                    ns.sent = o
+                out_prs.append((o, ns, None))
+            return out_prs or [(st.sent or self._fall, st, None)]
         if (refs := self._refusal_out(expr, st)) is not None:
             return [(o, st, None) for o in refs]
         fn = self._txt(_f(expr, "function")).strip() if expr.type == "call_expression" else ""
@@ -516,8 +579,8 @@ class _TsAnalyzer:
             return None
         return hd[0], hd[2]
 
-    def _is_id(self, expr: Node, st: _PathState) -> bool:
-        txt, rp = self._txt(expr), r"(?:req|request|ctx|context)"
+    def _is_id_txt(self, txt: str, st: _PathState) -> bool:
+        rp = r"(?:req|request|ctx|context)"
         if _CSRF_RE.search(txt) or re.search(rf"\b{rp}\.body\b", txt):
             return False
         hdr_m = re.search(
@@ -537,6 +600,11 @@ class _TsAnalyzer:
         )
         if direct or any(re.search(rf"\b{re.escape(i)}\b", txt) for i in st.id_vars):
             self.reads_identity = True
+            return True
+        return False
+
+    def _is_id(self, expr: Node, st: _PathState) -> bool:
+        if self._is_id_txt(self._txt(expr), st):
             return True
         expr = _unwrap_await(expr)
         if expr.type == "call_expression":
@@ -569,7 +637,7 @@ class _TsAnalyzer:
                 lt, rt = self._txt(lhs).strip(), self._txt(rhs).strip()
                 if op in {"==", "==="} and ({"null", "undefined", "''", '""'} & {lt, rt}):
                     return True
-                if op in {"!=", "!=="} and ({"null", "undefined"} & {lt, rt}):
+                if op in {"!=", "!=="} and ({"null", "undefined", "''", '""'} & {lt, rt}):
                     return False
                 if (".length" in lt or ".length" in rt) and op in _CMP_OPS:
                     if ".length" in lt and (n := _parse_int(rt)) is not None:
