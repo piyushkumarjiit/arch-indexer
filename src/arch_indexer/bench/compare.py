@@ -231,10 +231,16 @@ def _evaluate_floors(
             tp = s.get("tp")
             fn = s.get("fn")
             has_required = (not _is_number(tp) or not _is_number(fn)) or (int(tp) + int(fn) > 0)
+            w = waiver_map.get((slug, cat))
             if not has_required:
+                if w is not None:
+                    failures.append(
+                        f"{slug}: stale waiver for {cat} "
+                        f"(0 required items; remove waiver {w.removed_by})"
+                    )
+                    per_repo_notes.setdefault(slug, []).append(f"STALE WAIVER: {cat}")
                 continue
             recall = float(s["recall"])
-            w = waiver_map.get((slug, cat))
             if recall < RECALL_FLOOR:
                 if w is not None:
                     waived.append(

@@ -248,6 +248,53 @@ def test_negative_controls_not_tested_reasons_and_allowlist(tmp_path: Path) -> N
     }
 
 
+def test_negative_controls_any_method_and_empty_file_path(tmp_path: Path) -> None:
+    """ANY/non-mutating emitted routes and empty file_path must not be misclassified."""
+    db_path = tmp_path / "index.db"
+    _seed_routes(
+        db_path,
+        [
+            ("POST", "/api/protected", "prot_fn", "app/auth.py", '["require_auth"]'),
+            # Emitted GET in a file with login, matched by NC with method=ANY -> non_mutating
+            ("GET", "/api/status", "status_fn", "app/auth.py", "[]"),
+            # Emitted ANY in a file with login, matched by NC with method=POST -> non_mutating
+            ("ANY", "/api/webhook", "hook_fn", "app/auth.py", "[]"),
+            # Emitted protected GET + unprotected POST for same path, NC method=ANY -> allowlist_passed
+            ("GET", "/api/mixed", "mixed_get", "app/auth.py", '["require_auth"]'),
+            ("POST", "/api/mixed", "mixed_post", "app/auth.py", "[]"),
+            # Empty file_path on protected route must not allowlist empty file_path on unprotected POST
+            ("POST", "/api/nofile-prot", "nf_prot", "", '["require_auth"]'),
+            ("POST", "/api/nofile-unprot", "nf_unprot", "", "[]"),
+        ],
+    )
+    key_data = {
+        "negative_controls": [
+            {"id": "NC-ANY-GET", "kind": "not_unprotected_route", "method": "ANY", "path": "/api/status"},
+            {"id": "NC-POST-ANY", "kind": "not_unprotected_route", "method": "POST", "path": "/api/webhook"},
+            {"id": "NC-MIXED", "kind": "not_unprotected_route", "method": "ANY", "path": "/api/mixed"},
+            {"id": "NC-NOFILE", "kind": "not_unprotected_route", "method": "POST", "path": "/api/nofile-unprot"},
+        ]
+    }
+    res = score_repo(
+        key_data,
+        graph={"files": [], "nodes": [], "edges": []},
+        db_path=db_path,
+        audit_payload={"ai_audit": {"unprotected_mutating_routes": []}},
+    )
+    nc = res["negative_controls"]
+    assert nc["total"] == 4
+    assert nc["passed"] == 1
+    assert nc["allowlist_passed"] == 1
+    assert nc["failed"] == 0
+    assert nc["not_tested"] == 3
+    assert nc["not_tested_reasons"] == {
+        "file_skipped": 1,
+        "route_not_found": 0,
+        "shown_protected": 0,
+        "non_mutating": 2,
+    }
+
+
 def _make_payload(repo_slug: str, login_recall: float, req_count: int = 10) -> dict:
     tp = int(round(login_recall * req_count))
     fn = req_count - tp
@@ -313,6 +360,12 @@ def test_floors_and_waivers_enforcement(tmp_path: Path) -> None:
     ok_stale, rep_stale = check_floors(passing_payload, waivers_p)
     assert ok_stale is False
     assert "stale waiver" in rep_stale
+
+    # Stale waiver when repo has 0 required items (tp + fn == 0) also fails.
+    zero_req_payload = _make_payload("repo-a", 1.0, req_count=0)
+    ok_zero_req, rep_zero_req = check_floors(zero_req_payload, waivers_p)
+    assert ok_zero_req is False
+    assert "stale waiver" in rep_zero_req
 
     # Waiver for repo NOT in current run does not fail.
     ok_other, _ = check_floors(passing_payload, other_waivers_p)

@@ -789,9 +789,10 @@ def _check_neg_controls(
     norm_eroutes = _normalize_emitted_routes(emitted_routes) if emitted_routes is not None else None
     files_with_login: set[str] = (
         {
-            _norm_file(er.get("file_path") or er.get("file"))
+            fp
             for er in norm_eroutes
             if _parse_auth_symbols(er.get("auth_symbols_json"))
+            and (fp := _norm_file(er.get("file_path") or er.get("file")))
         }
         if norm_eroutes is not None
         else set()
@@ -833,13 +834,16 @@ def _check_neg_controls(
                 continue
             nc_key = {"_m": m0, "_p": p0}
             matching = [er for er in norm_eroutes if _method_path_matches(nc_key, er, exact=False)]
+            mutating = [er for er in matching if er["_m"] in _MUTATING_METHODS]
             if not matching:
                 reason = "route_not_found"
-            elif any(_parse_auth_symbols(er.get("auth_symbols_json")) for er in matching):
+            elif not mutating:
+                reason = "non_mutating"
+            elif any(_parse_auth_symbols(er.get("auth_symbols_json")) for er in mutating):
                 reason = "shown_protected"
             elif not any(
-                _norm_file(er.get("file_path") or er.get("file")) in files_with_login
-                for er in matching
+                (fp := _norm_file(er.get("file_path") or er.get("file"))) and fp in files_with_login
+                for er in mutating
             ):
                 reason = "file_skipped"
             else:
