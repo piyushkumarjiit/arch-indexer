@@ -426,10 +426,22 @@ class _TsAnalyzer:
         body, hnd, fin = _f(stmt, "body"), _f(stmt, "handler"), _f(stmt, "finalizer")
         res = self.eval_block(body, [st]) if body else [_Path(st)]
         out = [p for p in res if p.thrown in (None, _UNRES) or not hnd]
-        caught = [p.state for p in res if p.thrown not in (None, _UNRES) and hnd]
-        if caught and hnd:
-            cb = _f(hnd, "body")
-            out.extend(self.eval_block(cb, caught) if cb else [_Path(s) for s in caught])
+        if hnd:
+            param = _f(hnd, "parameter")
+            p_nm = self._txt(param).strip() if param and param.type == "identifier" else ""
+            caught: list[_PathState] = []
+            for p in res:
+                if p.thrown not in (None, _UNRES):
+                    cs = p.state.clone()
+                    if p_nm:
+                        cs.clear(p_nm)
+                        if p.thrown == _REF_AUTH:
+                            cs.auth_errs |= {p_nm}
+                            cs.truthy |= {p_nm}
+                    caught.append(cs)
+            if caught:
+                cb = _f(hnd, "body")
+                out.extend(self.eval_block(cb, caught) if cb else [_Path(s) for s in caught])
         if fin and (fb := _f(fin, "body") or fin):
             return [
                 s
@@ -455,21 +467,13 @@ class _TsAnalyzer:
                     if isinstance(r, str) and r.startswith("throw:"):
                         return [_Path(st.clone(), thrown=r[6:])]
                     return [_Path(st, ret=_UNRES)]
-                hit = next(
-                    (
-                        st.var_out[nm]
-                        for nm in (self._txt(v or c), self._txt(k or c))
-                        if nm in st.var_out
-                    ),
-                    None,
-                )
+                hit = st.var_out.get(self._txt(v or c).strip())
                 if hit is not None:
                     refs.extend(hit)
                 elif v is not None:
                     vp = self.eval_expr(v, st, mode="val")
-                    refs.extend(
-                        p.final(_CONT) for p in vp if p.val_kind == "refusal" or p.ret == _UNRES
-                    )
+                    if any(p.val_kind == "refusal" or p.ret == _UNRES or p.thrown for p in vp):
+                        refs.extend(p.final(_CONT) for p in vp)
             if _UNRES in refs:
                 return [_Path(st, ret=_UNRES)]
             return [
@@ -518,11 +522,14 @@ class _TsAnalyzer:
             return [_Path(st, ret=_UNRES)]
         if isinstance(id_res, str) and id_res.startswith("throw:"):
             return [_Path(st.clone(), thrown=id_res[6:])]
-        vk = (
-            "falsy"
-            if txt in _FALSY_LITS
-            else ("truthy" if expr.type == "true" else ("id" if id_res is True else ""))
-        )
+        if mode == "val" and (pv := self._prop_val(expr, st)) is not _UNSET:
+            vk = "truthy" if pv else "falsy"
+        else:
+            vk = (
+                "falsy"
+                if txt in _FALSY_LITS
+                else ("truthy" if expr.type == "true" else ("id" if id_res is True else ""))
+            )
         return [_Path(st, ret=st.sent or (_CONT if mode == "val" else self._fall), val_kind=vk)]
 
     def _eval_call(self, expr: Node, st: _PathState, *, mode: str) -> list[_Path] | None:
@@ -531,9 +538,11 @@ class _TsAnalyzer:
             ns = st.clone()
             if (args := _f(expr, "arguments")) and (arg0 := _first(args)):
                 ns.sent = _REF_AUTH if self._is_auth_err(self._txt(arg0), st) else _STOP
-                return [_Path(ns, ret=ns.sent, val_kind="refusal")]
+                return (
+                    [_Path(ns)] if mode == "stmt" else [_Path(ns, ret=ns.sent, val_kind="refusal")]
+                )
             ns.sent = _CONT
-            return [_Path(ns, ret=_CONT)]
+            return [_Path(ns)] if mode == "stmt" else [_Path(ns, ret=_CONT)]
         if fn == "abort" or fn.endswith(".abort"):
             ao = _REF_AUTH if _status_code(self._txt(expr)) in {401, 403} else _STOP
             return (
@@ -566,7 +575,9 @@ class _TsAnalyzer:
             elif mode == "stmt":
                 out.append(_Path(ns))
             else:
-                if hp.val_kind:
+                if mode == "val" and rid and not any_ref and hp.val_kind in {"", "falsy"}:
+                    vk = "id"
+                elif hp.val_kind:
                     vk = hp.val_kind
                 elif mode == "val" and hp.ret is None and hp.state.sent is None:
                     vk = "falsy"
@@ -611,6 +622,8 @@ class _TsAnalyzer:
                 self._bind_pattern(lhs, rhs_txt, vp.val_kind == "id", ns, st)
             else:
                 ns.clear(nm)
+                if (pv := self._prop_val(_unwrap(val), st)) is not _UNSET:
+                    ns.props[nm] = pv
                 if vp.val_kind == "refusal" and vp.ret in {_REF_AUTH, _STOP}:
                     ns.var_out[nm], ns.truthy = [vp.ret], ns.truthy | {nm}
                 elif vp.val_kind == "err_auth":
@@ -713,8 +726,6 @@ class _TsAnalyzer:
         return False
 
     def _check_id(self, expr: Node, st: _PathState) -> bool | str:
-        if self._is_id_txt(self._txt(expr), st):
-            return True
         expr = _unwrap(expr)
         if expr.type == "call_expression":
             t = self.ctx.resolve_name(self._txt(_f(expr, "function")).strip(), self.fp)
@@ -726,9 +737,6 @@ class _TsAnalyzer:
                 if _is_ctrl(r := self._check_id(a, st)):
                     return r
                 arg_id = arg_id or (r is True)
-            if arg_id:
-                self.reads_identity = True
-                return True
             if (hr := self._invoke_helper(expr, as_value=True)) is not None:
                 paths, rid, fall = hr
                 if any(p.final(fall) == _UNRES for p in paths):
@@ -744,7 +752,11 @@ class _TsAnalyzer:
                 if rid:
                     self.reads_identity = True
                     return True
-        return False
+            if arg_id or self._is_id_txt(self._txt(expr), st):
+                self.reads_identity = True
+                return True
+            return False
+        return self._is_id_txt(self._txt(expr), st)
 
     def _prop_val(self, expr: Node, st: _PathState) -> Any:
         norm = self._txt(expr).strip().replace("?.", ".")

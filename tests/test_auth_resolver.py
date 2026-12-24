@@ -1828,3 +1828,223 @@ def test_additional_contract_behaviors():
     assert res_custom.status == AUTH_STATUS_PROTECTED
     assert res_custom.auth_symbols == ["pyGuard"]
     assert res_custom.files_read == ["stub.py"]
+
+
+def test_object_return_paths_and_key_shadowing_ar023():
+    """Object returns keep mixed _CONT paths and do not match st.var_out by property key."""
+    mixed_obj_src = """
+    export function guard(req) {
+      return {
+        auth: req.headers.authorization,
+        error: settings.disableAuth ? null : NextResponse.json({ error: "unauth" }, { status: 401 }),
+      };
+    }
+    """
+    res_mixed = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"mo.ts": mixed_obj_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_mixed.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_mixed.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    helper_mixed_obj_src = """
+    export function maybeAuthOrError(req) {
+      if (!settings.disableAuth && !req.headers.authorization) {
+        return NextResponse.json({ error: "unauth" }, { status: 401 });
+      }
+      return null;
+    }
+    export function guard(req) {
+      return { error: maybeAuthOrError(req) };
+    }
+    """
+    res_hm = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"hm.ts": helper_mixed_obj_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_hm.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_hm.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    key_shadow_src = """
+    export function guard(req) {
+      let error = () => Response.json({ error: "unauth" }, { status: 401 });
+      const auth = req.headers.authorization;
+      return { auth, error: null };
+    }
+    """
+    res_ks = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"ks.ts": key_shadow_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_ks.status == AUTH_STATUS_OPTIONAL
+
+
+def test_stmt_next_err_fallthrough_and_catch_binding_ar024_ar025():
+    """Statement next(err) falls through to trailing next(); catch(err) binds auth_errs."""
+    next_fallthrough_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        next(new UnauthorizedError("no user"));
+      }
+      next();
+    }
+    """
+    res_nf = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"nf.ts": next_fallthrough_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_nf.status == AUTH_STATUS_OPTIONAL
+
+    catch_next_src = """
+    export function guard(req, res, next) {
+      try {
+        if (!req.headers.authorization) throw new UnauthorizedError("missing");
+        req.user = verify(req.headers.authorization);
+      } catch (err) {
+        return next(err);
+      }
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"cn.ts": catch_next_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    catch_rethrow_src = """
+    export async function guard(req, reply) {
+      try {
+        if (!req.headers.authorization) throw new UnauthorizedError("missing");
+        req.user = verify(req.headers.authorization);
+      } catch (err) {
+        throw err;
+      }
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"cr.ts": catch_rethrow_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_id_helper_falsy_return_and_cond_helper_throw_ar026_ar027():
+    """Falsy return from id helper yields id var; call in cond invokes helper before id short-circuit."""
+    id_helper_src = """
+    function getToken(req) {
+      const h = req.headers.authorization;
+      if (!h) return null;
+      return h.slice(7);
+    }
+    export function guard(req, res, next) {
+      const token = getToken(req);
+      if (token === null) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"ih.ts": id_helper_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    cond_throw_with_id_arg_src = """
+    function requireUser(req, authHeader) {
+      if (!req.user) throw new UnauthorizedError("missing");
+      return req.user;
+    }
+    export async function guard(req, reply) {
+      if (requireUser(req, req.headers.authorization)) {
+        req.ok = true;
+      }
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"ctia.ts": cond_throw_with_id_arg_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    cond_cycle_with_id_arg_src = """
+    function cyc(u) {
+      return cyc(u);
+    }
+    export async function guard(req, reply) {
+      if (cyc(req.user)) {
+        req.ok = true;
+      }
+    }
+    """
+    res_cc = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"cc.ts": cond_cycle_with_id_arg_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_cc.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_cc.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_option_prop_assigned_to_local_var_ar028():
+    """Assigning options?.prop to a local variable propagates its known value and truthiness."""
+    skip_var_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        const skip = options?.skipAuth;
+        if (!skip && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    skip_resolver = _make_resolver({"sv.ts": skip_var_src})
+    assert (
+        resolve_guards(
+            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard({ skipAuth: true })")],
+            resolve_name=skip_resolver,
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+    assert (
+        resolve_guards(
+            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard()")],
+            resolve_name=skip_resolver,
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    req_var_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        const required = options?.required;
+        if (!required) return next();
+        if (!req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard({ required: true })")],
+            resolve_name=_make_resolver({"rv.ts": req_var_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
