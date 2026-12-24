@@ -358,6 +358,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--offline", action="store_true", default=False, help="Run completely offline"
     )
     index_parser.add_argument(
+        "--tier2-only",
+        action="store_true",
+        default=False,
+        help="Skip all Tier 1 compiler/SCIP indexers and use Tier 2 tree-sitter only",
+    )
+    index_parser.add_argument(
         "--fetch-runtime",
         action="store_true",
         default=False,
@@ -1681,6 +1687,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     preprocessed = _preprocess_query_argv(argv, getattr(parser, "query_actions", frozenset()))
     try:
         args = parser.parse_args(preprocessed)
+        if (
+            args.command == "index"
+            and args.tier2_only
+            and (args.strict_tier1 or args.strict_tier1_any)
+        ):
+            parser.error("--tier2-only cannot be used with --strict-tier1 or --strict-tier1-any")
     except SystemExit as e:
         return EXIT_OK if e.code in (0, None) else EXIT_ERROR
 
@@ -1789,7 +1801,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
     elif args.command == "index":
         try:
-            if not args.offline:
+            if not args.offline and not args.tier2_only:
                 try:
                     ensure_toolchain(
                         args.repo,
@@ -1801,6 +1813,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             rc = run_index(
                 args.repo,
                 offline=args.offline,
+                tier2_only=args.tier2_only,
                 strict_tier1=args.strict_tier1,
                 strict_tier1_any=args.strict_tier1_any,
                 force_full=args.force_full,

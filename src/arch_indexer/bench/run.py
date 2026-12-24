@@ -215,6 +215,7 @@ def _run_index(
     *,
     force_full: bool = False,
     offline: bool = True,
+    tier2_only: bool = False,
     rss_file: Path | None = None,
 ) -> tuple[int, float, float | None, bool, str]:
     unit_timeout = "120" if offline else "60"
@@ -223,6 +224,7 @@ def _run_index(
         "index",
         str(repo_dir),
         *(["--offline"] if offline else []),
+        *(["--tier2-only"] if tier2_only else []),
         "--unit-timeout-sec",
         unit_timeout,
         "--cache-dir",
@@ -249,6 +251,7 @@ def _run_single_edit_check(
     timeout_sec: int,
     *,
     offline: bool = True,
+    tier2_only: bool = False,
 ) -> dict[str, Any]:
     target = inc_repo / rel_path
     if kind == "return_type":
@@ -259,7 +262,7 @@ def _run_single_edit_check(
             fh.write(_EDIT_SNIPPETS[target.suffix])
 
     rc, _, _, timed_out, _ = _run_index(
-        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, offline=offline
+        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, offline=offline, tier2_only=tier2_only
     )
     if timed_out or rc not in (0, 2):
         return {
@@ -272,7 +275,14 @@ def _run_single_edit_check(
         shutil.rmtree(full_repo)
     shutil.copytree(inc_repo, full_repo, symlinks=True)
     rc, _, _, timed_out, _ = _run_index(
-        prefix, full_repo, full_cache, full_docs, timeout_sec, force_full=True, offline=offline
+        prefix,
+        full_repo,
+        full_cache,
+        full_docs,
+        timeout_sec,
+        force_full=True,
+        offline=offline,
+        tier2_only=tier2_only,
     )
     if timed_out or rc not in (0, 2):
         return {
@@ -303,6 +313,7 @@ def _check_edit_equivalence(
     edit_sample: int = 1,
     edit_seed: int = 0,
     offline: bool = True,
+    tier2_only: bool = False,
 ) -> dict[str, Any]:
     base_dir = scratch_dir / "edit-check"
     inc_repo = base_dir / "inc" / entry.slug
@@ -320,7 +331,14 @@ def _check_edit_equivalence(
     full_docs = _clean_dir(base_dir / "docs-full" / entry.slug)
 
     rc, _, _, timed_out, _ = _run_index(
-        prefix, inc_repo, inc_cache, inc_docs, timeout_sec, force_full=True, offline=offline
+        prefix,
+        inc_repo,
+        inc_cache,
+        inc_docs,
+        timeout_sec,
+        force_full=True,
+        offline=offline,
+        tier2_only=tier2_only,
     )
     if timed_out or rc not in (0, 2):
         return {"passed": False, "reason": f"initial edit-check index failed (rc={rc})"}
@@ -344,6 +362,7 @@ def _check_edit_equivalence(
             "append",
             timeout_sec,
             offline=offline,
+            tier2_only=tier2_only,
         )
         return {"passed": res["passed"], "edited_file": res["file"], "reason": res["reason"]}
 
@@ -392,6 +411,7 @@ def _check_edit_equivalence(
             kind,
             timeout_sec,
             offline=offline,
+            tier2_only=tier2_only,
         )
         sample_results.append(res)
 
@@ -451,6 +471,7 @@ def benchmark_repo(
     """Run the full deterministic benchmark pipeline for a single repo."""
     prefix = cmd_prefix or [sys.executable, "-m", "arch_indexer.cli"]
     offline = not tier1
+    tier2_only = not tier1
     repo_dir, _ = fetch_repo(entry, scratch_dir)
     cache_dir = _clean_dir(scratch_dir / "cache" / entry.slug)
     docs_dir = _clean_dir(scratch_dir / "docs" / entry.slug)
@@ -464,6 +485,7 @@ def benchmark_repo(
         timeout_sec,
         force_full=True,
         offline=offline,
+        tier2_only=tier2_only,
         rss_file=rss_file,
     )
     cold_base = {"exit_code": rc, "wall_time_sec": wall, "peak_rss_mb": rss}
@@ -486,7 +508,7 @@ def benchmark_repo(
     }
 
     rc2, _, _, timed_out2, _ = _run_index(
-        prefix, repo_dir, cache_dir, docs_dir, timeout_sec, offline=offline
+        prefix, repo_dir, cache_dir, docs_dir, timeout_sec, offline=offline, tier2_only=tier2_only
     )
     delta_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_delta_json
     delta_counts = json.loads(delta_path.read_text(encoding="utf-8")).get("counts", {})
@@ -506,6 +528,7 @@ def benchmark_repo(
         edit_sample=edit_sample,
         edit_seed=edit_seed,
         offline=offline,
+        tier2_only=tier2_only,
     )
 
     audit_cmd = [
@@ -543,6 +566,12 @@ def benchmark_repo(
         failures.append(f"check-arch failed (rc={a_rc})")
 
     db_path = RepoCachePaths.from_repo(repo_dir, cache_dir).index_db
+    unit_tiers = _read_unit_tiers(db_path)
+    if not tier1:
+        non_tier2 = {t: n for t, n in unit_tiers.items() if t != "tree-sitter" and n > 0}
+        if non_tier2:
+            failures.append(f"non-tree-sitter units in 2-only run: {non_tier2}")
+
     result: dict[str, Any] = {
         "slug": entry.slug,
         "track": entry.track,
@@ -552,7 +581,7 @@ def benchmark_repo(
         "incremental_noop": {"passed": noop_ok, "counts": delta_counts},
         "edit_equivalence": edit_eq,
         "ai_audit": audit_info,
-        "unit_tiers": _read_unit_tiers(db_path),
+        "unit_tiers": unit_tiers,
     }
 
     if entry.key_path:

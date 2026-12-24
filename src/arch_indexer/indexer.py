@@ -407,7 +407,7 @@ def _needs_strict_recheck(
     reason = prev_unit.get("fallback_reason")
     if strict_any and reason:
         return True
-    return force_strict_check and reason == "tool_unavailable"
+    return force_strict_check and reason in ("tool_unavailable", "offline_unsupported")
 
 
 def _prev_file_matches_unit(
@@ -431,6 +431,7 @@ def _build_unit_plans(
     version_changed: bool,
     force_strict_check: bool,
     strict_any: bool = False,
+    tier2_only: bool = False,
     prev_units: dict[str, dict[str, Any]],
     prev_files: dict[str, dict[str, Any]],
     prev_symbols: dict[str, list[dict[str, Any]]],
@@ -474,6 +475,7 @@ def _build_unit_plans(
             and prev_u.get("files_sha256") == f_hash
             and all_files_match
             and not _needs_strict_recheck(plugin, prev_u, force_strict_check, strict_any)
+            and not (tier2_only and prev_u.get("tier") == IndexingTier.TIER1.value)
         ):
             owned_rels = [
                 rel
@@ -506,6 +508,7 @@ def _build_unit_plans(
             manifest_changed
             or (prev_u.get("tier") == IndexingTier.TIER1.value and plugin.has_tier1_indexer)
             or _needs_strict_recheck(plugin, prev_u, force_strict_check, strict_any)
+            or (tier2_only and prev_u.get("tier") == IndexingTier.TIER1.value)
         ):
             extract_jobs.append((idx, plugin, unit))
             plans.append(
@@ -753,6 +756,14 @@ def _execute_tier1_plans(
     tier1_indices = [idx for idx, plan in enumerate(plans) if plan.action == "full_unit"]
     if not tier1_indices:
         return {}
+    if limits.get("tier2_only"):
+        return {
+            idx: FallbackSignal(
+                reason="tier2_only",
+                message="Tier 1 skipped (--tier2-only)",
+            )
+            for idx in tier1_indices
+        }
 
     def _run_one(idx: int) -> IndexResult | FallbackSignal:
         plan = plans[idx]
@@ -1078,6 +1089,7 @@ def run_index(
     repo_path: str | Path,
     *,
     offline: bool = False,
+    tier2_only: bool = False,
     strict_tier1: bool = False,
     strict_tier1_any: bool = False,
     force_full: bool = False,
@@ -1204,6 +1216,7 @@ def run_index(
         version_changed=version_changed,
         force_strict_check=offline and strict_tier1,
         strict_any=strict_tier1_any,
+        tier2_only=tier2_only,
         prev_units=prev_units,
         prev_files=prev_files,
         prev_symbols=prev_symbols,
@@ -1422,14 +1435,19 @@ def run_index(
         "gradle_args": list(gradle_args or ()),
         "gradle_online": gradle_online,
         "include_tests": include_tests,
+        "offline": offline,
+        "tier2_only": tier2_only,
     }
     t_phase = time.perf_counter()
-    for plugin in plugins:
-        changed_plugin_units = [
-            plan.unit for plan in unit_plans if plan.plugin is plugin and plan.action == "full_unit"
-        ]
-        if changed_plugin_units:
-            plugin.prepare_tier1(changed_plugin_units, limits)
+    if not tier2_only:
+        for plugin in plugins:
+            changed_plugin_units = [
+                plan.unit
+                for plan in unit_plans
+                if plan.plugin is plugin and plan.action == "full_unit"
+            ]
+            if changed_plugin_units:
+                plugin.prepare_tier1(changed_plugin_units, limits)
 
     # Spec 7.2: exit 4 only for --offline with --strict-tier1, and only when a
     # required Tier 1 indexer is missing (plugins without one, e.g. infra, never fail).
@@ -1460,7 +1478,7 @@ def run_index(
                 and strict_tier1
                 and isinstance(tier1_res, FallbackSignal)
                 and plan.plugin.has_tier1_indexer
-                and tier1_res.reason == "tool_unavailable"
+                and tier1_res.reason in ("tool_unavailable", "offline_unsupported")
             ):
                 sys.stderr.write(
                     f"Error: Tier 1 indexer unavailable for unit {plan.unit.unit_id} "
@@ -1507,6 +1525,8 @@ def run_index(
         store.set_meta("include_tests", "true" if include_tests else "false")
         purge_sec = max(0.0, time.perf_counter() - t_purge)
         upsert_sec = 0.0
+        tier2_only_units = 0
+        tier2_only_files = 0
 
         for idx, plan in enumerate(unit_plans):
             if plan.action == "skip":
@@ -1573,9 +1593,13 @@ def run_index(
                         for f in res.files:
                             f["fallback_reason"] = tier1_res.reason
                         if _all_files_fell_back(res):
-                            _warn_full_unit_fallback(
-                                plan.unit, tier1_res.reason, unit_message, len(res.files)
-                            )
+                            if tier1_res.reason == "tier2_only":
+                                tier2_only_units += 1
+                                tier2_only_files += len(res.files)
+                            else:
+                                _warn_full_unit_fallback(
+                                    plan.unit, tier1_res.reason, unit_message, len(res.files)
+                                )
                 else:
                     res = tier1_res
                     tier2_results.pop(idx, None)
@@ -1620,6 +1644,12 @@ def run_index(
             plan.tier2_definitions = None
             plan.file_records = []
             plan.symbol_records = []
+
+        if tier2_only_units:
+            sys.stderr.write(
+                f"Note: --tier2-only skipped Tier 1 for {tier2_only_units} unit(s) "
+                f"({tier2_only_files} file(s)); indexed with Tier 2 tree-sitter\n"
+            )
 
         purge_sec = round(purge_sec, 6)
         upsert_sec = round(upsert_sec, 6)
