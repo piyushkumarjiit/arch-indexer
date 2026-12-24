@@ -1192,3 +1192,78 @@ def test_destructured_id_chained_call_and_empty_string_neq():
         ).status
         == AUTH_STATUS_PUBLIC
     )
+
+
+def test_value_returning_helper_under_express_and_default_destructuring():
+    """Plain value helpers under Express are not refusals; default/reassigned destructuring."""
+    rate_limit_src = """
+    export function guard(req, res, next) {
+      const limited = isRateLimited(req);
+      if (limited) return res.status(429).end();
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    export function isRateLimited(req) {
+      return req.ip === "1.2.3.4";
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"rl.ts": rate_limit_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    disabled_src = """
+    export function guard(req, res, next) {
+      const disabled = isAuthDisabled();
+      if (disabled) return next();
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    export function isAuthDisabled() {
+      return config.disableAuth;
+    }
+    """
+    res_dis = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"dis.ts": disabled_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_dis.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_dis.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    shorthand_default_src = """
+    export function guard(req, res, next) {
+      const { user = null } = req;
+      if (!user) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"sd.ts": shorthand_default_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    assign_destr_src = """
+    export function guard(req, res, next) {
+      let user;
+      ({ user } = req);
+      if (!user) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"ad.ts": assign_destr_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )

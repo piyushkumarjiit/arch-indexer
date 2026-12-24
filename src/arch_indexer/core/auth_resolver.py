@@ -351,6 +351,8 @@ class _TsAnalyzer:
             prop, target = None, None
             if c.type == "shorthand_property_identifier_pattern":
                 prop = target = self._txt(c).strip()
+            elif c.type == "object_assignment_pattern" and (left := _f(c, "left")):
+                prop = target = self._txt(left).strip()
             elif c.type == "pair_pattern" and (k := _f(c, "key")) and (v := _f(c, "value")):
                 prop = self._txt(k).strip().strip("\"'")
                 v_node = _f(v, "left") if v.type == "assignment_pattern" else v
@@ -420,8 +422,13 @@ class _TsAnalyzer:
 
     def _eval_expr(self, expr: Node, st: _PathState) -> list[_PR]:
         ns, expr = _clone(st), _unwrap_await(expr)
+        while expr.type == "parenthesized_expression" and (inner := _first(expr)):
+            expr = _unwrap_await(inner)
         if expr.type == "assignment_expression" and (lhs := _f(expr, "left")):
-            self._assign(self._txt(lhs), _f(expr, "right"), ns)
+            if lhs.type == "object_pattern":
+                self._assign_pattern(lhs, _f(expr, "right"), ns)
+            else:
+                self._assign(self._txt(lhs), _f(expr, "right"), ns)
             return [(None, ns, None)]
         if expr.type == "call_expression":
             fn = self._txt(_f(expr, "function")).strip()
@@ -528,7 +535,17 @@ class _TsAnalyzer:
         if expr.type == "arrow_function" and (body := _f(expr, "body")):
             return self._refusal_out(body, st)
         if expr.type == "statement_block":
-            outs = [r[2] or r[0] or r[1].sent or _CONT for r in self.eval_block(expr, [_clone(st)])]
+            if self.ctx.framework.fallthrough_reaches_handler:
+                res = self.eval_block(expr, [_clone(st)])
+            else:
+                ref_ctx = replace(
+                    self.ctx,
+                    framework=replace(self.ctx.framework, fallthrough_reaches_handler=True),
+                )
+                sub = _TsAnalyzer(self.src, self.fp, ref_ctx, self.depth)
+                res = sub.eval_block(expr, [_clone(st)])
+                self.reads_identity = self.reads_identity or sub.reads_identity
+            outs = [r[2] or r[0] or r[1].sent or _CONT for r in res]
             return outs if outs and any(o != _CONT for o in outs) else None
         if (so := self._resp_send(expr, st.sent)) is not None:
             return [so]
@@ -536,9 +553,18 @@ class _TsAnalyzer:
         if re.search(r"\b(NextResponse|Response)\b", txt):
             c = _status_code(txt)
             return [_REF_AUTH if c in {401, 403} else _STOP] if c else None
-        if expr.type == "call_expression" and (hs := self._helper(expr)) is not None:
-            self.reads_identity = self.reads_identity or hs[1]
-            return hs[0] if hs[0] and any(o != _CONT for o in hs[0]) else None
+        if expr.type == "call_expression":
+            ref_ctx = (
+                self.ctx
+                if self.ctx.framework.fallthrough_reaches_handler
+                else replace(
+                    self.ctx,
+                    framework=replace(self.ctx.framework, fallthrough_reaches_handler=True),
+                )
+            )
+            if (hs := self._helper(expr, ctx=ref_ctx)) is not None:
+                self.reads_identity = self.reads_identity or hs[1]
+                return hs[0] if hs[0] and any(o != _CONT for o in hs[0]) else None
         return None
 
     def _resp_send(self, expr: Node, prev_sent: str | None = None) -> str | None:
@@ -558,24 +584,29 @@ class _TsAnalyzer:
             return prev_sent if prev_sent is not None else _STOP
         return None
 
-    def _helper_detail(self, expr: Node) -> tuple[list[str], list[_PR] | None, bool] | None:
+    def _helper_detail(
+        self, expr: Node, ctx: _ResolveContext | None = None
+    ) -> tuple[list[str], list[_PR] | None, bool] | None:
+        use_ctx = ctx or self.ctx
         fn = self._txt(_f(expr, "function")).strip()
-        fw = self.ctx.framework
+        fw = use_ctx.framework
         if fn.split(".")[-1] in fw.next_names or fn.split(".", 1)[0] in fw.response_objects:
             return None
-        t = self.ctx.resolve_name(fn, self.fp)
+        t = use_ctx.resolve_name(fn, self.fp)
         if t is None or t.kind != "function":
             return None
         g = GuardRef(fn, self.fp, call_text=self._txt(expr))
-        if isinstance(self.ctx.reader, TypeScriptReader):
-            res, reads_id, fall = self.ctx.reader._analyze_ts(t, g, self.ctx, self.depth + 1)
+        if isinstance(use_ctx.reader, TypeScriptReader):
+            res, reads_id, fall = use_ctx.reader._analyze_ts(t, g, use_ctx, self.depth + 1)
             outs = [r[2] or r[0] or r[1].sent or fall for r in res] or [fall]
             return outs, res, reads_id
-        outs, reads_id = self.ctx.reader.analyze_function(t, g, self.ctx, self.depth + 1)
+        outs, reads_id = use_ctx.reader.analyze_function(t, g, use_ctx, self.depth + 1)
         return outs, None, reads_id
 
-    def _helper(self, expr: Node) -> tuple[list[str], bool] | None:
-        if (hd := self._helper_detail(expr)) is None:
+    def _helper(
+        self, expr: Node, ctx: _ResolveContext | None = None
+    ) -> tuple[list[str], bool] | None:
+        if (hd := self._helper_detail(expr, ctx=ctx)) is None:
             return None
         return hd[0], hd[2]
 
