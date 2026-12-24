@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.checks.ai_audit import _MUTATING_METHODS, _parse_auth_symbols
+from arch_indexer.core.auth_status import split_http_methods
 from arch_indexer.core.bundle import build_flows
 from arch_indexer.core.entrypoints import list_entrypoints
 
@@ -428,15 +429,20 @@ def _normalize_key_routes(
 
 
 def _normalize_emitted_routes(emitted_routes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            **e,
-            "_m": _norm_method(e.get("method")),
-            "_p": normalize_route_path(str(e.get("route_or_trigger") or e.get("path") or "")),
-            "_s": str(e.get("symbol_fqname") or e.get("handler_symbol") or ""),
-        }
-        for e in emitted_routes
-    ]
+    normalized: list[dict[str, Any]] = []
+    for e in emitted_routes:
+        path = normalize_route_path(str(e.get("route_or_trigger") or e.get("path") or ""))
+        handler = str(e.get("symbol_fqname") or e.get("handler_symbol") or "")
+        for method in split_http_methods(e.get("method")):
+            normalized.append(
+                {
+                    **e,
+                    "_m": method,
+                    "_p": path,
+                    "_s": handler,
+                }
+            )
+    return normalized
 
 
 def _method_path_matches(

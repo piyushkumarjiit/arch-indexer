@@ -19,6 +19,12 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import RefRole, classify_ast_node
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -406,6 +412,7 @@ class _NestBootstrapConfig:
     uri_versioning: bool | None = False
     version_prefix: str | None = "v"
     default_version: tuple[str | None, ...] = ("",)
+    has_global_guards: bool = False
 
 
 def _normalize_route_path(*parts: str) -> str:
@@ -481,6 +488,8 @@ _NEST_BOOTSTRAP_MARKERS = (
     b"registerAs",
     b"@nestjs/core",
     b"@nestjs/config",
+    b"APP_GUARD",
+    b"useGlobalGuards",
 )
 
 
@@ -602,8 +611,11 @@ def _extract_nestjs_bootstrap_config(
     uri_versioning: bool | None = False
     version_prefix: str | None = "v"
     default_version: tuple[str | None, ...] = ("",)
+    has_global_guards: bool = False
 
     for _rel_path, _module_name, source_bytes, tree in parsed_files:
+        if b"APP_GUARD" in source_bytes or b"useGlobalGuards" in source_bytes:
+            has_global_guards = True
         if b"setGlobalPrefix" not in source_bytes and b"enableVersioning" not in source_bytes:
             continue
         const_values: dict[str, str] = {}
@@ -713,6 +725,7 @@ def _extract_nestjs_bootstrap_config(
         uri_versioning=uri_versioning,
         version_prefix=version_prefix,
         default_version=default_version,
+        has_global_guards=has_global_guards,
     )
 
 
@@ -973,6 +986,15 @@ def _extract_nestjs_routes(
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
+                if auth_symbols:
+                    auth_status = AUTH_STATUS_PROTECTED
+                    auth_status_reason: str | None = None
+                elif bootstrap.has_global_guards:
+                    auth_status = AUTH_STATUS_NOT_DETERMINED
+                    auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
+                else:
+                    auth_status = AUTH_STATUS_PUBLIC
+                    auth_status_reason = None
 
                 eff_versions: list[str | None]
                 if method_versions is not None:
@@ -1011,6 +1033,8 @@ def _extract_nestjs_routes(
                                     "line": line,
                                     "symbol_fqname": fqname,
                                     "auth_symbols_json": auth_json,
+                                    "auth_status": auth_status,
+                                    "auth_status_reason": auth_status_reason,
                                 }
                             )
             else:

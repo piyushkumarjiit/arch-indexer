@@ -12,6 +12,11 @@ from typing import Any, Protocol
 
 import yaml
 
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+)
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 from arch_indexer.core.store import stash_superseded_entrypoints
@@ -641,6 +646,13 @@ class OpenAPIRouteSource:
                         activated = True
                     op_id = op.get("operationId") if isinstance(op.get("operationId"), str) else ""
                     auth_syms = _extract_operation_auth_symbols(doc, op, sec_schemes)
+                    raw_sec = op["security"] if "security" in op else doc.get("security")
+                    if auth_syms:
+                        auth_status = AUTH_STATUS_PROTECTED
+                    elif isinstance(raw_sec, list) and len(raw_sec) == 0:
+                        auth_status = AUTH_STATUS_PUBLIC
+                    else:
+                        auth_status = AUTH_STATUS_NOT_DETERMINED
                     spec_routes.append(
                         {
                             "kind": "http",
@@ -653,6 +665,8 @@ class OpenAPIRouteSource:
                             "block_end_line": None,
                             "symbol_fqname": sym_fq,
                             "auth_symbols_json": json.dumps(auth_syms),
+                            "auth_status": auth_status,
+                            "auth_status_reason": None,
                             "confidence": "exact" if sym_fq is not None else "heuristic",
                             "rule_id": "route_source:openapi",
                         }

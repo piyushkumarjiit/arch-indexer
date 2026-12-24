@@ -11,6 +11,13 @@ from typing import Any
 import tree_sitter_c_sharp as tscsharp
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_SETTING_DEPENDENT,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+    parse_auth_symbols,
+)
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
@@ -1101,9 +1108,28 @@ class CSharpPlugin(LanguagePlugin):
                 )
             )
 
+        unit_has_fallback_policy = any(
+            b"FallbackPolicy" in src
+            for rel_path, src, *_ in parsed_files
+            if not is_test_path(rel_path)
+        )
         infra_artifacts: list[dict[str, Any]] = []
         for ep in entrypoints:
-            if ep.pop("allow_anonymous", 0):
+            is_allow_anon = bool(ep.pop("allow_anonymous", 0))
+            if ep.get("kind") == "http":
+                if parse_auth_symbols(ep.get("auth_symbols_json")):
+                    ep["auth_status"] = AUTH_STATUS_PROTECTED
+                    ep["auth_status_reason"] = None
+                elif is_allow_anon:
+                    ep["auth_status"] = AUTH_STATUS_PUBLIC
+                    ep["auth_status_reason"] = None
+                elif unit_has_fallback_policy:
+                    ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                    ep["auth_status_reason"] = AUTH_REASON_SETTING_DEPENDENT
+                else:
+                    ep["auth_status"] = AUTH_STATUS_PUBLIC
+                    ep["auth_status_reason"] = None
+            if is_allow_anon:
                 infra_artifacts.append(
                     {
                         "kind": "allow_anonymous_route",

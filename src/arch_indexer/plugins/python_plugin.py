@@ -24,6 +24,12 @@ from arch_indexer.core.ast_roles import (
     classify_ast_node,
     collect_imported_packages,
 )
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -1357,6 +1363,8 @@ class _FunctionFacts:
     calls: list[str] = field(default_factory=list)
     # HTTP methods handled by a Django FBV (from @require_* decorators or request.method)
     http_methods: list[str] = field(default_factory=list)
+    # Whether the function reads headers, cookies, session, or 401/403 status codes
+    reads_auth_signals: bool = False
 
 
 @dataclass
@@ -1912,6 +1920,8 @@ def _gather_module_facts(
                             fn = f_curr.child_by_field_name("function")
                             if fn is not None and fn.type in ("identifier", "attribute"):
                                 fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                                if fn_txt.rsplit(".", 1)[-1] in ("Header", "Cookie"):
+                                    ffacts.reads_auth_signals = True
                                 if fn_txt and fn_txt not in seen_calls:
                                     seen_calls.add(fn_txt)
                                     ffacts.calls.append(fn_txt)
@@ -1932,6 +1942,28 @@ def _gather_module_facts(
                                                 ),
                                             )
                                         )
+                        elif f_curr.type == "attribute":
+                            attr_n = f_curr.child_by_field_name("attribute")
+                            if attr_n is not None and _get_node_text(attr_n, source_bytes) in (
+                                "headers",
+                                "cookies",
+                                "session",
+                                "HTTP_401_UNAUTHORIZED",
+                                "HTTP_403_FORBIDDEN",
+                            ):
+                                ffacts.reads_auth_signals = True
+                        elif (
+                            f_curr.type == "integer"
+                            and _get_node_text(f_curr, source_bytes)
+                            in (
+                                "401",
+                                "403",
+                            )
+                            or f_curr.type == "identifier"
+                            and _get_node_text(f_curr, source_bytes)
+                            in ("HTTP_401_UNAUTHORIZED", "HTTP_403_FORBIDDEN")
+                        ):
+                            ffacts.reads_auth_signals = True
                         f_stack.extend(f_curr.children)
                     facts.functions.setdefault(fn_name, ffacts)
         elif node.type == "class_definition" and module_level:
@@ -3001,6 +3033,39 @@ class _Resolver:
         if result or not path:
             self.auth_cache[key] = result
         return result
+
+    def classify_fastapi_dependency(
+        self,
+        module: str,
+        text: str,
+        path: frozenset[tuple[str, str]] = frozenset(),
+    ) -> str | None:
+        """Return ``None`` if a FastAPI dependency is proven non-login, else a reason."""
+        if not text:
+            return None
+        if "(" in text:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        target = self.resolve(module, text)
+        if target is None:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        if target[0] == "external":
+            if target[1].rsplit(".", 1)[-1] == "OAuth2PasswordRequestForm":
+                return None
+            return AUTH_REASON_UNRESOLVED_GUARD
+        if target[0] != "internal":
+            return AUTH_REASON_UNRESOLVED_GUARD
+        key = (target[1], target[2])
+        if key in path:
+            return None
+        facts = self.facts(target[1])
+        function = facts.functions.get(target[2]) if facts is not None else None
+        if function is None or function.reads_auth_signals:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        for _marker, dep, where in self.function_dependencies(target[1], function):
+            sub_reason = self.classify_fastapi_dependency(where, dep, path | {key})
+            if sub_reason is not None:
+                return sub_reason
+        return None
 
     @staticmethod
     def fqname(target: _Target | None, fallback: str) -> str:
@@ -4323,6 +4388,36 @@ class PythonPlugin(LanguagePlugin):
             if route_key in seen_routes:
                 continue
             seen_routes.add(route_key)
+            auth_status: str | None = None
+            auth_status_reason: str | None = None
+            if auth_symbols:
+                auth_status = AUTH_STATUS_PROTECTED
+            elif recv_kind == "fastapi":
+                handler_facts = resolver.facts(module_name)
+                rel_fn = (
+                    func_fqname[len(module_name) + 1 :]
+                    if func_fqname.startswith(f"{module_name}.")
+                    else func_name
+                )
+                h_fn = handler_facts.functions.get(rel_fn) if handler_facts is not None else None
+                reason: str | None = (
+                    AUTH_REASON_UNRESOLVED_GUARD
+                    if (h_fn is not None and h_fn.reads_auth_signals)
+                    else None
+                )
+                if reason is None:
+                    all_deps = [(text, where) for _m, text, where, _a in found] + [
+                        (text, where) for _m, text, where in router_deps
+                    ]
+                    for dep_text, dep_where in all_deps:
+                        reason = resolver.classify_fastapi_dependency(dep_where, dep_text)
+                        if reason is not None:
+                            break
+                if reason is not None:
+                    auth_status = AUTH_STATUS_NOT_DETERMINED
+                    auth_status_reason = reason
+                else:
+                    auth_status = AUTH_STATUS_PUBLIC
             entries.append(
                 {
                     "kind": "http",
@@ -4333,6 +4428,8 @@ class PythonPlugin(LanguagePlugin):
                     "line": func_node.start_point[0] + 1,
                     "symbol_fqname": func_fqname,
                     "auth_symbols_json": json.dumps(auth_symbols),
+                    "auth_status": auth_status,
+                    "auth_status_reason": auth_status_reason,
                 }
             )
         return entries

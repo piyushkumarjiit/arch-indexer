@@ -28,6 +28,7 @@ from arch_indexer.callgraph import (
     resolve_enclosing_symbol,
 )
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
+from arch_indexer.core.auth_status import resolve_route_auth_status
 from arch_indexer.core.entrypoints import (
     count_entrypoints_in_files,
     get_entrypoint,
@@ -267,6 +268,7 @@ def _entrypoint_dict(
         "symbol_line": symbol_line if symbol_line is not None else row["line"],
         "symbol_fqname": row["symbol_fqname"],
         "auth_symbols": _json_list(row["auth_symbols_json"]),
+        "login_status": resolve_route_auth_status(row),
         "module": module,
     }
 

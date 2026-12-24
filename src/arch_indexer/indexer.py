@@ -1736,6 +1736,8 @@ def run_index(
                         "block_end_line": ep.get("block_end_line"),
                         "symbol_fqname": ep.get("symbol_fqname"),
                         "auth_symbols_json": ep.get("auth_symbols_json", "[]"),
+                        "auth_status": ep.get("auth_status"),
+                        "auth_status_reason": ep.get("auth_status_reason"),
                         "confidence": ep.get("confidence", "exact"),
                         "rule_id": ep.get("rule_id"),
                     }

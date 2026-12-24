@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.core.auth_status import resolve_route_auth_status
 from arch_indexer.core.boundaries import (  # noqa: F401
     _CALL_ONLY_BOUNDARY_SUFFIXES,
     _boundary_id,
@@ -636,6 +637,8 @@ def _entrypoint_nodes(
         auth = _parse_json_list(row["auth_symbols_json"])
         if auth:
             metadata["auth"] = auth
+        if kind == "http":
+            metadata["login_status"] = resolve_route_auth_status(row)
 
         nodes.append(
             {

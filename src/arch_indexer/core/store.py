@@ -170,6 +170,8 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
             "block_end_line",
             "confidence",
             "rule_id",
+            "auth_status",
+            "auth_status_reason",
         ),
         required_columns=frozenset({"kind", "name", "route_or_trigger", "file_path", "line"}),
         upsert_mode="insert",
@@ -460,7 +462,9 @@ CREATE TABLE IF NOT EXISTS entrypoints (
     col INTEGER,
     block_end_line INTEGER,
     confidence TEXT,
-    rule_id TEXT
+    rule_id TEXT,
+    auth_status TEXT,
+    auth_status_reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS infra_artifacts (
@@ -713,6 +717,10 @@ class IndexStore:
         additions = {
             "files": [("ecosystem", "TEXT")],
             "references": [("ref_role", "TEXT")],
+            "entrypoints": [
+                ("auth_status", "TEXT"),
+                ("auth_status_reason", "TEXT"),
+            ],
             "unresolved_refs": [
                 ("ref_kind", "TEXT"),
                 ("ref_role", "TEXT"),
@@ -1196,10 +1204,20 @@ class IndexStore:
 
     def get_entrypoint_records(self) -> list[dict[str, Any]]:
         """Return every entrypoint in deterministic file/line order."""
+        present = {
+            row[1] for row in self.conn.execute('PRAGMA table_info("entrypoints")').fetchall()
+        }
+        status_sql = "auth_status" if "auth_status" in present else "NULL AS auth_status"
+        reason_sql = (
+            "auth_status_reason"
+            if "auth_status_reason" in present
+            else "NULL AS auth_status_reason"
+        )
         return self.query_dicts(
-            """
+            f"""
             SELECT kind, name, method, route_or_trigger, file_path, line, symbol_fqname,
-                   auth_symbols_json, col, block_end_line, confidence, rule_id
+                   auth_symbols_json, col, block_end_line, confidence, rule_id,
+                   {status_sql}, {reason_sql}
             FROM entrypoints
             ORDER BY file_path, line, kind, name
             """

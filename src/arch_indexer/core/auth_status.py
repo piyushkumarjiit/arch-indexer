@@ -1,0 +1,129 @@
+"""Canonical route login status values, combining rules, and row reader."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+AUTH_STATUS_PROTECTED = "protected"
+AUTH_STATUS_OPTIONAL = "optional"
+AUTH_STATUS_PUBLIC = "public"
+AUTH_STATUS_NOT_DETERMINED = "not_determined"
+
+VALID_AUTH_STATUSES: frozenset[str] = frozenset(
+    {
+        AUTH_STATUS_PROTECTED,
+        AUTH_STATUS_OPTIONAL,
+        AUTH_STATUS_PUBLIC,
+        AUTH_STATUS_NOT_DETERMINED,
+    }
+)
+
+AUTH_REASON_FRAMEWORK_NOT_READ = "framework_not_read"
+AUTH_REASON_UNRESOLVED_GUARD = "unresolved_guard"
+AUTH_REASON_SETTING_DEPENDENT = "setting_dependent"
+
+VALID_AUTH_STATUS_REASONS: frozenset[str] = frozenset(
+    {
+        AUTH_REASON_FRAMEWORK_NOT_READ,
+        AUTH_REASON_UNRESOLVED_GUARD,
+        AUTH_REASON_SETTING_DEPENDENT,
+    }
+)
+
+_STATUS_RANK: dict[str, int] = {
+    AUTH_STATUS_PUBLIC: 0,
+    AUTH_STATUS_OPTIONAL: 1,
+    AUTH_STATUS_NOT_DETERMINED: 2,
+    AUTH_STATUS_PROTECTED: 3,
+}
+
+
+def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    """Return whether ``column`` exists on ``table`` without modifying the database."""
+    return any(r[1] == column for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall())
+
+
+def parse_auth_symbols(raw: Any) -> list[str]:
+    """Parse ``auth_symbols_json`` (or a sequence) into a list of non-empty strings."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(s) for s in raw if isinstance(s, str) and s.strip()]
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(s) for s in parsed if isinstance(s, str) and s.strip()]
+
+
+def split_http_methods(method: str | None) -> list[str]:
+    """Split a possibly combined HTTP method string (e.g. ``GET,POST``) into upper tokens."""
+    raw = (method or "").strip().upper()
+    if not raw or raw in {"*", "ALL", "ANY"}:
+        return ["ANY"]
+    parts = [
+        "ANY" if part.strip() in {"*", "ALL", "ANY", ""} else part.strip()
+        for part in raw.split(",")
+        if part.strip()
+    ]
+    return list(dict.fromkeys(parts)) or ["ANY"]
+
+
+def combine_auth_statuses(statuses: Iterable[str | None]) -> str:
+    """Combine multiple guard statuses: protected > not_determined > optional > public."""
+    best: str | None = None
+    best_rank = -1
+    for status in statuses:
+        if status not in _STATUS_RANK:
+            continue
+        rank = _STATUS_RANK[status]
+        if rank > best_rank:
+            best = status
+            best_rank = rank
+    return best if best is not None else AUTH_STATUS_NOT_DETERMINED
+
+
+def combine_auth_status_pairs(
+    pairs: Iterable[tuple[str | None, str | None]],
+) -> tuple[str, str | None]:
+    """Combine ``(status, reason)`` pairs using the canonical status precedence."""
+    pair_list = list(pairs)
+    combined = combine_auth_statuses(status for status, _ in pair_list)
+    if combined != AUTH_STATUS_NOT_DETERMINED:
+        return combined, None
+    for status, reason in pair_list:
+        if status == AUTH_STATUS_NOT_DETERMINED and reason in VALID_AUTH_STATUS_REASONS:
+            return combined, reason
+    return combined, None
+
+
+def resolve_route_auth_status(
+    row: Mapping[str, Any],
+    *,
+    allow_anonymous_routes: set[tuple[str, str, str]] | None = None,
+) -> str:
+    """Return canonical login status for an entrypoint row or dict."""
+    if parse_auth_symbols(row.get("auth_symbols_json") or row.get("auth_symbols")):
+        return AUTH_STATUS_PROTECTED
+
+    stored = row.get("auth_status")
+    if isinstance(stored, str) and stored in VALID_AUTH_STATUSES:
+        return stored
+
+    if allow_anonymous_routes:
+        fp = str(row.get("file_path") or "")
+        route = str(row.get("route_or_trigger") or "")
+        raw_method = str(row.get("method") or "").strip().upper()
+        if (fp, raw_method, route) in allow_anonymous_routes:
+            return AUTH_STATUS_PUBLIC
+        if any((fp, m, route) in allow_anonymous_routes for m in split_http_methods(raw_method)):
+            return AUTH_STATUS_PUBLIC
+
+    return AUTH_STATUS_NOT_DETERMINED
