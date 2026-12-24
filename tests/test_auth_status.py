@@ -598,7 +598,8 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
     )
     run_index(cs_repo, cache_dir=cs_cache, offline=True)
     with IndexStore.from_repo(cs_repo, cache_dir_override=cs_cache) as s:
-        eps = s.get_entrypoint_records()
+        # Top-level Program.cs also yields a pre-existing ``main`` entrypoint.
+        eps = [e for e in s.get_entrypoint_records() if e["kind"] == "http"]
         assert len(eps) == 1
         assert eps[0]["auth_status"] == "not_determined"
 
@@ -609,7 +610,8 @@ def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> Non
     )
     run_index(cs_repo, cache_dir=cs_cache, offline=True)
     with IndexStore.from_repo(cs_repo, cache_dir_override=cs_cache) as s:
-        eps = s.get_entrypoint_records()
+        # Top-level Program.cs also yields a pre-existing ``main`` entrypoint.
+        eps = [e for e in s.get_entrypoint_records() if e["kind"] == "http"]
         assert len(eps) == 1
         assert eps[0]["auth_status"] == "public"
 
