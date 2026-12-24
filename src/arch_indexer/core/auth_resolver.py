@@ -542,7 +542,7 @@ class _TsAnalyzer:
                     [_Path(ns)] if mode == "stmt" else [_Path(ns, ret=ns.sent, val_kind="refusal")]
                 )
             ns.sent = _CONT
-            return [_Path(ns)] if mode == "stmt" else [_Path(ns, ret=_CONT)]
+            return [_Path(ns, ret=_CONT)]
         if fn == "abort" or fn.endswith(".abort"):
             ao = _REF_AUTH if _status_code(self._txt(expr)) in {401, 403} else _STOP
             return (
@@ -573,7 +573,7 @@ class _TsAnalyzer:
             if hp.thrown:
                 out.append(_Path(ns, thrown=hp.thrown))
             elif mode == "stmt":
-                out.append(_Path(ns))
+                out.append(_Path(ns, ret=_CONT) if hp.state.sent == _CONT else _Path(ns))
             else:
                 if mode == "val" and rid and not any_ref and hp.val_kind in {"", "falsy"}:
                     vk = "id"

@@ -2048,3 +2048,60 @@ def test_option_prop_assigned_to_local_var_ar028():
         ).status
         == AUTH_STATUS_PROTECTED
     )
+
+
+def test_stmt_next_no_args_terminates_path_ar029():
+    """Statement next() (direct or via helper) terminates the block path before trailing 401."""
+    setting_next_src = """
+    export function apiAuth(req, res, next) {
+      if (settings.disableAuth) {
+        next();
+      }
+      if (!req.headers.authorization) return res.status(401).end();
+      next();
+    }
+    """
+    res_sn = resolve_guards(
+        [GuardRef(name="apiAuth", file_path="routes.ts")],
+        resolve_name=_make_resolver({"sn.ts": setting_next_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_sn.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_sn.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    id_next_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        next();
+      }
+      return res.status(401).end();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"in.ts": id_next_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_OPTIONAL
+    )
+
+    helper_next_src = """
+    function allowThrough(req, res, next) {
+      next();
+    }
+    export function guard(req, res, next) {
+      if (settings.disableAuth) {
+        allowThrough(req, res, next);
+      }
+      if (!req.headers.authorization) return res.status(401).end();
+      next();
+    }
+    """
+    res_hn = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"hn.ts": helper_next_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_hn.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_hn.reason == AUTH_REASON_SETTING_DEPENDENT
