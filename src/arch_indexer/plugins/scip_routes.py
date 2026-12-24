@@ -15,6 +15,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_PROTECTED,
+    combine_auth_status_pairs,
+)
+
 _ROUTE_KINDS = frozenset({"http", "http_route", "websocket", "graphql", "rpc"})
 _INHERIT_KINDS = frozenset({"implements", "extends", "overrides"})
 _SEP_CHARS = (".", "#", "::")
@@ -247,10 +252,28 @@ def _propagate_inherited_routes(
             route_key = (impl_fq, ep.get("method"), ep.get("route_or_trigger", ""))
             existing_idx = by_sym_and_route.get(route_key)
             if existing_idx is not None:
+                existing_ep = result[existing_idx]
                 if base_auth:
-                    existing_ep = result[existing_idx]
                     merged = _merge_auth(_parse_auth(existing_ep), base_auth)
                     existing_ep["auth_symbols_json"] = json.dumps(merged)
+                if existing_ep.get("auth_status") or ep.get("auth_status") or base_auth:
+                    existing_auth = _parse_auth(existing_ep)
+                    st, rsn = combine_auth_status_pairs(
+                        [
+                            (
+                                AUTH_STATUS_PROTECTED if base_auth else ep.get("auth_status"),
+                                ep.get("auth_status_reason"),
+                            ),
+                            (
+                                AUTH_STATUS_PROTECTED
+                                if existing_auth
+                                else existing_ep.get("auth_status"),
+                                existing_ep.get("auth_status_reason"),
+                            ),
+                        ]
+                    )
+                    existing_ep["auth_status"] = st
+                    existing_ep["auth_status_reason"] = rsn
                 continue
 
             dkey = (
@@ -271,6 +294,8 @@ def _propagate_inherited_routes(
                 "line": impl_sym["start_line"],
                 "symbol_fqname": impl_fq,
                 "auth_symbols_json": json.dumps(base_auth),
+                "auth_status": (AUTH_STATUS_PROTECTED if base_auth else ep.get("auth_status")),
+                "auth_status_reason": None if base_auth else ep.get("auth_status_reason"),
                 "confidence": "exact",
                 "rule_id": "scip:inherited_route",
             }

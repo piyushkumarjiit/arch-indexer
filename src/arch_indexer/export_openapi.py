@@ -192,12 +192,18 @@ def _build_operation(
         op["parameters"] = parameters
 
     auth_symbols = [str(s) for s in (item.get("auth_symbols") or ()) if s]
+    login_status = item.get("login_status")
     if auth_symbols:
         slugs = sorted({symbol_to_slug[s] for s in auth_symbols if s in symbol_to_slug})
         if slugs:
             op["security"] = [{slug: []} for slug in slugs]
+    elif login_status == "public":
+        op["security"] = []
 
     op["responses"] = {"200": {"description": "Discovered response"}}
+
+    if login_status:
+        op["x-arch-login-status"] = str(login_status)
 
     if item.get("unprotected_mutating"):
         op["x-arch-unprotected-mutating"] = True

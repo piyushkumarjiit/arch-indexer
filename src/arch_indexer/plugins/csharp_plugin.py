@@ -11,6 +11,13 @@ from typing import Any
 import tree_sitter_c_sharp as tscsharp
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_SETTING_DEPENDENT,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+    parse_auth_symbols,
+)
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
@@ -313,23 +320,38 @@ class CSharpPlugin(LanguagePlugin):
             return changed_rels
         changed_ns: set[str] = set()
         deleted_dirs: set[str] = set()
+        any_cs_changed = any(rel.endswith(".cs") for rel in changed_rels)
+        changed_startup_or_fallback = False
         for rel in changed_rels:
             p = path_by_rel.get(rel)
             if p is None or not p.is_file():
                 deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                if rel.endswith(".cs"):
+                    changed_startup_or_fallback = True
                 continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                if rel.endswith(".cs"):
+                    changed_startup_or_fallback = True
                 continue
             changed_ns.update(_NS_SCAN_RE.findall(text))
-        if not changed_ns and not deleted_dirs:
+            if rel.endswith(".cs") and (
+                PurePosixPath(rel).name.lower() in ("program.cs", "startup.cs")
+                or "FallbackPolicy" in text
+                or "AddAuthorization" in text
+            ):
+                changed_startup_or_fallback = True
+        if not changed_ns and not deleted_dirs and not any_cs_changed:
             return changed_rels
 
         widened = set(changed_rels)
         for rel, p in path_by_rel.items():
             if rel in widened or not rel.endswith(".cs") or not p.is_file():
+                continue
+            if changed_startup_or_fallback:
+                widened.add(rel)
                 continue
             if PurePosixPath(rel).parent.as_posix() in deleted_dirs:
                 widened.add(rel)
@@ -337,6 +359,9 @@ class CSharpPlugin(LanguagePlugin):
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
+                continue
+            if "FallbackPolicy" in text:
+                widened.add(rel)
                 continue
             file_ns = set(_NS_SCAN_RE.findall(text))
             file_usings = set(_USING_SCAN_RE.findall(text))
@@ -1101,9 +1126,28 @@ class CSharpPlugin(LanguagePlugin):
                 )
             )
 
+        unit_has_fallback_policy = any(
+            b"FallbackPolicy" in src
+            for rel_path, src, *_ in parsed_files
+            if not is_test_path(rel_path)
+        )
         infra_artifacts: list[dict[str, Any]] = []
         for ep in entrypoints:
-            if ep.pop("allow_anonymous", 0):
+            is_allow_anon = bool(ep.pop("allow_anonymous", 0))
+            if ep.get("kind") == "http":
+                if parse_auth_symbols(ep.get("auth_symbols_json")):
+                    ep["auth_status"] = AUTH_STATUS_PROTECTED
+                    ep["auth_status_reason"] = None
+                elif is_allow_anon:
+                    ep["auth_status"] = AUTH_STATUS_PUBLIC
+                    ep["auth_status_reason"] = None
+                elif unit_has_fallback_policy:
+                    ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                    ep["auth_status_reason"] = AUTH_REASON_SETTING_DEPENDENT
+                else:
+                    ep["auth_status"] = AUTH_STATUS_PUBLIC
+                    ep["auth_status_reason"] = None
+            if is_allow_anon:
                 infra_artifacts.append(
                     {
                         "kind": "allow_anonymous_route",

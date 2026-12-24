@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
+from arch_indexer.core.auth_status import load_allow_anonymous_routes, resolve_route_auth_status
 from arch_indexer.core.boundaries import (  # noqa: F401
     _CALL_ONLY_BOUNDARY_SUFFIXES,
     _boundary_id,
@@ -594,6 +595,7 @@ def _entrypoint_nodes(
     entrypoint_rows: list[dict[str, Any]],
     module_by_file: dict[str, str],
     tier_by_file: dict[str, str],
+    allow_anonymous_routes: set[tuple[str, str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """Build stable entrypoint nodes and a handler-symbol to node-ids map."""
     nodes: list[dict[str, Any]] = []
@@ -636,6 +638,10 @@ def _entrypoint_nodes(
         auth = _parse_json_list(row["auth_symbols_json"])
         if auth:
             metadata["auth"] = auth
+        if kind == "http":
+            metadata["login_status"] = resolve_route_auth_status(
+                row, allow_anonymous_routes=allow_anonymous_routes
+            )
 
         nodes.append(
             {
@@ -2313,8 +2319,12 @@ def build_graph(
         for ep in entrypoint_rows
         if ep.get("kind") != "api_call" or _is_frontend_api_call(ep, non_frontend_files)
     ]
+    allow_anon_routes = load_allow_anonymous_routes(store.conn)
     entrypoint_nodes, handler_to_nodes = _entrypoint_nodes(
-        entrypoint_rows, module_by_file, tier_by_file
+        entrypoint_rows,
+        module_by_file,
+        tier_by_file,
+        allow_anonymous_routes=allow_anon_routes,
     )
     module_owner_files = {
         row["file_path"] for row in entrypoint_rows if row["kind"] in _MODULE_OWNER_KINDS

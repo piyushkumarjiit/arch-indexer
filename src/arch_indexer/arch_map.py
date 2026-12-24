@@ -9,6 +9,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    has_column,
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+)
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.query import QueryError, staleness_warning
 
@@ -31,21 +37,21 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _parse_auth_badge(raw_json: str | None) -> str:
-    if not raw_json:
-        return "[public]"
-    try:
-        parsed = json.loads(raw_json)
-    except (TypeError, ValueError):
-        return "[public]"
-    if not isinstance(parsed, list):
-        return "[public]"
-    syms = sorted({str(s).strip() for s in parsed if isinstance(s, str) and s.strip()})
-    if not syms:
-        return "[public]"
-    if len(syms) <= 2:
-        return f"[auth:{','.join(syms)}]"
-    return f"[auth:{syms[0]},+{len(syms) - 1}]"
+def _parse_auth_badge(
+    raw_json: str | None, *, login_status: str = AUTH_STATUS_NOT_DETERMINED
+) -> str:
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            syms = sorted({str(s).strip() for s in parsed if isinstance(s, str) and s.strip()})
+            if syms:
+                if len(syms) <= 2:
+                    return f"[auth:{','.join(syms)}]"
+                return f"[auth:{syms[0]},+{len(syms) - 1}]"
+    return f"[{login_status}]"
 
 
 def _strip_mod_prefix(mod_id: str) -> str:
@@ -230,11 +236,16 @@ def build_arch_map(
         else:
             treesitter_files += 1
 
+    has_status = has_column(conn, "entrypoints", "auth_status")
+    has_reason = has_column(conn, "entrypoints", "auth_status_reason")
+    status_col = "auth_status" if has_status else "NULL AS auth_status"
+    reason_col = "auth_status_reason" if has_reason else "NULL AS auth_status_reason"
     ep_rows = conn.execute(
-        "SELECT id, kind, name, method, route_or_trigger, file_path, line, "
-        "symbol_fqname, auth_symbols_json "
-        "FROM entrypoints ORDER BY route_or_trigger, method, file_path, line, id"
+        f"SELECT id, kind, name, method, route_or_trigger, file_path, line, "
+        f"symbol_fqname, auth_symbols_json, {status_col}, {reason_col} "
+        f"FROM entrypoints ORDER BY route_or_trigger, method, file_path, line, id"
     ).fetchall()
+    allow_anon_routes = load_allow_anonymous_routes(conn)
     mod_eps: dict[str, list[dict[str, Any]]] = {}
     total_eps = 0
     for row in ep_rows:
@@ -244,10 +255,13 @@ def build_arch_map(
         mod_id = file_to_mod.get(fp) or (fp.split("/", 1)[0] if "/" in fp else "root")
         mod_files.setdefault(mod_id, [])
         method = str(row["method"] or row["kind"] or "EP").upper()
+        login_status = resolve_route_auth_status(
+            dict(row), allow_anonymous_routes=allow_anon_routes
+        )
         ep_item = {
             "method": method,
             "route_or_trigger": str(row["route_or_trigger"] or row["name"] or ""),
-            "auth_badge": _parse_auth_badge(row["auth_symbols_json"]),
+            "auth_badge": _parse_auth_badge(row["auth_symbols_json"], login_status=login_status),
             "file_path": fp,
             "line": int(row["line"] or 1),
         }

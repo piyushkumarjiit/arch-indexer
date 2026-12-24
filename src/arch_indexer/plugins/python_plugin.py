@@ -24,6 +24,12 @@ from arch_indexer.core.ast_roles import (
     classify_ast_node,
     collect_imported_packages,
 )
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -1340,8 +1346,44 @@ def _function_dependencies(
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """A function's signature ``(marker, dependency)`` pairs and annotation names."""
     params = func_node.child_by_field_name("parameters")
-    direct = [(marker, text) for marker, text, _ in _dependency_calls(params, source_bytes) if text]
+    direct = [(marker, text) for marker, text, _ in _dependency_calls(params, source_bytes)]
     return direct, [name for name, _ in _annotation_names(params, source_bytes)]
+
+
+def _is_auth_signal_node(node: Node, source_bytes: bytes) -> bool:
+    """Return whether ``node`` itself reads headers/cookies/session or checks 401/403."""
+    if node.type == "call":
+        fn = node.child_by_field_name("function")
+        if fn is not None and fn.type in ("identifier", "attribute"):
+            fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+            return fn_txt.rsplit(".", 1)[-1] in ("Header", "Cookie")
+        return False
+    if node.type == "attribute":
+        attr_n = node.child_by_field_name("attribute")
+        return attr_n is not None and _get_node_text(attr_n, source_bytes) in (
+            "headers",
+            "cookies",
+            "session",
+            "HTTP_401_UNAUTHORIZED",
+            "HTTP_403_FORBIDDEN",
+        )
+    return (
+        node.type == "integer"
+        and _get_node_text(node, source_bytes) in ("401", "403")
+        or node.type == "identifier"
+        and _get_node_text(node, source_bytes) in ("HTTP_401_UNAUTHORIZED", "HTTP_403_FORBIDDEN")
+    )
+
+
+def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
+    """Return whether any node under ``root`` reads auth-related request signals or 401/403."""
+    stack = [root]
+    while stack:
+        curr = stack.pop()
+        if _is_auth_signal_node(curr, source_bytes):
+            return True
+        stack.extend(curr.children)
+    return False
 
 
 @dataclass
@@ -1357,6 +1399,8 @@ class _FunctionFacts:
     calls: list[str] = field(default_factory=list)
     # HTTP methods handled by a Django FBV (from @require_* decorators or request.method)
     http_methods: list[str] = field(default_factory=list)
+    # Whether the function reads headers, cookies, session, or 401/403 status codes
+    reads_auth_signals: bool = False
 
 
 @dataclass
@@ -1640,7 +1684,7 @@ def _record_router_init_facts(
                     prefix_map.setdefault(key, f"/{ns_name.lstrip('/')}")
     deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
     if deps_val is not None:
-        deps = [(m, t) for m, t, _ in _dependency_calls(deps_val, source_bytes) if t]
+        deps = [(m, t) for m, t, _ in _dependency_calls(deps_val, source_bytes)]
         if deps:
             deps_map.setdefault(key, deps)
 
@@ -1678,7 +1722,6 @@ def _gather_module_facts(
                         deps = [
                             (marker, text)
                             for marker, text, _ in _dependency_calls(right, source_bytes)
-                            if text
                         ]
                         if deps:
                             facts.aliases.setdefault(name, deps)
@@ -1908,6 +1951,8 @@ def _gather_module_facts(
                     f_stack = [node]
                     while f_stack:
                         f_curr = f_stack.pop()
+                        if _is_auth_signal_node(f_curr, source_bytes):
+                            ffacts.reads_auth_signals = True
                         if f_curr.type == "call":
                             fn = f_curr.child_by_field_name("function")
                             if fn is not None and fn.type in ("identifier", "attribute"):
@@ -3001,6 +3046,39 @@ class _Resolver:
         if result or not path:
             self.auth_cache[key] = result
         return result
+
+    def classify_fastapi_dependency(
+        self,
+        module: str,
+        text: str,
+        path: frozenset[tuple[str, str]] = frozenset(),
+    ) -> str | None:
+        """Return ``None`` if a FastAPI dependency is proven non-login, else a reason."""
+        if not text:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        if "(" in text:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        target = self.resolve(module, text)
+        if target is None:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        if target[0] == "external":
+            if target[1].rsplit(".", 1)[-1] == "OAuth2PasswordRequestForm":
+                return None
+            return AUTH_REASON_UNRESOLVED_GUARD
+        if target[0] != "internal":
+            return AUTH_REASON_UNRESOLVED_GUARD
+        key = (target[1], target[2])
+        if key in path:
+            return None
+        facts = self.facts(target[1])
+        function = facts.functions.get(target[2]) if facts is not None else None
+        if function is None or function.reads_auth_signals:
+            return AUTH_REASON_UNRESOLVED_GUARD
+        for _marker, dep, where in self.function_dependencies(target[1], function):
+            sub_reason = self.classify_fastapi_dependency(where, dep, path | {key})
+            if sub_reason is not None:
+                return sub_reason
+        return None
 
     @staticmethod
     def fqname(target: _Target | None, fallback: str) -> str:
@@ -4274,11 +4352,11 @@ class PythonPlugin(LanguagePlugin):
         # Each direct dependency is persisted as a ``call`` reference; auth is resolved.
         base_auth_symbols: list[str] = []
         params = func_node.child_by_field_name("parameters")
+        raw_deps = _dependency_calls(call_node, source_bytes) + _dependency_calls(
+            params, source_bytes
+        )
         found: list[tuple[str, str, str, Node]] = [
-            (marker, text, module_name, node)
-            for marker, text, node in _dependency_calls(call_node, source_bytes)
-            + _dependency_calls(params, source_bytes)
-            if text
+            (marker, text, module_name, node) for marker, text, node in raw_deps if text
         ]
         for name, name_node in _annotation_names(params, source_bytes):
             found.extend(
@@ -4286,6 +4364,8 @@ class PythonPlugin(LanguagePlugin):
                 for marker, text, where in resolver.alias_dependencies(module_name, name)
             )
         for marker, text, where, anchor in found:
+            if not text:
+                continue
             symbol_fqname = resolver.resolve_dependency_fqname(where, text)
             ref_key = (anchor.start_point[0], anchor.start_point[1], symbol_fqname)
             if ref_key not in dependency_refs:
@@ -4313,8 +4393,10 @@ class PythonPlugin(LanguagePlugin):
             auth_symbols = list(base_auth_symbols)
             for marker, text, where in router_deps:
                 if (
-                    marker == "Security" or resolver.is_auth_dependency(where, text)
-                ) and text not in auth_symbols:
+                    text
+                    and (marker == "Security" or resolver.is_auth_dependency(where, text))
+                    and text not in auth_symbols
+                ):
                     auth_symbols.append(text)
             if has_login_required and "login_required" not in auth_symbols:
                 auth_symbols.append("login_required")
@@ -4323,6 +4405,39 @@ class PythonPlugin(LanguagePlugin):
             if route_key in seen_routes:
                 continue
             seen_routes.add(route_key)
+            auth_status: str | None = None
+            auth_status_reason: str | None = None
+            if auth_symbols:
+                auth_status = AUTH_STATUS_PROTECTED
+            elif recv_kind == "fastapi":
+                handler_facts = resolver.facts(module_name)
+                rel_fn = (
+                    func_fqname[len(module_name) + 1 :]
+                    if func_fqname.startswith(f"{module_name}.")
+                    else func_name
+                )
+                h_fn = handler_facts.functions.get(rel_fn) if handler_facts is not None else None
+                reads_signals = (
+                    h_fn.reads_auth_signals
+                    if h_fn is not None
+                    else _node_reads_auth_signals(func_node, source_bytes)
+                )
+                reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if reads_signals else None
+                if reason is None:
+                    all_deps = (
+                        [(text, where) for _m, text, where, _a in found]
+                        + [(text, module_name) for _m, text, _n in raw_deps if not text]
+                        + [(text, where) for _m, text, where in router_deps]
+                    )
+                    for dep_text, dep_where in all_deps:
+                        reason = resolver.classify_fastapi_dependency(dep_where, dep_text)
+                        if reason is not None:
+                            break
+                if reason is not None:
+                    auth_status = AUTH_STATUS_NOT_DETERMINED
+                    auth_status_reason = reason
+                else:
+                    auth_status = AUTH_STATUS_PUBLIC
             entries.append(
                 {
                     "kind": "http",
@@ -4333,6 +4448,8 @@ class PythonPlugin(LanguagePlugin):
                     "line": func_node.start_point[0] + 1,
                     "symbol_fqname": func_fqname,
                     "auth_symbols_json": json.dumps(auth_symbols),
+                    "auth_status": auth_status,
+                    "auth_status_reason": auth_status_reason,
                 }
             )
         return entries
@@ -4475,20 +4592,19 @@ class PythonPlugin(LanguagePlugin):
         deps_val = _get_call_kwarg(call, source_bytes, ("dependencies",))
         if deps_val is not None:
             for m, t, n in _dependency_calls(deps_val, source_bytes):
-                if t:
-                    mount_deps.append((m, t, module_name))
-                    if record_ref:
-                        sym_fq = resolver.resolve_dependency_fqname(module_name, t)
-                        references.append(
-                            {
-                                "symbol_fqname": sym_fq,
-                                "file_path": rel_path,
-                                "line": n.start_point[0] + 1,
-                                "col": n.start_point[1],
-                                "ref_kind": "call",
-                                "ref_role": _python_ref_role(n, source_bytes),
-                            }
-                        )
+                mount_deps.append((m, t, module_name))
+                if t and record_ref:
+                    sym_fq = resolver.resolve_dependency_fqname(module_name, t)
+                    references.append(
+                        {
+                            "symbol_fqname": sym_fq,
+                            "file_path": rel_path,
+                            "line": n.start_point[0] + 1,
+                            "col": n.start_point[1],
+                            "ref_kind": "call",
+                            "ref_role": _python_ref_role(n, source_bytes),
+                        }
+                    )
         if record_mount:
             resolver.record_mount(parent_target, target, attr, prefix, mount_deps)
 

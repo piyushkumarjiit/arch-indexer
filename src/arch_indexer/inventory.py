@@ -22,6 +22,7 @@ from arch_indexer.checks.ai_audit import (
     _is_public_allowlisted_route,
     _load_allow_anonymous_routes,
 )
+from arch_indexer.core.auth_status import resolve_route_auth_status, split_http_methods
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.dataflow.sarif import _entrypoint_id_for_row
@@ -37,6 +38,7 @@ _CSV_COLUMNS = (
     "module_id",
     "authenticated",
     "unprotected_mutating",
+    "login_status",
     "auth_symbols",
     "data_stores",
     "external_sinks",
@@ -171,11 +173,16 @@ def build_inventory(
         sym_fq = row.get("symbol_fqname")
         auth_symbols = _parse_auth_symbols(row.get("auth_symbols_json"))
         authenticated = bool(auth_symbols)
-        is_mutating = ep_kind == "http" and method in _MUTATING_METHODS
+        login_status = resolve_route_auth_status(row, allow_anonymous_routes=allow_anon_routes)
+        methods = split_http_methods(method)
+        is_mutating = ep_kind == "http" and any(m in _MUTATING_METHODS for m in methods)
+        is_allow_anon = (file_path, method, route_or_trigger) in allow_anon_routes or any(
+            (file_path, m, route_or_trigger) in allow_anon_routes for m in methods
+        )
         unprotected_mutating = (
             is_mutating
             and not authenticated
-            and (file_path, method, route_or_trigger) not in allow_anon_routes
+            and not is_allow_anon
             and not _is_public_allowlisted_route(route_or_trigger)
         )
 
@@ -222,6 +229,7 @@ def build_inventory(
                 "auth_symbols": auth_symbols,
                 "authenticated": authenticated,
                 "unprotected_mutating": unprotected_mutating,
+                "login_status": login_status,
                 "data_stores": data_stores,
                 "external_sinks": external_sinks,
                 "sidecars": sidecars,
@@ -295,6 +303,7 @@ def format_inventory_csv(payload: Mapping[str, Any]) -> str:
                 item.get("module_id") or "",
                 "true" if item.get("authenticated") else "false",
                 "true" if item.get("unprotected_mutating") else "false",
+                item.get("login_status") or "",
                 ";".join(item.get("auth_symbols") or ()),
                 ";".join(item.get("data_stores") or ()),
                 ";".join(item.get("external_sinks") or ()),
@@ -321,7 +330,9 @@ def format_inventory_text(payload: Mapping[str, Any]) -> str:
         f"coverage_warnings={summary.get('coverage_diagnostics_count', 0)})"
     ]
     for item in payload.get("items", ()):
-        auth_label = ",".join(item.get("auth_symbols") or ()) or "NONE"
+        auth_label = (
+            ",".join(item.get("auth_symbols") or ()) or item.get("login_status") or "not_determined"
+        )
         flag = " [UNPROTECTED-MUTATING]" if item.get("unprotected_mutating") else ""
         ds = ",".join(item.get("data_stores") or ()) or "-"
         ext = ",".join(item.get("external_sinks") or ()) or "-"

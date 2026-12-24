@@ -25,6 +25,7 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import _get_language
+from arch_indexer.core.auth_status import AUTH_STATUS_PROTECTED, combine_auth_statuses
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 from arch_indexer.synthetic import module_symbol_fqname, shared_module_names
@@ -1643,6 +1644,11 @@ def _extract_fluent_routes_from_bytes(
             cur = []
         merged = list(dict.fromkeys([*extra_auth, *cur]))
         route["auth_symbols_json"] = json.dumps(merged)
+        if merged:
+            route["auth_status"] = combine_auth_statuses(
+                [route.get("auth_status"), AUTH_STATUS_PROTECTED]
+            )
+            route["auth_status_reason"] = None
 
     def _run_group_cb(cb: Node, group_prefix: str, cur_auth: list[str]) -> list[dict[str, Any]]:
         params_n = cb.child_by_field_name("parameters") or cb.child_by_field_name("parameter")

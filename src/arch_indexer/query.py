@@ -28,6 +28,7 @@ from arch_indexer.callgraph import (
     resolve_enclosing_symbol,
 )
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
+from arch_indexer.core.auth_status import load_allow_anonymous_routes, resolve_route_auth_status
 from arch_indexer.core.entrypoints import (
     count_entrypoints_in_files,
     get_entrypoint,
@@ -255,6 +256,7 @@ def _entrypoint_dict(
     *,
     module: str | None = None,
     symbol_line: int | None = None,
+    allow_anonymous_routes: set[tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -267,6 +269,9 @@ def _entrypoint_dict(
         "symbol_line": symbol_line if symbol_line is not None else row["line"],
         "symbol_fqname": row["symbol_fqname"],
         "auth_symbols": _json_list(row["auth_symbols_json"]),
+        "login_status": resolve_route_auth_status(
+            row, allow_anonymous_routes=allow_anonymous_routes
+        ),
         "module": module,
     }
 
@@ -276,6 +281,7 @@ def _enrich_entrypoint_rows(
 ) -> list[dict[str, Any]]:
     if not rows:
         return []
+    allow_anon_routes = load_allow_anonymous_routes(conn)
     modules_by_file: dict[str, str | None] = {}
     sym_lines: dict[tuple[str, str], int] = {}
     for file_path in dict.fromkeys(r["file_path"] for r in rows):
@@ -296,6 +302,7 @@ def _enrich_entrypoint_rows(
                 if row["symbol_fqname"]
                 else None
             ),
+            allow_anonymous_routes=allow_anon_routes,
         )
         for row in rows
     ]

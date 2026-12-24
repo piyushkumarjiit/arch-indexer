@@ -14,6 +14,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+    split_http_methods,
+)
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.masking import _PEM_BEGIN_RE, _PEM_END_RE, find_secrets
@@ -467,34 +473,16 @@ def _is_public_allowlisted_route(route: str) -> bool:
 
 def _load_allow_anonymous_routes(conn: sqlite3.Connection | None) -> set[tuple[str, str, str]]:
     """Return ``{(file_path, method, route)}`` for routes explicitly marked allow-anonymous."""
-    if conn is None or not _has_table(conn, "infra_artifacts"):
-        return set()
-    rows = conn.execute(
-        "SELECT file_path, summary_json FROM infra_artifacts WHERE kind = 'allow_anonymous_route'"
-    ).fetchall()
-    out: set[tuple[str, str, str]] = set()
-    for fp, raw_json in rows:
-        if not fp or not isinstance(raw_json, str):
-            continue
-        try:
-            summary = json.loads(raw_json)
-        except ValueError:
-            continue
-        if isinstance(summary, dict):
-            method = _norm_method(summary.get("method"))
-            route = str(summary.get("route") or "")
-            if route:
-                out.add((str(fp), method, route))
-    return out
+    return load_allow_anonymous_routes(conn)
 
 
 def _collect_unprotected_mutating_routes(
     conn: sqlite3.Connection | None,
     has_ep_table: bool,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int, int]:
     """Flag unprotected mutating HTTP routes in files with >=1 protected sibling."""
     if conn is None or not has_ep_table:
-        return []
+        return [], 0, 0
     by_file: dict[str, list[dict[str, Any]]] = {}
     for ep in list_entrypoints(conn, kind="http"):
         fp = str(ep.get("file_path") or "")
@@ -504,18 +492,30 @@ def _collect_unprotected_mutating_routes(
 
     allow_anon_routes = _load_allow_anonymous_routes(conn)
     findings: list[dict[str, Any]] = []
+    routes_not_determined = 0
+    files_skipped_no_login = 0
     for fp, eps in by_file.items():
+        for ep in eps:
+            if (
+                resolve_route_auth_status(ep, allow_anonymous_routes=allow_anon_routes)
+                == AUTH_STATUS_NOT_DETERMINED
+            ):
+                routes_not_determined += 1
         protected_count = sum(1 for ep in eps if _parse_auth_symbols(ep.get("auth_symbols_json")))
         if protected_count == 0:
+            files_skipped_no_login += 1
             continue
         for ep in eps:
             if _parse_auth_symbols(ep.get("auth_symbols_json")):
                 continue
             method = _norm_method(ep.get("method"))
-            if method not in _MUTATING_METHODS:
+            methods = split_http_methods(method)
+            if not any(m in _MUTATING_METHODS for m in methods):
                 continue
             route = str(ep.get("route_or_trigger") or "")
-            if (fp, method, route) in allow_anon_routes:
+            if (fp, method, route) in allow_anon_routes or any(
+                (fp, m, route) in allow_anon_routes for m in methods
+            ):
                 continue
             if _is_public_allowlisted_route(route):
                 continue
@@ -531,7 +531,7 @@ def _collect_unprotected_mutating_routes(
                 }
             )
     findings.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"]))
-    return findings
+    return findings, routes_not_determined, files_skipped_no_login
 
 
 def _collect_potential_secrets(
@@ -660,7 +660,11 @@ def _evaluate_audit(
     unwired_handlers.sort(
         key=lambda r: (r["file"], r["line"], r["method"], r["route"], r["symbol_fqname"])
     )
-    unprotected_mutating_routes = _collect_unprotected_mutating_routes(conn, has_ep_table)
+    (
+        unprotected_mutating_routes,
+        routes_not_determined,
+        files_skipped_no_login,
+    ) = _collect_unprotected_mutating_routes(conn, has_ep_table)
     potential_secrets = _collect_potential_secrets(conn, repo_root, include_tests=include_tests)
     raw_diags = graph.get("coverage_diagnostics")
     coverage_diagnostics = [
@@ -692,6 +696,8 @@ def _evaluate_audit(
         "unresolved_fe_routes": unresolved_fe,
         "unwired_handlers": unwired_handlers,
         "unprotected_mutating_routes": unprotected_mutating_routes,
+        "routes_not_determined": routes_not_determined,
+        "files_skipped_no_login": files_skipped_no_login,
         "potential_secrets": potential_secrets,
         "coverage_diagnostics": coverage_diagnostics,
         "limitations": limitations,
