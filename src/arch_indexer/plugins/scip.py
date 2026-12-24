@@ -1455,6 +1455,12 @@ def run_scip_tool_tier1(
     cwd_scip_fallback: bool = False,
 ) -> IndexResult | FallbackSignal:
     """Run an external SCIP CLI tool for Tier 1 indexing or return a FallbackSignal."""
+    if limits.get("offline"):
+        return FallbackSignal(
+            reason="offline_unsupported",
+            message=f"{tool_name} is skipped in --offline mode; using Tier-2 tree-sitter",
+        )
+
     from arch_indexer.core.toolchain import check_host_runtimes, check_tool_status, get_cache_dir
 
     if tool_name not in _TIER1_SCIP_TOOL_ALLOWLIST:
