@@ -10,7 +10,320 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-07",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:41); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-14",
+      "field": "auth_level",
+      "from": "none",
+      "to": "required",
+      "source": "server/api/auth_service_session.go:115",
+      "reason": "Requires valid refresh-token cookie via AuthenticateByRefreshToken; returns Unauthenticated otherwise"
+    },
+    {
+      "id": "RT-22",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:44",
+      "reason": "Calls fetchCurrentUser(ctx) for privileged fields; anonymous calls succeed"
+    },
+    {
+      "id": "RT-23",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:161",
+      "reason": "Uses caller.currentUser(ctx, s) for admin settings; anonymous calls succeed for public keys"
+    },
+    {
+      "id": "RT-24",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:161",
+      "reason": "Uses caller.currentUser(ctx, s) for admin settings; anonymous calls succeed for public keys"
+    },
+    {
+      "id": "RT-29",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:33); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-30",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:32); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-35",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:34); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-37",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:36); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-39",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:35); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-45",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/memo_access.go:17",
+      "reason": "buildMemoReadContext calls fetchCurrentUser(ctx); anonymous calls succeed with share_token"
+    },
+    {
+      "id": "RT-46",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:37); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-47",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:38); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-65",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:23); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-66",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:24); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-67",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/user_service.go:204",
+      "reason": "Calls fetchCurrentUser(ctx) to identify admin caller; anonymous calls succeed for registration/setup"
+    },
+    {
+      "id": "RT-73",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:26); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-74",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:25); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-102",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/fileserver/fileserver.go:777",
+      "reason": "checkAttachmentPermission calls getCurrentUser(ctx, r); anonymous calls succeed for public/shared memos"
+    },
+    {
+      "id": "RT-103",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/fileserver/fileserver.go:777",
+      "reason": "checkAttachmentPermission calls getCurrentUser(ctx, r); anonymous calls succeed for public/shared memos"
+    },
+    {
+      "id": "RT-104",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/fileserver/fileserver.go:210",
+      "reason": "serveUserAvatar enforces getCurrentUser 401 when !AllowsAnonymousAccess (default PRIVATE)"
+    },
+    {
+      "id": "RT-114",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:41); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-121",
+      "field": "auth_level",
+      "from": "none",
+      "to": "required",
+      "source": "server/api/auth_service_session.go:115",
+      "reason": "Requires valid refresh-token cookie via AuthenticateByRefreshToken; returns Unauthenticated otherwise"
+    },
+    {
+      "id": "RT-129",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:44",
+      "reason": "Calls fetchCurrentUser(ctx) for privileged fields; anonymous calls succeed"
+    },
+    {
+      "id": "RT-130",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:161",
+      "reason": "Uses caller.currentUser(ctx, s) for admin settings; anonymous calls succeed for public keys"
+    },
+    {
+      "id": "RT-131",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/instance_service.go:161",
+      "reason": "Uses caller.currentUser(ctx, s) for admin settings; anonymous calls succeed for public keys"
+    },
+    {
+      "id": "RT-136",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:33); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-137",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:32); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-142",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:34); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-144",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:36); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-146",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:35); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-152",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/memo_access.go:17",
+      "reason": "buildMemoReadContext calls fetchCurrentUser(ctx); anonymous calls succeed with share_token"
+    },
+    {
+      "id": "RT-153",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:37); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-154",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:38); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-172",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:23); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-173",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:24); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-174",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/api/user_service.go:204",
+      "reason": "Calls fetchCurrentUser(ctx) to identify admin caller; anonymous calls succeed for registration/setup"
+    },
+    {
+      "id": "RT-180",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:26); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    },
+    {
+      "id": "RT-181",
+      "field": "auth_level",
+      "from": "none",
+      "to": "conditional",
+      "source": "server/api/authz.go:99",
+      "reason": "Non-bootstrap PublicMethods (acl_config.go:25); CheckAccess enforces AllowsAnonymousAccess (default PRIVATE at store/instance_setting.go:215)"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-01",
@@ -80,7 +393,8 @@
       "file": "server/api/attachment_service.go",
       "line": 349,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:24 (/api/{name=attachments/*}); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/attachment_service.proto:24 (/api/{name=attachments/*}); registered via apipb.RegisterAttachmentServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-08",
@@ -150,7 +464,8 @@
       "file": "server/api/auth_service_session.go",
       "line": 115,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:30 (/api/auth/refresh); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/auth_service.proto:30 (/api/auth/refresh); registered via apipb.RegisterAuthServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "required"
     },
     {
       "id": "RT-15",
@@ -230,7 +545,8 @@
       "file": "server/api/instance_service.go",
       "line": 43,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:20 (/api/instance/profile); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:20 (/api/instance/profile); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-23",
@@ -240,7 +556,8 @@
       "file": "server/api/instance_service.go",
       "line": 86,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:26 (/api/{name=instance/settings/*}); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:26 (/api/{name=instance/settings/*}); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-24",
@@ -250,7 +567,8 @@
       "file": "server/api/instance_service.go",
       "line": 91,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:33 (/api/instance/settings:batchGet); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/instance_service.proto:33 (/api/instance/settings:batchGet); registered via apipb.RegisterInstanceServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-25",
@@ -300,7 +618,8 @@
       "file": "server/api/memo_service.go",
       "line": 114,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:23 (/api/memos); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:23 (/api/memos); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-30",
@@ -310,7 +629,8 @@
       "file": "server/api/memo_service.go",
       "line": 284,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:29 (/api/{name=memos/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:29 (/api/{name=memos/*}); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-31",
@@ -360,7 +680,8 @@
       "file": "server/api/memo_attachment_service.go",
       "line": 489,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:75 (/api/{parent=memos/*}/attachments); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:75 (/api/{parent=memos/*}/attachments); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-36",
@@ -380,7 +701,8 @@
       "file": "server/api/memo_relation_service.go",
       "line": 98,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:94 (/api/{parent=memos/*}/relations); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:94 (/api/{parent=memos/*}/relations); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-38",
@@ -400,7 +722,8 @@
       "file": "server/api/reaction_service.go",
       "line": 18,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:112 (/api/{parent=memos/*}/reactions); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:112 (/api/{parent=memos/*}/reactions); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-40",
@@ -460,7 +783,8 @@
       "file": "server/api/memo_share_service.go",
       "line": 172,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:161 (/api/shares/{share_token}/memo); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:161 (/api/shares/{share_token}/memo); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-46",
@@ -470,7 +794,8 @@
       "file": "server/api/memo_service_link_metadata.go",
       "line": 20,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:166 (/api/memos/-/linkMetadata); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:166 (/api/memos/-/linkMetadata); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-47",
@@ -480,7 +805,8 @@
       "file": "server/api/memo_service_link_metadata.go",
       "line": 35,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:171 (/api/memos/-/linkMetadata:batchGet); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/memo_service.proto:171 (/api/memos/-/linkMetadata:batchGet); registered via apipb.RegisterMemoServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-48",
@@ -660,7 +986,8 @@
       "file": "server/api/user_service.go",
       "line": 190,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/user_service.proto:28 (/api/{name=users/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:28 (/api/{name=users/*}); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-66",
@@ -670,7 +997,8 @@
       "file": "server/api/user_service.go",
       "line": 146,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/user_service.proto:35 (/api/users:batchGet); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:35 (/api/users:batchGet); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-67",
@@ -680,7 +1008,8 @@
       "file": "server/api/user_service.go",
       "line": 202,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/user_service.proto:45 (/api/users); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:45 (/api/users); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-68",
@@ -740,7 +1069,8 @@
       "file": "server/api/user_service_stats.go",
       "line": 56,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/user_service.proto:97 (/api/{parent=users/*}/stats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:97 (/api/{parent=users/*}/stats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-74",
@@ -750,7 +1080,8 @@
       "file": "server/api/user_service_stats.go",
       "line": 195,
       "auth_expected": false,
-      "note": "grpc-gateway REST binding from proto/api/user_service.proto:104 (/api/{name=users/*}:getStats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "grpc-gateway REST binding from proto/api/user_service.proto:104 (/api/{name=users/*}:getStats); registered via apipb.RegisterUserServiceHandlerServer (server/api/api.go). Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-75",
@@ -1030,7 +1361,8 @@
       "file": "server/fileserver/fileserver.go",
       "line": 155,
       "auth_expected": false,
-      "note": "Registered fileserver.go:142. Per-attachment permission check (checkAttachmentPermission) - public memos readable anonymously."
+      "note": "Registered fileserver.go:142. Per-attachment permission check (checkAttachmentPermission) - public memos readable anonymously.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-103",
@@ -1040,7 +1372,8 @@
       "file": "server/fileserver/fileserver.go",
       "line": 155,
       "auth_expected": false,
-      "note": "Registered fileserver.go:143."
+      "note": "Registered fileserver.go:143.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-104",
@@ -1050,7 +1383,8 @@
       "file": "server/fileserver/fileserver.go",
       "line": 210,
       "auth_expected": false,
-      "note": "Registered fileserver.go:144."
+      "note": "Registered fileserver.go:144.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-105",
@@ -1150,7 +1484,8 @@
       "file": "server/api/attachment_service.go",
       "line": 349,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:24. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewAttachmentServiceHandler (server/api/connect_handler.go). rpc at proto/api/attachment_service.proto:24. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-115",
@@ -1220,7 +1555,8 @@
       "file": "server/api/auth_service_session.go",
       "line": 115,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:30. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewAuthServiceHandler (server/api/connect_handler.go). rpc at proto/api/auth_service.proto:30. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "required"
     },
     {
       "id": "RT-122",
@@ -1300,7 +1636,8 @@
       "file": "server/api/instance_service.go",
       "line": 43,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:20. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:20. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-130",
@@ -1310,7 +1647,8 @@
       "file": "server/api/instance_service.go",
       "line": 86,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:26. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:26. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-131",
@@ -1320,7 +1658,8 @@
       "file": "server/api/instance_service.go",
       "line": 91,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:33. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewInstanceServiceHandler (server/api/connect_handler.go). rpc at proto/api/instance_service.proto:33. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-132",
@@ -1370,7 +1709,8 @@
       "file": "server/api/memo_service.go",
       "line": 114,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:23. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:23. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-137",
@@ -1380,7 +1720,8 @@
       "file": "server/api/memo_service.go",
       "line": 284,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:29. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:29. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-138",
@@ -1430,7 +1771,8 @@
       "file": "server/api/memo_attachment_service.go",
       "line": 489,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:75. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:75. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-143",
@@ -1450,7 +1792,8 @@
       "file": "server/api/memo_relation_service.go",
       "line": 98,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:94. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:94. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-145",
@@ -1470,7 +1813,8 @@
       "file": "server/api/reaction_service.go",
       "line": 18,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:112. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:112. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-147",
@@ -1530,7 +1874,8 @@
       "file": "server/api/memo_share_service.go",
       "line": 172,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:161. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:161. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-153",
@@ -1540,7 +1885,8 @@
       "file": "server/api/memo_service_link_metadata.go",
       "line": 20,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:166. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:166. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-154",
@@ -1550,7 +1896,8 @@
       "file": "server/api/memo_service_link_metadata.go",
       "line": 35,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:171. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewMemoServiceHandler (server/api/connect_handler.go). rpc at proto/api/memo_service.proto:171. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-155",
@@ -1730,7 +2077,8 @@
       "file": "server/api/user_service.go",
       "line": 190,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:28. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:28. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-173",
@@ -1740,7 +2088,8 @@
       "file": "server/api/user_service.go",
       "line": 146,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:35. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:35. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-174",
@@ -1750,7 +2099,8 @@
       "file": "server/api/user_service.go",
       "line": 202,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:45. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:45. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "optional"
     },
     {
       "id": "RT-175",
@@ -1810,7 +2160,8 @@
       "file": "server/api/user_service_stats.go",
       "line": 56,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:97. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:97. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-181",
@@ -1820,7 +2171,8 @@
       "file": "server/api/user_service_stats.go",
       "line": 195,
       "auth_expected": false,
-      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:104. Listed in PublicMethods (server/api/acl_config.go); auth optional."
+      "note": "Connect RPC procedure; apiconnect.NewUserServiceHandler (server/api/connect_handler.go). rpc at proto/api/user_service.proto:104. Listed in PublicMethods (server/api/acl_config.go); auth optional.",
+      "auth_level": "conditional"
     },
     {
       "id": "RT-182",

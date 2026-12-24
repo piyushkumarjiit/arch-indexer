@@ -20,12 +20,6 @@ reason = "Go interceptor/middleware auth detection below 50% floor (157 required
 removed_by = "post-M2:go"
 
 [[waivers]]
-repo = "spring-petclinic-rest"
-category = "login"
-reason = "Spring Security global config key relabelling pending (36 required routes)"
-removed_by = "PR 3 (relabelled)"
-
-[[waivers]]
 repo = "fastify-demo"
 category = "login"
 reason = "Fastify hook/preHandler auth detection below 50% floor (12 required routes)"

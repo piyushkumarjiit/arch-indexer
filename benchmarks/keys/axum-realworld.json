@@ -10,7 +10,40 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-05",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/http/profiles.rs:42",
+      "reason": "MaybeAuthUser extractor identifies caller; anonymous calls succeed"
+    },
+    {
+      "id": "RT-09",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/http/articles/listing.rs:81",
+      "reason": "MaybeAuthUser extractor identifies caller; anonymous calls succeed"
+    },
+    {
+      "id": "RT-11",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/http/articles/mod.rs:352",
+      "reason": "MaybeAuthUser extractor identifies caller; anonymous calls succeed"
+    },
+    {
+      "id": "RT-17",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "src/http/articles/comments.rs:82",
+      "reason": "MaybeAuthUser extractor identifies caller; anonymous calls succeed"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-01",
@@ -56,7 +89,8 @@
       "file": "src/http/profiles.rs",
       "line": 37,
       "auth_expected": false,
-      "note": "MaybeAuthUser: optional auth (profiles.rs:42); public read"
+      "note": "MaybeAuthUser: optional auth (profiles.rs:42); public read",
+      "auth_level": "optional"
     },
     {
       "id": "RT-06",
@@ -93,7 +127,8 @@
       "file": "src/http/articles/listing.rs",
       "line": 79,
       "auth_expected": false,
-      "note": "MaybeAuthUser: optional auth (listing.rs:81); registered in articles/mod.rs:23"
+      "note": "MaybeAuthUser: optional auth (listing.rs:81); registered in articles/mod.rs:23",
+      "auth_level": "optional"
     },
     {
       "id": "RT-10",
@@ -113,7 +148,8 @@
       "file": "src/http/articles/mod.rs",
       "line": 349,
       "auth_expected": false,
-      "note": "MaybeAuthUser: optional auth (mod.rs:352)"
+      "note": "MaybeAuthUser: optional auth (mod.rs:352)",
+      "auth_level": "optional"
     },
     {
       "id": "RT-12",
@@ -168,7 +204,8 @@
       "file": "src/http/articles/comments.rs",
       "line": 81,
       "auth_expected": false,
-      "note": "MaybeAuthUser: optional auth (comments.rs:82)"
+      "note": "MaybeAuthUser: optional auth (comments.rs:82)",
+      "auth_level": "optional"
     },
     {
       "id": "RT-18",

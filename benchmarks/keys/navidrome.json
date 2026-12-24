@@ -10,7 +10,24 @@
     "data_stores": false,
     "external_sinks": false
   },
-  "key_changelog": [],
+  "key_changelog": [
+    {
+      "id": "RT-006",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/serve_index.go:92",
+      "reason": "serveIndex calls handleLoginFromHeaders(ds, r) to auto-login header-identified callers; anonymous calls succeed"
+    },
+    {
+      "id": "RT-273",
+      "field": "auth_level",
+      "from": "none",
+      "to": "optional",
+      "source": "server/public/handle_shares.go:21",
+      "reason": "handleShares delegates to IndexWithShare -> serveIndex -> handleLoginFromHeaders; anonymous calls succeed"
+    }
+  ],
   "http_routes": [
     {
       "id": "RT-001",
@@ -70,7 +87,8 @@
       "file": "server/server.go",
       "line": 241,
       "auth_expected": false,
-      "note": "frontendAssetsHandler mounted at /app in Server.Run (server.go:64); path is /app/ before trailing-slash normalization; chi Handle = all methods"
+      "note": "frontendAssetsHandler mounted at /app in Server.Run (server.go:64); path is /app/ before trailing-slash normalization; chi Handle = all methods",
+      "auth_level": "optional"
     },
     {
       "id": "RT-007",
@@ -2691,7 +2709,8 @@
       "file": "server/public/public.go",
       "line": 54,
       "auth_expected": false,
-      "note": "Public share endpoints; registered when EnableSharing (default true)"
+      "note": "Public share endpoints; registered when EnableSharing (default true)",
+      "auth_level": "optional"
     },
     {
       "id": "RT-274",

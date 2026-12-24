@@ -22,7 +22,7 @@ languages = ["python"]
 framework_versions = { django = "5.x" }
 license = "BSD-3-Clause"
 key_path = "benchmarks/keys/healthchecks.json"
-key_sha256 = "77332edfecdadeef098628e448d3c3851e244950b7eb735669050f193959f00f"
+key_sha256 = "c74eda668aed2923951d553b84ac0e9e5b897bba1770760495a475c2d0b9a5b8"
 
 [[repos]]
 slug = "ctfd"
@@ -34,7 +34,7 @@ languages = ["python", "javascript"]
 framework_versions = { flask = "3.x", sqlalchemy = "2.x", boto3 = "1.x" }
 license = "Apache-2.0"
 key_path = "benchmarks/keys/ctfd.json"
-key_sha256 = "3d4ccfa9ca65743b103879a2701794b271ee99c6070cc0bd97c2f3ab23ed22de"
+key_sha256 = "a5d2e6ab96b5cce12f153cb7a02ca886689352923345356bbfab9f53e4794276"
 
 [[repos]]
 slug = "umami"
@@ -46,7 +46,7 @@ languages = ["typescript"]
 framework_versions = { nextjs = "15.x", prisma = "5.x", clickhouse = "1.x" }
 license = "MIT"
 key_path = "benchmarks/keys/umami.json"
-key_sha256 = "2552f5edab2d37cbc034377261fcb5e1a86647391ce6c2ca47b8d61ebb15caf4"
+key_sha256 = "22660424f50f37244942515f77e871504c468adf4d136a3e54f3d4174048dd94"
 
 [[repos]]
 slug = "nestjs-boilerplate"
@@ -82,7 +82,7 @@ languages = ["go", "typescript", "javascript"]
 framework_versions = { chi = "5.x", react = "18+" }
 license = "GPL-3.0"
 key_path = "benchmarks/keys/navidrome.json"
-key_sha256 = "489105d3c9bb6e72fd52c939c7156ba4177cb5164abfab4e67580726c2ecc3a6"
+key_sha256 = "207901540ae3eecf8acb0547da4a37883a7de93cda2d24a77c2202150deef526"
 
 [[repos]]
 slug = "gotify"
@@ -94,7 +94,7 @@ languages = ["go", "typescript"]
 framework_versions = { gin = "1.x", gorm = "1.x", react = "18+" }
 license = "MIT"
 key_path = "benchmarks/keys/gotify.json"
-key_sha256 = "71516de41c2f466dc3e6b8aa6322d25d222bfc8895dc1b764840d281e1e034b1"
+key_sha256 = "5fe634dcee8469059bf48fccdd608dc519802855ae2236aaa3b0f9dfaa373551"
 
 [[repos]]
 slug = "petclinic-ms"
@@ -118,7 +118,7 @@ languages = ["java"]
 framework_versions = { spring_boot = "2.x", gradle = "7.x", mybatis = "2.x" }
 license = "MIT"
 key_path = "benchmarks/keys/spring-realworld.json"
-key_sha256 = "2a139f8b88d1a860cb98c38f1e83f120d158dcba453ae26a783eccaa5852944e"
+key_sha256 = "21282411c7f3983512a3af089545035d33663f21ebcb5a6a9005d4f70342f836"
 
 [[repos]]
 slug = "axum-realworld"
@@ -130,7 +130,7 @@ languages = ["rust"]
 framework_versions = { axum = "0.3.4", sqlx = "0.6+" }
 license = "AGPL-3.0"
 key_path = "benchmarks/keys/axum-realworld.json"
-key_sha256 = "1ad46ed88a52d631139bd7d87083c9e7069331de6c9ea12a1ef874c2a47de1af"
+key_sha256 = "93b70441f050978d2d22b980c7d2f6f333f03a6b90dad4ad684dee13d51adfbc"
 
 [[repos]]
 slug = "ripgrep"
@@ -178,7 +178,7 @@ languages = ["go", "typescript"]
 framework_versions = { echo = "4.x", grpc = "1.x", react = "18+" }
 license = "MIT"
 key_path = "benchmarks/keys/memos.json"
-key_sha256 = "39bcd2e88621660547b981896fa240a88899575619d9212e50646c8f3217a1ba"
+key_sha256 = "acb9202bf9d9da28a6baeb08dc3f0c54ee6da5b68e974f395edb8b2907ba8757"
 
 [[repos]]
 slug = "spring-petclinic-rest"
@@ -190,7 +190,7 @@ languages = ["java"]
 framework_versions = { spring_boot = "3.x", maven = "3.x" }
 license = "Apache-2.0"
 key_path = "benchmarks/keys/spring-petclinic-rest.json"
-key_sha256 = "ab5c592bb0fe175c1776202fe8306e06f9d174a624b3a9668ed56200f77fc4a3"
+key_sha256 = "a88251354dcaeae897a6c0d21628c8d94d51001e351ecd9d4090ee3a890ff574"
 
 [[repos]]
 slug = "loco"
@@ -214,7 +214,7 @@ languages = ["csharp"]
 framework_versions = { aspnetcore = "10.x", efcore = "10.x", mediator = "3.x" }
 license = "MIT"
 key_path = "benchmarks/keys/aspnetcore-realworld.json"
-key_sha256 = "038d381a78aa3149353e6cd0169444e42690b84aa5845335694ae2b9e68fbaf4"
+key_sha256 = "029616ab1ebafc30efe8a485ded02c2ba80434f8ac18d368f85b8e96996d4ec6"
 
 [[repos]]
 slug = "clean-architecture"
