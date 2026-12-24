@@ -19,10 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.bench.compare import compare_runs
+from arch_indexer.bench.compare import check_floors, compare_runs, load_waivers
 from arch_indexer.bench.fetch import VALID_TRACKS, CorpusEntry, fetch_repo, load_corpus
 from arch_indexer.bench.reach_bench import benchmark_reach
-from arch_indexer.bench.score import compute_totals, score_repo, verify_key_sha256
+from arch_indexer.bench.score import (
+    compute_totals,
+    format_login_summary,
+    score_repo,
+    verify_key_sha256,
+)
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.source_scope import is_test_path, is_tool_config_file
 from arch_indexer.core.store import IndexStore
@@ -716,7 +721,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow Tier-1 SCIP indexing (omit --offline) with Tier-2 fallback",
     )
+    parser.add_argument(
+        "--waivers",
+        type=Path,
+        default=None,
+        help="Path to waivers.toml for 50% recall floor enforcement",
+    )
     args = parser.parse_args(argv)
+
+    known_repos: set[str] | None = None
+    if args.waivers is not None:
+        if args.corpus.is_file():
+            known_repos = {e.slug for e in load_corpus(args.corpus)}
+        load_waivers(args.waivers, known_repos=known_repos)
 
     repo_list = [r.strip() for r in args.repos.split(",") if r.strip()] if args.repos else None
     payload = run_benchmark(
@@ -739,9 +756,22 @@ def main(argv: list[str] | None = None) -> int:
                 for slug, res in baseline.get("repos", {}).items()
                 if slug in payload["repos"]
             }
-        ok, report = compare_runs(baseline, payload, max_drop_pp=args.max_drop_pp)
+        ok, report = compare_runs(
+            baseline,
+            payload,
+            max_drop_pp=args.max_drop_pp,
+            waivers_path=args.waivers,
+            known_repos=known_repos,
+        )
         print(report)
         return 0 if ok else 1
+    if args.waivers is not None:
+        floor_ok, floor_report = check_floors(payload, args.waivers, known_repos=known_repos)
+        print(floor_report)
+        return 0 if (floor_ok and payload["summary"]["failed"] == 0) else 1
+    login_summary = format_login_summary(payload)
+    if login_summary:
+        print(login_summary)
     return 0 if payload["summary"]["failed"] == 0 else 1
 
 

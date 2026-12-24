@@ -1,0 +1,50 @@
+# Temporary 50% recall floor waivers for benchmark tracks.
+# Each entry must specify: repo, category ("http_routes" or "login"), reason, removed_by.
+
+[[waivers]]
+repo = "umami"
+category = "login"
+reason = "Next.js auth helper detection below 50% floor (203 required routes)"
+removed_by = "PR 7"
+
+[[waivers]]
+repo = "ctfd"
+category = "login"
+reason = "Flask decorator auth detection below 50% floor (197 required routes)"
+removed_by = "PR 6"
+
+[[waivers]]
+repo = "memos"
+category = "login"
+reason = "Go interceptor/middleware auth detection below 50% floor (157 required routes)"
+removed_by = "post-M2:go"
+
+[[waivers]]
+repo = "spring-petclinic-rest"
+category = "login"
+reason = "Spring Security global config key relabelling pending (36 required routes)"
+removed_by = "PR 3 (relabelled)"
+
+[[waivers]]
+repo = "fastify-demo"
+category = "login"
+reason = "Fastify hook/preHandler auth detection below 50% floor (12 required routes)"
+removed_by = "PR 8"
+
+[[waivers]]
+repo = "spring-realworld"
+category = "login"
+reason = "Spring Security filter chain auth detection below 50% floor (12 required routes)"
+removed_by = "post-M2:spring"
+
+[[waivers]]
+repo = "axum-realworld"
+category = "login"
+reason = "Axum extractor auth detection below 50% floor (12 required routes)"
+removed_by = "post-M2:axum"
+
+[[waivers]]
+repo = "uptime-kuma"
+category = "login"
+reason = "Socket.IO / Express auth detection below 50% floor (6 required routes)"
+removed_by = "PR 5b"
