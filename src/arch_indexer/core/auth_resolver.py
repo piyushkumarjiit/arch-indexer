@@ -23,7 +23,16 @@ _CSRF_RE = re.compile(r"(csrf|xsrf)", re.I)
 _ID_HDR_RE = re.compile(
     r"^(authorization|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-token)$", re.I
 )
-_LEN_OPS = frozenset({"!=", "!==", "==", "===", "<", "<="})
+_CMP_OPS: dict[str, Callable[[int, int], bool]] = {
+    "==": lambda a, b: a == b,
+    "===": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+    "!==": lambda a, b: a != b,
+    "<": lambda a, b: a < b,
+    "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b,
+    ">=": lambda a, b: a >= b,
+}
 _LANGS: dict[str, Language] = {}
 _UNSET = object()
 _CONT, _REF_AUTH, _STOP, _UNRES = "continue", "refused_auth", "stopped_non_auth", "unresolved"
@@ -114,19 +123,11 @@ class _PathState:
     truthy: frozenset[str] = frozenset()
     falsy: frozenset[str] = frozenset()
     props: dict[str, Any] = field(default_factory=dict)
-    var_out: dict[str, str] = field(default_factory=dict)
+    var_out: dict[str, list[str]] = field(default_factory=dict)
     sent: str | None = None
 
 
 _PR = tuple[str | None, _PathState, str | None]
-
-
-def _collapse_outcomes(outs: list[str]) -> str | None:
-    if _UNRES in outs:
-        return _UNRES
-    if outs and all(o == _REF_AUTH for o in outs):
-        return _REF_AUTH
-    return _STOP if outs and all(o in {_REF_AUTH, _STOP} for o in outs) else None
 
 
 def _unwrap_await(n: Node) -> Node:
@@ -173,6 +174,10 @@ def _walk(n: Node):
         yield from _walk(c)
 
 
+def _parse_int(s: str) -> int | None:
+    return int(s) if re.fullmatch(r"-?\d+", s) else None
+
+
 def _parse_lit(n: Node, src: bytes) -> Any:
     t, txt = n.type, _ntxt(n, src).strip()
     if t in {"true", "false", "null", "undefined"}:
@@ -186,7 +191,7 @@ def _parse_lit(n: Node, src: bytes) -> Any:
         if c.type == "pair" and (k := _f(c, "key")) and (v := _f(c, "value")):
             out[_ntxt(k, src).strip().strip("\"'")] = _parse_lit(v, src)
         elif c.type == "shorthand_property_identifier":
-            out[_ntxt(c, src)] = True
+            out[_ntxt(c, src)] = _UNSET
     return out
 
 
@@ -199,12 +204,10 @@ def _parse_call_args_ts(call_text: str) -> list[Any]:
 
 
 def _find_fn_node(root: Node, src: bytes, sym: str | None) -> Node | None:
-    cands: list[Node] = []
     for n in _walk(root):
         if n.type in {"function_declaration", "method_definition"} and (nm := _f(n, "name")):
             if not sym or _ntxt(nm, src) == sym:
                 return n
-            cands.append(n)
         elif n.type == "variable_declarator":
             nm, val = _f(n, "name"), _f(n, "value")
             if (
@@ -214,7 +217,7 @@ def _find_fn_node(root: Node, src: bytes, sym: str | None) -> Node | None:
                 and (not sym or _ntxt(nm, src) == sym)
             ):
                 return val
-    return cands[0] if len(cands) == 1 else None
+    return None
 
 
 def _param_names(fn: Node, src: bytes) -> list[str]:
@@ -233,11 +236,18 @@ class TypeScriptReader:
     def analyze_function(
         self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
     ) -> tuple[list[str], bool]:
+        res, reads_id, fall = self._analyze_ts(target, guard, ctx, depth)
+        return [r[2] or r[0] or r[1].sent or fall for r in res] or [fall], reads_id
+
+    def _analyze_ts(
+        self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
+    ) -> tuple[list[_PR], bool, str]:
+        fall = _CONT if ctx.framework.fallthrough_reaches_handler else _STOP
         fp = target.file_path or guard.file_path
         ctx.record_file(fp)
         key = (fp, target.symbol or guard.name)
         if depth > MAX_CALL_DEPTH or key in ctx.call_stack:
-            return [_UNRES], False
+            return [(_UNRES, _PathState(), None)], False, fall
         raw = target.source or (
             Path(fp).read_text("utf-8", "replace") if fp and Path(fp).is_file() else None
         )
@@ -246,7 +256,7 @@ class TypeScriptReader:
             _find_fn_node(_ts_parser(fp).parse(src).root_node, src, target.symbol) if src else None
         )
         if fn is None or (body := _f(fn, "body")) is None:
-            return [_UNRES], False
+            return [(_UNRES, _PathState(), None)], False, fall
         ctx.call_stack.append(key)
         try:
             st = _PathState()
@@ -256,7 +266,9 @@ class TypeScriptReader:
                     if idx >= len(args):
                         st.falsy = st.falsy | {p}
                     elif isinstance(args[idx], dict):
-                        st.props.update({f"{p}.{k}": v for k, v in args[idx].items()})
+                        st.props.update(
+                            {f"{p}.{k}": v for k, v in args[idx].items() if v is not _UNSET}
+                        )
                     elif args[idx] is not _UNSET:
                         st.props[p] = args[idx]
             if depth == 0 and body.type == "statement_block":
@@ -277,8 +289,7 @@ class TypeScriptReader:
                 if body.type != "statement_block"
                 else tr.eval_block(body, [st])
             )
-            fall = _CONT if ctx.framework.fallthrough_reaches_handler else _STOP
-            return [r[2] or r[0] or r[1].sent or fall for r in res] or [_CONT], tr.reads_identity
+            return res, tr.reads_identity, fall
         finally:
             ctx.call_stack.pop()
 
@@ -286,6 +297,7 @@ class TypeScriptReader:
 class _TsAnalyzer:
     def __init__(self, src: bytes, fp: str, ctx: _ResolveContext, depth: int) -> None:
         self.src, self.fp, self.ctx, self.depth, self.reads_identity = src, fp, ctx, depth, False
+        self._fall = _CONT if ctx.framework.fallthrough_reaches_handler else _STOP
 
     def _txt(self, n: Node | None) -> str:
         return _ntxt(n, self.src)
@@ -304,13 +316,21 @@ class _TsAnalyzer:
         return done + [(None, s, None) for s in active]
 
     def _assign(self, name: str, val: Node | None, st: _PathState) -> None:
-        if val is None:
+        st.falsy = st.falsy - {name}
+        st.truthy = st.truthy - {name}
+        st.id_vars = st.id_vars - {name}
+        st.var_out.pop(name, None)
+        st.props.pop(name, None)
+        if val is None or val.type in {"false", "null", "undefined"}:
             st.falsy = st.falsy | {name}
+            return
+        if val.type == "true":
+            st.truthy = st.truthy | {name}
             return
         if self._is_id(val, st):
             st.id_vars = st.id_vars | {name}
         if (ref := self._refusal_out(val, st)) is not None:
-            st.var_out[name], st.truthy, st.falsy = ref, st.truthy | {name}, st.falsy - {name}
+            st.var_out[name], st.truthy = ref, st.truthy | {name}
 
     def eval_stmt(self, stmt: Node, st: _PathState) -> list[_PR]:
         t = stmt.type
@@ -322,7 +342,7 @@ class _TsAnalyzer:
             return self._eval_try(stmt, st)
         if t == "return_statement":
             e = _first(stmt)
-            return self.eval_ret(e, st) if e else [(st.sent or _CONT, st, None)]
+            return self.eval_ret(e, st) if e else [(st.sent or self._fall, st, None)]
         if t == "throw_statement":
             txt = self._txt(_first(stmt))
             auth = bool(txt and (_status_code(txt) in {401, 403} or _AUTH_ERR_RE.search(txt)))
@@ -378,13 +398,22 @@ class _TsAnalyzer:
             if (so := self._resp_send(expr)) is not None:
                 ns.sent = so
                 return [(None, ns, None)]
-            if (hs := self._helper(expr)) is not None:
-                outs, reads_id = hs
+            if (hs := self._helper_detail(expr)) is not None:
+                outs, detail, reads_id = hs
                 self.reads_identity = self.reads_identity or reads_id
                 if _UNRES in outs:
                     return [(_UNRES, ns, None)]
-                if all(o == _REF_AUTH for o in outs):
-                    return [(None, ns, _REF_AUTH)]
+                if detail is not None:
+                    out_prs: list[_PR] = []
+                    for r in detail:
+                        if r[2] is not None:
+                            out_prs.append((None, _clone(ns), r[2]))
+                        else:
+                            st_c = _clone(ns)
+                            if r[1].sent is not None:
+                                st_c.sent = r[1].sent
+                            out_prs.append((None, st_c, None))
+                    return out_prs or [(None, ns, None)]
         return [(None, ns, None)]
 
     def eval_ret(self, expr: Node, st: _PathState) -> list[_PR]:
@@ -396,15 +425,15 @@ class _TsAnalyzer:
                     self._is_id(v, st)
                 for nm in (self._txt(v or c), self._txt(k or c)):
                     if nm in st.var_out:
-                        return [(st.var_out[nm], st, None)]
+                        return [(o, st, None) for o in st.var_out[nm]]
             return [(_CONT, st, None)]
         self._is_id(expr, st)
-        if (ref := self._refusal_out(expr, st)) is not None:
-            return [(ref, st, None)]
+        if (refs := self._refusal_out(expr, st)) is not None:
+            return [(o, st, None) for o in refs]
         fn = self._txt(_f(expr, "function")).strip() if expr.type == "call_expression" else ""
         if fn in self.ctx.framework.next_names:
             return [self._next_call(expr, st)]
-        return [(st.sent or _CONT, st, None)]
+        return [(st.sent or self._fall, st, None)]
 
     def _next_call(self, expr: Node, st: _PathState) -> _PR:
         if (args := _f(expr, "arguments")) and (arg0 := _first(args)):
@@ -414,23 +443,22 @@ class _TsAnalyzer:
         st.sent = None
         return (_CONT, st, None)
 
-    def _refusal_out(self, expr: Node, st: _PathState) -> str | None:
+    def _refusal_out(self, expr: Node, st: _PathState) -> list[str] | None:
         expr = _unwrap_await(expr)
         if expr.type == "arrow_function" and (body := _f(expr, "body")):
             return self._refusal_out(body, st)
         if expr.type == "statement_block":
-            return _collapse_outcomes(
-                [o for r in self.eval_block(expr, [st]) if (o := r[0] or r[2])]
-            )
+            outs = [r[2] or r[0] or r[1].sent or _CONT for r in self.eval_block(expr, [_clone(st)])]
+            return outs if outs and any(o != _CONT for o in outs) else None
         if (so := self._resp_send(expr)) is not None:
-            return so
+            return [so]
         txt = self._txt(expr)
         if re.search(r"\b(NextResponse|Response)\b", txt):
             c = _status_code(txt)
-            return _REF_AUTH if c in {401, 403} else (_STOP if c else None)
+            return [_REF_AUTH if c in {401, 403} else _STOP] if c else None
         if expr.type == "call_expression" and (hs := self._helper(expr)) is not None:
             self.reads_identity = self.reads_identity or hs[1]
-            return _collapse_outcomes(hs[0])
+            return hs[0] if hs[0] and any(o != _CONT for o in hs[0]) else None
         return None
 
     def _resp_send(self, expr: Node) -> str | None:
@@ -443,14 +471,12 @@ class _TsAnalyzer:
             return _REF_AUTH
         if ".redirect" in fn:
             return _REF_AUTH if _LOGIN_REDIR_RE.search(txt) else _STOP
-        c = (
-            _status_code(txt)
-            if any(m in fn for m in (".status", ".sendStatus", ".code", ".json", ".send", ".end"))
-            else None
-        )
-        return _REF_AUTH if c in {401, 403} else (_STOP if c else None)
+        if any(m in fn for m in (".status", ".sendStatus", ".code", ".json", ".send", ".end")):
+            c = _status_code(txt)
+            return _REF_AUTH if c in {401, 403} else _STOP
+        return None
 
-    def _helper(self, expr: Node) -> tuple[list[str], bool] | None:
+    def _helper_detail(self, expr: Node) -> tuple[list[str], list[_PR] | None, bool] | None:
         fn = self._txt(_f(expr, "function")).strip()
         fw = self.ctx.framework
         if fn.split(".")[-1] in fw.next_names or fn.split(".", 1)[0] in fw.response_objects:
@@ -459,7 +485,17 @@ class _TsAnalyzer:
         if t is None or t.kind != "function":
             return None
         g = GuardRef(fn, self.fp, call_text=self._txt(expr))
-        return self.ctx.reader.analyze_function(t, g, self.ctx, self.depth + 1)
+        if isinstance(self.ctx.reader, TypeScriptReader):
+            res, reads_id, fall = self.ctx.reader._analyze_ts(t, g, self.ctx, self.depth + 1)
+            outs = [r[2] or r[0] or r[1].sent or fall for r in res] or [fall]
+            return outs, res, reads_id
+        outs, reads_id = self.ctx.reader.analyze_function(t, g, self.ctx, self.depth + 1)
+        return outs, None, reads_id
+
+    def _helper(self, expr: Node) -> tuple[list[str], bool] | None:
+        if (hd := self._helper_detail(expr)) is None:
+            return None
+        return hd[0], hd[2]
 
     def _is_id(self, expr: Node, st: _PathState) -> bool:
         txt, rp = self._txt(expr), r"(?:req|request|ctx|context)"
@@ -511,8 +547,11 @@ class _TsAnalyzer:
                     return True
                 if op in {"!=", "!=="} and ({"null", "undefined"} & {lt, rt}):
                     return False
-                if (".length" in lt or ".length" in rt) and op in _LEN_OPS:
-                    return op in {"!=", "!==", "<", "<="}
+                if (".length" in lt or ".length" in rt) and op in _CMP_OPS:
+                    if ".length" in lt and (n := _parse_int(rt)) is not None:
+                        return _CMP_OPS[op](0, n)
+                    if ".length" in rt and (n := _parse_int(lt)) is not None:
+                        return _CMP_OPS[op](n, 0)
                 return "unresolved"
         elif (
             t == "unary_expression"
@@ -564,17 +603,23 @@ def resolve_guard(
         )
     outs, reads_id = lr.analyze_function(target, guard, ctx, depth=0)
     sym, files = guard.symbol or target.symbol or guard.name, tuple(ctx.files_read)
+    if _UNRES in outs:
+        return GuardResult(
+            _as.AUTH_STATUS_NOT_DETERMINED,
+            _as.AUTH_REASON_UNRESOLVED_GUARD,
+            sym,
+            files_read=files,
+        )
     if not reads_id:
         return GuardResult(_as.AUTH_STATUS_PUBLIC, symbol=sym, ignored=True, files_read=files)
     st_res, reason = _as.AUTH_STATUS_NOT_DETERMINED, _as.AUTH_REASON_UNRESOLVED_GUARD
-    if _UNRES not in outs:
-        has_c, has_r = _CONT in outs, _REF_AUTH in outs
-        if not has_c and has_r:
-            st_res, reason = _as.AUTH_STATUS_PROTECTED, None
-        elif all(o == _CONT for o in outs):
-            st_res, reason = _as.AUTH_STATUS_OPTIONAL, None
-        elif has_c and has_r:
-            reason = _as.AUTH_REASON_SETTING_DEPENDENT
+    has_c, has_r = _CONT in outs, _REF_AUTH in outs
+    if not has_c and has_r:
+        st_res, reason = _as.AUTH_STATUS_PROTECTED, None
+    elif all(o == _CONT for o in outs):
+        st_res, reason = _as.AUTH_STATUS_OPTIONAL, None
+    elif has_c and has_r:
+        reason = _as.AUTH_REASON_SETTING_DEPENDENT
     return GuardResult(st_res, reason, sym, files_read=files)
 
 

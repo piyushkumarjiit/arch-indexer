@@ -662,3 +662,275 @@ def test_factory_literal_args_and_fallthrough_semantics():
         framework=FASTIFY_HOOK_SEMANTICS,
     )
     assert res_fastify_opt.status == AUTH_STATUS_OPTIONAL
+
+
+def test_unresolved_before_id_read_and_symbol_mismatch():
+    """Missing/cyclic targets before reading identity and mismatched symbols are not_determined."""
+    res_missing_body = resolve_guards(
+        [GuardRef(name="missingFn", file_path="routes.ts")],
+        resolve_name=lambda n, f: ResolvedTarget(
+            kind="function",
+            file_path="missing.ts",
+            source="export const x = 1;",
+            symbol="missingFn",
+        ),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_missing_body.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_missing_body.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    unrelated_src = """
+    export const requireAuth = makeGuard();
+    export function formatError() {
+      return { error: "bad" };
+    }
+    """
+    res_mismatch = resolve_guards(
+        [GuardRef(name="requireAuth", file_path="routes.ts")],
+        resolve_name=_make_resolver({"auth.ts": unrelated_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_mismatch.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_mismatch.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_dynamic_and_shorthand_options_not_truthy():
+    """Shorthand and dynamic option properties are unknown, never literal True."""
+    res_jwt = resolve_guards(
+        [
+            GuardRef(
+                name="expressjwt",
+                file_path="routes.ts",
+                call_text="expressjwt({ secret, optional })",
+            )
+        ],
+        resolve_name=_make_resolver(
+            {},
+            libraries={"expressjwt": ResolvedTarget(kind="library", library_name="express-jwt")},
+        ),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_jwt.status == AUTH_STATUS_PROTECTED
+
+    src = """
+    export async function parseRequest(req, schema, options) {
+      let error;
+      let auth;
+      if (!options?.skipAuth) {
+        auth = req.headers.authorization;
+        if (!auth) {
+          error = () => Response.json({ error: "unauth" }, { status: 401 });
+        }
+      }
+      return { auth, error };
+    }
+    """
+    resolver = _make_resolver({"req.ts": src})
+    for call in (
+        "parseRequest(request, schema, { skipAuth })",
+        "parseRequest(request, schema, { skipAuth: config.isPublic })",
+    ):
+        res = resolve_guards(
+            [GuardRef(name="parseRequest", file_path="route.ts", call_text=call, in_handler=True)],
+            resolve_name=resolver,
+            framework=FASTIFY_HOOK_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_NOT_DETERMINED
+        assert res.reason == AUTH_REASON_SETTING_DEPENDENT
+
+
+def test_helper_multi_outcome_and_unreturned_vs_thrown():
+    """Multi-outcome helpers preserve outcomes; unreturned builders/sends do not refuse."""
+    mixed_stop_ref_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        return checkOrBad(req, res);
+      }
+      next();
+    }
+    export function checkOrBad(req, res) {
+      if (!req.headers["x-tenant"]) {
+        return res.status(400).json({ error: "bad" });
+      }
+      return res.status(401).json({ error: "unauth" });
+    }
+    """
+    res_stop_ref = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"h.ts": mixed_stop_ref_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_stop_ref.status == AUTH_STATUS_PROTECTED
+
+    setting_helper_src = """
+    export function guard(req, res, next) {
+      return maybeAuth(req, res, next);
+    }
+    export function maybeAuth(req, res, next) {
+      if (settings.disableAuth) {
+        return next();
+      }
+      if (!req.user) {
+        return res.status(401).end();
+      }
+      next();
+    }
+    """
+    res_setting = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"sh.ts": setting_helper_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_setting.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_setting.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    unreturned_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        unauthorized();
+        sendUnauthorized(res);
+      }
+      next();
+    }
+    export function unauthorized() {
+      return Response.json({ error: "unauth" }, { status: 401 });
+    }
+    export function sendUnauthorized(res) {
+      return res.status(401).json({ error: "unauth" });
+    }
+    """
+    res_unret = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"u.ts": unreturned_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_unret.status == AUTH_STATUS_OPTIONAL
+
+    thrown_src = """
+    export function guard(req, res, next) {
+      assertAuth(req);
+      next();
+    }
+    export function assertAuth(req) {
+      if (settings.disableAuth) return;
+      if (!req.user) throw new UnauthorizedError("no user");
+    }
+    """
+    res_thrown = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"t.ts": thrown_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_thrown.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_thrown.reason == AUTH_REASON_SETTING_DEPENDENT
+
+
+def test_express_early_return_and_non_error_send():
+    """Express early returns and 2xx sends stop without reaching next()."""
+    options_src = """
+    export function guard(req, res, next) {
+      if (req.method === "OPTIONS") {
+        return res.status(204).end();
+      }
+      if (!req.user) {
+        return res.status(401).end();
+      }
+      next();
+    }
+    """
+    res_opt = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"opt.ts": options_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_opt.status == AUTH_STATUS_PROTECTED
+
+    bare_ret_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        return;
+      }
+      next();
+    }
+    """
+    res_bare = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"bare.ts": bare_ret_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_bare.status == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_length_comparisons_and_reassignment_state_clearing():
+    """Length comparisons respect operator/order; reassignment clears prior state."""
+    len_eq_zero = """
+    export function guard(req, res, next) {
+      const key = req.headers["x-api-key"];
+      if (!key || key.length === 0) {
+        return res.status(401).end();
+      }
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"l1.ts": len_eq_zero}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    len_gt_zero = """
+    export function guard(req, res, next) {
+      const key = req.headers["x-api-key"];
+      if (0 < key.length) {
+        return next();
+      }
+      return res.status(401).end();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"l2.ts": len_gt_zero}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    reassign_src = """
+    export function guard(req, res, next) {
+      let allow;
+      allow = config.disableAuth;
+      if (allow) {
+        return next();
+      }
+      if (!req.user) {
+        return res.status(401).end();
+      }
+      next();
+    }
+    """
+    res_reassign = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"ra.ts": reassign_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_reassign.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_reassign.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    clear_err_src = """
+    export function handler(req) {
+      let error = () => Response.json({ error: "unauth" }, { status: 401 });
+      error = null;
+      const auth = req.headers.authorization;
+      return { auth, error };
+    }
+    """
+    res_clear = resolve_guards(
+        [GuardRef(name="handler", file_path="routes.ts", in_handler=True)],
+        resolve_name=_make_resolver({"ce.ts": clear_err_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res_clear.status == AUTH_STATUS_OPTIONAL
