@@ -43,7 +43,10 @@ _STATUS_RANK: dict[str, int] = {
 
 def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     """Return whether ``column`` exists on ``table`` without modifying the database."""
-    return any(r[1] == column for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall())
+    row = conn.execute(
+        "SELECT 1 FROM pragma_table_info(?) WHERE name = ?", (table, column)
+    ).fetchone()
+    return row is not None
 
 
 def parse_auth_symbols(raw: Any) -> list[str]:
