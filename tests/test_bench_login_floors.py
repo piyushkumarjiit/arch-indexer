@@ -259,20 +259,42 @@ def test_negative_controls_any_method_and_empty_file_path(tmp_path: Path) -> Non
             ("GET", "/api/status", "status_fn", "app/auth.py", "[]"),
             # Emitted ANY in a file with login, matched by NC with method=POST -> non_mutating
             ("ANY", "/api/webhook", "hook_fn", "app/auth.py", "[]"),
-            # Emitted protected GET + unprotected POST for same path, NC method=ANY -> allowlist_passed
+            # Emitted protected GET + unprotected POST for same path,
+            # NC method=ANY -> allowlist_passed
             ("GET", "/api/mixed", "mixed_get", "app/auth.py", '["require_auth"]'),
             ("POST", "/api/mixed", "mixed_post", "app/auth.py", "[]"),
-            # Empty file_path on protected route must not allowlist empty file_path on unprotected POST
+            # Empty file_path on protected route must not allowlist
+            # empty file_path on unprotected POST
             ("POST", "/api/nofile-prot", "nf_prot", "", '["require_auth"]'),
             ("POST", "/api/nofile-unprot", "nf_unprot", "", "[]"),
         ],
     )
     key_data = {
         "negative_controls": [
-            {"id": "NC-ANY-GET", "kind": "not_unprotected_route", "method": "ANY", "path": "/api/status"},
-            {"id": "NC-POST-ANY", "kind": "not_unprotected_route", "method": "POST", "path": "/api/webhook"},
-            {"id": "NC-MIXED", "kind": "not_unprotected_route", "method": "ANY", "path": "/api/mixed"},
-            {"id": "NC-NOFILE", "kind": "not_unprotected_route", "method": "POST", "path": "/api/nofile-unprot"},
+            {
+                "id": "NC-ANY-GET",
+                "kind": "not_unprotected_route",
+                "method": "ANY",
+                "path": "/api/status",
+            },
+            {
+                "id": "NC-POST-ANY",
+                "kind": "not_unprotected_route",
+                "method": "POST",
+                "path": "/api/webhook",
+            },
+            {
+                "id": "NC-MIXED",
+                "kind": "not_unprotected_route",
+                "method": "ANY",
+                "path": "/api/mixed",
+            },
+            {
+                "id": "NC-NOFILE",
+                "kind": "not_unprotected_route",
+                "method": "POST",
+                "path": "/api/nofile-unprot",
+            },
         ]
     }
     res = score_repo(
