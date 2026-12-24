@@ -4366,6 +4366,8 @@ class PythonPlugin(LanguagePlugin):
                 for marker, text, where in resolver.alias_dependencies(module_name, name)
             )
         for marker, text, where, anchor in found:
+            if not text:
+                continue
             symbol_fqname = resolver.resolve_dependency_fqname(where, text)
             ref_key = (anchor.start_point[0], anchor.start_point[1], symbol_fqname)
             if ref_key not in dependency_refs:

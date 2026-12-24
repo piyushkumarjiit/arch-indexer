@@ -663,9 +663,12 @@ def test_fastapi_factory_handler_and_implicit_depends_not_determined(tmp_path: P
         encoding="utf-8",
     )
     (repo / "app.py").write_text(
-        "from fastapi import Depends, FastAPI, Request\n"
+        "from typing import Annotated\n"
+        "from fastapi import Depends, FastAPI, Request, Security\n"
         "class CustomAuthGuard:\n"
         "    pass\n"
+        "ImplicitDep = Annotated[CustomAuthGuard, Depends()]\n"
+        "ImplicitSec = Annotated[CustomAuthGuard, Security()]\n"
         "def create_app() -> FastAPI:\n"
         "    app = FastAPI()\n"
         "    @app.get('/nested-headers')\n"
@@ -674,17 +677,30 @@ def test_fastapi_factory_handler_and_implicit_depends_not_determined(tmp_path: P
         "    @app.get('/implicit-dep')\n"
         "    def implicit_dep(guard: CustomAuthGuard = Depends()):\n"
         "        return {'ok': True}\n"
+        "    @app.get('/alias-implicit-dep')\n"
+        "    def alias_implicit_dep(guard: ImplicitDep):\n"
+        "        return {'ok': True}\n"
+        "    @app.get('/alias-implicit-sec')\n"
+        "    def alias_implicit_sec(guard: ImplicitSec):\n"
+        "        return {'ok': True}\n"
         "    return app\n",
         encoding="utf-8",
     )
     store, graph = _index_and_open(repo, tmp_path / "cache")
     try:
         inv = build_inventory(store.conn, graph)
+        empty_refs = store.conn.execute(
+            'SELECT COUNT(*) FROM "references" WHERE symbol_fqname = \'\''
+        ).fetchone()[0]
+        assert empty_refs == 0
     finally:
         store.close()
     by_route = {item["route_or_trigger"]: item for item in inv["items"]}
     assert by_route["/nested-headers"]["login_status"] == "not_determined"
     assert by_route["/implicit-dep"]["login_status"] == "not_determined"
+    assert by_route["/alias-implicit-dep"]["login_status"] == "not_determined"
+    assert by_route["/alias-implicit-sec"]["login_status"] == "not_determined"
+    assert by_route["/alias-implicit-sec"]["auth_symbols"] == []
 
 
 def test_old_22_index_allow_anonymous_in_graph_and_query(tmp_path: Path) -> None:

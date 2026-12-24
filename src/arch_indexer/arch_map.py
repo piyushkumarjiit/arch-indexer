@@ -12,6 +12,7 @@ from typing import Any
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
     has_column,
+    load_allow_anonymous_routes,
     resolve_route_auth_status,
 )
 from arch_indexer.core.source_scope import in_scope
@@ -244,24 +245,7 @@ def build_arch_map(
         f"symbol_fqname, auth_symbols_json, {status_col}, {reason_col} "
         f"FROM entrypoints ORDER BY route_or_trigger, method, file_path, line, id"
     ).fetchall()
-    allow_anon_routes: set[tuple[str, str, str]] = set()
-    if _has_table(conn, "infra_artifacts"):
-        for fp, raw_json in conn.execute(
-            "SELECT file_path, summary_json FROM infra_artifacts "
-            "WHERE kind = 'allow_anonymous_route'"
-        ).fetchall():
-            try:
-                summary = json.loads(raw_json)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(summary, dict) and summary.get("route"):
-                allow_anon_routes.add(
-                    (
-                        str(fp or ""),
-                        str(summary.get("method") or "").strip().upper(),
-                        str(summary.get("route") or ""),
-                    )
-                )
+    allow_anon_routes = load_allow_anonymous_routes(conn)
     mod_eps: dict[str, list[dict[str, Any]]] = {}
     total_eps = 0
     for row in ep_rows:
