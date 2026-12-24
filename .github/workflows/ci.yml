@@ -259,7 +259,7 @@ jobs:
 
       - name: Run core benchmark suite
         run: |
-          args=(--corpus benchmarks/corpus.toml --track core --scratch /tmp/arch-indexer-bench --out benchmarks/results/nightly.json)
+          args=(--corpus benchmarks/corpus.toml --track core --scratch /tmp/arch-indexer-bench --out benchmarks/results/nightly.json --waivers benchmarks/waivers.toml)
           if [ -f benchmarks/baselines/core.json ]; then
             args+=(--compare benchmarks/baselines/core.json)
           fi
@@ -272,10 +272,26 @@ jobs:
           name: benchmark-nightly-core
           path: benchmarks/results/nightly.json
 
+      - name: Run core_v2 benchmark suite
+        if: success() || failure()
+        run: |
+          args=(--corpus benchmarks/corpus.toml --track core_v2 --scratch /tmp/arch-indexer-bench-core-v2 --out benchmarks/results/nightly-core-v2.json --waivers benchmarks/waivers.toml)
+          if [ -f benchmarks/baselines/core_v2.json ]; then
+            args+=(--compare benchmarks/baselines/core_v2.json)
+          fi
+          python -m arch_indexer.bench.run "${args[@]}"
+
+      - name: Upload nightly core_v2 benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-nightly-core-v2
+          path: benchmarks/results/nightly-core-v2.json
+
       - name: Run rust benchmark suite
         if: success() || failure()
         run: |
-          args=(--corpus benchmarks/corpus.toml --track rust --scratch /tmp/arch-indexer-bench-rust --out benchmarks/results/nightly-rust.json)
+          args=(--corpus benchmarks/corpus.toml --track rust --scratch /tmp/arch-indexer-bench-rust --out benchmarks/results/nightly-rust.json --waivers benchmarks/waivers.toml)
           if [ -f benchmarks/baselines/rust.json ]; then
             args+=(--compare benchmarks/baselines/rust.json)
           fi
@@ -291,7 +307,7 @@ jobs:
       - name: Run csharp benchmark suite
         if: success() || failure()
         run: |
-          args=(--corpus benchmarks/corpus.toml --track csharp --scratch /tmp/arch-indexer-bench-csharp --out benchmarks/results/nightly-csharp.json)
+          args=(--corpus benchmarks/corpus.toml --track csharp --scratch /tmp/arch-indexer-bench-csharp --out benchmarks/results/nightly-csharp.json --waivers benchmarks/waivers.toml)
           if [ -f benchmarks/baselines/csharp.json ]; then
             args+=(--compare benchmarks/baselines/csharp.json)
           fi

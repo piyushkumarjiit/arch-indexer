@@ -31,9 +31,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.checks.ai_audit import _MUTATING_METHODS, _parse_auth_symbols
 from arch_indexer.core.bundle import build_flows
 from arch_indexer.core.entrypoints import list_entrypoints
 
+VALID_AUTH_LEVELS: frozenset[str] = frozenset({"required", "optional", "conditional", "none"})
 KEY_SCHEMA_VERSIONS: frozenset[str] = frozenset({"2.1", "2.2"})
 LOCAL_OS_PRIMITIVES: frozenset[str] = frozenset(
     {
@@ -127,6 +129,12 @@ def validate_key_schema(key_data: Mapping[str, Any], *, require_v22: bool = True
             errors.append(f"visual_flows[{i}] requires id and entry")
         if not it.get("ends_at") and not (isinstance(it.get("steps"), list) and it["steps"]):
             errors.append(f"visual_flows[{i}] requires ends_at or non-empty steps")
+
+    for i, it in enumerate(_chk_list("http_routes", False)):
+        if isinstance(it, Mapping) and "auth_level" in it and it["auth_level"] is not None:
+            level = it["auth_level"]
+            if not isinstance(level, str) or level not in VALID_AUTH_LEVELS:
+                errors.append(f"http_routes[{i}] has invalid auth_level {level!r}")
 
     return errors
 
@@ -393,14 +401,13 @@ def _handler_matches(kr: dict[str, Any], er: dict[str, Any]) -> bool:
     return _symbols_match(kr.get("handler_symbol"), er["_s"]) or _synthetic_handler_match(kr, er)
 
 
-def _match_http_routes(
+def _normalize_key_routes(
     key_routes: list[dict[str, Any]],
-    emitted_routes: list[dict[str, Any]],
-    *,
-    method_path_only: bool = False,
-) -> tuple[dict[str, Any], int, int]:
-    deduped, seen = [], set()
-    out_of_scope = []
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    out_of_scope: list[dict[str, Any]] = []
+    duplicate_count = 0
     for r in key_routes:
         pair = (_norm_method(r.get("method")), normalize_route_path(str(r.get("path") or "")))
         norm = {**r, "_m": pair[0], "_p": pair[1]}
@@ -409,7 +416,19 @@ def _match_http_routes(
         elif pair not in seen:
             seen.add(pair)
             deduped.append(norm)
-    emitted = [
+        else:
+            duplicate_count += 1
+    stats = {
+        "total": len(key_routes),
+        "out_of_scope": len(out_of_scope),
+        "duplicates": duplicate_count,
+        "in_scope": len(deduped),
+    }
+    return deduped, out_of_scope, stats
+
+
+def _normalize_emitted_routes(emitted_routes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
         {
             **e,
             "_m": _norm_method(e.get("method")),
@@ -419,17 +438,48 @@ def _match_http_routes(
         for e in emitted_routes
     ]
 
+
+def _method_path_matches(
+    kr: Mapping[str, Any], er: Mapping[str, Any], *, exact: bool = False
+) -> bool:
+    if kr["_p"] != er["_p"]:
+        return False
+    if exact:
+        return kr["_m"] == er["_m"]
+    return "ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"]
+
+
+def _resolve_auth_level(route: Mapping[str, Any]) -> str | None:
+    if "auth_level" in route and route["auth_level"] is not None:
+        raw = route["auth_level"]
+        if not isinstance(raw, str) or raw not in VALID_AUTH_LEVELS:
+            raise ValueError(
+                f"Invalid auth_level {raw!r}; expected one of {sorted(VALID_AUTH_LEVELS)}"
+            )
+        return raw
+    if "auth_expected" in route and route["auth_expected"] is not None:
+        ae = route["auth_expected"]
+        if not isinstance(ae, bool):
+            raise ValueError(f"Invalid auth_expected {ae!r}; expected boolean")
+        return "required" if ae else "none"
+    return None
+
+
+def _match_http_routes(
+    key_routes: list[dict[str, Any]],
+    emitted_routes: list[dict[str, Any]],
+    *,
+    method_path_only: bool = False,
+) -> tuple[dict[str, Any], int, int]:
+    deduped, out_of_scope, _ = _normalize_key_routes(key_routes)
+    emitted = _normalize_emitted_routes(emitted_routes)
+
     def _route_match(
         kr: dict[str, Any], er: dict[str, Any], exact: bool, require_handler: bool
     ) -> bool:
-        if kr["_p"] != er["_p"]:
-            return False
-        m_ok = (
-            kr["_m"] == er["_m"]
-            if exact
-            else ("ANY" in {kr["_m"], er["_m"]} or kr["_m"] == er["_m"])
+        return _method_path_matches(kr, er, exact=exact) and (
+            not require_handler or _handler_matches(kr, er)
         )
-        return m_ok and (not require_handler or _handler_matches(kr, er))
 
     mk: set[int] = set()
     me: set[int] = set()
@@ -642,11 +692,88 @@ def _score_audit(
     return m, unadj
 
 
+def _score_login(
+    key_routes: list[dict[str, Any]],
+    emitted_routes: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Score login detection by matching each distinct key route against all emitted rows."""
+    for r in key_routes:
+        _resolve_auth_level(r)
+    deduped, _, label_stats = _normalize_key_routes(key_routes)
+    emitted = _normalize_emitted_routes(emitted_routes)
+
+    tp = fp = fn = 0
+    required_count = public_count = optional_count = conditional_count = 0
+    missed_shown_public = missed_route_not_found = public_shown_protected = 0
+
+    for kr in deduped:
+        level = _resolve_auth_level(kr)
+        if level is None:
+            continue
+        matching = [er for er in emitted if _method_path_matches(kr, er, exact=False)]
+        route_found = len(matching) > 0
+        shown_protected = any(
+            bool(_parse_auth_symbols(er.get("auth_symbols_json"))) for er in matching
+        )
+
+        if level == "required":
+            required_count += 1
+            if shown_protected:
+                tp += 1
+            else:
+                fn += 1
+                if route_found:
+                    missed_shown_public += 1
+                else:
+                    missed_route_not_found += 1
+        elif level == "none":
+            public_count += 1
+            if shown_protected:
+                fp += 1
+                public_shown_protected += 1
+        elif level == "optional":
+            optional_count += 1
+        elif level == "conditional":
+            conditional_count += 1
+
+    details = {
+        "labels": label_stats,
+        "counts": {
+            "required": required_count,
+            "public": public_count,
+            "optional": optional_count,
+            "conditional": conditional_count,
+        },
+        "missed_shown_public": missed_shown_public,
+        "missed_route_not_found": missed_route_not_found,
+        "public_shown_protected": public_shown_protected,
+    }
+    return _pr(tp, fp, fn), details
+
+
 def _check_neg_controls(
-    controls: list[dict[str, Any]], audit: dict[str, Any] | None
+    controls: list[dict[str, Any]],
+    audit: dict[str, Any] | None,
+    *,
+    emitted_routes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    empty_reasons = {
+        "file_skipped": 0,
+        "route_not_found": 0,
+        "shown_protected": 0,
+        "non_mutating": 0,
+    }
     if not controls:
-        return {"total": 0, "passed": 0, "failed": 0, "failures": []}
+        return {
+            "total": 0,
+            "passed": 0,
+            "allowlist_passed": 0,
+            "not_tested": 0,
+            "not_tested_reasons": empty_reasons,
+            "not_tested_details": [],
+            "failed": 0,
+            "failures": [],
+        }
     dead = {
         _norm_mod(m.get(k))
         for m in (audit or {}).get("dead_modules", ())
@@ -659,18 +786,83 @@ def _check_neg_controls(
         for r in ((audit or {}).get("ai_audit") or {}).get("unprotected_mutating_routes", ())
         if isinstance(r, dict)
     }
-    fails = []
+    norm_eroutes = _normalize_emitted_routes(emitted_routes) if emitted_routes is not None else None
+    files_with_login: set[str] = (
+        {
+            fp
+            for er in norm_eroutes
+            if _parse_auth_symbols(er.get("auth_symbols_json"))
+            and (fp := _norm_file(er.get("file_path") or er.get("file")))
+        }
+        if norm_eroutes is not None
+        else set()
+    )
+
+    passed = 0
+    allowlist_passed = 0
+    not_tested: list[dict[str, Any]] = []
+    not_tested_reasons = dict(empty_reasons)
+    fails: list[dict[str, Any]] = []
     for nc in controls:
         kind = str(nc.get("kind") or "")
-        if kind == "not_dead_module" and _norm_mod(nc.get("target")) in dead:
-            fails.append({"id": nc.get("id"), "kind": kind, "target": nc.get("target")})
+        if kind == "not_dead_module":
+            if _norm_mod(nc.get("target")) in dead:
+                fails.append({"id": nc.get("id"), "kind": kind, "target": nc.get("target")})
+            else:
+                passed += 1
         elif kind == "not_unprotected_route":
-            m0, p0 = _norm_method(nc.get("method")), normalize_route_path(str(nc.get("path") or ""))
+            m0 = _norm_method(nc.get("method"))
+            p0 = normalize_route_path(str(nc.get("path") or ""))
+            if m0 not in _MUTATING_METHODS and m0 != "ANY":
+                not_tested.append(
+                    {
+                        "id": nc.get("id"),
+                        "kind": kind,
+                        "method": m0,
+                        "path": p0,
+                        "reason": "non_mutating",
+                    }
+                )
+                not_tested_reasons["non_mutating"] += 1
+                continue
             if any("ANY" in {m, m0} or m == m0 for m, p in unprot if p == p0):
                 fails.append({"id": nc.get("id"), "kind": kind, "path": p0})
+                continue
+            if norm_eroutes is None:
+                passed += 1
+                allowlist_passed += 1
+                continue
+            nc_key = {"_m": m0, "_p": p0}
+            matching = [er for er in norm_eroutes if _method_path_matches(nc_key, er, exact=False)]
+            mutating = [er for er in matching if er["_m"] in _MUTATING_METHODS]
+            if not matching:
+                reason = "route_not_found"
+            elif not mutating:
+                reason = "non_mutating"
+            elif any(_parse_auth_symbols(er.get("auth_symbols_json")) for er in mutating):
+                reason = "shown_protected"
+            elif not any(
+                (fp := _norm_file(er.get("file_path") or er.get("file"))) and fp in files_with_login
+                for er in mutating
+            ):
+                reason = "file_skipped"
+            else:
+                passed += 1
+                allowlist_passed += 1
+                continue
+            not_tested.append(
+                {"id": nc.get("id"), "kind": kind, "method": m0, "path": p0, "reason": reason}
+            )
+            not_tested_reasons[reason] += 1
+        else:
+            passed += 1
     return {
         "total": len(controls),
-        "passed": len(controls) - len(fails),
+        "passed": passed,
+        "allowlist_passed": allowlist_passed,
+        "not_tested": len(not_tested),
+        "not_tested_reasons": not_tested_reasons,
+        "not_tested_details": not_tested,
         "failed": len(fails),
         "failures": fails,
     }
@@ -887,6 +1079,7 @@ def score_repo(
     http_mp_scores, handler_matched, handler_total = _match_http_routes(
         key_routes, eroutes, method_path_only=True
     )
+    login_scores, login_details = _score_login(key_routes, eroutes)
     handler_accuracy = round(handler_matched / handler_total, 4) if handler_total > 0 else None
     raw_diags = graph.get("coverage_diagnostics")
     http_diags = [
@@ -903,6 +1096,7 @@ def score_repo(
         "scores": {
             "http_routes": http_scores,
             "http_routes_method_path_only": http_mp_scores,
+            "login": login_scores,
             "entrypoints": _score_entrypoints(key_data.get("entrypoints", []), eeps),
             "data_stores": _score_boundaries(
                 key_data.get("data_stores", []),
@@ -933,10 +1127,11 @@ def score_repo(
             ),
             "audit_hygiene": audit_scores,
         },
+        "login_details": login_details,
         "handler_accuracy": handler_accuracy,
         "handler_accuracy_counts": {"matched": handler_matched, "total": handler_total},
         "negative_controls": _check_neg_controls(
-            key_data.get("negative_controls", []), audit_payload
+            key_data.get("negative_controls", []), audit_payload, emitted_routes=eroutes
         ),
         "unadjudicated_count": unadj,
         "key_changelog_count": len(changelog) if isinstance(changelog, list) else 0,
@@ -948,6 +1143,7 @@ def score_repo(
 SCORE_CATEGORIES: tuple[str, ...] = (
     "http_routes",
     "http_routes_method_path_only",
+    "login",
     "entrypoints",
     "data_stores",
     "external_sinks",
@@ -1013,7 +1209,25 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     macro_ha: list[float] = []
     reach_passed = reach_total = 0
     macro_reach: list[float] = []
+    login_labels = {"total": 0, "out_of_scope": 0, "duplicates": 0, "in_scope": 0}
+    login_counts = {"required": 0, "public": 0, "optional": 0, "conditional": 0}
+    login_missed_public = 0
+    login_missed_not_found = 0
+    login_public_protected = 0
     for repo in results.values():
+        ld = repo.get("login_details")
+        if isinstance(ld, Mapping):
+            lbl = ld.get("labels")
+            if isinstance(lbl, Mapping):
+                for k in login_labels:
+                    login_labels[k] += int(lbl.get(k) or 0)
+            cnt = ld.get("counts")
+            if isinstance(cnt, Mapping):
+                for k in login_counts:
+                    login_counts[k] += int(cnt.get(k) or 0)
+            login_missed_public += int(ld.get("missed_shown_public") or 0)
+            login_missed_not_found += int(ld.get("missed_route_not_found") or 0)
+            login_public_protected += int(ld.get("public_shown_protected") or 0)
         ha = repo.get("handler_accuracy")
         if isinstance(ha, (int, float)):
             macro_ha.append(float(ha))
@@ -1053,4 +1267,67 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
                 1 for r in results.values() if r.get("diagnosed_miss") is True
             ),
         },
+        "login": {
+            "labels": login_labels,
+            "counts": login_counts,
+            "missed_shown_public": login_missed_public,
+            "missed_route_not_found": login_missed_not_found,
+            "public_shown_protected": login_public_protected,
+        },
     }
+
+
+def format_login_summary(payload: Mapping[str, Any]) -> str:
+    """Format per-repo and total login breakdown (exclusions, misses, FPs, optional/cond)."""
+    repos = payload.get("repos")
+    if not isinstance(repos, Mapping):
+        return ""
+    lines: list[str] = []
+    for slug in sorted(repos):
+        repo = repos[slug]
+        if not isinstance(repo, Mapping):
+            continue
+        ld = repo.get("login_details")
+        if not isinstance(ld, Mapping):
+            continue
+        lbl = ld.get("labels") or {}
+        cnt = ld.get("counts") or {}
+        scores = (repo.get("scores") or {}).get("login") or {}
+        tp = int(scores.get("tp") or 0)
+        req = int(cnt.get("required") or 0)
+        pub = int(cnt.get("public") or 0)
+        opt = int(cnt.get("optional") or 0)
+        cond = int(cnt.get("conditional") or 0)
+        msp = int(ld.get("missed_shown_public") or 0)
+        mnf = int(ld.get("missed_route_not_found") or 0)
+        psp = int(ld.get("public_shown_protected") or 0)
+        lines.append(
+            f"  {slug}: login {tp}/{req} "
+            f"(labels={int(lbl.get('total') or 0)}, oos={int(lbl.get('out_of_scope') or 0)}, "
+            f"dup={int(lbl.get('duplicates') or 0)}, in_scope={int(lbl.get('in_scope') or 0)}; "
+            f"missed_shown_public={msp}, missed_route_not_found={mnf}, "
+            f"public_shown_protected={psp}/{pub}, optional={opt}, conditional={cond})"
+        )
+    totals_login = (payload.get("totals") or {}).get("login")
+    if isinstance(totals_login, Mapping) and (totals_login.get("labels") or {}).get("total", 0) > 0:
+        lbl = totals_login.get("labels") or {}
+        cnt = totals_login.get("counts") or {}
+        cat_login = ((payload.get("totals") or {}).get("categories") or {}).get("login") or {}
+        tp = int(cat_login.get("tp") or 0)
+        req = int(cnt.get("required") or 0)
+        pub = int(cnt.get("public") or 0)
+        opt = int(cnt.get("optional") or 0)
+        cond = int(cnt.get("conditional") or 0)
+        msp = int(totals_login.get("missed_shown_public") or 0)
+        mnf = int(totals_login.get("missed_route_not_found") or 0)
+        psp = int(totals_login.get("public_shown_protected") or 0)
+        lines.append(
+            f"  TOTAL: login {tp}/{req} "
+            f"(labels={int(lbl.get('total') or 0)}, oos={int(lbl.get('out_of_scope') or 0)}, "
+            f"dup={int(lbl.get('duplicates') or 0)}, in_scope={int(lbl.get('in_scope') or 0)}; "
+            f"missed_shown_public={msp}, missed_route_not_found={mnf}, "
+            f"public_shown_protected={psp}/{pub}, optional={opt}, conditional={cond})"
+        )
+    if not lines:
+        return ""
+    return "Login summary:\n" + "\n".join(lines)
