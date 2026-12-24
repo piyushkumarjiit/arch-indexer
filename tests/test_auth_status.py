@@ -548,3 +548,271 @@ def test_combined_get_post_matches_separate_key_routes_without_fp(tmp_path: Path
     assert http["tp"] == 2
     assert http["fp"] == 0
     assert http["fn"] == 0
+
+
+def test_csharp_and_nestjs_incremental_unit_auth_widening(tmp_path: Path) -> None:
+    """C# top-level Program.cs FallbackPolicy and NestJS app.module.ts APP_GUARD widen reindex."""
+    cs_repo = tmp_path / "cs_inc"
+    cs_repo.mkdir()
+    (cs_repo / "App.csproj").write_text(
+        "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>"
+        "<TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        encoding="utf-8",
+    )
+    prog = cs_repo / "Program.cs"
+    prog.write_text(
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddAuthorization(o => {\n"
+        "    o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    ctrl_dir = cs_repo / "Controllers"
+    ctrl_dir.mkdir()
+    ctrl = ctrl_dir / "ItemsController.cs"
+    ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[ApiController]\n"
+        "[Route(\"items\")]\n"
+        "public class ItemsController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public string Get() => \"ok\";\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cs_cache = tmp_path / "cs_cache"
+    run_index(cs_repo, cache_dir=cs_cache, offline=True)
+
+    # Editing controller alone must still see Program.cs FallbackPolicy.
+    ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        "[ApiController]\n"
+        "[Route(\"items\")]\n"
+        "public class ItemsController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public string Get() => \"v2\";\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_index(cs_repo, cache_dir=cs_cache, offline=True)
+    with IndexStore.from_repo(cs_repo, cache_dir_override=cs_cache) as s:
+        eps = s.get_entrypoint_records()
+        assert len(eps) == 1
+        assert eps[0]["auth_status"] == "not_determined"
+
+    # Removing FallbackPolicy from top-level Program.cs must re-index controller to public.
+    prog.write_text(
+        "var builder = WebApplication.CreateBuilder(args);\n",
+        encoding="utf-8",
+    )
+    run_index(cs_repo, cache_dir=cs_cache, offline=True)
+    with IndexStore.from_repo(cs_repo, cache_dir_override=cs_cache) as s:
+        eps = s.get_entrypoint_records()
+        assert len(eps) == 1
+        assert eps[0]["auth_status"] == "public"
+
+    # Sibling: NestJS removing APP_GUARD and @nestjs/core from app.module.ts widens to controllers.
+    ts_repo = tmp_path / "ts_inc"
+    ts_repo.mkdir()
+    (ts_repo / "package.json").write_text(
+        '{"name": "nest-inc", "dependencies": {"@nestjs/core": "10.0.0"}}\n',
+        encoding="utf-8",
+    )
+    (ts_repo / "tsconfig.json").write_text('{"compilerOptions": {}}\n', encoding="utf-8")
+    mod = ts_repo / "app.module.ts"
+    mod.write_text(
+        "import { Module } from '@nestjs/common';\n"
+        "import { APP_GUARD } from '@nestjs/core';\n"
+        "@Module({ providers: [{ provide: APP_GUARD, useValue: {} }] })\n"
+        "export class AppModule {}\n",
+        encoding="utf-8",
+    )
+    (ts_repo / "items.controller.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller('items')\n"
+        "export class ItemsController {\n"
+        "  @Get()\n"
+        "  findAll() { return []; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    ts_cache = tmp_path / "ts_cache"
+    run_index(ts_repo, cache_dir=ts_cache, offline=True)
+    with IndexStore.from_repo(ts_repo, cache_dir_override=ts_cache) as s:
+        assert s.get_entrypoint_records()[0]["auth_status"] == "not_determined"
+
+    mod.write_text(
+        "import { Module } from '@nestjs/common';\n"
+        "@Module({})\n"
+        "export class AppModule {}\n",
+        encoding="utf-8",
+    )
+    run_index(ts_repo, cache_dir=ts_cache, offline=True)
+    with IndexStore.from_repo(ts_repo, cache_dir_override=ts_cache) as s:
+        assert s.get_entrypoint_records()[0]["auth_status"] == "public"
+
+
+def test_fastapi_factory_handler_and_implicit_depends_not_determined(tmp_path: Path) -> None:
+    """FastAPI nested factory handlers with auth signals and implicit Depends() are not_determined."""
+    repo = tmp_path / "fastapi_edge"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "fe"\nversion = "0.1.0"\ndependencies = ["fastapi"]\n',
+        encoding="utf-8",
+    )
+    (repo / "app.py").write_text(
+        "from fastapi import Depends, FastAPI, Request\n"
+        "class CustomAuthGuard:\n"
+        "    pass\n"
+        "def create_app() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/nested-headers')\n"
+        "    def nested_headers(request: Request):\n"
+        "        return {'auth': request.headers.get('authorization')}\n"
+        "    @app.get('/implicit-dep')\n"
+        "    def implicit_dep(guard: CustomAuthGuard = Depends()):\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    store, graph = _index_and_open(repo, tmp_path / "cache")
+    try:
+        inv = build_inventory(store.conn, graph)
+    finally:
+        store.close()
+    by_route = {item["route_or_trigger"]: item for item in inv["items"]}
+    assert by_route["/nested-headers"]["login_status"] == "not_determined"
+    assert by_route["/implicit-dep"]["login_status"] == "not_determined"
+
+
+def test_old_22_index_allow_anonymous_in_graph_and_query(tmp_path: Path) -> None:
+    """Pre-PR4 2.2 index with allow_anonymous_route resolves public in graph and query."""
+    from arch_indexer.graph import build_graph
+    from arch_indexer.query import _enrich_entrypoint_rows
+
+    db_path = tmp_path / "old_22_anon.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        PRAGMA user_version = 2;
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO meta VALUES ('schema_version', '2.2');
+        CREATE TABLE files (
+            path TEXT PRIMARY KEY, language TEXT NOT NULL, sha256 TEXT NOT NULL,
+            line_count INTEGER NOT NULL, module TEXT NOT NULL, tier TEXT NOT NULL,
+            fallback_reason TEXT, unit_id TEXT, ecosystem TEXT
+        );
+        INSERT INTO files VALUES (
+            'Controllers/PublicController.cs', 'csharp', 'abc', 10, 'root', 'tree-sitter', NULL, 'u1', 'dotnet'
+        );
+        CREATE TABLE symbols (
+            fqname TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL,
+            start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, body_sha256 TEXT NOT NULL,
+            visibility TEXT, decorators_json TEXT, symbol_role TEXT
+        );
+        CREATE TABLE "references" (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol_fqname TEXT NOT NULL,
+            file_path TEXT NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL,
+            ref_kind TEXT NOT NULL, ref_role TEXT
+        );
+        CREATE TABLE relations (
+            source_fqname TEXT NOT NULL, target_fqname TEXT NOT NULL, kind TEXT NOT NULL,
+            file_path TEXT NOT NULL, line INTEGER NOT NULL
+        );
+        CREATE TABLE entrypoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL,
+            method TEXT, route_or_trigger TEXT NOT NULL, file_path TEXT NOT NULL,
+            line INTEGER NOT NULL, symbol_fqname TEXT, auth_symbols_json TEXT,
+            col INTEGER, block_end_line INTEGER, confidence TEXT, rule_id TEXT
+        );
+        INSERT INTO entrypoints (
+            kind, name, method, route_or_trigger, file_path, line, auth_symbols_json
+        )
+        VALUES ('http', 'Get', 'GET', '/health', 'Controllers/PublicController.cs', 5, '[]');
+        CREATE TABLE infra_artifacts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+            file_path TEXT NOT NULL, line INTEGER NOT NULL, summary_json TEXT NOT NULL
+        );
+        INSERT INTO infra_artifacts (kind, file_path, line, summary_json)
+        VALUES (
+            'allow_anonymous_route',
+            'Controllers/PublicController.cs',
+            5,
+            '{"method": "GET", "route": "/health", "symbol_fqname": ""}'
+        );
+        """
+    )
+    conn.close()
+
+    with IndexStore(db_path, read_only=True) as ro:
+        graph = build_graph(ro, tmp_path)
+        ep_node = next(n for n in graph["nodes"] if n["kind"] == "entrypoint")
+        assert ep_node["metadata"]["login_status"] == "public"
+
+        rows = [dict(r) for r in ro.conn.execute("SELECT * FROM entrypoints").fetchall()]
+        enriched = _enrich_entrypoint_rows(ro.conn, rows)
+        assert enriched[0]["login_status"] == "public"
+
+
+def test_scip_inherited_route_preserves_existing_auth_symbols() -> None:
+    """Merging a public base route into a child with auth_symbols_json keeps protected."""
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "BaseCtrl.list",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "file_path": "base.py",
+            "line": 10,
+            "symbol_fqname": "base.BaseCtrl.list",
+            "auth_symbols_json": "[]",
+            "auth_status": "public",
+            "auth_status_reason": None,
+        },
+        {
+            "kind": "http",
+            "name": "ChildCtrl.list",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "file_path": "child.py",
+            "line": 5,
+            "symbol_fqname": "child.ChildCtrl.list",
+            "auth_symbols_json": '["@RequireAuth"]',
+            "auth_status": None,
+            "auth_status_reason": None,
+        },
+    ]
+    symbols = [
+        {
+            "fqname": "base.BaseCtrl.list",
+            "name": "list",
+            "kind": "method",
+            "file_path": "base.py",
+            "start_line": 10,
+            "end_line": 12,
+            "start_col": 4,
+        },
+        {
+            "fqname": "child.ChildCtrl.list",
+            "name": "list",
+            "kind": "method",
+            "file_path": "child.py",
+            "start_line": 5,
+            "end_line": 8,
+            "start_col": 4,
+        },
+    ]
+    relations = [
+        {
+            "source_fqname": "child.ChildCtrl",
+            "target_fqname": "base.BaseCtrl",
+            "kind": "extends",
+            "file_path": "child.py",
+            "line": 1,
+        }
+    ]
+    result = _propagate_inherited_routes(entrypoints, symbols, relations)
+    child_ep = next(r for r in result if r["file_path"] == "child.py")
+    assert child_ep["auth_status"] == "protected"

@@ -257,6 +257,7 @@ def _propagate_inherited_routes(
                     merged = _merge_auth(_parse_auth(existing_ep), base_auth)
                     existing_ep["auth_symbols_json"] = json.dumps(merged)
                 if existing_ep.get("auth_status") or ep.get("auth_status") or base_auth:
+                    existing_auth = _parse_auth(existing_ep)
                     st, rsn = combine_auth_status_pairs(
                         [
                             (
@@ -264,7 +265,9 @@ def _propagate_inherited_routes(
                                 ep.get("auth_status_reason"),
                             ),
                             (
-                                existing_ep.get("auth_status"),
+                                AUTH_STATUS_PROTECTED
+                                if existing_auth
+                                else existing_ep.get("auth_status"),
                                 existing_ep.get("auth_status_reason"),
                             ),
                         ]

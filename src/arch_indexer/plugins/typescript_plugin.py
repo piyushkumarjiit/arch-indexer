@@ -488,6 +488,7 @@ _NEST_BOOTSTRAP_MARKERS = (
     b"registerAs",
     b"@nestjs/core",
     b"@nestjs/config",
+    b"@Module",
     b"APP_GUARD",
     b"useGlobalGuards",
 )

@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
+    load_allow_anonymous_routes,
     resolve_route_auth_status,
     split_http_methods,
 )
@@ -472,25 +473,7 @@ def _is_public_allowlisted_route(route: str) -> bool:
 
 def _load_allow_anonymous_routes(conn: sqlite3.Connection | None) -> set[tuple[str, str, str]]:
     """Return ``{(file_path, method, route)}`` for routes explicitly marked allow-anonymous."""
-    if conn is None or not _has_table(conn, "infra_artifacts"):
-        return set()
-    rows = conn.execute(
-        "SELECT file_path, summary_json FROM infra_artifacts WHERE kind = 'allow_anonymous_route'"
-    ).fetchall()
-    out: set[tuple[str, str, str]] = set()
-    for fp, raw_json in rows:
-        if not fp or not isinstance(raw_json, str):
-            continue
-        try:
-            summary = json.loads(raw_json)
-        except ValueError:
-            continue
-        if isinstance(summary, dict):
-            method = _norm_method(summary.get("method"))
-            route = str(summary.get("route") or "")
-            if route:
-                out.add((str(fp), method, route))
-    return out
+    return load_allow_anonymous_routes(conn)
 
 
 def _collect_unprotected_mutating_routes(

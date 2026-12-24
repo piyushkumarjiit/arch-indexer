@@ -320,23 +320,38 @@ class CSharpPlugin(LanguagePlugin):
             return changed_rels
         changed_ns: set[str] = set()
         deleted_dirs: set[str] = set()
+        any_cs_changed = any(rel.endswith(".cs") for rel in changed_rels)
+        changed_startup_or_fallback = False
         for rel in changed_rels:
             p = path_by_rel.get(rel)
             if p is None or not p.is_file():
                 deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                if rel.endswith(".cs"):
+                    changed_startup_or_fallback = True
                 continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 deleted_dirs.add(PurePosixPath(rel).parent.as_posix())
+                if rel.endswith(".cs"):
+                    changed_startup_or_fallback = True
                 continue
             changed_ns.update(_NS_SCAN_RE.findall(text))
-        if not changed_ns and not deleted_dirs:
+            if rel.endswith(".cs") and (
+                PurePosixPath(rel).name.lower() in ("program.cs", "startup.cs")
+                or "FallbackPolicy" in text
+                or "AddAuthorization" in text
+            ):
+                changed_startup_or_fallback = True
+        if not changed_ns and not deleted_dirs and not any_cs_changed:
             return changed_rels
 
         widened = set(changed_rels)
         for rel, p in path_by_rel.items():
             if rel in widened or not rel.endswith(".cs") or not p.is_file():
+                continue
+            if changed_startup_or_fallback:
+                widened.add(rel)
                 continue
             if PurePosixPath(rel).parent.as_posix() in deleted_dirs:
                 widened.add(rel)
@@ -344,6 +359,9 @@ class CSharpPlugin(LanguagePlugin):
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
+                continue
+            if "FallbackPolicy" in text:
+                widened.add(rel)
                 continue
             file_ns = set(_NS_SCAN_RE.findall(text))
             file_usings = set(_USING_SCAN_RE.findall(text))
