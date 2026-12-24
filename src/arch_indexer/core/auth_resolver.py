@@ -501,8 +501,9 @@ class _TsAnalyzer:
                 lv, rv, short = self._eval_cond(lhs, st), self._eval_cond(rhs, st), op == "||"
                 if lv is short or rv is short:
                     return short
-                if lv is (not short) and rv is (not short):
-                    return not short
+                other = not short
+                if lv is other and rv is other:
+                    return other
                 return "unresolved" if "unresolved" in {lv, rv} else "both"
             if lhs and rhs and (self._is_id(lhs, st) or self._is_id(rhs, st)):
                 lt, rt = self._txt(lhs).strip(), self._txt(rhs).strip()
