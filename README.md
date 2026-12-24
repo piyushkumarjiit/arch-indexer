@@ -15,7 +15,7 @@ Querying, graphing, PR checks, assembly, and validation run offline; `toolchain 
 ## Install and usage
 
 ```bash
-pip install -e .   # add "[dev]" for pytest, pytest-xdist and ruff; add "[browser]" for the Playwright Chromium test
+pip install -e .   # add "[dev]" for pytest, pytest-xdist, hypothesis and ruff; add "[browser]" for the Playwright Chromium test
 
 # Toolchain management & diagnostics
 arch-indexer doctor [<repo>] [--cache-dir <dir>] [--format text|json]
