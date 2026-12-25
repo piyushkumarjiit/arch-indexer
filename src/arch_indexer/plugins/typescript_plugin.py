@@ -3,7 +3,9 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import itertools
 import json
+import math
 import os
 import posixpath
 import re
@@ -12,7 +14,7 @@ import subprocess
 import threading
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -3881,10 +3883,214 @@ def _express_guard_refs(
     return refs
 
 
+@dataclass(frozen=True)
+class _Spot:
+    """Where a call sits, so source order is trusted only when it is execution order."""
+
+    pos: int
+    fn: int
+    block: tuple[int, int]
+
+    @classmethod
+    def of(cls, call: Node) -> _Spot:
+        prop = (call.child_by_field_name("function") or call).child_by_field_name("property")
+        block: Node | None = None
+        prev = call
+        cur = call.parent
+        while cur is not None and cur.type not in _FN_SCOPE_TYPES and cur.parent is not None:
+            if block is None and cur.type in _CONDITIONAL_TYPES:
+                block = prev
+            prev = cur
+            cur = cur.parent
+        block = block or cur or call
+        start = cur.start_byte if cur else 0
+        return cls((prop or call).start_byte, start, (block.start_byte, block.end_byte))
+
+    def runs_before(self, other: _Spot) -> bool | None:
+        """True or False when certain; None when another branch or function decides."""
+        if self.fn != other.fn:
+            return None
+        if self.pos > other.pos:
+            return False
+        return True if self.block[0] <= other.pos < self.block[1] else None
+
+
+# An Express path: ``(prefix, "path" | "exact" | "any", case_insensitive)``, or None if unreadable.
+_Scope = tuple[str, str, bool] | None
+_CONDITIONAL_TYPES = {
+    "if_statement",
+    "else_clause",
+    "ternary_expression",
+    "binary_expression",
+    "for_statement",
+    "for_in_statement",
+    "while_statement",
+    "switch_case",
+    "try_statement",
+    "catch_clause",
+    "switch_default",
+    "do_statement",
+}
+_PREFIX_REGEX = re.compile(
+    r"\^(\\/(?:\\[/.-]|[\w/-]|\((?:\?:)?(?:\\[/.-]|[\w/|-])+\))*)(\.\*\$?|\(\.\*\)\$?|\$)?"
+)
+
+
+@dataclass
+class _ExpressLayers:
+    """What Express runs before a route, collected per ``(file, receiver)``."""
+
+    uses: dict[tuple[str, str], list[tuple[_Spot, list[_Scope], list[GuardRef], bool]]] = field(
+        default_factory=dict
+    )
+    mounts: dict[tuple[str, str, str, str, str | None], _Spot | None] = field(default_factory=dict)
+    routers: dict[str, set[str]] = field(default_factory=dict)
+    apps: set[tuple[str, str]] = field(default_factory=set)
+    aliases: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot) -> None:
+        """Record where a router is mounted; two spots for one key leave the order unknown."""
+        self.mounts[key] = None if key in self.mounts else spot
+
+    def guards(
+        self, key: tuple[str, str], at: _Spot | None, path: str, names: _GuardNames
+    ) -> list[GuardRef]:
+        """Guards on ``key`` that cover ``path`` at ``at``; an uncertain one becomes unknown."""
+        out: list[GuardRef] = []
+        for spot, scopes, refs, bare in self.uses.get(key, ()):
+            hits = {_scope_covers(sc, path) for sc in scopes}
+            covers = True if True in hits else None if None in hits else False
+            before = spot.runs_before(at) if at else None
+            if covers is False or before is False:
+                continue
+            if bare and len(refs) > 1:
+                # ``use(x, guard)``: ``x`` may be a path we could not read.
+                first = resolve_guards(refs[:1], names)
+                covers = None if first.reason == AUTH_REASON_UNRESOLVED_GUARD else covers
+            refs = [r for r in refs if not self.is_router(r, names)]
+            if covers and before:
+                out += refs
+            elif None in scopes or (
+                refs and resolve_guards(refs, names).status != AUTH_STATUS_PUBLIC
+            ):
+                out.append(GuardRef("?", key[0]))
+        return out
+
+    def is_router(self, ref: GuardRef, names: _GuardNames) -> bool:
+        if ref.call_text is not None:
+            return False
+        if ref.name in self.routers.get(ref.file_path, ()):
+            return True
+        target = names(ref.name, ref.file_path)
+        if target is None or target.file_path in (None, ref.file_path):
+            return False
+        tfp = target.file_path
+        routers = self.routers.get(tfp, ())
+        if not routers:
+            return False
+        sym = self.aliases.get((tfp, target.symbol or ""), target.symbol or "")
+        if sym in routers:
+            return True
+        return sym == "default" and ("default" in routers or "__default__" in routers)
+
+
+def _regex_scopes(pattern: str, flags: str) -> list[_Scope]:
+    """Expand a literal-prefix path regex; anything else is unreadable."""
+    m = _PREFIX_REGEX.fullmatch(pattern)
+    if m is None or set(flags) - {"i"}:
+        return [None]
+    parts = re.split(r"\((?:\?:)?(.*?)\)", m.group(1).replace("\\", ""))
+    options = [p.split("|") if i % 2 else [p] for i, p in enumerate(parts)]
+    if math.prod(map(len, options)) > 32:
+        return [None]
+    tail = m.group(2)
+    ci = "i" in flags
+    texts = ["".join(c) for c in itertools.product(*options)]
+    return [
+        (
+            t,
+            "any"
+            if tail and tail != "$"
+            else "exact"
+            if tail == "$" or t.endswith("/")
+            else "path",
+            ci,
+        )
+        for t in texts
+    ]
+
+
+def _express_scopes(
+    arg: Node | None, module_consts: dict[str, str], source_bytes: bytes
+) -> list[_Scope] | None:
+    """Read the path argument of ``use``, or None when ``arg`` is not a path."""
+    u = _unwrap_ts_value(arg)
+    if u is None:
+        return None
+    if (text := _extract_literal_or_default_string(u, module_consts, source_bytes)) is not None:
+        return [(text, "path", True)]
+    if u.type == "regex":
+        pattern, _, flags = _get_node_text(u, source_bytes).strip()[1:].rpartition("/")
+        return _regex_scopes(pattern, flags)
+    if u.type == "array":
+        items = [_express_scopes(c, module_consts, source_bytes) for c in u.named_children]
+        if any(items):
+            return [sc for item in items for sc in (item or [None])]
+    return None
+
+
+def _scope_covers(scope: _Scope, route: str) -> bool | None:
+    if scope is None:
+        return None
+    prefix, mode, ci = scope
+    if ci:
+        prefix = prefix.lower()
+        route = route.lower()
+    route = "/" + route.lstrip("/")
+    if mode != "path":
+        if route.startswith(prefix) if mode == "any" else route == prefix:
+            return True
+        return None if re.search(r"[:*?(]", route) else False
+    want = [p for p in prefix.removesuffix("/*").split("/") if p and prefix != "*"]
+    have = [p for p in route.split("/") if p]
+    for i, w in enumerate(want):
+        if re.search(r"[*?+()]", w) or (i < len(have) and re.search(r"[:*?(]", have[i])):
+            return None
+        if i >= len(have) or (not w.startswith(":") and w != have[i]):
+            return False
+    if prefix.endswith("/*") and not (len(have) > len(want) or route.endswith("/")):
+        return None if re.search(r"[:*?(]", route) else False
+    return True
+
+
+def _apply_express_login(
+    ep: dict[str, Any],
+    chain: list[tuple[tuple[str, str], _Spot | None, str]],
+    layers: _ExpressLayers,
+    names: _GuardNames,
+) -> None:
+    """Resolve a route's login from the app down to its own guards."""
+    refs: list[GuardRef] = []
+    for key, spot, path in reversed(chain):
+        refs += layers.guards(key, spot, path, names)
+    if chain[-1][0] not in layers.apps:
+        refs.append(GuardRef("?", ep["file_path"]))
+    login = resolve_guards(refs + ep.pop("_express_guards", []), names)
+    status, reason = login.status, login.reason
+    if status == AUTH_STATUS_PUBLIC:
+        # The handler may still check login itself; this PR does not read it.
+        status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
+    ep["auth_status"], ep["auth_status_reason"] = status, reason
+    symbols = login.auth_symbols if status == AUTH_STATUS_PROTECTED else []
+    ep["auth_symbols_json"] = json.dumps(symbols)
+
+
 def _apply_express_mount_prefixes(
     entrypoints: list[dict[str, Any]],
     express_mounts: list[tuple[str, str, str, str, str, str | None]],
     express_export_aliases: dict[tuple[str, str], str] | None = None,
+    layers: _ExpressLayers | None = None,
+    guard_names: _GuardNames | None = None,
 ) -> None:
     """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes.
 
@@ -3893,22 +4099,27 @@ def _apply_express_mount_prefixes(
     the file has exactly one distinct default mount.
     """
     aliases = express_export_aliases or {}
-    local_parent: dict[tuple[str, str], tuple[str, str]] = {}
-    named_parent: dict[tuple[str, str], tuple[str, str, str]] = {}
+    local_parents: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    named_parents: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
     default_parents: dict[str, set[tuple[str, str, str]]] = {}
+    layers = layers or _ExpressLayers()
     for parent_file, parent_recv, prefix, kind, target, binding in express_mounts:
         if kind == "local":
-            local_parent.setdefault((parent_file, target), (parent_recv, prefix))
+            local_parents.setdefault((parent_file, target), set()).add((parent_recv, prefix))
         elif binding is None:
             default_parents.setdefault(target, set()).add((parent_file, parent_recv, prefix))
         else:
             resolved_binding = aliases.get((target, binding), binding)
-            named_parent.setdefault((target, resolved_binding), (parent_file, parent_recv, prefix))
-    default_parent = {
-        target: next(iter(parents))
-        for target, parents in default_parents.items()
-        if len(parents) == 1
-    }
+            named_parents.setdefault((target, resolved_binding), set()).add(
+                (parent_file, parent_recv, prefix, binding)
+            )
+
+    def _unique(parents: dict[Any, set[Any]]) -> dict[Any, Any]:
+        return {k: next(iter(v)) for k, v in parents.items() if len(v) == 1}
+
+    local_parent = _unique(local_parents)
+    named_parent = _unique(named_parents)
+    default_parent = _unique(default_parents)
 
     for ep in entrypoints:
         recv = ep.pop("_express_receiver", None)
@@ -3917,23 +4128,35 @@ def _apply_express_mount_prefixes(
         prefixes: list[str] = []
         cur_file = ep["file_path"]
         cur_recv = recv
+        path = ep["route_or_trigger"]
+        chain: list[tuple[tuple[str, str], _Spot | None, str]] = [
+            ((cur_file, cur_recv), ep.pop("_express_spot", None), path)
+        ]
         visited: set[tuple[str, str]] = set()
         while (cur_file, cur_recv) not in visited:
             visited.add((cur_file, cur_recv))
+            child = cur_file
             if (cur_file, cur_recv) in local_parent:
                 parent_recv, prefix = local_parent[(cur_file, cur_recv)]
+                child_binding: str | None = cur_recv
                 prefixes.append(prefix)
                 cur_recv = parent_recv
             elif (cur_file, cur_recv) in named_parent:
-                parent_file, parent_recv, prefix = named_parent[(cur_file, cur_recv)]
+                parent_file, parent_recv, prefix, child_binding = named_parent[(cur_file, cur_recv)]
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             elif cur_file in default_parent:
                 parent_file, parent_recv, prefix = default_parent[cur_file]
+                child_binding = None
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             else:
                 break
+            path = _normalize_route_path(prefix, path)
+            spot = layers.mounts.get((cur_file, cur_recv, prefix, child, child_binding))
+            chain.append(((cur_file, cur_recv), spot, path))
+        if guard_names is not None:
+            _apply_express_login(ep, chain, layers, guard_names)
         if prefixes:
             new_route = _normalize_route_path(*reversed(prefixes), ep["route_or_trigger"])
             if ep["name"] == ep["route_or_trigger"]:
@@ -5021,6 +5244,7 @@ class TypeScriptPlugin(LanguagePlugin):
             lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
             _barrel_target_resolver,
         )
+        express_layers = _ExpressLayers(aliases=express_export_aliases)
 
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
@@ -5051,10 +5275,13 @@ class TypeScriptPlugin(LanguagePlugin):
                 express_mounts=express_mounts,
                 express_export_aliases=express_export_aliases,
                 guard_names=guard_names,
+                express_layers=express_layers,
                 callable_fqnames=callable_fqnames,
             )
 
-        _apply_express_mount_prefixes(entrypoints, express_mounts, express_export_aliases)
+        _apply_express_mount_prefixes(
+            entrypoints, express_mounts, express_export_aliases, express_layers, guard_names
+        )
 
         entrypoints.extend(
             _extract_package_json_bins(
@@ -5111,6 +5338,7 @@ class TypeScriptPlugin(LanguagePlugin):
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
         express_export_aliases: dict[tuple[str, str], str] | None = None,
         guard_names: _GuardNames | None = None,
+        express_layers: _ExpressLayers | None = None,
         callable_fqnames: set[str] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
@@ -5661,6 +5889,14 @@ class TypeScriptPlugin(LanguagePlugin):
                     express_receiver = _express_receiver_name(node, source_bytes)
                     if express_receiver:
                         express_receivers.add(express_receiver)
+                        if express_layers is not None:
+                            made = _unwrap_ts_value(node.child_by_field_name("value"))
+                            fn = made.child_by_field_name("function") if made else None
+                            if fn and (
+                                _get_node_text(fn, source_bytes) == "express"
+                                or _require_call_path(fn, source_bytes) == "express"
+                            ):
+                                express_layers.apps.add((rel_path, express_receiver))
                 name_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if (
@@ -5903,6 +6139,19 @@ class TypeScriptPlugin(LanguagePlugin):
                             )
                         )
 
+                        if http_method == "USE" and guard_names and express_layers:
+                            scopes = _express_scopes(first_arg, module_consts, source_bytes)
+                            used = arg_nodes if scopes is None else arg_nodes[1:]
+                            refs = _express_guard_refs(used, rel_path, source_bytes, guard_names)
+                            express_layers.uses.setdefault((rel_path, express_recv), []).append(
+                                (
+                                    _Spot.of(node),
+                                    scopes or [("/", "path", True)],
+                                    refs,
+                                    scopes is None,
+                                )
+                            )
+                        mounts_before = len(express_mounts or ())
                         if http_method == "USE" and route_call_path is None:
                             mount_prefix: str | None = None
                             mount_target: Node | None = None
@@ -6023,16 +6272,20 @@ class TypeScriptPlugin(LanguagePlugin):
                             guards = (
                                 arg_nodes[:-1] if route_call_path is not None else arg_nodes[1:-1]
                             )
-                            if guard_names is not None and guards:
-                                refs = _express_guard_refs(
+                            if guard_names is not None:
+                                ep_dict["_express_guards"] = _express_guard_refs(
                                     guards, rel_path, source_bytes, guard_names
                                 )
-                                login = resolve_guards(refs, guard_names)
-                                # Router and app guards are not read yet: only a proof counts.
-                                if login.status == AUTH_STATUS_PROTECTED:
-                                    ep_dict["auth_status"] = login.status
-                                    ep_dict["auth_symbols_json"] = json.dumps(login.auth_symbols)
+                                ep_dict["_express_spot"] = _Spot.of(node)
                             entrypoints.append(ep_dict)
+
+                        for m in (express_mounts or ())[mounts_before:]:
+                            if express_layers is not None:
+                                child = rel_path if m[3] == "local" else m[4]
+                                child_binding = m[4] if m[3] == "local" else m[5]
+                                express_layers.add_mount(
+                                    (*m[:3], child, child_binding), _Spot.of(node)
+                                )
 
                     # 4. Frontend API callers: fetch and axios. The URL comes from the
                     # URL argument (or a config object's ``url``), never later args.
@@ -6177,6 +6430,8 @@ class TypeScriptPlugin(LanguagePlugin):
 
             stack.extend(reversed(node.children))
 
+        if express_layers is not None:
+            express_layers.routers[rel_path] = express_receivers
         if express_export_aliases is not None and express_receivers:
             _collect_express_export_aliases(
                 root, rel_path, express_receivers, source_bytes, express_export_aliases
