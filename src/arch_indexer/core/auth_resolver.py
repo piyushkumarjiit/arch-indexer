@@ -791,7 +791,20 @@ class PythonReader(TypeScriptReader):
             got, args = Val(target.kind, target), []
             if guard.call_text:
                 root = Parser(Language(tspython.language())).parse(guard.call_text.encode())
-                args = self.args(_f(_kids(_kids(root.root_node)[0])[0], "arguments"))
+                stmts = _kids(root.root_node)
+                exprs = (
+                    _kids(stmts[0])
+                    if len(stmts) == 1 and stmts[0].type == "expression_statement"
+                    else []
+                )
+                expr = exprs[0] if len(exprs) == 1 else None
+                if (
+                    expr is None
+                    or expr.type != "call"
+                    or re.sub(r"\s+", "", _txt(_f(expr, "function"))) != guard.name
+                ):
+                    raise _Exit("unresolved", UNDEF)
+                args = self.args(_f(expr, "arguments"))
             if target.kind == "library":
                 if any(a.kind != "kw" for a in args):
                     raise _Exit("unresolved", UNDEF)

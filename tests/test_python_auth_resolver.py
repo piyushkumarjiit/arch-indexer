@@ -1265,3 +1265,54 @@ def test_django_dispatcher_param_shadowing_guarded_view_is_not_protected(tmp_pat
     ep = _ep(eps, "/shadow/")
     assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
     assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_pep614_chained_decorator_is_not_misclassified_as_protected(tmp_path: Path) -> None:
+    """Chained PEP 614 decorators must not drop or misbind outer factory arguments."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/guards.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "\n"
+                "def make_guard(allow_anon=False):\n"
+                "    def dec(f):\n"
+                "        @functools.wraps(f)\n"
+                "        def wrapper(*args, **kwargs):\n"
+                "            if not allow_anon and not session.get('id'):\n"
+                "                abort(401)\n"
+                "            return f(*args, **kwargs)\n"
+                "        return wrapper\n"
+                "    dec.wrap = dec\n"
+                "    return dec\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.guards import make_guard\n"
+                "\n"
+                "app = Flask(__name__)\n"
+                "\n"
+                '@app.route("/attr-chain")\n'
+                "@make_guard(allow_anon=True).wrap\n"
+                'def attr_chain(): return "ok"\n'
+                "\n"
+                '@app.route("/call-chain")\n'
+                "@make_guard(allow_anon=True)(True)\n"
+                'def call_chain(): return "ok"\n'
+                "\n"
+                '@app.route("/direct-protected")\n'
+                "@make_guard(allow_anon=False)\n"
+                'def direct_protected(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/attr-chain", "/call-chain"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+    protected_ep = _ep(eps, "/direct-protected")
+    assert resolve_route_auth_status(protected_ep) == AUTH_STATUS_PROTECTED
+    assert json.loads(protected_ep["auth_symbols_json"]) == ["make_guard"]
