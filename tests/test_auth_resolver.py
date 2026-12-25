@@ -3247,6 +3247,12 @@ NOT_REFUSED = [
     "rows(req.user?.id)?.length === undefined",
     "!parseInt(rawVal, req.user)",
     "!someStr.trim(req.user || '')",
+    "String('', req.user)",
+    "!String(Object.keys({ u: req.user })[0], req.user)",
+    "!'hello'.replace('x', req.user)",
+    "![1, 2].join(req.user)",
+    "!Array.isArray(rows(req.user?.id))",
+    "!isNaN(req.user)",
 ]
 REFUSED = [
     "!req.user",
@@ -3298,6 +3304,12 @@ def test_condition_true_for_anonymous_stays_protected(cond):
             "const { a = undefined } = { a: req.headers.authorization ?? null };"
             " if (a === undefined) { return res.status(401).end(); } next();"
         ),
+        "const tok = lookup(req.user) ?? null; if (tok === null) { return res.status(401).end(); } next();",
+        (
+            "const [first, ...rest] = (req.headers.authorization || '').split(' ');"
+            " if (!rest) { return res.status(401).end(); } next();"
+        ),
+        "const { ...rest } = req.user; if (!rest) { return res.status(401).end(); } next();",
     ],
 )
 def test_guard_body_false_for_anonymous_is_not_protected(body):

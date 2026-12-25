@@ -364,7 +364,7 @@ class TypeScriptReader:
                 key = _f(c, "key") or _f(c, "left") or c
                 part = v if c.type == "rest_pattern" else self.member(v, _txt(key))
                 self.bind(_f(c, "value") or c, part, dest)
-        elif t in {"array_pattern", "rest_pattern"}:
+        elif t == "array_pattern":
             elem = (
                 CMP
                 if (_held(v) and v.data[1] is None) or v == CMP
@@ -373,7 +373,11 @@ class TypeScriptReader:
                 else UNKNOWN
             )
             for c in _kids(pat):
-                self.bind(c, elem, dest)
+                self.bind(c, v if c.type == "rest_pattern" else elem, dest)
+        elif t == "rest_pattern":
+            rest = Val("id", ("held", None)) if v.kind == "id" else Val("truthy")
+            for c in _kids(pat):
+                self.bind(c, rest, dest)
         elif t in {"member_expression", "subscript_expression"}:
             base = self.ev(_f(pat, "object"))
             key = self._key(pat) or "?"
@@ -492,6 +496,8 @@ class TypeScriptReader:
         a = self.ev(_f(n, "left"))
         if op in {"&&", "||", "??"}:
             if op == "??":
+                if a == FOUND:
+                    return CMP
                 if a.kind in _UNKNOWN_TRUTH or (a.kind in {"req", "res"} and a.data):
                     return a if self._choose_kind(a.kind) else self.ev(_f(n, "right"))
                 kept = _held(a) or a.data == ("lit", "")
@@ -773,13 +779,24 @@ class TypeScriptReader:
         first = obj if obj is not None and root not in _JS_ROOTS else (args[0] if args else UNKNOWN)
         if obj is not None and _held(obj):
             return CMP
-        if name in _JS_FALSE and first.kind == "id" and not _held(first):
+        if obj is not None and root not in _JS_ROOTS and obj.kind != "id":
+            return CMP
+        if (
+            name in _JS_FALSE
+            and first.kind == "id"
+            and not _held(first)
+            and not (name == "Array.isArray" and first == FOUND)
+        ):
             self.seen.add("id")
             return Val("falsy")
         if name in _JS_STR:
-            if first.data == ("lit", ""):
+            if first.data == ("lit", "") or first == Val("lit", ""):
                 return first
-            return CMP if first == FOUND or first.kind == "unknown" else Val("id", ("held", None))
+            if first == FOUND or first.kind in _UNKNOWN_TRUTH or (
+                first.kind in {"req", "res"} and first.data
+            ):
+                return CMP
+            return Val("id", ("held", None))
         if first.data == ("lit", "") and prop in {"trim", "toLowerCase", "toString"}:
             return first
         if first.data == ("lit", "") and prop == "split":
@@ -787,9 +804,11 @@ class TypeScriptReader:
             return Val("id", ("held", 1 if sep and isinstance(sep, str) else None))
         if name in _JS_HELD or (name == "JSON.stringify" and first.kind == "obj"):
             return Val("id", ("held", None))
-        if first.kind == "unknown":
+        if first.kind in _UNKNOWN_TRUTH:
             return CMP
-        return CMP if prop == "concat" or name in _JS_FALSE or root in _JS_ROOTS else FOUND
+        if prop == "concat" or name in _JS_FALSE or name in {"isNaN", "isFinite"} or root in _JS_ROOTS:
+            return CMP
+        return FOUND
 
 
 def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:
