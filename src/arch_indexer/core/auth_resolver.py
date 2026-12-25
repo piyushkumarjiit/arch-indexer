@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import ChainMap
+from collections import ChainMap, deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -124,8 +124,9 @@ def _kids(n: Node | None) -> list[Node]:
 
 
 def _walk(root: Node) -> Iterator[Node]:
-    todo = [root]
-    for n in todo:
+    todo = deque([root])
+    while todo:
+        n = todo.popleft()
         yield n
         todo.extend(n.named_children)
 
@@ -540,10 +541,13 @@ class TypeScriptReader:
             return args[0]
         if name.split(".")[-1] == "abort" and codes:
             raise _Exit("throw", Val("err", bool(codes & {401, 403})))
-        vals = list(args)
-        for v in vals:
+        vals: list[Val] = []
+        pending = deque(args)
+        while pending:
+            v = pending.popleft()
+            vals.append(v)
             if v.kind == "obj":
-                vals.extend(v.data.values())
+                pending.extend(v.data.values())
         kinds = {v.kind for v in vals}
         if name.startswith("Promise.") or kinds & {"res", "next", "fn"}:
             raise _Exit("unresolved", UNDEF)
