@@ -4131,9 +4131,7 @@ def _apply_express_mount_prefixes(
                 prefixes.append(prefix)
                 cur_recv = parent_recv
             elif (cur_file, cur_recv) in named_parent:
-                parent_file, parent_recv, prefix, child_binding = named_parent[
-                    (cur_file, cur_recv)
-                ]
+                parent_file, parent_recv, prefix, child_binding = named_parent[(cur_file, cur_recv)]
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             elif cur_file in default_parent:
