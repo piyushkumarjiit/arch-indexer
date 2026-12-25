@@ -1,3 +1,3 @@
 type: added
 
-Resolve custom Python login decorators for Flask and Django routes (`PythonReader` in `core/auth_resolver.py`, Flask decorator slicing below the route, Django URL wrappers and strict dispatcher views, and `flask_httpauth` via the shared Class A table), stating `protected` only and removing the `ctfd` login recall waiver. Existing indexes need one `--force-full` run to pick up the new results.
+Flask and Django routes guarded by custom login decorators, Django URLconf wrappers, views that only hand the request to guarded views, or `flask_httpauth` `login_required` are now reported as `protected` when the guard refuses anonymous callers. Existing indexes need one `index --force-full` run to pick up the new results.
