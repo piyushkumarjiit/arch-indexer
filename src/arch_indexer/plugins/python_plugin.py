@@ -24,6 +24,12 @@ from arch_indexer.core.ast_roles import (
     classify_ast_node,
     collect_imported_packages,
 )
+from arch_indexer.core.auth_resolver import (
+    GuardRef,
+    PythonReader,
+    ResolvedTarget,
+    resolve_guards,
+)
 from arch_indexer.core.auth_status import (
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
@@ -986,6 +992,12 @@ _DJANGO_BASE_COMMAND_TARGETS = frozenset(
 _DJANGO_AUTH_WRAPPERS = frozenset(
     {"login_required", "permission_required", "staff_member_required", "user_passes_test"}
 )
+_PY_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+([\w.]+\s+import\s+(?:\([^)]*\)|.*))|import\s+(.+))", re.MULTILINE
+)
+# A route in a file without any of these cannot depend on another file's guards.
+_ROUTE_MARKER_RE = re.compile(r"^\s*@|urlpatterns|add_url_rule", re.MULTILINE)
+_DJANGO_REFUSALS = {"HttpResponseNotAllowed", "HttpResponseBadRequest", "HttpResponseNotFound"}
 _DJANGO_AUTH_MIXINS = frozenset(
     {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
 )
@@ -1386,6 +1398,60 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
     return False
 
 
+def _dispatched_views_flow(
+    body: Node | None, source_bytes: bytes, first_param: str | None
+) -> tuple[list[str], bool] | None:
+    """Return ``(views, terminates)`` for a body of ``if`` and ``return view(first_param, ...)``."""
+    if not first_param:
+        return None
+    views: list[str] = []
+    terminates = False
+    for n in body.named_children if body is not None else ():
+        if n.type == "comment":
+            continue
+        if terminates:
+            return None
+        if n.type == "return_statement":
+            call = n.named_children[0] if n.named_children else n
+            fn = call.child_by_field_name("function") if call.type == "call" else None
+            if fn is not None and _get_node_text(fn, source_bytes) in _DJANGO_REFUSALS:
+                terminates = True
+                continue
+            args = call.child_by_field_name("arguments") if fn is not None else None
+            if (
+                args is None
+                or not args.named_children
+                or _get_node_text(args.named_children[0], source_bytes) != first_param
+                or any(a.type != "identifier" for a in args.named_children)
+            ):
+                return None
+            views.append(re.sub(r"\s+", "", _get_node_text(fn, source_bytes)))
+            terminates = True
+        elif n.type == "if_statement":
+            branches = [n, *n.children_by_field_name("alternative")]
+            has_else = any(br.type == "else_clause" for br in branches)
+            all_term = has_else
+            for br in branches:
+                block = br.child_by_field_name("consequence") or br.child_by_field_name("body")
+                res = _dispatched_views_flow(block, source_bytes, first_param)
+                if res is None:
+                    return None
+                views += res[0]
+                all_term = all_term and res[1]
+            terminates = all_term
+        else:
+            return None
+    return views, terminates
+
+
+def _dispatched_views(
+    body: Node | None, source_bytes: bytes, first_param: str | None
+) -> list[str] | None:
+    """Views called by a body where every path ends in ``return view(first_param, ...)``."""
+    res = _dispatched_views_flow(body, source_bytes, first_param)
+    return res[0] if res is not None and res[1] else None
+
+
 @dataclass
 class _FunctionFacts:
     """Module-level function facts used for receiver and auth resolution."""
@@ -1401,6 +1467,10 @@ class _FunctionFacts:
     http_methods: list[str] = field(default_factory=list)
     # Whether the function reads headers, cookies, session, or 401/403 status codes
     reads_auth_signals: bool = False
+    # decorator source texts without ``@``, outermost first
+    decorator_texts: list[str] = field(default_factory=list)
+    # views a Django view hands the request to, when it does nothing else
+    dispatches_to: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1453,6 +1523,10 @@ class _ModuleFacts:
     return_types: dict[str, tuple[bool, str]] = field(default_factory=dict)
     # module-level Django URL pattern lists (``urlpatterns``, etc.) -> call nodes
     django_pattern_nodes: dict[str, list[Node]] = field(default_factory=dict)
+    # modules star-imported at module level (``from x import *``)
+    star_imports: set[str] = field(default_factory=set)
+    # module-level names bound more than once (duplicate import/def/reassignment)
+    rebound: set[str] = field(default_factory=set)
     # module-level class name -> defined method names
     class_methods: dict[str, set[str]] = field(default_factory=dict)
     # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
@@ -1703,7 +1777,20 @@ def _gather_module_facts(
     while stack:
         node, module_level, class_scope, func_scope = stack.pop()
         if node.type in ("import_statement", "import_from_statement"):
+            if node.type == "import_from_statement" and any(
+                c.type == "wildcard_import" for c in node.children
+            ):
+                mod_node = node.child_by_field_name("module_name")
+                if mod_node is not None:
+                    facts.star_imports.add(_get_node_text(mod_node, source_bytes))
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
+                if (
+                    local in facts.bindings
+                    or local in facts.variables
+                    or local in facts.functions
+                    or local in facts.classes
+                ):
+                    facts.rebound.add(local)
                 facts.bindings.setdefault(local, target)
             continue
         if node.type == "assignment":
@@ -1712,6 +1799,13 @@ def _gather_module_facts(
                 name, _, callee = assigned
                 right = node.child_by_field_name("right")
                 if module_level:
+                    if (
+                        name in facts.variables
+                        or name in facts.bindings
+                        or name in facts.functions
+                        or name in facts.classes
+                    ):
+                        facts.rebound.add(name)
                     facts.variables.setdefault(name, callee)
                     const_str = _extract_string_literal(right, source_bytes)
                     if const_str is not None:
@@ -1929,6 +2023,8 @@ def _gather_module_facts(
                     if parent is not None and parent.type == "decorated_definition":
                         for dec in parent.children:
                             if dec.type == "decorator":
+                                text = _get_node_text(dec, source_bytes)
+                                ffacts.decorator_texts.append(text.lstrip("@ ").strip())
                                 split = _split_decorator(dec, source_bytes)
                                 if split is not None:
                                     ffacts.decorators.append((split[0], split[1]))
@@ -1947,6 +2043,14 @@ def _gather_module_facts(
                         node, source_bytes
                     )
                     ffacts.http_methods = _extract_django_fbv_methods(node, source_bytes)
+                    ffacts.dispatches_to = (
+                        _dispatched_views(
+                            node.child_by_field_name("body"),
+                            source_bytes,
+                            facts.first_params.get(fn_name),
+                        )
+                        or []
+                    )
                     seen_calls: set[str] = set()
                     f_stack = [node]
                     while f_stack:
@@ -1978,11 +2082,25 @@ def _gather_module_facts(
                                             )
                                         )
                         f_stack.extend(f_curr.children)
+                    if (
+                        fn_name in facts.functions
+                        or fn_name in facts.bindings
+                        or fn_name in facts.variables
+                        or fn_name in facts.classes
+                    ):
+                        facts.rebound.add(fn_name)
                     facts.functions.setdefault(fn_name, ffacts)
         elif node.type == "class_definition" and module_level:
             name_node = node.child_by_field_name("name")
             if name_node is not None:
                 cls_name = _get_node_text(name_node, source_bytes)
+                if (
+                    cls_name in facts.classes
+                    or cls_name in facts.bindings
+                    or cls_name in facts.variables
+                    or cls_name in facts.functions
+                ):
+                    facts.rebound.add(cls_name)
                 facts.other_names.add(cls_name)
                 bases: list[str] = []
                 superclasses_node = node.child_by_field_name("superclasses")
@@ -2142,6 +2260,56 @@ class _Resolver:
         self.mounts: dict[_Target, list[_MountRecord]] = {}
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
+        self._guard_reader = PythonReader()
+
+    def guard_target(self, name: str, module: str) -> ResolvedTarget | None:
+        """Resolve a guard or helper name; the login resolver's ``file_path`` is a module here."""
+        mod_facts = self.facts(module)
+        if mod_facts is not None and name.split(".", 1)[0] in mod_facts.rebound:
+            return None
+        obj, _, attr = name.rpartition(".")
+        if attr == "login_required" and (t := self.resolve_django_symbol(module, obj)):
+            facts = self.facts(t[1]) if t[0] == "internal" else None
+            if facts is not None and t[2] in facts.rebound:
+                return None
+            callee = facts.variables.get(t[2]) if facts else None
+            cls = self.resolve(t[1], callee) if callee else None
+            if cls and cls[0] == "external" and cls[1].startswith("flask_httpauth."):
+                return ResolvedTarget("library", library_name="flask_httpauth", options={})
+        target = self.resolve_django_symbol(module, name)
+        if target is None and mod_facts is not None:
+            if name in {"request", "session", "g", "abort"} and "flask" in mod_facts.star_imports:
+                return ResolvedTarget("library", library_name=f"flask.{name}")
+            if name == "current_user" and "flask_login" in mod_facts.star_imports:
+                return ResolvedTarget("library", library_name="flask_login.current_user")
+            return None
+        if target is None or target[0] == "module":
+            return None
+        if target[0] == "external":
+            return ResolvedTarget("library", library_name=target[1])
+        facts = self.facts(target[1])
+        if facts is not None and target[2] in facts.rebound:
+            return None
+        source = facts.source_bytes if facts else None
+        return ResolvedTarget("function", None, target[1], source, target[2])
+
+    def login_guards(self, module: str, decorators: list[str]) -> list[str]:
+        """The decorators among ``decorators`` that always refuse an anonymous caller."""
+        guards = []
+        for text in decorators:
+            head = re.split(r"[(#]", text, maxsplit=1)[0]
+            name = re.sub(r"\s+", "", head)
+            called = text[len(head) :].lstrip().startswith("(")
+            guards.append(GuardRef(name, module, text if called else None))
+        return resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
+
+    def django_view_guards(self, module: str, name: str) -> list[str]:
+        """Login decorators on a Django view function."""
+        facts = self.facts(module)
+        if facts is None or name in facts.rebound or (fn := facts.functions.get(name)) is None:
+            return []
+        known = [attr for _, attr in fn.decorators if attr in _DJANGO_AUTH_WRAPPERS]
+        return list(dict.fromkeys([*known, *self.login_guards(module, fn.decorator_texts)]))
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
         """Return raw ``(is_class_factory, type_text)`` annotation for ``fqname``."""
@@ -3404,6 +3572,9 @@ def _resolve_django_view(
             break
         if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
             auth_symbols.append(fn_short)
+        else:
+            text = _get_node_text(fn_node, source_bytes)
+            auth_symbols += resolver.login_guards(module_name, [text])
         if not wrapper_methods:
             wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
@@ -3442,11 +3613,13 @@ def _resolve_django_view(
         target_facts is not None and target_name in target_facts.classes
     )
     if target_facts is not None:
+        guards = resolver.django_view_guards(target_mod, target_name)
         fn_facts = target_facts.functions.get(target_name)
-        if fn_facts is not None:
-            for _, dec_attr in fn_facts.decorators:
-                if dec_attr in _DJANGO_AUTH_WRAPPERS and dec_attr not in auth_symbols:
-                    auth_symbols.append(dec_attr)
+        if not guards and fn_facts is not None:
+            views = [resolver.resolve(target_mod, v) for v in fn_facts.dispatches_to]
+            found = [resolver.django_view_guards(v[1], v[2]) if v else [] for v in views]
+            guards = [s for syms in found for s in syms] if all(found) else []
+        auth_symbols = list(dict.fromkeys([*auth_symbols, *guards]))
     class_stack = [(target_mod, target_name)]
     seen_classes: set[tuple[str, str]] = set()
     while class_stack:
@@ -3542,6 +3715,31 @@ class PythonPlugin(LanguagePlugin):
     @property
     def name(self) -> str:
         return "python"
+
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Add files that import a changed file, directly or not: their guards may differ."""
+
+        def _stem(rel: str) -> str:
+            parts = rel.removesuffix(".py").removesuffix("/__init__").split("/")
+            return parts[-1]
+
+        importers: dict[str, set[str]] = {}
+        routed = set(changed_rels)
+        for rel, path in path_by_rel.items():
+            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            if _ROUTE_MARKER_RE.search(text):
+                routed.add(rel)
+            for names in _PY_IMPORT_RE.findall(text):
+                for name in re.findall(r"\w+", "".join(names)):
+                    importers.setdefault(name, set()).add(rel)
+        found, todo = set(changed_rels), list(changed_rels)
+        while todo:
+            new = importers.get(_stem(todo.pop()), set()) - found
+            found |= new
+            todo += new
+        return sorted(found & routed)
 
     def detect(
         self,
@@ -4384,6 +4582,15 @@ class PythonPlugin(LanguagePlugin):
                 marker == "Security" or resolver.is_auth_dependency(where, text)
             ) and text not in base_auth_symbols:
                 base_auth_symbols.append(text)
+
+        if recv_kind in ("flask", "flask_restx_api", "flask_restx_ns"):
+            # A decorator above ``@app.route`` wraps a function the route never calls.
+            route_text = _get_node_text(call_node, source_bytes).strip()
+            while decorators and decorators[0].lstrip("@ ").strip() != route_text:
+                decorators = decorators[1:]
+            decorators = decorators[1:]
+            guards = [d.lstrip("@ ") for d in decorators if not d.startswith("@login_required")]
+            base_auth_symbols += resolver.login_guards(module_name, guards)
 
         has_login_required = any(d.startswith("@login_required") for d in decorators)
 
@@ -5876,6 +6083,7 @@ class PythonPlugin(LanguagePlugin):
                         if resolved_view is None:
                             continue
                         handler_name, handler_fqname, auth_symbols, methods = resolved_view
+                        login = AUTH_STATUS_PROTECTED if auth_symbols else None
                         seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
                             full_route = _join_route_paths(*prefixes, norm_route)
@@ -5893,6 +6101,7 @@ class PythonPlugin(LanguagePlugin):
                                         "line": call_node.start_point[0] + 1,
                                         "symbol_fqname": handler_fqname,
                                         "auth_symbols_json": json.dumps(auth_symbols),
+                                        "auth_status": login,
                                     }
                                 )
 

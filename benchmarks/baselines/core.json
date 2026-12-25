@@ -1,7 +1,7 @@
 {
   "schema_version": "2.1",
   "tier": "2-only",
-  "timestamp_utc": "2026-12-24T18:20:16.198172+00:00",
+  "timestamp_utc": "2026-12-25T05:13:23.734042+00:00",
   "host": {
     "nproc": 16,
     "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
@@ -16,8 +16,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 5.02,
-        "peak_rss_mb": 72.02,
+        "wall_time_sec": 5.227,
+        "peak_rss_mb": 75.06,
         "files": 153,
         "nodes": 298,
         "edges": 772
@@ -45,10 +45,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -178,47 +180,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 9.85,
+        "max_median_ms": 14.301,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "app.crud.authenticate",
             "passed": true,
-            "median_ms": 5.355,
+            "median_ms": 11.978,
             "chains_found": 1,
-            "cli_wall_ms": 603.0
+            "cli_wall_ms": 921.0
           },
           {
             "id": "RC-02",
             "target_symbol": "app.utils.send_email",
             "passed": true,
-            "median_ms": 9.85,
+            "median_ms": 14.301,
             "chains_found": 3,
-            "cli_wall_ms": 657.0
+            "cli_wall_ms": 593.0
           },
           {
             "id": "RC-03",
             "target_symbol": "app.crud.create_user",
             "passed": true,
-            "median_ms": 6.369,
+            "median_ms": 7.904,
             "chains_found": 3,
-            "cli_wall_ms": 647.0
+            "cli_wall_ms": 582.0
           },
           {
             "id": "RC-04",
             "target_symbol": "app.crud.update_user",
             "passed": true,
-            "median_ms": 5.819,
+            "median_ms": 6.958,
             "chains_found": 2,
-            "cli_wall_ms": 655.0
+            "cli_wall_ms": 614.0
           },
           {
             "id": "RC-05",
             "target_symbol": "app.crud.create_user",
             "passed": true,
-            "median_ms": 6.46,
+            "median_ms": 11.052,
             "chains_found": 3,
-            "cli_wall_ms": 648.0
+            "cli_wall_ms": 983.0
           }
         ]
       }
@@ -230,8 +232,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 22.598,
-        "peak_rss_mb": 191.41,
+        "wall_time_sec": 21.857,
+        "peak_rss_mb": 199.39,
         "files": 469,
         "nodes": 770,
         "edges": 2145
@@ -259,10 +261,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -288,10 +292,10 @@
           "precision": 0.9733
         },
         "login": {
-          "tp": 123,
+          "tp": 159,
           "fp": 0,
-          "fn": 50,
-          "recall": 0.711,
+          "fn": 14,
+          "recall": 0.9191,
           "precision": 1.0
         },
         "entrypoints": {
@@ -344,7 +348,7 @@
           "fn": 0,
           "recall": null,
           "precision": null,
-          "unadjudicated_count": 51
+          "unadjudicated_count": 54
         }
       },
       "login_details": {
@@ -360,7 +364,7 @@
           "optional": 0,
           "conditional": 1
         },
-        "missed_shown_public": 50,
+        "missed_shown_public": 14,
         "missed_route_not_found": 0,
         "public_shown_protected": 0
       },
@@ -392,7 +396,7 @@
         "failed": 0,
         "failures": []
       },
-      "unadjudicated_count": 51,
+      "unadjudicated_count": 54,
       "key_changelog_count": 6,
       "silent_miss": false,
       "diagnosed_miss": false,
@@ -400,55 +404,55 @@
         "passed": false,
         "queries_total": 6,
         "queries_passed": 5,
-        "max_median_ms": 33.287,
+        "max_median_ms": 27.321,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "hc.api.models.Check.ping",
             "passed": true,
-            "median_ms": 11.182,
+            "median_ms": 14.623,
             "chains_found": 11,
-            "cli_wall_ms": 601.0
+            "cli_wall_ms": 938.0
           },
           {
             "id": "RC-02",
             "target_symbol": "hc.lib.s3.put_object",
             "passed": true,
-            "median_ms": 33.287,
+            "median_ms": 27.321,
             "chains_found": 11,
-            "cli_wall_ms": 658.0
+            "cli_wall_ms": 633.0
           },
           {
             "id": "RC-03",
             "target_symbol": "hc.api.models.Channel.notify",
             "passed": false,
-            "median_ms": 11.496,
+            "median_ms": 23.094,
             "chains_found": 1,
-            "cli_wall_ms": 655.0
+            "cli_wall_ms": 1079.0
           },
           {
             "id": "RC-04",
             "target_symbol": "hc.api.models.Channel.notify",
             "passed": true,
-            "median_ms": 17.898,
+            "median_ms": 11.038,
             "chains_found": 1,
-            "cli_wall_ms": 1153.0
+            "cli_wall_ms": 718.0
           },
           {
             "id": "RC-05",
             "target_symbol": "hc.lib.emails.login",
             "passed": true,
-            "median_ms": 20.146,
+            "median_ms": 11.251,
             "chains_found": 7,
-            "cli_wall_ms": 959.0
+            "cli_wall_ms": 649.0
           },
           {
             "id": "RC-06",
             "target_symbol": "hc.accounts.models.Profile.send_report",
             "passed": true,
-            "median_ms": 11.1,
+            "median_ms": 14.318,
             "chains_found": 1,
-            "cli_wall_ms": 623.0
+            "cli_wall_ms": 608.0
           }
         ]
       }
@@ -460,8 +464,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 22.353,
-        "peak_rss_mb": 187.9,
+        "wall_time_sec": 24.722,
+        "peak_rss_mb": 189.52,
         "files": 400,
         "nodes": 1050,
         "edges": 2837
@@ -489,10 +493,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -504,25 +510,25 @@
       },
       "scores": {
         "http_routes": {
-          "tp": 212,
-          "fp": 20,
-          "fn": 39,
-          "recall": 0.8446,
-          "precision": 0.9138
+          "tp": 248,
+          "fp": 2,
+          "fn": 3,
+          "recall": 0.988,
+          "precision": 0.992
         },
         "http_routes_method_path_only": {
-          "tp": 212,
-          "fp": 20,
-          "fn": 39,
-          "recall": 0.8446,
-          "precision": 0.9138
+          "tp": 248,
+          "fp": 2,
+          "fn": 3,
+          "recall": 0.988,
+          "precision": 0.992
         },
         "login": {
-          "tp": 0,
+          "tp": 182,
           "fp": 0,
-          "fn": 192,
-          "recall": 0.0,
-          "precision": 0.0
+          "fn": 10,
+          "recall": 0.9479,
+          "precision": 1.0
         },
         "entrypoints": {
           "tp": 2,
@@ -574,7 +580,7 @@
           "fn": 0,
           "recall": null,
           "precision": null,
-          "unadjudicated_count": 42
+          "unadjudicated_count": 45
         }
       },
       "login_details": {
@@ -590,14 +596,14 @@
           "optional": 0,
           "conditional": 29
         },
-        "missed_shown_public": 170,
-        "missed_route_not_found": 22,
+        "missed_shown_public": 10,
+        "missed_route_not_found": 0,
         "public_shown_protected": 0
       },
       "handler_accuracy": 1.0,
       "handler_accuracy_counts": {
-        "matched": 212,
-        "total": 212
+        "matched": 248,
+        "total": 248
       },
       "negative_controls": {
         "total": 6,
@@ -605,8 +611,8 @@
         "allowlist_passed": 0,
         "not_tested": 3,
         "not_tested_reasons": {
-          "file_skipped": 0,
-          "route_not_found": 3,
+          "file_skipped": 3,
+          "route_not_found": 0,
           "shown_protected": 0,
           "non_mutating": 0
         },
@@ -616,27 +622,27 @@
             "kind": "not_unprotected_route",
             "method": "POST",
             "path": "/login",
-            "reason": "route_not_found"
+            "reason": "file_skipped"
           },
           {
             "id": "NC-05",
             "kind": "not_unprotected_route",
             "method": "POST",
             "path": "/register",
-            "reason": "route_not_found"
+            "reason": "file_skipped"
           },
           {
             "id": "NC-06",
             "kind": "not_unprotected_route",
             "method": "POST",
             "path": "/reset_password",
-            "reason": "route_not_found"
+            "reason": "file_skipped"
           }
         ],
         "failed": 0,
         "failures": []
       },
-      "unadjudicated_count": 42,
+      "unadjudicated_count": 45,
       "key_changelog_count": 29,
       "silent_miss": false,
       "diagnosed_miss": false,
@@ -644,47 +650,47 @@
         "passed": false,
         "queries_total": 5,
         "queries_passed": 4,
-        "max_median_ms": 23.143,
+        "max_median_ms": 21.104,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "CTFd.utils.uploads.upload_file",
             "passed": true,
-            "median_ms": 9.09,
+            "median_ms": 12.087,
             "chains_found": 2,
-            "cli_wall_ms": 630.0
+            "cli_wall_ms": 1241.0
           },
           {
             "id": "RC-02",
             "target_symbol": "CTFd.utils.email.sendmail",
             "passed": true,
-            "median_ms": 21.493,
+            "median_ms": 21.104,
             "chains_found": 7,
-            "cli_wall_ms": 632.0
+            "cli_wall_ms": 740.0
           },
           {
             "id": "RC-03",
             "target_symbol": "CTFd.utils.email.forgot_password",
             "passed": true,
-            "median_ms": 23.143,
+            "median_ms": 12.222,
             "chains_found": 2,
-            "cli_wall_ms": 1144.0
+            "cli_wall_ms": 601.0
           },
           {
             "id": "RC-04",
             "target_symbol": "CTFd.plugins.challenges.BaseChallenge.attempt",
             "passed": false,
-            "median_ms": 10.529,
+            "median_ms": 12.083,
             "chains_found": 0,
-            "cli_wall_ms": 643.0
+            "cli_wall_ms": 603.0
           },
           {
             "id": "RC-05",
             "target_symbol": "CTFd.utils.exports.export_ctf",
             "passed": true,
-            "median_ms": 21.858,
+            "median_ms": 9.764,
             "chains_found": 2,
-            "cli_wall_ms": 852.0
+            "cli_wall_ms": 1319.0
           }
         ]
       }
@@ -696,8 +702,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 51.959,
-        "peak_rss_mb": 249.95,
+        "wall_time_sec": 49.417,
+        "peak_rss_mb": 255.2,
         "files": 1354,
         "nodes": 2179,
         "edges": 6791
@@ -725,10 +731,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -894,55 +902,55 @@
         "passed": true,
         "queries_total": 6,
         "queries_passed": 6,
-        "max_median_ms": 21.941,
+        "max_median_ms": 40.782,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "saveEvent",
             "passed": true,
-            "median_ms": 17.424,
+            "median_ms": 18.613,
             "chains_found": 4,
-            "cli_wall_ms": 626.0
+            "cli_wall_ms": 1536.0
           },
           {
             "id": "RC-02",
             "target_symbol": "createWebsite",
             "passed": true,
-            "median_ms": 21.941,
+            "median_ms": 19.279,
             "chains_found": 2,
-            "cli_wall_ms": 595.0
+            "cli_wall_ms": 921.0
           },
           {
             "id": "RC-03",
             "target_symbol": "getUserByUsername",
             "passed": true,
-            "median_ms": 15.855,
+            "median_ms": 16.474,
             "chains_found": 3,
-            "cli_wall_ms": 600.0
+            "cli_wall_ms": 581.0
           },
           {
             "id": "RC-04",
             "target_symbol": "deleteUser",
             "passed": true,
-            "median_ms": 15.849,
+            "median_ms": 40.491,
             "chains_found": 1,
-            "cli_wall_ms": 619.0
+            "cli_wall_ms": 661.0
           },
           {
             "id": "RC-05",
             "target_symbol": "getWebsiteStats",
             "passed": true,
-            "median_ms": 17.7,
+            "median_ms": 40.782,
             "chains_found": 1,
-            "cli_wall_ms": 616.0
+            "cli_wall_ms": 953.0
           },
           {
             "id": "RC-06",
             "target_symbol": "saveEvent",
             "passed": true,
-            "median_ms": 21.714,
+            "median_ms": 15.305,
             "chains_found": 4,
-            "cli_wall_ms": 711.0
+            "cli_wall_ms": 569.0
           }
         ]
       }
@@ -954,8 +962,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 4.774,
-        "peak_rss_mb": 70.04,
+        "wall_time_sec": 4.784,
+        "peak_rss_mb": 73.29,
         "files": 194,
         "nodes": 202,
         "edges": 409
@@ -983,10 +991,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -1116,47 +1126,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 7.12,
+        "max_median_ms": 13.874,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "MailerService.sendMail",
             "passed": true,
-            "median_ms": 5.478,
+            "median_ms": 5.237,
             "chains_found": 3,
-            "cli_wall_ms": 628.0
+            "cli_wall_ms": 1034.0
           },
           {
             "id": "RC-02",
             "target_symbol": "MailService.forgotPassword",
             "passed": true,
-            "median_ms": 6.418,
+            "median_ms": 13.874,
             "chains_found": 1,
-            "cli_wall_ms": 657.0
+            "cli_wall_ms": 1449.0
           },
           {
             "id": "RC-03",
             "target_symbol": "UsersRelationalRepository.create",
             "passed": true,
-            "median_ms": 6.353,
+            "median_ms": 6.157,
             "chains_found": 5,
-            "cli_wall_ms": 679.0
+            "cli_wall_ms": 675.0
           },
           {
             "id": "RC-04",
             "target_symbol": "SessionRelationalRepository.deleteById",
             "passed": true,
-            "median_ms": 7.12,
+            "median_ms": 10.605,
             "chains_found": 1,
-            "cli_wall_ms": 646.0
+            "cli_wall_ms": 617.0
           },
           {
             "id": "RC-05",
             "target_symbol": "AuthFacebookService.getProfileByToken",
             "passed": true,
-            "median_ms": 4.851,
+            "median_ms": 5.392,
             "chains_found": 1,
-            "cli_wall_ms": 972.0
+            "cli_wall_ms": 590.0
           }
         ]
       }
@@ -1168,8 +1178,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 2.19,
-        "peak_rss_mb": 55.54,
+        "wall_time_sec": 3.102,
+        "peak_rss_mb": 58.67,
         "files": 49,
         "nodes": 50,
         "edges": 234
@@ -1197,10 +1207,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -1338,13 +1350,13 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 9.452,
+        "max_median_ms": 6.314,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "createRepository.create",
             "passed": true,
-            "median_ms": 5.057,
+            "median_ms": 4.814,
             "chains_found": 10,
             "cli_wall_ms": 633.0
           },
@@ -1352,33 +1364,33 @@
             "id": "RC-02",
             "target_symbol": "createUsersRepository.updatePassword",
             "passed": true,
-            "median_ms": 4.966,
+            "median_ms": 4.753,
             "chains_found": 1,
-            "cli_wall_ms": 668.0
+            "cli_wall_ms": 664.0
           },
           {
             "id": "RC-03",
             "target_symbol": "createUsersRepository.findByEmail",
             "passed": true,
-            "median_ms": 9.452,
+            "median_ms": 6.314,
             "chains_found": 2,
-            "cli_wall_ms": 624.0
+            "cli_wall_ms": 1225.0
           },
           {
             "id": "RC-04",
             "target_symbol": "createFileManager.upload",
             "passed": true,
-            "median_ms": 5.48,
+            "median_ms": 5.629,
             "chains_found": 10,
-            "cli_wall_ms": 925.0
+            "cli_wall_ms": 1001.0
           },
           {
             "id": "RC-05",
             "target_symbol": "createRepository.createStream",
             "passed": true,
-            "median_ms": 5.038,
+            "median_ms": 5.265,
             "chains_found": 10,
-            "cli_wall_ms": 613.0
+            "cli_wall_ms": 621.0
           }
         ]
       }
@@ -1390,8 +1402,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 119.877,
-        "peak_rss_mb": 812.52,
+        "wall_time_sec": 116.893,
+        "peak_rss_mb": 824.34,
         "files": 1142,
         "nodes": 6284,
         "edges": 19645
@@ -1419,10 +1431,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -1552,47 +1566,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 25.222,
+        "max_median_ms": 54.779,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
             "passed": true,
-            "median_ms": 23.984,
+            "median_ms": 53.309,
             "chains_found": 8,
-            "cli_wall_ms": 1078.0
+            "cli_wall_ms": 688.0
           },
           {
             "id": "RC-02",
             "target_symbol": "persistence.playQueueRepository.Store",
             "passed": true,
-            "median_ms": 25.222,
+            "median_ms": 54.779,
             "chains_found": 6,
-            "cli_wall_ms": 588.0
+            "cli_wall_ms": 1102.0
           },
           {
             "id": "RC-03",
             "target_symbol": "persistence.artistRepository.Put",
             "passed": true,
-            "median_ms": 21.847,
+            "median_ms": 21.897,
             "chains_found": 15,
-            "cli_wall_ms": 566.0
+            "cli_wall_ms": 938.0
           },
           {
             "id": "RC-04",
             "target_symbol": "subsonic.Router.setStar",
             "passed": true,
-            "median_ms": 18.336,
+            "median_ms": 19.854,
             "chains_found": 4,
-            "cli_wall_ms": 565.0
+            "cli_wall_ms": 657.0
           },
           {
             "id": "RC-05",
             "target_symbol": "persistence.userRepository.FindByUsernameWithPassword",
             "passed": true,
-            "median_ms": 24.093,
+            "median_ms": 23.134,
             "chains_found": 8,
-            "cli_wall_ms": 586.0
+            "cli_wall_ms": 1112.0
           }
         ]
       }
@@ -1604,8 +1618,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 9.836,
-        "peak_rss_mb": 105.69,
+        "wall_time_sec": 10.464,
+        "peak_rss_mb": 105.53,
         "files": 149,
         "nodes": 520,
         "edges": 1357
@@ -1633,10 +1647,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -1774,47 +1790,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 16.681,
+        "max_median_ms": 31.381,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "database.GormDatabase.CreateMessage",
             "passed": true,
-            "median_ms": 13.598,
+            "median_ms": 29.922,
             "chains_found": 7,
-            "cli_wall_ms": 620.0
+            "cli_wall_ms": 606.0
           },
           {
             "id": "RC-02",
             "target_symbol": "database.GormDatabase.GetUserByName",
             "passed": true,
-            "median_ms": 16.681,
+            "median_ms": 30.841,
             "chains_found": 10,
-            "cli_wall_ms": 970.0
+            "cli_wall_ms": 611.0
           },
           {
             "id": "RC-03",
             "target_symbol": "database.GormDatabase.DeleteUserByID",
             "passed": true,
-            "median_ms": 11.997,
+            "median_ms": 27.602,
             "chains_found": 1,
-            "cli_wall_ms": 580.0
+            "cli_wall_ms": 667.0
           },
           {
             "id": "RC-04",
             "target_symbol": "database.GormDatabase.CreateApplication",
             "passed": true,
-            "median_ms": 13.212,
+            "median_ms": 31.381,
             "chains_found": 7,
-            "cli_wall_ms": 612.0
+            "cli_wall_ms": 604.0
           },
           {
             "id": "RC-05",
             "target_symbol": "database.GormDatabase.DeleteMessagesByUser",
             "passed": true,
-            "median_ms": 12.63,
+            "median_ms": 27.885,
             "chains_found": 1,
-            "cli_wall_ms": 684.0
+            "cli_wall_ms": 827.0
           }
         ]
       }
@@ -1826,8 +1842,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 3.009,
-        "peak_rss_mb": 60.1,
+        "wall_time_sec": 2.282,
+        "peak_rss_mb": 63.58,
         "files": 119,
         "nodes": 112,
         "edges": 123
@@ -1855,10 +1871,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -1988,47 +2006,47 @@
         "passed": false,
         "queries_total": 5,
         "queries_passed": 3,
-        "max_median_ms": 9.019,
+        "max_median_ms": 9.193,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypes",
             "passed": false,
-            "median_ms": 5.278,
+            "median_ms": 9.193,
             "chains_found": 0,
-            "cli_wall_ms": 620.0
+            "cli_wall_ms": 617.0
           },
           {
             "id": "RC-02",
             "target_symbol": "org.springframework.samples.petclinic.visits.model.VisitRepository.findByPetIdIn",
             "passed": true,
-            "median_ms": 6.242,
+            "median_ms": 5.098,
             "chains_found": 2,
-            "cli_wall_ms": 645.0
+            "cli_wall_ms": 978.0
           },
           {
             "id": "RC-03",
             "target_symbol": "org.springframework.samples.petclinic.customers.model.PetRepository.findPetTypeById",
             "passed": false,
-            "median_ms": 5.295,
+            "median_ms": 9.005,
             "chains_found": 0,
-            "cli_wall_ms": 691.0
+            "cli_wall_ms": 624.0
           },
           {
             "id": "RC-04",
             "target_symbol": "org.springframework.samples.petclinic.api.application.VisitsServiceClient.getVisitsForPets",
             "passed": true,
-            "median_ms": 4.674,
+            "median_ms": 5.492,
             "chains_found": 1,
-            "cli_wall_ms": 650.0
+            "cli_wall_ms": 1157.0
           },
           {
             "id": "RC-05",
             "target_symbol": "org.springframework.samples.petclinic.api.application.CustomersServiceClient.getOwner",
             "passed": true,
-            "median_ms": 9.019,
+            "median_ms": 8.416,
             "chains_found": 1,
-            "cli_wall_ms": 759.0
+            "cli_wall_ms": 923.0
           }
         ]
       }
@@ -2040,8 +2058,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 3.953,
-        "peak_rss_mb": 68.64,
+        "wall_time_sec": 4.403,
+        "peak_rss_mb": 71.75,
         "files": 97,
         "nodes": 214,
         "edges": 422
@@ -2069,10 +2087,12 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
           "potential_secrets",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
           "unresolved_fe_routes",
@@ -2217,47 +2237,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 9.825,
+        "max_median_ms": 11.019,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "io.spring.infrastructure.mybatis.mapper.ArticleMapper.insert",
             "passed": true,
-            "median_ms": 5.854,
+            "median_ms": 11.019,
             "chains_found": 2,
-            "cli_wall_ms": 624.0
+            "cli_wall_ms": 577.0
           },
           {
             "id": "RC-02",
             "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.insert",
             "passed": true,
-            "median_ms": 9.825,
+            "median_ms": 5.335,
             "chains_found": 2,
-            "cli_wall_ms": 953.0
+            "cli_wall_ms": 597.0
           },
           {
             "id": "RC-03",
             "target_symbol": "io.spring.infrastructure.mybatis.mapper.UserMapper.findByEmail",
             "passed": true,
-            "median_ms": 5.895,
+            "median_ms": 5.553,
             "chains_found": 1,
-            "cli_wall_ms": 635.0
+            "cli_wall_ms": 591.0
           },
           {
             "id": "RC-04",
             "target_symbol": "io.spring.infrastructure.mybatis.readservice.TagReadService.all",
             "passed": true,
-            "median_ms": 4.583,
+            "median_ms": 5.182,
             "chains_found": 1,
-            "cli_wall_ms": 620.0
+            "cli_wall_ms": 585.0
           },
           {
             "id": "RC-05",
             "target_symbol": "io.spring.infrastructure.mybatis.mapper.CommentMapper.delete",
             "passed": true,
-            "median_ms": 5.363,
+            "median_ms": 6.646,
             "chains_found": 1,
-            "cli_wall_ms": 653.0
+            "cli_wall_ms": 606.0
           }
         ]
       }
@@ -2266,41 +2286,41 @@
   "totals": {
     "categories": {
       "http_routes": {
-        "tp": 1044,
-        "fp": 62,
-        "fn": 89,
-        "micro_recall": 0.9214,
-        "micro_precision": 0.9439,
-        "micro_f1": 0.9325,
-        "macro_recall": 0.93,
-        "macro_precision": 0.9639,
-        "macro_f1": 0.9466,
+        "tp": 1080,
+        "fp": 44,
+        "fn": 53,
+        "micro_recall": 0.9532,
+        "micro_precision": 0.9609,
+        "micro_f1": 0.957,
+        "macro_recall": 0.9443,
+        "macro_precision": 0.9717,
+        "macro_f1": 0.9578,
         "repos_scored_recall": 10,
         "repos_scored_precision": 10
       },
       "http_routes_method_path_only": {
-        "tp": 1065,
-        "fp": 39,
-        "fn": 68,
-        "micro_recall": 0.94,
-        "micro_precision": 0.9647,
-        "micro_f1": 0.9522,
-        "macro_recall": 0.942,
-        "macro_precision": 0.9764,
-        "macro_f1": 0.9589,
+        "tp": 1101,
+        "fp": 21,
+        "fn": 32,
+        "micro_recall": 0.9718,
+        "micro_precision": 0.9813,
+        "micro_f1": 0.9765,
+        "macro_recall": 0.9564,
+        "macro_precision": 0.9842,
+        "macro_f1": 0.9701,
         "repos_scored_recall": 10,
         "repos_scored_precision": 10
       },
       "login": {
-        "tp": 392,
+        "tp": 610,
         "fp": 0,
-        "fn": 515,
-        "micro_recall": 0.4322,
+        "fn": 297,
+        "micro_recall": 0.6725,
         "micro_precision": 1.0,
-        "micro_f1": 0.6035,
-        "macro_recall": 0.5035,
-        "macro_precision": 0.5556,
-        "macro_f1": 0.5283,
+        "micro_f1": 0.8042,
+        "macro_recall": 0.632,
+        "macro_precision": 0.6667,
+        "macro_f1": 0.6489,
         "repos_scored_recall": 9,
         "repos_scored_precision": 9
       },
@@ -2397,9 +2417,9 @@
       }
     },
     "handler_accuracy": {
-      "matched": 1044,
-      "total": 1065,
-      "micro": 0.9803,
+      "matched": 1080,
+      "total": 1101,
+      "micro": 0.9809,
       "macro": 0.9878,
       "repos_scored": 10
     },
@@ -2427,8 +2447,8 @@
         "optional": 9,
         "conditional": 30
       },
-      "missed_shown_public": 493,
-      "missed_route_not_found": 22,
+      "missed_shown_public": 297,
+      "missed_route_not_found": 0,
       "public_shown_protected": 0
     }
   },

@@ -9,7 +9,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from tree_sitter import Node
+import tree_sitter_python as tspython
+from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core import auth_status as _as
 from arch_indexer.core.http_wrappers import _get_ts_parser
@@ -576,6 +577,9 @@ class TypeScriptReader:
             raise _Exit("unresolved", UNDEF)
         return Val("promise", cell[0])
 
+    def _decl(self, fp: str, sym: str, raw: bytes) -> Node | None:
+        return _find_decl(_get_ts_parser(fp).parse(raw).root_node, sym)
+
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
         if fn.kind == "settle":
             fn.data[0].append((fn.data[1], args[0] if args else UNDEF))
@@ -610,7 +614,7 @@ class TypeScriptReader:
         if (fp, sym) not in self.decls:
             src = fn.data.source or (Path(fp).read_bytes() if Path(fp).is_file() else b"")
             raw = src.encode() if isinstance(src, str) else src
-            self.decls[fp, sym] = _find_decl(_get_ts_parser(fp).parse(raw).root_node, sym)
+            self.decls[fp, sym] = self._decl(fp, sym, raw)
         if (node := self.decls[fp, sym]) is None:
             raise _Exit("unresolved", UNDEF)
         if node.type == "identifier" and (target := self.ctx.resolve_name(_txt(node), fp)):
@@ -694,6 +698,358 @@ class TypeScriptReader:
             self.seen.add(out.kind)
             raise _Exit("throw", Val("err", False))
         return out
+
+
+_PY_SESSION = re.compile(r"session\.(id|user_id|_auth_user_id|user)$")
+_PY_IDENTITY = re.compile(
+    rf"((g\.)?user|authorization|META\.HTTP_(AUTHORIZATION|X_API_KEY)|{_PY_SESSION.pattern})$", re.I
+)
+# Values that hold the anonymous caller's request, by the import that provides them.
+_PY_GLOBALS = {"flask.request": Val("req", ""), "flask.session": Val("req", "session")}
+_PY_GLOBALS |= {"flask.g": Val("req", "g"), "flask_login.current_user": ID}
+_PY_LOGIN_ERRORS = {"HttpResponseForbidden", "PermissionDenied", "Unauthorized", "Forbidden"}
+_PY_OTHER_ERRORS = {"HttpResponseBadRequest", "HttpResponseNotFound", "HttpResponseNotAllowed"}
+_PY_RESPONSES = {"HttpResponse", "JsonResponse", "Response", "make_response", "jsonify"}
+_PY_REDIRECTS = {"redirect", "HttpResponseRedirect"}
+_PY_NO_OPS = {"comment", "pass_statement", "import_statement", "import_from_statement"}
+_PY_UNREADABLE = {"augmented_assignment", "named_expression", "yield", "list_splat"}
+# Calls that may change who the caller is.
+_PY_SIGN_INS = {"login", "login_user", "authenticate", "setdefault", "update"}
+_PY_LITERALS: dict[str, Any] = {"true": True, "false": False, "none": None}
+
+
+def _py_import_binds(node: Node, sym: str) -> bool:
+    """Return whether a Python import statement binds ``sym`` locally."""
+    if node.type == "import_statement":
+        for c in node.children:
+            if c.type == "dotted_name" and _txt(c).split(".", 1)[0] == sym:
+                return True
+            if c.type == "aliased_import":
+                a = _f(c, "alias") or _f(c, "name")
+                if a and _txt(a).split(".", 1)[0] == sym:
+                    return True
+        return False
+    mod = _f(node, "module_name")
+    for c in node.children:
+        if c.type == "dotted_name" and c != mod and _txt(c) == sym:
+            return True
+        if c.type == "aliased_import":
+            a = _f(c, "alias") or _f(c, "name")
+            if a and _txt(a) == sym:
+                return True
+    return False
+
+
+def _find_py_decl(root: Node, sym: str) -> Node | None:
+    """The one unconditional top-level definition of ``sym``; None when bound twice or nested."""
+    found: list[Node | None] = []
+    for n in _kids(root):
+        if n.type in {"function_definition", "class_definition"}:
+            if _txt(_f(n, "name")) == sym:
+                found.append(n)
+        elif n.type == "decorated_definition":
+            defn = _f(n, "definition")
+            if defn and _txt(_f(defn, "name")) == sym:
+                found.append(None)
+        elif n.type == "expression_statement":
+            for c in _kids(n):
+                if c.type == "assignment" and _txt(_f(c, "left")) == sym:
+                    found.append(_f(c, "right"))
+        elif n.type in {"import_statement", "import_from_statement"}:
+            if _py_import_binds(n, sym):
+                found.append(None)
+        else:
+            for sub in _walk(n):
+                if (
+                    (
+                        sub.type in {"function_definition", "class_definition"}
+                        and _txt(_f(sub, "name")) == sym
+                    )
+                    or (sub.type == "assignment" and _txt(_f(sub, "left")) == sym)
+                    or (
+                        sub.type in {"import_statement", "import_from_statement"}
+                        and _py_import_binds(sub, sym)
+                    )
+                ):
+                    return None
+    return found[0] if len(found) == 1 else None
+
+
+class PythonReader(TypeScriptReader):
+    """Runs a Python decorator, then the wrapper it returns, for an anonymous caller."""
+
+    def __init__(self) -> None:
+        self.trees: dict[str, Node] = {}
+
+    def _decl(self, fp: str, sym: str, raw: bytes) -> Node | None:
+        if fp not in self.trees:
+            self.trees[fp] = Parser(Language(tspython.language())).parse(raw).root_node
+        return _find_py_decl(self.trees[fp], sym)
+
+    def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
+        try:
+            got, args = Val(target.kind, target), []
+            if guard.call_text:
+                root = Parser(Language(tspython.language())).parse(guard.call_text.encode())
+                args = self.args(_f(_kids(_kids(root.root_node)[0])[0], "arguments"))
+            if target.kind == "library":
+                if any(a.kind != "kw" for a in args):
+                    raise _Exit("unresolved", UNDEF)
+                opts = args[-1].data if args else {}
+                self.reads_identity = True
+                return self.library(target.library_name or "", [Val("obj", opts)]).data
+            if guard.call_text:
+                got = self.invoke(got, args)
+            got = self.invoke(self.invoke(got, [Val("next")]), [])
+            return self.refuse(got.data) if got.kind == "resp" else "stopped_non_auth"
+        except _Exit as left:
+            how, val = left.args
+            if how == "handler":
+                return "continue"
+            try:
+                return "unresolved" if how == "unresolved" else self.refuse(bool(val.data))
+            except _Exit:
+                return "unresolved"
+
+    def args(self, n: Node | None) -> list[Val]:
+        pos, kw = [], {}
+        for c in _kids(n):
+            if c.type in {"list_splat", "dictionary_splat"}:
+                raise _Exit("unresolved", UNDEF)
+            if c.type == "keyword_argument":
+                kw[_txt(_f(c, "name"))] = self.ev(_f(c, "value"))
+            else:
+                pos.append(self.ev(c))
+        return [*pos, Val("kw", kw)] if kw else pos
+
+    def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
+        if fn.kind == "next":
+            raise _Exit("handler", UNDEF)
+        return super().invoke(fn, args, promote)
+
+    def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
+        fn, scope, fp = fn_data
+        kw = args.pop().data if args and args[-1].kind == "kw" else {}
+        saved = (self.env, self.fn_scope, self.fp)
+        self.env, self.fp = scope.new_child(), fp
+        self.fn_scope = self.env.maps[0]
+        try:
+            for p in _kids(_f(fn, "parameters")):
+                if p.type in {"list_splat_pattern", "keyword_separator"}:
+                    args = []
+                name_n = _f(p, "name") or (_kids(p)[0] if p.type == "typed_parameter" else p)
+                if name_n.type != "identifier":
+                    continue
+                name, default = _txt(name_n), _f(p, "value")
+                if name in kw:
+                    val = kw[name]
+                elif args:
+                    val = args.pop(0)
+                elif default:
+                    val = self.ev(default)
+                else:
+                    val = Val("req", "") if name == "request" else UNKNOWN
+                self.fn_scope[name] = val
+            if fn.type == "lambda":
+                return self.ev(_f(fn, "body"))
+            self.stmt(_f(fn, "body"))
+            return Val("lit", None)
+        except _Exit as left:
+            if left.args[0] != "return":
+                raise
+            return left.args[1]
+        finally:
+            self.env, self.fn_scope, self.fp = saved
+
+    def stmt(self, n: Node | None) -> None:
+        t = n.type if n else "comment"
+        if t in {"block", "else_clause"}:
+            for c in _kids(n):
+                self.stmt(c)
+        elif t == "decorated_definition" and all(
+            re.match(r"@\s*(functools\.)?wraps\b", _txt(d)) for d in _kids(n)[:-1]
+        ):
+            self.stmt(_f(n, "definition"))
+        elif t == "expression_statement":
+            self.ev(_kids(n)[0])
+        elif t == "return_statement":
+            raise _Exit("return", self.ev(_kids(n)[0]) if _kids(n) else Val("lit", None))
+        elif t == "raise_statement":
+            text = _txt(_kids(n)[0]) if _kids(n) else ""
+            name = text.split("(")[0].rsplit(".", 1)[-1]
+            raise _Exit(
+                "throw", Val("err", bool(name in _PY_LOGIN_ERRORS or _LOGIN_ERR.search(name)))
+            )
+        elif t == "if_statement":
+            for br in [n, *n.children_by_field_name("alternative")]:
+                if br.type == "else_clause" or self.test(self.ev(_f(br, "condition"))):
+                    return self.stmt(_f(br, "consequence") or _f(br, "body"))
+        elif t == "function_definition":
+            self.fn_scope[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
+        elif t == "try_statement" and [c.type for c in _kids(n)] == ["block", "except_clause"]:
+            self.in_try += 1
+            try:
+                return self.stmt(_f(n, "body"))
+            except _Exit as left:
+                if left.args[0] != "throw":
+                    raise
+            finally:
+                self.in_try -= 1
+            self.stmt(_kids(_kids(n)[1])[-1])
+        elif t not in _PY_NO_OPS:
+            raise _Exit("unresolved", UNDEF)
+
+    def member(self, v: Val, key: str) -> Val:
+        if v.kind == "id" and key == "is_anonymous":
+            self.seen.add("id")
+            return Val("lit", True)
+        norm = key.lower() if v.data == "headers" else key
+        path = f"{v.data}.{norm}".lstrip(".")
+        known = v.kind == "req" and f"req:{v.data}.{norm}" in self.env
+        # An API key may arrive in the request body, but never in a settings object.
+        body = v.kind == "unread" or (v.kind == "req" and v.data in {"json", "POST", "form"})
+        if (v.kind == "req" and not known and _PY_IDENTITY.match(path)) or (
+            body and re.fullmatch(r"api_?key", key, re.I)
+        ):
+            self.reads_identity = True
+            return ID
+        if v.kind == "req" and not known and path in {"json", "body", "data", "POST", "form"}:
+            return UNREAD
+        return super().member(v, key)
+
+    def ev(self, n: Node | None) -> Val:
+        t = n.type if n else "none"
+        if t in {"parenthesized_expression", "await"}:
+            return self.ev(_kids(n)[0])
+        if t == "identifier":
+            if (k := _txt(n)) in self.env:
+                return self.env[k]
+            found = self.ctx.resolve_name(k, self.fp)
+            val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
+            self.reads_identity |= val is ID
+            return val
+        if t in _PY_LITERALS:
+            return Val("lit", _PY_LITERALS[t])
+        if t == "integer" and _txt(n).isdigit():
+            return Val("lit", int(_txt(n)))
+        if t == "string" and not any(c.type == "interpolation" for c in _kids(n)):
+            return Val("lit", _txt(n))
+        if t in {"lambda", "function_definition"}:
+            return Val("fn", (n, self.env, self.fp))
+        if t == "dictionary" and all(c.type == "pair" for c in _kids(n)):
+            pairs = [(self.ev(_f(c, "key")), self.ev(_f(c, "value"))) for c in _kids(n)]
+            return Val("obj", {str(k.data): v for k, v in pairs})
+        if t in {"attribute", "subscript"}:
+            return self.member(self.ev(_f(n, "object") or _f(n, "value")), self._key(n) or "?")
+        if t == "not_operator":
+            v = self.ev(_f(n, "argument"))
+            return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
+        if t == "conditional_expression":
+            yes, cond, no = _kids(n)
+            return self.ev(yes if self.test(self.ev(cond)) else no)
+        if t == "boolean_operator":
+            a = self.ev(_f(n, "left"))
+            taken = self.test(a)
+            if taken is not (_txt(_f(n, "operator")) == "and"):
+                return Val("truthy" if taken else "falsy") if a.kind in _UNKNOWN_TRUTH else a
+            return self.ev(_f(n, "right"))
+        if t == "comparison_operator":
+            return self.compare(n)
+        if t == "assignment":
+            left, rhs = _f(n, "left"), self.ev(_f(n, "right"))
+            if left and left.type == "identifier":
+                self.fn_scope[_txt(left)] = rhs
+            elif left and (obj := _f(left, "object") or _f(left, "value")):
+                if (base := self.ev(obj)).kind == "req":
+                    if (key := self._key(left)) is None:
+                        raise _Exit("unresolved", UNDEF)
+                    norm = key.lower() if base.data == "headers" else key
+                    self.env.maps[-1][f"req:{base.data}.{norm}"] = rhs
+            else:
+                raise _Exit("unresolved", UNDEF)
+            return rhs
+        if t == "call":
+            return self.call(n)
+        if t in _PY_UNREADABLE:
+            raise _Exit("unresolved", UNDEF)
+        parts = [self.ev(c) for c in _kids(n)]
+        if t == "expression_list" and len(parts) in {2, 3} and type(parts[1].data) is int:
+            return Val("resp", parts[1].data in {401, 403})  # Flask's ``body, status``
+        return CMP if any(p.kind in {"id", "cmp"} for p in parts) else UNKNOWN
+
+    def _key(self, n: Node | None) -> str | None:
+        if n and n.type == "attribute":
+            return _txt(_f(n, "attribute"))
+        v = self.ev(_f(n, "subscript"))
+        return str(v.data) if v.kind == "lit" else None
+
+    def compare(self, n: Node) -> Val:
+        kids = [c for c in n.children if c.type != "comment"]
+        if len(kids) != 3:
+            raise _Exit("unresolved", UNDEF)
+        a, op, b = self.ev(kids[0]), _txt(kids[1]), self.ev(kids[2])
+        if op in {"in", "not in"} and a.kind == "lit" and b.kind == "obj":
+            return Val("lit", (str(a.data) in b.data) is (op == "in"))
+        if op in {"in", "not in"} and a.kind == "lit" and b.kind in {"req", "unread"}:
+            v = self.member(b, str(a.data))
+            return Val("lit", self.test(v) is (op == "in")) if v.kind == "id" else UNKNOWN
+        self.seen |= {"id"} & {a.kind, b.kind}
+        same = {"is": True, "==": True, "is not": False, "!=": False}.get(op)
+        if a.kind == b.kind == "lit" and same is not None:
+            return Val("lit", (a.data == b.data) is same)
+        if {a.kind, b.kind} == {"id", "lit"} and same is not None:
+            other = b if a.kind == "id" else a
+            return Val("lit", same) if other.data in (None, "") else CMP
+        return CMP if {a.kind, b.kind} & {"id", "cmp"} else UNKNOWN
+
+    def call(self, n: Node) -> Val:
+        fn = _f(n, "function")
+        name = re.sub(r"\s+", "", _txt(fn))
+        short = name.rsplit(".", 1)[-1]
+        if fn and self.env.get(name, UNKNOWN).kind == "next":
+            raise _Exit("handler", UNDEF)
+        args = self.args(_f(n, "arguments"))
+        if fn is None or fn.type not in {"identifier", "attribute"} or name in self.env:
+            return self.invoke(self.ev(fn), args)
+        target = self.ctx.resolve_name(name, self.fp)
+        if target and target.kind == "function":
+            return self.invoke(Val("function", target), args)
+        kw = args.pop().data if args and args[-1].kind == "kw" else {}
+        first = args[0] if args else UNKNOWN
+        if short in _PY_SIGN_INS:
+            raise _Exit("unresolved", UNDEF)
+        if name == "bool":
+            return Val("lit", self.test(first))
+        if name in {"str", "url_for"}:
+            return first
+        if name == "len" and first.kind in {"id", "lit"}:
+            self.seen.add(first.kind)
+            return Val("lit", 0 if first.kind == "id" else len(str(first.data)))
+        codes = {a.data for a in [*args, *kw.values()] if a.kind == "lit" and type(a.data) is int}
+        login = bool(codes & {401, 403})
+        if (
+            target
+            and target.kind == "library"
+            and target.library_name in {"flask.abort", "werkzeug.exceptions.abort"}
+            and codes
+        ):
+            raise _Exit("throw", Val("err", login))
+        if short in _PY_REDIRECTS:
+            login = any(a.kind == "lit" and _LOGIN_URL.search(str(a.data)) for a in args)
+        if short in _PY_REDIRECTS | _PY_RESPONSES | _PY_LOGIN_ERRORS | _PY_OTHER_ERRORS:
+            return Val("resp", login or short in _PY_LOGIN_ERRORS)
+        if fn.type == "attribute":
+            obj = self.ev(_f(fn, "object"))
+            if short == "get" and first.kind == "lit":
+                val = self.member(obj, str(first.data))
+                empty = len(args) < 2 or (args[1].kind == "lit" and not args[1].data)
+                return val if empty or val.kind != "id" else CMP
+            args.append(obj)
+        return self.unread(name, short, [*args, *kw.values()])
+
+    def unread(self, name: str, prop: str, args: list[Val]) -> Val:
+        safe = "abort_noop" if name.split(".")[-1] == "abort" else name
+        return super().unread(safe, prop, args)
 
 
 def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:

@@ -504,5 +504,5 @@ def test_waivers_validation_and_committed_file(tmp_path: Path) -> None:
 
     known = {e.slug for e in load_corpus(REPO_ROOT / "benchmarks" / "corpus.toml")}
     committed = load_waivers(REPO_ROOT / "benchmarks" / "waivers.toml", known_repos=known)
-    assert len(committed) == 6
+    assert len(committed) == 5
     assert all(w.category == "login" for w in committed)

@@ -1,0 +1,917 @@
+"""Acceptance and contract tests for PR 6a: Python login resolver, Flask and Django."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.auth_resolver import (
+    GuardRef,
+    PythonReader,
+    ResolvedTarget,
+    resolve_guards,
+)
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+    resolve_route_auth_status,
+)
+from arch_indexer.indexer import run_index
+from arch_indexer.store import IndexStore
+
+
+def _index_repo(tmp_path: Path, files: dict[str, str]) -> list[dict]:
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    repo.mkdir(exist_ok=True)
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache)
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+    with IndexStore(paths.index_db) as store:
+        rows = store.conn.execute(
+            "SELECT kind, name, method, route_or_trigger, auth_symbols_json, "
+            "auth_status, auth_status_reason FROM entrypoints WHERE kind = 'http'"
+        ).fetchall()
+    return [
+        {
+            "kind": r[0],
+            "name": r[1],
+            "method": r[2],
+            "route_or_trigger": r[3],
+            "auth_symbols_json": r[4],
+            "auth_status": r[5],
+            "auth_status_reason": r[6],
+        }
+        for r in rows
+    ]
+
+
+def _ep(eps: list[dict], path: str, method: str | None = None) -> dict:
+    for ep in eps:
+        if ep.get("route_or_trigger") == path and (
+            method is None or method in (ep.get("method") or "")
+        ):
+            return ep
+    raise AssertionError(f"Missing route {path!r} ({method}) in {eps!r}")
+
+
+def test_admins_only_across_three_files_is_protected(tmp_path: Path) -> None:
+    """Acceptance 1: admins_only -> is_admin -> authed -> session.get('id') across 3 files."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/utils/user/__init__.py": (
+                "from flask import session\n"
+                "\n"
+                "def authed():\n"
+                '    return bool(session.get("id", False))\n'
+                "\n"
+                "def get_current_user_attrs():\n"
+                "    return None\n"
+                "\n"
+                "def is_admin():\n"
+                "    if authed():\n"
+                '        return get_current_user_attrs().type == "admin"\n'
+                "    else:\n"
+                "        return False\n"
+            ),
+            "app/utils/decorators/__init__.py": (
+                "import functools\n"
+                "from flask import abort\n"
+                "from app.utils.user import is_admin\n"
+                "\n"
+                "def admins_only(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def _admins_only(*args, **kwargs):\n"
+                "        if not is_admin():\n"
+                "            abort(403)\n"
+                "        return f(*args, **kwargs)\n"
+                "    return _admins_only\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.utils.decorators import admins_only\n"
+                "\n"
+                "app = Flask(__name__)\n"
+                "\n"
+                '@app.route("/admin")\n'
+                "@admins_only\n"
+                "def admin_panel():\n"
+                '    return "admin"\n'
+                "\n"
+                '@app.route("/health")\n'
+                "def health():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    admin = _ep(eps, "/admin")
+    assert admin["auth_status"] == AUTH_STATUS_PROTECTED
+    assert json.loads(admin["auth_symbols_json"])
+
+    health = _ep(eps, "/health")
+    assert resolve_route_auth_status(health) == AUTH_STATUS_NOT_DETERMINED
+    assert health["auth_status"] != AUTH_STATUS_PUBLIC
+    assert json.loads(health["auth_symbols_json"]) == []
+
+
+def test_ctfd_non_auth_decorators_not_protected(tmp_path: Path) -> None:
+    """Acceptance 2: during_ctf_time_only, require_verified_emails, visibility, ratelimit."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/utils/config.py": (
+                "def get_config(key):\n"
+                "    return None\n"
+                "def ctf_started():\n"
+                "    return True\n"
+                "def ctf_ended():\n"
+                "    return False\n"
+            ),
+            "app/utils/user.py": (
+                "from flask import session\n"
+                "def authed():\n"
+                '    return bool(session.get("id", False))\n'
+                "def is_verified():\n"
+                "    if authed():\n"
+                "        return True\n"
+                "    return False\n"
+            ),
+            "app/utils/decorators.py": (
+                "import functools\n"
+                "from flask import abort, redirect, url_for\n"
+                "from app.utils.config import get_config, ctf_started, ctf_ended\n"
+                "from app.utils.user import is_verified\n"
+                "\n"
+                "def during_ctf_time_only(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def _during(*args, **kwargs):\n"
+                "        if not ctf_started() or ctf_ended():\n"
+                "            abort(403)\n"
+                "        return f(*args, **kwargs)\n"
+                "    return _during\n"
+                "\n"
+                "def require_verified_emails(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def _verify(*args, **kwargs):\n"
+                '        if get_config("verify_emails"):\n'
+                "            if not is_verified():\n"
+                '                return redirect(url_for("auth.confirm"))\n'
+                "        return f(*args, **kwargs)\n"
+                "    return _verify\n"
+                "\n"
+                "def check_account_visibility(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def _vis(*args, **kwargs):\n"
+                '        v = get_config("account_visibility")\n'
+                '        if v == "public":\n'
+                "            return f(*args, **kwargs)\n"
+                "        abort(403)\n"
+                "    return _vis\n"
+                "\n"
+                'def ratelimit(method="POST", key="ip", rate="5/m"):\n'
+                "    def decorator(f):\n"
+                "        @functools.wraps(f)\n"
+                "        def _rl(*args, **kwargs):\n"
+                "            if get_config(key):\n"
+                "                abort(429)\n"
+                "            return f(*args, **kwargs)\n"
+                "        return _rl\n"
+                "    return decorator\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.utils.decorators import (\n"
+                "    during_ctf_time_only,\n"
+                "    require_verified_emails,\n"
+                "    check_account_visibility,\n"
+                "    ratelimit,\n"
+                ")\n"
+                "\n"
+                "app = Flask(__name__)\n"
+                "\n"
+                '@app.route("/time")\n'
+                "@during_ctf_time_only\n"
+                "def r_time():\n"
+                '    return "ok"\n'
+                "\n"
+                '@app.route("/verify")\n'
+                "@require_verified_emails\n"
+                "def r_verify():\n"
+                '    return "ok"\n'
+                "\n"
+                '@app.route("/vis")\n'
+                "@check_account_visibility\n"
+                "def r_vis():\n"
+                '    return "ok"\n'
+                "\n"
+                '@app.route("/rate")\n'
+                '@ratelimit(method="POST", key="ip", rate="5/m")\n'
+                "def r_rate():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/time", "/verify", "/vis", "/rate"):
+        ep = _ep(eps, path)
+        assert ep["auth_status"] != AUTH_STATUS_PROTECTED, f"{path} should not be protected"
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_require_team_style_404_or_refusal_is_protected(tmp_path: Path) -> None:
+    """Acceptance 3: require_team (404 in one mode, auth refusal in the other) is protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/decorators.py": (
+                "import functools\n"
+                "from flask import abort, redirect, session, url_for\n"
+                "\n"
+                "def is_teams_mode():\n"
+                '    return get_config("user_mode") == "teams"\n'
+                "\n"
+                "def require_team(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def _require_team(*args, **kwargs):\n"
+                "        if is_teams_mode():\n"
+                '            if not session.get("id"):\n'
+                '                return redirect(url_for("auth.login"))\n'
+                "            return f(*args, **kwargs)\n"
+                "        else:\n"
+                "            abort(404)\n"
+                "    return _require_team\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.decorators import require_team\n"
+                "\n"
+                "app = Flask(__name__)\n"
+                "\n"
+                '@app.route("/team")\n'
+                "@require_team\n"
+                "def team_page():\n"
+                '    return "team"\n'
+            ),
+        },
+    )
+    team = _ep(eps, "/team")
+    assert team["auth_status"] == AUTH_STATUS_PROTECTED
+    assert json.loads(team["auth_symbols_json"])
+
+
+def test_django_authorize_and_dispatcher_view(tmp_path: Path) -> None:
+    """Acceptance 4 & 5: @authorize (header/body, 400 bad JSON, error(..., 401)) & dispatcher."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "hc"\nversion = "0.1.0"\n',
+            "hc/api/decorators.py": (
+                "import functools\n"
+                "import json\n"
+                "from django.http import JsonResponse\n"
+                "\n"
+                "def error(msg, status=400):\n"
+                '    return JsonResponse({"error": msg}, status=status)\n'
+                "\n"
+                "def authorize(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def wrapper(request, *args, **kwargs):\n"
+                '        if "X-Api-Key" in request.headers:\n'
+                '            api_key = request.headers["X-Api-Key"]\n'
+                "        elif request.body:\n"
+                "            try:\n"
+                "                doc = json.loads(request.body)\n"
+                '                api_key = doc.get("api_key", "")\n'
+                "            except ValueError:\n"
+                '                return error("bad json", 400)\n'
+                "        else:\n"
+                '            api_key = ""\n'
+                "        if not api_key:\n"
+                '            return error("missing api key", 401)\n'
+                "        return f(request, *args, **kwargs)\n"
+                "    return wrapper\n"
+            ),
+            "hc/api/views.py": (
+                "from django.http import HttpResponse, HttpResponseNotAllowed\n"
+                "from django.views.decorators.csrf import csrf_exempt\n"
+                "from hc.api.decorators import authorize\n"
+                "\n"
+                "@authorize\n"
+                "def list_checks(request):\n"
+                '    return HttpResponse("list")\n'
+                "\n"
+                "@authorize\n"
+                "def create_check(request):\n"
+                '    return HttpResponse("create")\n'
+                "\n"
+                "@csrf_exempt\n"
+                "def checks(request):\n"
+                '    if request.method == "GET":\n'
+                "        return list_checks(request)\n"
+                '    if request.method == "POST":\n'
+                "        return create_check(request)\n"
+                '    return HttpResponseNotAllowed(["GET", "POST"])\n'
+                "\n"
+                "@csrf_exempt\n"
+                "def ping(request):\n"
+                '    return HttpResponse("OK")\n'
+            ),
+            "hc/urls.py": (
+                "from django.urls import path\n"
+                "from hc.api import views\n"
+                "\n"
+                "urlpatterns = [\n"
+                '    path("api/v1/checks/", views.checks),\n'
+                '    path("api/v1/list/", views.list_checks),\n'
+                '    path("ping/", views.ping),\n'
+                "]\n"
+            ),
+        },
+    )
+    listed = _ep(eps, "/api/v1/list/")
+    assert listed["auth_status"] == AUTH_STATUS_PROTECTED
+    assert json.loads(listed["auth_symbols_json"])
+
+    dispatched = _ep(eps, "/api/v1/checks/")
+    assert dispatched["auth_status"] == AUTH_STATUS_PROTECTED
+    assert json.loads(dispatched["auth_symbols_json"])
+
+    ping = _ep(eps, "/ping/")
+    assert resolve_route_auth_status(ping) == AUTH_STATUS_NOT_DETERMINED
+    assert ping["auth_status"] != AUTH_STATUS_PUBLIC
+    assert json.loads(ping["auth_symbols_json"]) == []
+
+
+def test_flask_httpauth_token_auth_login_required(tmp_path: Path) -> None:
+    """Acceptance 6: @token_auth.login_required is protected; optional=True is optional."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "microblog"\nversion = "0.1.0"\n',
+            "app/api/auth.py": (
+                "from flask_httpauth import HTTPTokenAuth\ntoken_auth = HTTPTokenAuth()\n"
+            ),
+            "app/api/users.py": (
+                "from flask import Blueprint\n"
+                "from app.api.auth import token_auth\n"
+                "\n"
+                'bp = Blueprint("api", __name__)\n'
+                "\n"
+                '@bp.route("/users")\n'
+                "@token_auth.login_required\n"
+                "def get_users():\n"
+                '    return "users"\n'
+                "\n"
+                '@bp.route("/users/opt")\n'
+                "@token_auth.login_required(optional=True)\n"
+                "def get_users_opt():\n"
+                '    return "opt"\n'
+            ),
+        },
+    )
+    users = _ep(eps, "/users")
+    assert users["auth_status"] == AUTH_STATUS_PROTECTED
+    assert json.loads(users["auth_symbols_json"])
+
+    opt = _ep(eps, "/users/opt")
+    assert resolve_route_auth_status(opt) == AUTH_STATUS_NOT_DETERMINED
+    assert opt["auth_status"] != AUTH_STATUS_PUBLIC
+    assert json.loads(opt["auth_symbols_json"]) == []
+
+
+def test_handler_reading_identity_and_before_request(tmp_path: Path) -> None:
+    """Contracts 4 & 5: handler reading identity or before_request -> not_determined."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/routes.py": (
+                "from flask import Flask, session\n"
+                "\n"
+                "app = Flask(__name__)\n"
+                "\n"
+                '@app.route("/me")\n'
+                "def me():\n"
+                '    return session.get("id") or ""\n'
+            ),
+        },
+    )
+    me = _ep(eps, "/me")
+    assert resolve_route_auth_status(me) == AUTH_STATUS_NOT_DETERMINED
+    assert me["auth_status"] != AUTH_STATUS_PUBLIC
+    assert json.loads(me["auth_symbols_json"]) == []
+
+
+def test_editing_decorator_file_equals_full_index(tmp_path: Path) -> None:
+    """Acceptance 7: editing only a decorator file produces the same index as a full index."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0.1.0"\n')
+    dec_file = repo / "app" / "decorators.py"
+    dec_file.parent.mkdir(parents=True)
+    dec_file.write_text(
+        "import functools\n"
+        "def my_guard(f):\n"
+        "    @functools.wraps(f)\n"
+        "    def wrapper(*args, **kwargs):\n"
+        "        return f(*args, **kwargs)\n"
+        "    return wrapper\n",
+        encoding="utf-8",
+    )
+    (repo / "app" / "routes.py").write_text(
+        "from flask import Flask\n"
+        "from app.decorators import my_guard\n"
+        "app = Flask(__name__)\n"
+        '@app.route("/secret")\n'
+        "@my_guard\n"
+        "def secret():\n"
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+    idx_dir = tmp_path / "idx"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=idx_dir)
+
+    # Now edit only the decorator file to enforce auth
+    dec_file.write_text(
+        "import functools\n"
+        "from flask import abort, session\n"
+        "def my_guard(f):\n"
+        "    @functools.wraps(f)\n"
+        "    def wrapper(*args, **kwargs):\n"
+        '        if not session.get("id"):\n'
+        "            abort(403)\n"
+        "        return f(*args, **kwargs)\n"
+        "    return wrapper\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=idx_dir)
+
+    # Compare with a fresh full index
+    full_dir = tmp_path / "full_idx"
+    run_index(repo, offline=True, tier2_only=True, force_full=True, cache_dir=full_dir)
+
+    def _read_eps(cache_dir: Path) -> list[tuple[str, str | None, str]]:
+        paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+        with IndexStore(paths.index_db) as store:
+            return [
+                tuple(r)
+                for r in store.conn.execute(
+                    "SELECT route_or_trigger, auth_status, auth_symbols_json "
+                    "FROM entrypoints WHERE kind = 'http' ORDER BY route_or_trigger"
+                ).fetchall()
+            ]
+
+    partial_eps = _read_eps(idx_dir)
+    full_eps = _read_eps(full_dir)
+    assert partial_eps == full_eps
+    assert partial_eps == [("/secret", AUTH_STATUS_PROTECTED, json.dumps(["my_guard"]))]
+
+
+def test_python_reader_direct_resolve_guards() -> None:
+    """Smoke test PythonReader directly through resolve_guards."""
+    src = (
+        "from flask import abort\n"
+        "from flask_login import current_user\n"
+        "def auth_only(f):\n"
+        "    def inner(*args, **kwargs):\n"
+        "        if not current_user.is_authenticated:\n"
+        "            abort(401)\n"
+        "        return f(*args, **kwargs)\n"
+        "    return inner\n"
+    )
+
+    def _resolve(name: str, fp: str) -> ResolvedTarget | None:
+        if name == "auth_only":
+            return ResolvedTarget("function", file_path="dec.py", source=src, symbol=name)
+        if name == "current_user":
+            return ResolvedTarget("library", library_name="flask_login.current_user")
+        if name == "abort":
+            return ResolvedTarget("library", library_name="flask.abort")
+        return None
+
+    res = resolve_guards(
+        [GuardRef("auth_only", "dec.py")],
+        _resolve,
+        reader=PythonReader(),
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["auth_only"]
+
+
+def test_d01_bare_name_and_star_import_only_flask(tmp_path: Path) -> None:
+    """D01: bare session without flask import or with non-flask star import is not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/db.py": 'session = {"id": 1}\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort\n"
+                "from app.db import *\n"
+                "def guard_star(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def guard_bare(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        if not g.user:\n"
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import guard_star, guard_bare\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/star")\n'
+                "@guard_star\n"
+                'def r_star(): return "ok"\n'
+                '@app.route("/bare")\n'
+                "@guard_bare\n"
+                'def r_bare(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/star", "/bare"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d02_external_or_method_abort_not_protected(tmp_path: Path) -> None:
+    """D02: external abort() or logger.abort(401) does not count as Flask abort."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/thirdparty_logger.py": (
+                "def abort(code): pass\n"
+                "class Logger:\n"
+                "    def abort(self, c): pass\n"
+                "logger = Logger()\n"
+            ),
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import session\n"
+                "from thirdparty_logger import abort, logger\n"
+                "def g_ext(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_meth(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"):\n'
+                "            logger.abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import g_ext, g_meth\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/ext")\n'
+                "@g_ext\n"
+                'def r_ext(): return "ok"\n'
+                '@app.route("/meth")\n'
+                "@g_meth\n"
+                'def r_meth(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/ext", "/meth"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d03_d04_request_and_session_mutation_not_protected(tmp_path: Path) -> None:
+    """D03 & D04: header case mutation and dynamic session subscript mutation are not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from django.http import HttpResponseForbidden\n"
+                "from flask import abort, session\n"
+                "def get_key(): return 'id'\n"
+                "def g_hdr(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(request, *a, **kw):\n"
+                '        request.headers["Authorization"] = "Bearer fake"\n'
+                '        if not request.headers.get("Authorization"):\n'
+                "            return HttpResponseForbidden()\n"
+                "        return f(request, *a, **kw)\n"
+                "    return w\n"
+                "def g_dyn(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        k = get_key()\n"
+                '        session[k] = "guest"\n'
+                '        if not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import g_hdr, g_dyn\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/hdr")\n'
+                "@g_hdr\n"
+                'def r_hdr(): return "ok"\n'
+                '@app.route("/dyn")\n'
+                "@g_dyn\n"
+                'def r_dyn(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/hdr", "/dyn"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d05_d06_django_dispatcher_missing_else_and_fake_req(tmp_path: Path) -> None:
+    """D05 & D06: dispatcher without full return paths or with non-request arg is not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "hc"\nversion = "0.1.0"\n',
+            "hc/dec.py": (
+                "import functools\n"
+                "from django.http import HttpResponseForbidden\n"
+                "def guard(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(request, *a, **kw):\n"
+                '        if not request.headers.get("X-Api-Key"):\n'
+                "            return HttpResponseForbidden()\n"
+                "        return f(request, *a, **kw)\n"
+                "    return w\n"
+            ),
+            "hc/views.py": (
+                "from django.http import HttpResponse\n"
+                "from hc.dec import guard\n"
+                "admin_req = object()\n"
+                "@guard\n"
+                "def post_v(request):\n"
+                '    return HttpResponse("ok")\n'
+                "def disp_no_else(request):\n"
+                '    if request.method == "POST":\n'
+                "        return post_v(request)\n"
+                "def disp_fake_req(request):\n"
+                "    return post_v(admin_req)\n"
+            ),
+            "hc/urls.py": (
+                "from django.urls import path\n"
+                "from hc import views\n"
+                "urlpatterns = [\n"
+                '    path("noelse/", views.disp_no_else),\n'
+                '    path("fakereq/", views.disp_fake_req),\n'
+                "]\n"
+            ),
+        },
+    )
+    for path in ("/noelse/", "/fakereq/"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d07_flask_decorator_above_route_substring_not_protected(tmp_path: Path) -> None:
+    """D07 & F1: decorator above @app.route containing route text is still ignored."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "def guard(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def wrap(x): return lambda f: f\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import guard, wrap\n"
+                "app = Flask(__name__)\n"
+                '@wrap(app.route("/x"))\n'
+                "@guard\n"
+                '@app.route("/x")\n'
+                'def r_x(): return "ok"\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/x")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+    assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d08_d09_httpauth_positional_and_whitespace_not_protected(tmp_path: Path) -> None:
+    """D08 & D09: flask_httpauth positional args and whitespace before ( are not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/auth.py": (
+                "from flask_httpauth import HTTPTokenAuth\ntoken_auth = HTTPTokenAuth()\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.auth import token_auth\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/pos")\n'
+                "@token_auth.login_required(None, None, True)\n"
+                'def r_pos(): return "ok"\n'
+                '@app.route("/ws")\n'
+                "@token_auth . login_required(optional=True)\n"
+                'def r_ws(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/pos", "/ws"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_d10_shadowing_reassignment_and_conditional_def_not_protected(tmp_path: Path) -> None:
+    """D10 & Opus Sec 5: reassigned token_auth, def+import, conditional def, dup import/view."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/other.py": "def g_imp(f): return f\n",
+            "app/db.py": 'session = {"id": 1}\n',
+            "app/auth.py": (
+                "from flask_httpauth import HTTPTokenAuth\n"
+                "class Fake:\n"
+                "    def login_required(self, f): return f\n"
+                "token_auth = HTTPTokenAuth()\n"
+                "token_auth = Fake()\n"
+            ),
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "USE_AUTH = False\n"
+                "def g_imp(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "from app.other import g_imp\n"
+                "if USE_AUTH:\n"
+                "    def g_cond(f):\n"
+                "        @functools.wraps(f)\n"
+                "        def w(*a, **kw):\n"
+                '            if not session.get("id"): abort(401)\n'
+                "            return f(*a, **kw)\n"
+                "        return w\n"
+            ),
+            "app/dup_imp.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "from app.db import session\n"
+                "def g_dup_imp(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.auth import token_auth\n"
+                "from app.dec import g_imp, g_cond\n"
+                "from app.dup_imp import g_dup_imp\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/reassigned")\n'
+                "@token_auth.login_required\n"
+                'def r_re(): return "ok"\n'
+                '@app.route("/defimp")\n'
+                "@g_imp\n"
+                'def r_di(): return "ok"\n'
+                '@app.route("/cond")\n'
+                "@g_cond\n"
+                'def r_co(): return "ok"\n'
+                '@app.route("/dupimp")\n'
+                "@g_dup_imp\n"
+                'def r_dupi(): return "ok"\n'
+            ),
+            "app/dj_views.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "@login_required\n"
+                'def dup_v(request): return HttpResponse("1")\n'
+                'def dup_v(request): return HttpResponse("2")\n'
+            ),
+            "app/urls.py": (
+                "from django.urls import path\n"
+                "from app import dj_views\n"
+                'urlpatterns = [path("dupview/", dj_views.dup_v)]\n'
+            ),
+        },
+    )
+    for path in ("/reassigned", "/defimp", "/cond", "/dupimp", "/dupview/"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_f8_f9_settings_apikey_and_unreadable_constructs_not_protected(tmp_path: Path) -> None:
+    """F8 & F9: settings.api_key and with/yield/try-finally in guard are not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "settings = object()\n"
+                "def g_settings(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        if not settings.api_key:\n"
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_with(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        with ctx():\n"
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import g_settings, g_with\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/settings")\n'
+                "@g_settings\n"
+                'def r_set(): return "ok"\n'
+                '@app.route("/with")\n'
+                "@g_with\n"
+                'def r_with(): return "ok"\n'
+            ),
+        },
+    )
+    for path in ("/settings", "/with"):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_abort_401_after_unrecognised_session_key_does_not_crash_index(tmp_path: Path) -> None:
+    """T11: abort(401) after unrecognised session key indexes cleanly without crash."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort, session\n"
+                "def g_key(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not session.get("custom_non_auth_flag"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import g_key\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/flag")\n'
+                "@g_key\n"
+                'def r_flag(): return "ok"\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/flag")
+    assert resolve_route_auth_status(ep) == AUTH_STATUS_NOT_DETERMINED
+    assert json.loads(ep["auth_symbols_json"]) == []
