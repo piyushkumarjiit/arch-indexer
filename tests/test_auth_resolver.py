@@ -283,57 +283,6 @@ def test_optional_guard_sets_req_user_and_continues():
     assert result.auth_symbols == []
 
 
-def test_express_jwt_class_a_with_and_without_credentials_required_false():
-    """express-jwt with and without credentialsRequired: false."""
-    libs = {
-        "jwtRequired": ResolvedTarget(
-            kind="library",
-            library_name="express-jwt",
-            symbol="express-jwt",
-        ),
-        "jwtOptional": ResolvedTarget(
-            kind="library",
-            library_name="express-jwt",
-            symbol="express-jwt",
-            options={"credentialsRequired": False},
-        ),
-    }
-    res_req = resolve_guards(
-        [GuardRef(name="jwtRequired", file_path="routes.ts")],
-        resolve_name=_make_resolver({}, libraries=libs),
-        framework=EXPRESS_SEMANTICS,
-    )
-    assert res_req.status == AUTH_STATUS_PROTECTED
-    assert res_req.auth_symbols == ["jwtRequired"]
-
-    res_opt = resolve_guards(
-        [GuardRef(name="jwtOptional", file_path="routes.ts")],
-        resolve_name=_make_resolver({}, libraries=libs),
-        framework=EXPRESS_SEMANTICS,
-    )
-    assert res_opt.status == AUTH_STATUS_OPTIONAL
-    assert res_opt.auth_symbols == []
-
-    # Also test inline call text with credentialsRequired: false
-    res_inline = resolve_guards(
-        [
-            GuardRef(
-                name="expressjwt",
-                file_path="routes.ts",
-                call_text="expressjwt({ secret: 's', credentialsRequired: false })",
-            )
-        ],
-        resolve_name=_make_resolver(
-            {},
-            libraries={
-                "expressjwt": ResolvedTarget(kind="library", library_name="express-jwt"),
-            },
-        ),
-        framework=EXPRESS_SEMANTICS,
-    )
-    assert res_inline.status == AUTH_STATUS_OPTIONAL
-
-
 def test_validate_auth_schema_rejecting_400_is_ignored():
     """validate(authSchema) rejecting with 400 is ignored."""
     src = """
@@ -696,22 +645,6 @@ def test_unresolved_before_id_read_and_symbol_mismatch():
 
 def test_dynamic_and_shorthand_options_not_truthy():
     """Shorthand and dynamic option properties are unknown, never literal True."""
-    res_jwt = resolve_guards(
-        [
-            GuardRef(
-                name="expressjwt",
-                file_path="routes.ts",
-                call_text="expressjwt({ secret, optional })",
-            )
-        ],
-        resolve_name=_make_resolver(
-            {},
-            libraries={"expressjwt": ResolvedTarget(kind="library", library_name="express-jwt")},
-        ),
-        framework=EXPRESS_SEMANTICS,
-    )
-    assert res_jwt.status == AUTH_STATUS_PROTECTED
-
     src = """
     export async function parseRequest(req, schema, options) {
       let error;
@@ -1836,12 +1769,14 @@ def test_object_return_paths_and_key_shadowing_ar023():
     export function guard(req) {
       return {
         auth: req.headers.authorization,
-        error: settings.disableAuth ? null : NextResponse.json({ error: "unauth" }, { status: 401 }),
+        error: settings.disableAuth || req.headers.authorization
+          ? null
+          : NextResponse.json({ error: "unauth" }, { status: 401 }),
       };
     }
     """
     res_mixed = resolve_guards(
-        [GuardRef(name="guard", file_path="routes.ts")],
+        [GuardRef(name="guard", file_path="routes.ts", in_handler=True)],
         resolve_name=_make_resolver({"mo.ts": mixed_obj_src}),
         framework=FASTIFY_HOOK_SEMANTICS,
     )
@@ -1860,7 +1795,7 @@ def test_object_return_paths_and_key_shadowing_ar023():
     }
     """
     res_hm = resolve_guards(
-        [GuardRef(name="guard", file_path="routes.ts")],
+        [GuardRef(name="guard", file_path="routes.ts", in_handler=True)],
         resolve_name=_make_resolver({"hm.ts": helper_mixed_obj_src}),
         framework=FASTIFY_HOOK_SEMANTICS,
     )
@@ -1875,7 +1810,7 @@ def test_object_return_paths_and_key_shadowing_ar023():
     }
     """
     res_ks = resolve_guards(
-        [GuardRef(name="guard", file_path="routes.ts")],
+        [GuardRef(name="guard", file_path="routes.ts", in_handler=True)],
         resolve_name=_make_resolver({"ks.ts": key_shadow_src}),
         framework=FASTIFY_HOOK_SEMANTICS,
     )
@@ -1940,7 +1875,7 @@ def test_stmt_next_err_fallthrough_and_catch_binding_ar024_ar025():
 
 
 def test_id_helper_falsy_return_and_cond_helper_throw_ar026_ar027():
-    """Falsy return from id helper yields id var; call in cond invokes helper before id short-circuit."""
+    """Falsy return from id helper yields id; call in cond invokes helper before short-circuit."""
     id_helper_src = """
     function getToken(req) {
       const h = req.headers.authorization;
@@ -2015,7 +1950,13 @@ def test_option_prop_assigned_to_local_var_ar028():
     skip_resolver = _make_resolver({"sv.ts": skip_var_src})
     assert (
         resolve_guards(
-            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard({ skipAuth: true })")],
+            [
+                GuardRef(
+                    name="makeGuard",
+                    file_path="routes.ts",
+                    call_text="makeGuard({ skipAuth: true })",
+                )
+            ],
             resolve_name=skip_resolver,
             framework=EXPRESS_SEMANTICS,
         ).status
@@ -2042,7 +1983,13 @@ def test_option_prop_assigned_to_local_var_ar028():
     """
     assert (
         resolve_guards(
-            [GuardRef(name="makeGuard", file_path="routes.ts", call_text="makeGuard({ required: true })")],
+            [
+                GuardRef(
+                    name="makeGuard",
+                    file_path="routes.ts",
+                    call_text="makeGuard({ required: true })",
+                )
+            ],
             resolve_name=_make_resolver({"rv.ts": req_var_src}),
             framework=EXPRESS_SEMANTICS,
         ).status
@@ -2105,3 +2052,1086 @@ def test_stmt_next_no_args_terminates_path_ar029():
     )
     assert res_hn.status == AUTH_STATUS_NOT_DETERMINED
     assert res_hn.reason == AUTH_REASON_SETTING_DEPENDENT
+
+
+def test_identity_passed_as_argument_ar030():
+    """AR030: Identity args bind to helper params (reverts to public/optional if broken)."""
+    ar030a_src = """
+    export function guard(req, res, next) {
+      const token = ext(req.headers.authorization);
+      if (!token) return res.status(401).end();
+      next();
+    }
+    function ext(raw) {
+      if (!raw) return null;
+      return raw.replace("Bearer ", "");
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"a30a.ts": ar030a_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    ar030b_src = """
+    export function guard(req, res, next) {
+      vt(req.headers.authorization);
+      next();
+    }
+    function vt(token) {
+      if (!token) throw new UnauthorizedError("x");
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"a30b.ts": ar030b_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    ar030c_src = """
+    export async function guard(req, reply) {
+      if (vt(req.headers.authorization)) {
+        req.ok = true;
+      }
+    }
+    function vt(token) {
+      if (!token) throw new UnauthorizedError("x");
+      return token;
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"a30c.ts": ar030c_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_nested_helper_in_expression_ar031():
+    """AR031: Nested helpers in expressions run (reverts to public if broken)."""
+    ar031a_src = """
+    export function guard(req, res, next) {
+      const user = (await gs(req))?.user;
+      if (!user) return res.status(401).end();
+      next();
+    }
+    function gs(req) {
+      return req.session?.user;
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"a31a.ts": ar031a_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    ar031b_src = """
+    export function guard(req, res, next) {
+      const token = gt(req) || "";
+      if (!token) return res.status(401).end();
+      next();
+    }
+    function gt(req) {
+      return req.headers.authorization;
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"a31b.ts": ar031b_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_destructured_options_ar032():
+    """AR032: Destructured options and defaults resolve (reverts to setting_dependent if broken)."""
+    ar032a_src = """
+    export function mk(options) {
+      return (req, res, next) => {
+        const { skipAuth } = options;
+        if (!skipAuth && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="mk", file_path="routes.ts", call_text="mk({ skipAuth: true })")],
+            resolve_name=_make_resolver({"a32a.ts": ar032a_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+    ar032b_src = """
+    export function mk(options) {
+      return (req, res, next) => {
+        const { required = true } = options;
+        if (required && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="mk", file_path="routes.ts", call_text="mk()")],
+            resolve_name=_make_resolver({"a32b.ts": ar032b_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_spec_departures_d1_to_d10():
+    """Departures D1-D10 (N01-N35): reverts to false protected or false public if broken."""
+    # D1 / N18: returned object without in_handler=True is not a refusal
+    n18_src = """
+    export async function guard(req, reply) {
+      if (!req.user) return { error: Response.json({}, { status: 401 }) };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n18.ts": n18_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_OPTIONAL
+    )
+
+    # D2 / N06: setting-gated 403 + non-login redirect is not protected
+    n06_src = """
+    export function guard(req, res, next) {
+      if (!settings.apiEnabled) return res.status(403).end();
+      if (!req.user) return res.redirect("/home");
+      next();
+    }
+    """
+    res_n06 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n06.ts": n06_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n06.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n06.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    # D3 / N03 & N04: switch and loops are Class C (never silently skipped)
+    n03_src = """
+    export function guard(req, res, next) {
+      switch (settings.mode) {
+        case "open":
+          return next();
+      }
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    """
+    res_n03 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n03.ts": n03_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n03.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n03.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n04_src = """
+    export function guard(req, res, next) {
+      for (const p of settings.publicPaths) {
+        if (req.path === p) return next();
+      }
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    """
+    res_n04 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n04.ts": n04_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n04.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n04.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    # D4 / N09 & N26: opaque middleware call and new Promise callback are Class C
+    n09_src = """
+    export function guard(req, res, next) {
+      thirdParty(req, res, next);
+    }
+    """
+    res_n09 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n09.ts": n09_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n09.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n09.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n26_src = """
+    export function guard(req, res, next) {
+      return new Promise((resolve) => {
+        if (!req.user) return res.status(401).end();
+        next();
+      });
+    }
+    """
+    res_n26 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n26.ts": n26_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n26.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n26.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    # D5 / N01, N02, N07, N21: identity follows values, not source regex
+    n01_src = """
+    export function guard(req, res, next) {
+      const user = req.user || guestUser;
+      if (!user) return res.status(401).end();
+      next();
+    }
+    """
+    res_n01 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n01.ts": n01_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n01.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n01.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    n02_src = """
+    export function guard(req, res, next) {
+      const anon = !req.user;
+      if (anon) return next();
+      return res.status(401).end();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n02.ts": n02_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_OPTIONAL
+    )
+
+    n07_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        req.user = guestUser;
+      }
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    """
+    res_n07 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n07.ts": n07_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n07.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n07.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    n21_src = """
+    export function guard(req, res, next) {
+      if (check("req.user missing")) return res.status(400).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n21.ts": n21_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+    # D6 / N05: reply.code(401) without send does not refuse
+    n05_src = """
+    export async function guard(req, reply) {
+      if (!req.headers.authorization) {
+        reply.code(401);
+      }
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n05.ts": n05_src}),
+            framework=FASTIFY_HOOK_SEMANTICS,
+        ).status
+        == AUTH_STATUS_OPTIONAL
+    )
+
+    # D7 / N33 & N17: finally is Class C; throwing unread verifier in try is not_determined
+    n33_src = """
+    export function guard(req, res, next) {
+      try {
+        if (!req.user) return res.status(401).end();
+      } finally {
+        next();
+      }
+    }
+    """
+    res_n33 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n33.ts": n33_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n33.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n33.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n17_src = """
+    export function guard(req, res, next) {
+      try {
+        req.user = verify(req.headers.authorization);
+        next();
+      } catch (e) {
+        res.status(401).end();
+      }
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n17.ts": n17_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_NOT_DETERMINED
+    )
+
+    # D8 / N14 & N20: const guard = mk(...) and factory with setup statements
+    n14_src = """
+    export const requireAuth = mk({ required: true });
+    function mk(o) {
+      return (req, res, next) => {
+        if (o.required && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="requireAuth", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n14.ts": n14_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    n20_src = """
+    export function mk(options) {
+      const skip = options.skipAuth;
+      return (req, res, next) => {
+        if (!skip && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="mk", file_path="routes.ts", call_text="mk({ skipAuth: true })")],
+            resolve_name=_make_resolver({"n20.ts": n20_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+    # D10 / N19 & N30: ValidationError('author...') and redirect('/author') are not auth refusals
+    n19_src = """
+    export function guard(req, res, next) {
+      if (!req.user) throw new ValidationError("author field error");
+      next();
+    }
+    """
+    res_n19 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n19.ts": n19_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n19.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n19.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n30_src = """
+    export function guard(req, res, next) {
+      if (!req.user) return res.redirect("/author");
+      next();
+    }
+    """
+    res_n30 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n30.ts": n30_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n30.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n30.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    # Rule 5 / N10, N34, N35, N28, F16: unread req/cookie -> not_determined; body -> public
+    n10_src = """
+    export function guard(req, res, next) {
+      const user = loadUser(req);
+      if (!user) return res.status(401).end();
+      next();
+    }
+    """
+    res_n10 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n10.ts": n10_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n10.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n10.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n34_src = """
+    export function guard(req, res, next) {
+      if (!req.isAuthenticated()) return res.status(401).end();
+      next();
+    }
+    """
+    res_n34 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n34.ts": n34_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n34.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n34.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n35_src = """
+    export function guard(req, res, next) {
+      if (!req.cookies.token) return res.status(401).end();
+      next();
+    }
+    """
+    res_n35 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"n35.ts": n35_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_n35.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_n35.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n28_src = """
+    export function guard(req, res, next) {
+      if (!req.user) return deny(res);
+      next();
+    }
+    function deny(r) {
+      return r.status(401).end();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n28.ts": n28_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    f16_src = """
+    export function guard(req, res, next) {
+      if (!check(req.body.email, req.body.password)) return res.sendStatus(401);
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"f16.ts": f16_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+
+def test_neon_change_1_nullish_coalescing():
+    """Neon #1 (D01, D01b): ?? uses nullish semantics (reverts to false ?? true == true)."""
+    d01_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        const required = options?.required ?? true;
+        if (required && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [
+                GuardRef(
+                    name="makeGuard",
+                    file_path="routes.ts",
+                    call_text="makeGuard({ required: false })",
+                )
+            ],
+            resolve_name=_make_resolver({"d01.ts": d01_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+    d01b_src = """
+    export function makeGuard(options) {
+      return (req, res, next) => {
+        const skip = options?.skipAuth ?? true;
+        if (!skip && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    assert (
+        resolve_guards(
+            [
+                GuardRef(
+                    name="makeGuard",
+                    file_path="routes.ts",
+                    call_text="makeGuard({ skipAuth: false })",
+                )
+            ],
+            resolve_name=_make_resolver({"d01b.ts": d01b_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_neon_change_2_compare_false_and_cmp_rhs():
+    """Neon #2 (D02a-c): === false and RHS CMP are unresolved (reverts to false protected)."""
+    for name, body in (
+        ("d02a.ts", "if (req.user === false) return res.status(401).end(); next();"),
+        ("d02b.ts", "if (req.user !== false) return next(); return res.status(401).end();"),
+        (
+            "d02c.ts",
+            "if (false === (req.user?.role === 'admin')) return res.status(401).end(); next();",
+        ),
+    ):
+        src = f"export function guard(req, res, next) {{ {body} }}"
+        res = resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({name: src}),
+            framework=EXPRESS_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_NOT_DETERMINED
+        assert res.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_neon_change_3_res_props_and_locals_user():
+    """Neon #3 (D03a-c): res.* forks and res.locals.user mutation clears ID."""
+    d03a_src = """
+    export function guard(req, res, next) {
+      if (res.locals.requireAuth) {
+        if (!req.user) return res.status(401).end();
+      }
+      next();
+    }
+    """
+    res_a = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d03a.ts": d03a_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_a.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_a.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    d03b_src = """
+    export function guard(req, res, next) {
+      if (res.headersSent) return next();
+      if (!req.user) return res.status(401).end();
+      next();
+    }
+    """
+    res_b = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d03b.ts": d03b_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_b.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_b.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    d03c_src = """
+    export function guard(req, res, next) {
+      if (!res.locals.user) {
+        res.locals.user = guestUser;
+      }
+      if (!res.locals.user) return res.status(401).end();
+      next();
+    }
+    """
+    res_c = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d03c.ts": d03c_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_c.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_c.reason == AUTH_REASON_SETTING_DEPENDENT
+
+
+def test_neon_change_4_spread_and_computed_object_props():
+    """Neon #4 (D04d, T17): spread or computed key invalidates earlier literal keys."""
+    req_src = """
+    export function mk(o) {
+      return (req, res, next) => {
+        if (o?.required && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    for call in ("mk({ required: true, ...base })", "mk({ required: true, [k]: false })"):
+        res = resolve_guards(
+            [GuardRef(name="mk", file_path="routes.ts", call_text=call)],
+            resolve_name=_make_resolver({"d04d.ts": req_src}),
+            framework=EXPRESS_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_NOT_DETERMINED
+        assert res.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    skip_src = """
+    export function mk(o) {
+      return (req, res, next) => {
+        if (!o?.skipAuth && !req.user) return res.status(401).end();
+        next();
+      };
+    }
+    """
+    res_t17 = resolve_guards(
+        [GuardRef(name="mk", file_path="routes.ts", call_text="mk({ skipAuth: true, ...base })")],
+        resolve_name=_make_resolver({"t17.ts": skip_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_t17.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_t17.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    # Key after spread still wins
+    res_after = resolve_guards(
+        [GuardRef(name="mk", file_path="routes.ts", call_text="mk({ ...base, skipAuth: true })")],
+        resolve_name=_make_resolver({"t17b.ts": skip_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_after.status == AUTH_STATUS_PUBLIC
+
+
+def test_neon_change_5_block_and_catch_scoping():
+    """Neon #5 (D05a, D05b): block const/let and catch param do not clobber outer scope."""
+    d05a_src = """
+    export function guard(req, res, next) {
+      let allow = config.open;
+      {
+        const allow = req.user;
+        log(allow);
+      }
+      if (!allow) return res.status(401).end();
+      next();
+    }
+    """
+    res_a = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d05a.ts": d05a_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_a.status == AUTH_STATUS_NOT_DETERMINED
+
+    d05b_src = """
+    export function guard(req, res, next) {
+      const user = req.user;
+      try {
+        if (!user) throw new Error("x");
+      } catch (user) {}
+      if (!user) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"d05b.ts": d05b_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_neon_change_6_update_expression_invalidates_literal():
+    """Neon #6 (D06): count++ invalidates stale literal (reverts to false protected)."""
+    d06_src = """
+    export function guard(req, res, next) {
+      let count = 0;
+      if (!req.user) count++;
+      if (count === 0) return res.status(401).end();
+      next();
+    }
+    """
+    res = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d06.ts": d06_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res.status != AUTH_STATUS_PROTECTED
+
+
+def test_neon_change_7_cmp_without_continue_is_unresolved():
+    """Neon #7 (D07, N22, N23): mixed {refuse, stop} under CMP is unresolved; N22/N23 protected."""
+    d07_src = """
+    export function guard(req, res, next) {
+      if (req.headers.authorization === "Bearer banned") return res.status(403).end();
+      return res.status(400).end();
+    }
+    """
+    res_d07 = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d07.ts": d07_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_d07.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_d07.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+    n22_src = """
+    export function guard(req, res, next) {
+      if (!req.user) return res.status(401).end();
+      if (req.user.role !== "admin") return res.status(403).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n22.ts": n22_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    n23_src = """
+    export function guard(req, res, next) {
+      const t = req.headers.authorization;
+      if (typeof t !== "string") return res.status(401).end();
+      if (!t) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"n23.ts": n23_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+
+def test_neon_change_8_unread_cookie_session_and_try_verify():
+    """Neon #8 (D08a-f): unread session/cookie checks fail closed; CSRF stays public."""
+    cases = {
+        "d08a.ts": """
+            export async function guard(req, res, next) {
+              try {
+                req.user = await verifySession(req);
+                next();
+              } catch (err) {
+                return res.status(401).end();
+              }
+            }
+        """,
+        "d08b.ts": (
+            "export function guard(req, res, next) {"
+            " if (!req.headers.cookie) return res.status(401).end(); next(); }"
+        ),
+        "d08c.ts": (
+            "export function guard(req, res, next) {"
+            " if (!verifyCookie(req.cookies.token)) return res.status(401).end(); next(); }"
+        ),
+        "d08d.ts": (
+            "export function guard(req, res, next) {"
+            " const u = loadUser(req); if (!isValid(u)) return res.status(401).end(); next(); }"
+        ),
+        "d08e.ts": (
+            "export function guard(req, res, next) {"
+            " if (!req.session?.user_id) return res.status(401).end(); next(); }"
+        ),
+        "d08f.ts": (
+            "export function guard(req, res, next) {"
+            " if (!req.session.isAuthenticated()) return res.status(401).end(); next(); }"
+        ),
+    }
+    for fp, src in cases.items():
+        res = resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({fp: src}),
+            framework=EXPRESS_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_NOT_DETERMINED, fp
+        assert res.reason == AUTH_REASON_UNRESOLVED_GUARD, fp
+
+    # Session/cookie CSRF checks remain public
+    csrf_sess = """
+    export function guard(req, res, next) {
+      if (!req.session.csrfToken) return res.status(403).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"cs.ts": csrf_sess}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PUBLIC
+    )
+
+
+def test_neon_change_9_library_files_read_and_reader_isolation():
+    """Neon #9 (T07): library target records file_path and does not call language reader."""
+    reader_called = False
+
+    class _PyReader:
+        def analyze_function(self, target, guard, ctx, depth):
+            nonlocal reader_called
+            reader_called = True
+            return (["continue"], False)
+
+    res = resolve_guards(
+        [GuardRef(name="jwtGuard", file_path="routes.ts")],
+        resolve_name=lambda n, f: ResolvedTarget(
+            kind="library",
+            library_name="express-jwt",
+            file_path="mw/jwt.ts",
+        ),
+        framework=EXPRESS_SEMANTICS,
+        reader=_PyReader(),
+    )
+    assert res.files_read == ["mw/jwt.ts"]
+    assert not reader_called
+    assert res.status == AUTH_STATUS_NOT_DETERMINED
+    assert res.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_neon_change_10_spread_args_and_rest_params_fail_closed():
+    """Neon #10 (D10): (...args) => requireAuth(...args) fails closed (reverts to public)."""
+    d10_src = """
+    export const guard = (...args) => requireAuth(...args);
+    export async function requireAuth(req, reply) {
+      if (!req.user) return reply.code(401).send();
+    }
+    """
+    res = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"d10.ts": d10_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_NOT_DETERMINED
+    assert res.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_neon_change_11_in_handler_nonstandard_req_arg():
+    """Neon #11 (D11): in_handler checkAuth(r) binds req (reverts to public if shadowed)."""
+    d11_src = """
+    export function checkAuth(request) {
+      if (!request.headers.get("authorization")) {
+        return { error: () => Response.json({}, { status: 401 }) };
+      }
+      return { ok: true };
+    }
+    """
+    resolver = _make_resolver({"d11.ts": d11_src})
+    for call in ("checkAuth(r)", "checkAuth(event.request)"):
+        res = resolve_guards(
+            [GuardRef(name="checkAuth", file_path="route.ts", call_text=call, in_handler=True)],
+            resolve_name=resolver,
+            framework=FASTIFY_HOOK_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_PROTECTED, call
+
+
+def test_neon_change_12_in_handler_object_resp_priority():
+    """Neon #12 (D12): refusal property wins over earlier NextResponse.next()."""
+    d12_src = """
+    export function check(req) {
+      if (!req.user) {
+        return { ok: NextResponse.next(), error: Response.json({}, { status: 401 }) };
+      }
+      return { ok: NextResponse.next() };
+    }
+    """
+    res = resolve_guards(
+        [GuardRef(name="check", file_path="route.ts", in_handler=True)],
+        resolve_name=_make_resolver({"d12.ts": d12_src}),
+        framework=FASTIFY_HOOK_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+
+
+def test_dynamic_header_subscript_and_path_cap_time_bound():
+    """Neon Risk #4 (T18) and path-cap time bound: computed header and 18 ifs cap cleanly."""
+    import time
+
+    t18_src = """
+    export function guard(req, res, next) {
+      const h = "authorization";
+      if (!req.headers[h]) return res.status(401).end();
+      next();
+    }
+    """
+    assert (
+        resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({"t18.ts": t18_src}),
+            framework=EXPRESS_SEMANTICS,
+        ).status
+        == AUTH_STATUS_PROTECTED
+    )
+
+    ifs = "\n".join(f"  if (cfg.flag{i}) log({i});" for i in range(18))
+    many_ifs_src = (
+        f"export function guard(req, res, next) {{\n{ifs}\n"
+        "  if (!req.user) return res.status(401).end();\n"
+        "  next();\n}\n"
+    )
+    t0 = time.monotonic()
+    res = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"many.ts": many_ifs_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert res.status == AUTH_STATUS_NOT_DETERMINED
+    assert res.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_appendix_b_additional_probes():
+    """Appendix B probes (N08, N24, N25, N27, N31, N32, F06-F22): guards against regressions."""
+    cases = [
+        (
+            "n08.ts",
+            "export function guard(req, res, next) {"
+            " jwt.verify(req.headers.authorization, secret, (err, user) => {"
+            " if (err) return res.sendStatus(401); req.user = user; next(); }); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "n24.ts",
+            "export function guard(req, res, next) {"
+            " if (req.user.id !== req.session.user.id) return res.status(403).end(); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "n25.ts",
+            "export function guard(req, reply) {"
+            " if (!req.user) return Promise.reject(new UnauthorizedError('x')); }",
+            FASTIFY_HOOK_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "n27.ts",
+            "export function guard(request, response, done) {"
+            " if (!request.user) return response.status(401).end(); done(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PROTECTED,
+        ),
+        (
+            "n31.ts",
+            "export function guard(req, res, next) {"
+            " try { req.user = verify(req.headers.authorization); }"
+            " catch (e) { req.user = null; } next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_OPTIONAL,
+        ),
+        (
+            "n32.ts",
+            "export function guard(req, res, next) {"
+            " const k = req.headers['x-api-key'] || '';"
+            " if (k.length !== 32) return res.status(401).end(); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PROTECTED,
+        ),
+        (
+            "f06.ts",
+            "export function guard(req, res, next) { next(); if (!req.user) res.sendStatus(401); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PUBLIC,
+        ),
+        (
+            "f08.ts",
+            "export function guard(req, res, next) {"
+            " if (!req.user) setTimeout(() => res.sendStatus(401)); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "f09.ts",
+            "export function guard(req, res, next) {"
+            " req.user ||= guest; if (!req.user) return res.sendStatus(401); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "f13.ts",
+            "export function guard(req, res, next) {"
+            " res.on('finish', () => log(res.statusCode)); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PUBLIC,
+        ),
+        (
+            "f17.ts",
+            "export function guard(req, res, next) {"
+            " try { next(); } catch (e) { res.sendStatus(401); }"
+            " if (!req.user) log('anon'); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PUBLIC,
+        ),
+        (
+            "f18.ts",
+            "export function guard(req, res, next) {"
+            " load(req.headers.authorization).then(u => { req.user = u; next(); }); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "f19.ts",
+            "export function guard(req, res, next) {"
+            " const u = req.user; if (!u && true) { return next(); } res.sendStatus(401); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_OPTIONAL,
+        ),
+        (
+            "f20.ts",
+            "export function guard(req, res, next) {"
+            " return req.user ? next() : res.status(401).json({}); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_PROTECTED,
+        ),
+        (
+            "f21.ts",
+            "export function guard(req, res, next) {"
+            " if (false) return res.sendStatus(401); if (req.user) log(req.user); next(); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_OPTIONAL,
+        ),
+        (
+            "f22.ts",
+            "export function guard(req, res, next) {"
+            " const go = next; if (!req.user) return go(); res.sendStatus(401); }",
+            EXPRESS_SEMANTICS,
+            AUTH_STATUS_OPTIONAL,
+        ),
+    ]
+    for fp, src, fw, expected in cases:
+        res = resolve_guards(
+            [GuardRef(name="guard", file_path="routes.ts")],
+            resolve_name=_make_resolver({fp: src}),
+            framework=fw,
+        )
+        assert res.status == expected, fp
