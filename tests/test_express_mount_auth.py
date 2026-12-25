@@ -272,3 +272,75 @@ def test_d15_cjs_require_express_app(tmp_path: Path) -> None:
     )
     routes = _index_ts(tmp_path)
     assert routes[("GET", "/opt")]["auth_status"] == AUTH_STATUS_OPTIONAL
+
+
+def test_same_file_routers_same_prefix_do_not_collide(tmp_path: Path) -> None:
+    _write_auth(tmp_path)
+    (tmp_path / "routers.ts").write_text(
+        "import { Router } from 'express';\n"
+        "const r1 = Router();\n"
+        "const r2 = Router();\n"
+        "r1.get('/pub', (req, res) => res.json({}));\n"
+        "r2.get('/priv', (req, res) => res.json({}));\n"
+        "export { r1 as pubNamed, r2 as privNamed };\n"
+    )
+    (tmp_path / "app.ts").write_text(
+        "import express, { Router } from 'express';\n"
+        "import { requireAuth } from './auth';\n"
+        "import { pubNamed, privNamed } from './routers';\n"
+        "const app = express();\n"
+        "const pubLocal = Router();\n"
+        "const privLocal = Router();\n"
+        "pubLocal.get('/local-pub', (req, res) => res.json({}));\n"
+        "privLocal.get('/local-priv', (req, res) => res.json({}));\n"
+        "app.use('/api', pubLocal);\n"
+        "app.use('/api', pubNamed);\n"
+        "app.use('/api', requireAuth);\n"
+        "app.use('/api', privLocal);\n"
+        "app.use('/api', privNamed);\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("GET", "/api/local-pub")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/api/local-priv")]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert routes[("GET", "/api/pub")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/api/priv")]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_multi_mounted_local_and_named_routers_not_protected(tmp_path: Path) -> None:
+    _write_auth(tmp_path)
+    (tmp_path / "shared.ts").write_text(
+        "import { Router } from 'express';\n"
+        "export const sharedNamed = Router();\n"
+        "sharedNamed.get('/named', (req, res) => res.json({}));\n"
+    )
+    (tmp_path / "app.ts").write_text(
+        "import express, { Router } from 'express';\n"
+        "import { requireAuth } from './auth';\n"
+        "import { sharedNamed } from './shared';\n"
+        "const app = express();\n"
+        "const sharedLocal = Router();\n"
+        "sharedLocal.get('/local', (req, res) => res.json({}));\n"
+        "app.use('/admin', requireAuth, sharedLocal);\n"
+        "app.use('/public', sharedLocal);\n"
+        "app.use('/admin', requireAuth, sharedNamed);\n"
+        "app.use('/public', sharedNamed);\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("GET", "/local")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/named")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_conditional_non_login_middleware_preserves_optional(tmp_path: Path) -> None:
+    _write_auth(tmp_path)
+    (tmp_path / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import morgan from 'morgan';\n"
+        "import { optionalAuth } from './auth';\n"
+        "const app = express();\n"
+        "if (process.env.NODE_ENV !== 'production') {\n"
+        "  app.use(morgan('dev'));\n"
+        "}\n"
+        "app.get('/articles', optionalAuth, (req, res) => res.json([]));\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("GET", "/articles")]["auth_status"] == AUTH_STATUS_OPTIONAL

@@ -3943,12 +3943,12 @@ class _ExpressLayers:
     uses: dict[tuple[str, str], list[tuple[_Spot, list[_Scope], list[GuardRef], bool]]] = field(
         default_factory=dict
     )
-    mounts: dict[tuple[str, str, str, str], _Spot | None] = field(default_factory=dict)
+    mounts: dict[tuple[str, str, str, str, str | None], _Spot | None] = field(default_factory=dict)
     routers: dict[str, set[str]] = field(default_factory=dict)
     apps: set[tuple[str, str]] = field(default_factory=set)
     aliases: dict[tuple[str, str], str] = field(default_factory=dict)
 
-    def add_mount(self, key: tuple[str, str, str, str], spot: _Spot) -> None:
+    def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot) -> None:
         """Record where a router is mounted; two spots for one key leave the order unknown."""
         self.mounts[key] = None if key in self.mounts else spot
 
@@ -3968,8 +3968,12 @@ class _ExpressLayers:
                 first = resolve_guards(refs[:1], names)
                 covers = None if first.reason == AUTH_REASON_UNRESOLVED_GUARD else covers
             refs = [r for r in refs if not self.is_router(r, names)]
-            if refs or None in scopes:
-                out += refs if covers and before else [GuardRef("?", key[0])]
+            if covers and before:
+                out += refs
+            elif None in scopes or (
+                refs and resolve_guards(refs, names).status != AUTH_STATUS_PUBLIC
+            ):
+                out.append(GuardRef("?", key[0]))
         return out
 
     def is_router(self, ref: GuardRef, names: _GuardNames) -> bool:
@@ -4084,23 +4088,27 @@ def _apply_express_mount_prefixes(
     the file has exactly one distinct default mount.
     """
     aliases = express_export_aliases or {}
-    local_parent: dict[tuple[str, str], tuple[str, str]] = {}
-    named_parent: dict[tuple[str, str], tuple[str, str, str]] = {}
+    local_parents: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    named_parents: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
     default_parents: dict[str, set[tuple[str, str, str]]] = {}
     layers = layers or _ExpressLayers()
     for parent_file, parent_recv, prefix, kind, target, binding in express_mounts:
         if kind == "local":
-            local_parent.setdefault((parent_file, target), (parent_recv, prefix))
+            local_parents.setdefault((parent_file, target), set()).add((parent_recv, prefix))
         elif binding is None:
             default_parents.setdefault(target, set()).add((parent_file, parent_recv, prefix))
         else:
             resolved_binding = aliases.get((target, binding), binding)
-            named_parent.setdefault((target, resolved_binding), (parent_file, parent_recv, prefix))
-    default_parent = {
-        target: next(iter(parents))
-        for target, parents in default_parents.items()
-        if len(parents) == 1
-    }
+            named_parents.setdefault((target, resolved_binding), set()).add(
+                (parent_file, parent_recv, prefix, binding)
+            )
+
+    def _unique(parents: dict[Any, set[Any]]) -> dict[Any, Any]:
+        return {k: next(iter(v)) for k, v in parents.items() if len(v) == 1}
+
+    local_parent = _unique(local_parents)
+    named_parent = _unique(named_parents)
+    default_parent = _unique(default_parents)
 
     for ep in entrypoints:
         recv = ep.pop("_express_receiver", None)
@@ -4119,20 +4127,24 @@ def _apply_express_mount_prefixes(
             child = cur_file
             if (cur_file, cur_recv) in local_parent:
                 parent_recv, prefix = local_parent[(cur_file, cur_recv)]
+                child_binding: str | None = cur_recv
                 prefixes.append(prefix)
                 cur_recv = parent_recv
             elif (cur_file, cur_recv) in named_parent:
-                parent_file, parent_recv, prefix = named_parent[(cur_file, cur_recv)]
+                parent_file, parent_recv, prefix, child_binding = named_parent[
+                    (cur_file, cur_recv)
+                ]
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             elif cur_file in default_parent:
                 parent_file, parent_recv, prefix = default_parent[cur_file]
+                child_binding = None
                 prefixes.append(prefix)
                 cur_file, cur_recv = parent_file, parent_recv
             else:
                 break
             path = _normalize_route_path(prefix, path)
-            spot = layers.mounts.get((cur_file, cur_recv, prefix, child))
+            spot = layers.mounts.get((cur_file, cur_recv, prefix, child, child_binding))
             chain.append(((cur_file, cur_recv), spot, path))
         if guard_names is not None:
             _apply_express_login(ep, chain, layers, guard_names)
@@ -6261,7 +6273,10 @@ class TypeScriptPlugin(LanguagePlugin):
                         for m in (express_mounts or ())[mounts_before:]:
                             if express_layers is not None:
                                 child = rel_path if m[3] == "local" else m[4]
-                                express_layers.add_mount((*m[:3], child), _Spot.of(node))
+                                child_binding = m[4] if m[3] == "local" else m[5]
+                                express_layers.add_mount(
+                                    (*m[:3], child, child_binding), _Spot.of(node)
+                                )
 
                     # 4. Frontend API callers: fetch and axios. The URL comes from the
                     # URL argument (or a config object's ``url``), never later args.
