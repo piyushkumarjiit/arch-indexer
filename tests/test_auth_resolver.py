@@ -3298,13 +3298,19 @@ def test_condition_true_for_anonymous_stays_protected(cond):
 @pytest.mark.parametrize(
     "body",
     [
-        "const [k] = Object.keys({ u: req.user }); if (!k) { return res.status(401).end(); } next();",
+        (
+            "const [k] = Object.keys({ u: req.user });"
+            " if (!k) { return res.status(401).end(); } next();"
+        ),
         "const s = String(req.user); if (!s.trim()) { return res.status(401).end(); } next();",
         (
             "const { a = undefined } = { a: req.headers.authorization ?? null };"
             " if (a === undefined) { return res.status(401).end(); } next();"
         ),
-        "const tok = lookup(req.user) ?? null; if (tok === null) { return res.status(401).end(); } next();",
+        (
+            "const tok = lookup(req.user) ?? null;"
+            " if (tok === null) { return res.status(401).end(); } next();"
+        ),
         (
             "const [first, ...rest] = (req.headers.authorization || '').split(' ');"
             " if (!rest) { return res.status(401).end(); } next();"
@@ -3316,7 +3322,9 @@ def test_guard_body_false_for_anonymous_is_not_protected(body):
     src = f"export function g(req, res, next) {{ {body} }}"
 
     def names(n, f):
-        return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g") if n == "g" else None
+        if n != "g":
+            return None
+        return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g")
 
     assert resolve_guards([GuardRef("g", "a.ts")], names, EXPRESS_SEMANTICS).status in {
         "optional",

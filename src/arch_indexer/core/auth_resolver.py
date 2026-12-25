@@ -459,7 +459,7 @@ class TypeScriptReader:
             base, key = self.ev(_f(n, "object")), self._key(n) or "?"
             if _opt_chain(n):
                 if base.kind == "id" and base.data in (None, ("lit", None), ("lit", ())):
-                    return ID  # optional chaining on a missing value yields undefined, not 0 or null
+                    return ID  # optional chaining on a missing value yields undefined
                 if base == FOUND:
                     return CMP
             return self.member(base, key)
@@ -790,8 +790,10 @@ class TypeScriptReader:
         if name in _JS_STR:
             if first.data == ("lit", "") or first == Val("lit", ""):
                 return first
-            if first == FOUND or first.kind in _UNKNOWN_TRUTH or (
-                first.kind in {"req", "res"} and first.data
+            if (
+                first == FOUND
+                or first.kind in _UNKNOWN_TRUTH
+                or (first.kind in {"req", "res"} and first.data)
             ):
                 return CMP
             return Val("id", ("held", None))
@@ -804,7 +806,9 @@ class TypeScriptReader:
             return Val("id", ("held", None))
         if first.kind in _UNKNOWN_TRUTH:
             return CMP
-        if prop == "concat" or name in _JS_FALSE or name in {"isNaN", "isFinite"} or root in _JS_ROOTS:
+        if prop == "concat" or name in _JS_FALSE or name in {"isNaN", "isFinite"}:
+            return CMP
+        if root in _JS_ROOTS:
             return CMP
         return FOUND
 
