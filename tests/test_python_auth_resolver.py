@@ -1066,9 +1066,7 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
         {
             "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
             "app/helpers.py": (
-                "from flask import session\n"
-                "def is_admin():\n"
-                '    return bool(session.get("id"))\n'
+                'from flask import session\ndef is_admin():\n    return bool(session.get("id"))\n'
             ),
             "app/dec.py": (
                 "import functools\n"

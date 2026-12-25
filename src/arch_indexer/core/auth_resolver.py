@@ -1020,9 +1020,7 @@ class PythonReader(TypeScriptReader):
         args = self.args(_f(n, "arguments"))
         if fn is None or fn.type not in {"identifier", "attribute"} or name in self.env:
             return self.invoke(self.ev(fn), args)
-        target = (
-            None if name.split(".", 1)[0] in self.env else self.ctx.resolve_name(name, self.fp)
-        )
+        target = None if name.split(".", 1)[0] in self.env else self.ctx.resolve_name(name, self.fp)
         if target and target.kind == "function":
             return self.invoke(Val("function", target), args)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
