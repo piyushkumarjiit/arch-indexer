@@ -3615,8 +3615,13 @@ def _resolve_django_view(
     if target_facts is not None:
         guards = resolver.django_view_guards(target_mod, target_name)
         fn_facts = target_facts.functions.get(target_name)
-        if not guards and fn_facts is not None:
-            views = [resolver.resolve(target_mod, v) for v in fn_facts.dispatches_to]
+        if not guards and fn_facts is not None and target_name not in target_facts.rebound:
+            views = [
+                None
+                if v.split(".", 1)[0] in target_facts.rebound
+                else resolver.resolve(target_mod, v)
+                for v in fn_facts.dispatches_to
+            ]
             found = [resolver.django_view_guards(v[1], v[2]) if v else [] for v in views]
             guards = [s for syms in found for s in syms] if all(found) else []
         auth_symbols = list(dict.fromkeys([*auth_symbols, *guards]))

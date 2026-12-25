@@ -915,3 +915,112 @@ def test_abort_401_after_unrecognised_session_key_does_not_crash_index(tmp_path:
     ep = _ep(eps, "/flag")
     assert resolve_route_auth_status(ep) == AUTH_STATUS_NOT_DETERMINED
     assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_rebound_dispatcher_dict_mutation_and_get_default_kwarg_not_protected(
+    tmp_path: Path,
+) -> None:
+    """Rebound Django dispatchers, mutated config dicts, and .get(default=...) are not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/dec.py": (
+                "import functools\n"
+                "from flask import abort, request, session\n"
+                "def g_dict_mut(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        cfg = {"require_login": True}\n'
+                '        cfg["require_login"] = False\n'
+                '        if cfg["require_login"] and not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_nested_mut(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        cfg = {"nested": {"require_login": True}}\n'
+                '        cfg["nested"]["require_login"] = False\n'
+                '        if cfg["nested"]["require_login"] and not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_get_kw_fallback(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not request.headers.get("Authorization", default="Bearer fallback"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_get_kw_empty(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        if not request.headers.get("Authorization", default=""):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import g_dict_mut, g_nested_mut, g_get_kw_fallback, g_get_kw_empty\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/dict-mut")\n'
+                "@g_dict_mut\n"
+                'def r_dm(): return "ok"\n'
+                '@app.route("/nested-mut")\n'
+                "@g_nested_mut\n"
+                'def r_nm(): return "ok"\n'
+                '@app.route("/get-kw-fallback")\n'
+                "@g_get_kw_fallback\n"
+                'def r_gkw(): return "ok"\n'
+                '@app.route("/get-kw-empty")\n'
+                "@g_get_kw_empty\n"
+                'def r_gkwe(): return "ok"\n'
+            ),
+            "app/priv.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "@login_required\n"
+                'def helper(request): return HttpResponse("secret")\n'
+            ),
+            "app/pub.py": (
+                "from django.http import HttpResponse\n"
+                'def helper(request): return HttpResponse("public")\n'
+            ),
+            "app/dj_views.py": (
+                "from django.http import HttpResponse\n"
+                "from app.priv import helper as priv_view\n"
+                "from app.priv import helper\n"
+                "from app.pub import helper\n"
+                "def dispatch_redef(request):\n"
+                "    return priv_view(request)\n"
+                "def dispatch_redef(request):\n"
+                '    return HttpResponse("public")\n'
+                "def dispatch_rebound_target(request):\n"
+                "    return helper(request)\n"
+            ),
+            "app/urls.py": (
+                "from django.urls import path\n"
+                "from app import dj_views\n"
+                "urlpatterns = [\n"
+                '    path("dispatch-redef/", dj_views.dispatch_redef),\n'
+                '    path("dispatch-rebound/", dj_views.dispatch_rebound_target),\n'
+                "]\n"
+            ),
+        },
+    )
+    for path in (
+        "/dict-mut",
+        "/nested-mut",
+        "/get-kw-fallback",
+        "/dispatch-redef/",
+        "/dispatch-rebound/",
+    ):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
+
+    ep_empty = _ep(eps, "/get-kw-empty")
+    assert resolve_route_auth_status(ep_empty) == AUTH_STATUS_PROTECTED
+    assert json.loads(ep_empty["auth_symbols_json"]) == ["g_get_kw_empty"]

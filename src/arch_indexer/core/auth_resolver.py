@@ -965,6 +965,12 @@ class PythonReader(TypeScriptReader):
                         raise _Exit("unresolved", UNDEF)
                     norm = key.lower() if base.data == "headers" else key
                     self.env.maps[-1][f"req:{base.data}.{norm}"] = rhs
+                elif base.kind == "obj":
+                    if obj.type != "identifier" or (key := self._key(left)) is None:
+                        raise _Exit("unresolved", UNDEF)
+                    name = _txt(obj)
+                    dest = next((m for m in self.env.maps if name in m), self.fn_scope)
+                    dest[name] = Val("obj", {**base.data, key: rhs})
             else:
                 raise _Exit("unresolved", UNDEF)
             return rhs
@@ -1042,7 +1048,8 @@ class PythonReader(TypeScriptReader):
             obj = self.ev(_f(fn, "object"))
             if short == "get" and first.kind == "lit":
                 val = self.member(obj, str(first.data))
-                empty = len(args) < 2 or (args[1].kind == "lit" and not args[1].data)
+                default = args[1] if len(args) >= 2 else kw.get("default")
+                empty = default is None or (default.kind == "lit" and not default.data)
                 return val if empty or val.kind != "id" else CMP
             args.append(obj)
         return self.unread(name, short, [*args, *kw.values()])
