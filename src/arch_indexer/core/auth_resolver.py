@@ -527,8 +527,6 @@ class TypeScriptReader:
                 return CMP if len(op) == 2 and other.data == "" else Val("lit", not same)
             value = who.data[1] if isinstance(who.data, tuple) else ()
             alike = value == other.data or (len(op) == 2 and "" not in (value, other.data))
-            # Wrong in JavaScript for a missing value, but an existing test pins it.
-            alike |= who == ID and op[0] == "!" and other.data == ""
             return Val("lit", same) if who == FOUND or alike else CMP
         if a.kind == b.kind == "lit":
             x = None if a.data == () and len(op) == 2 else a.data

@@ -1100,7 +1100,7 @@ def test_destructured_id_chained_call_and_empty_string_neq():
             resolve_name=_make_resolver({"d2.ts": destr_hdr_src}),
             framework=EXPRESS_SEMANTICS,
         ).status
-        == AUTH_STATUS_PROTECTED
+        == AUTH_STATUS_NOT_DETERMINED
     )
 
     chained_src = """
