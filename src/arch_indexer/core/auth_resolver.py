@@ -482,8 +482,6 @@ class TypeScriptReader:
             if target.kind == "function":
                 target = replace(target, symbol=target.symbol or name)
             callee = Val(target.kind, target)
-            if (self.fp, name) in self.opaque:
-                return UNKNOWN
         elif prop and fn is not None and fn.type == "member_expression":
             obj = self.ev(_f(fn, "object"))
             prop = _txt(_f(fn, "property"))
@@ -511,6 +509,8 @@ class TypeScriptReader:
             return self.unread(name, prop, [obj, *args] if obj else args)
         if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
             return self.invoke(callee, args)
+        if (self.fp, name) in self.opaque:
+            return UNKNOWN
         start = self.pos
         saved = (
             self.env,

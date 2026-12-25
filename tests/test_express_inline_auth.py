@@ -445,3 +445,99 @@ def test_uptime_kuma_inline_route_patterns_pinned(tmp_path: Path) -> None:
     assert routes[("GET", "/api/monitors")]["auth_status"] == AUTH_STATUS_PROTECTED
     assert routes[("POST", "/mcp")]["auth_status"] == AUTH_STATUS_PROTECTED
     assert routes[("GET", "/metrics")].get("auth_status") != AUTH_STATUS_PROTECTED
+
+
+def test_opaque_helper_called_later_with_req_fails_closed() -> None:
+    guard_src = (
+        "function guard(req, res, next) {\n"
+        "  helper('init');\n"
+        "  helper(req, res, next);\n"
+        "  if (!req.user) return res.status(401).end();\n"
+        "  next();\n"
+        "}\n"
+    )
+    helper_src = "function helper(a, b, c) { Promise.resolve(a); return unknownConfig(a, b, c); }\n"
+
+    def _resolve(name: str, _from_file: str) -> ResolvedTarget | None:
+        if name == "guard":
+            return ResolvedTarget("function", file_path="guard.ts", source=guard_src, symbol="guard")
+        if name == "helper":
+            return ResolvedTarget(
+                "function", file_path="helper.ts", source=helper_src, symbol="helper"
+            )
+        return None
+
+    res = resolve_guards([GuardRef("guard", "routes.ts")], _resolve, EXPRESS_SEMANTICS)
+    assert res.status == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_partial_reindex_widens_non_express_route_importer(tmp_path: Path) -> None:
+    files = {
+        "guard.ts": "export function requireAuth(req: any, res: any, next: any) { next(); }\n",
+        "routes.ts": (
+            "import { requireAuth } from './guard';\n"
+            "export function register(app: any) {\n"
+            "  app.get('/items', requireAuth, (_req: any, res: any) => res.json([]));\n"
+            "}\n"
+        ),
+        "server.ts": (
+            "import express from 'express';\n"
+            "import fs from 'fs';\n"
+            "const app = express();\n"
+            "fs.readdirSync('./routes');\n"
+        ),
+    }
+    path_by_rel = {}
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+        path_by_rel[rel] = tmp_path / rel
+    widened = TypeScriptPlugin().partial_reindex_paths(path_by_rel, ["guard.ts"])
+    assert "routes.ts" in widened
+    assert "server.ts" in widened
+
+
+def test_empty_route_chain_preserves_inline_guards(tmp_path: Path) -> None:
+    (tmp_path / "guard.ts").write_text(
+        "export function requireAuth(req: any, res: any, next: any) {\n"
+        "  if (!req.user) return res.status(401).end();\n"
+        "  next();\n"
+        "}\n"
+    )
+    (tmp_path / "router.ts").write_text(
+        "import express from 'express';\n"
+        "import { requireAuth } from './guard';\n"
+        "const router = express.Router();\n"
+        "router.route('').post(requireAuth, (_req, res) => res.json({}));\n"
+        "export default router;\n"
+    )
+    (tmp_path / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import router from './router';\n"
+        "const app = express();\n"
+        "app.use('/items', router);\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("POST", "/items")]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_destructured_and_default_param_shadow_blocks_guard(tmp_path: Path) -> None:
+    (tmp_path / "guard.ts").write_text(
+        "export function requireAuth(req: any, res: any, next: any) {\n"
+        "  if (!req.user) return res.status(401).end();\n"
+        "  next();\n"
+        "}\n"
+    )
+    (tmp_path / "routes.ts").write_text(
+        "import express from 'express';\n"
+        "import { requireAuth } from './guard';\n"
+        "const app = express();\n"
+        "function regDestructured({ requireAuth }: any) {\n"
+        "  app.get('/destructured', requireAuth, (_req, res) => res.json({}));\n"
+        "}\n"
+        "function regDefault(requireAuth = (_req: any, _res: any, next: any) => next()) {\n"
+        "  app.get('/default', requireAuth, (_req, res) => res.json({}));\n"
+        "}\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("GET", "/destructured")].get("auth_status") != AUTH_STATUS_PROTECTED
+    assert routes[("GET", "/default")].get("auth_status") != AUTH_STATUS_PROTECTED

@@ -97,6 +97,9 @@ _EXPRESS_MOUNT_MARKER = re.compile(
     rb"""(?<![\w$])(?:express\s*\(|(?:express\.)?Router\s*\()|\.use\s*\(""",
 )
 _EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
+_EXPRESS_ROUTE_MARKER = re.compile(
+    rb"""\.(?:get|post|put|delete|patch|options|all|use|route)\s*\("""
+)
 _HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
 _KOA_MODULE_MARKER = re.compile(rb"""['"](?:@koa/router|koa-router|koa)(?:/|['"])""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
@@ -3749,19 +3752,31 @@ class _GuardNames:
                 continue
             if n.type in ("variable_declarator", "function_declaration", "assignment_expression"):
                 name = n.child_by_field_name("name") or n.child_by_field_name("left")
-                bound[_get_node_text(name, src) if name else ""] += 1
+                if name is not None:
+                    if name.type == "member_expression":
+                        bound[_get_node_text(name, src)] += 1
+                    else:
+                        names: set[str] = set()
+                        _collect_pattern_names(name, src, names)
+                        for bname in names:
+                            bound[bname] += 1
             elif n.type in ("required_parameter", "optional_parameter"):
-                pat = n.child_by_field_name("pattern")
-                if pat is not None and pat.type == "identifier":
-                    bound[_get_node_text(pat, src)] += 1
+                names = set()
+                _collect_pattern_names(n, src, names)
+                for bname in names:
+                    bound[bname] += 1
             elif n.type == "formal_parameters":
+                names = set()
                 for c in n.named_children:
-                    if c.type == "identifier":
-                        bound[_get_node_text(c, src)] += 1
+                    if c.type not in ("required_parameter", "optional_parameter"):
+                        _collect_pattern_names(c, src, names)
+                for bname in names:
+                    bound[bname] += 1
             elif n.type == "arrow_function":
-                p = n.child_by_field_name("parameter")
-                if p is not None and p.type == "identifier":
-                    bound[_get_node_text(p, src)] += 1
+                names = set()
+                _collect_pattern_names(n.child_by_field_name("parameter"), src, names)
+                for bname in names:
+                    bound[bname] += 1
             if n.type == "import_statement" and (s := n.child_by_field_name("source")):
                 spec = _get_node_text(s, src).strip("'\"`")
                 specifiers, namespace = _import_specifiers(n, src)
@@ -4156,8 +4171,10 @@ class TypeScriptPlugin(LanguagePlugin):
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
-        changed_express = any(
-            _is_express(_read(rel)) for rel in _with_importers(changed_rels, path_by_rel, _read)
+        importers = _with_importers(changed_rels, path_by_rel, _read)
+        changed_express = any(_is_express(_read(rel)) for rel in importers) or (
+            any(_is_express(_read(rel)) for rel in path_by_rel)
+            and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)
         )
         if (
             not changed_bootstrap
@@ -4168,6 +4185,8 @@ class TypeScriptPlugin(LanguagePlugin):
         ):
             return changed_rels
         widened = set(changed_rels)
+        if changed_express:
+            widened |= importers
         for rel in path_by_rel:
             data = _read(rel)
             if (
@@ -6001,7 +6020,7 @@ class TypeScriptPlugin(LanguagePlugin):
                             }
                             if block_end_line is not None:
                                 ep_dict["block_end_line"] = block_end_line
-                            guards = arg_nodes[:-1] if route_call_path else arg_nodes[1:-1]
+                            guards = arg_nodes[:-1] if route_call_path is not None else arg_nodes[1:-1]
                             if guard_names is not None and guards:
                                 refs = _express_guard_refs(
                                     guards, rel_path, source_bytes, guard_names
