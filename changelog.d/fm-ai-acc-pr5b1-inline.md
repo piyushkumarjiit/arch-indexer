@@ -1,0 +1,1 @@
+- feat(auth): resolve Express inline route login guards (`router.get(path, guard, handler)`, arrays, `.route(p).post(guard, h)`), Class A library guards (`express-jwt`, `express-basic-auth`, `passport.authenticate`, `flask_httpauth`), and R1-R5 resolver extensions; remove the `uptime-kuma` login waiver. Existing indexes need one `--force-full` run to pick up the new results.

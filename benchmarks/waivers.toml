@@ -37,8 +37,3 @@ category = "login"
 reason = "Axum extractor auth detection below 50% floor (12 required routes)"
 removed_by = "post-M2:axum"
 
-[[waivers]]
-repo = "uptime-kuma"
-category = "login"
-reason = "Socket.IO / Express auth detection below 50% floor (6 required routes)"
-removed_by = "PR 5b"

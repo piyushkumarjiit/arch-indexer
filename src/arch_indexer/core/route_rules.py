@@ -1309,12 +1309,8 @@ def _extract_auth_middleware(
     def _visit(node: Node) -> None:
         if node.type in ("call_expression", "call", "new_expression"):
             fn = node.child_by_field_name("function") or node.child_by_field_name("constructor")
-            before = len(found)
             if fn is not None:
                 _visit(fn)
-            if len(found) == before:
-                for arg in _ts_args(node):
-                    _visit(arg)
             return
         if node.type in (
             "identifier",

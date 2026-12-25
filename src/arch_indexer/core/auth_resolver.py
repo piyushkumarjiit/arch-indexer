@@ -38,6 +38,18 @@ _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
 _NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
 _NAMES |= {"reply": "res", "response": "res", "next": "next"}
 _UNKNOWN_TRUTH = {"unknown", "unread", "cmp"}
+# Class A: a library guard, and the literal option value that lets anonymous callers in.
+CLASS_A_LIBRARIES: dict[str, tuple[str, Any] | None] = {
+    "express-jwt": ("credentialsRequired", False),
+    "express-basic-auth": None,
+    "passport.authenticate": None,
+    "flask_httpauth": ("optional", True),
+}
+# Other passport strategies start a login (OAuth) or check the request body (local).
+_TOKEN_STRATEGIES = {"jwt", "bearer", "basic"}
+# Library middleware that never decides on login.
+NON_LOGIN_LIBRARIES = {"cors", "helmet", "compression", "morgan", "body-parser", "cookie-parser"}
+NON_LOGIN_LIBRARIES |= {"express.json", "express.urlencoded", "express.static", "express.raw"}
 
 
 @dataclass(frozen=True)
@@ -133,6 +145,12 @@ def _walk(root: Node) -> Iterator[Node]:
 
 def _find_decl(root: Node, sym: str) -> Node | None:
     obj, _, mem = sym.rpartition(".")
+    for n in _kids(root) if sym == "default" else ():
+        if n.type == "export_statement" and any(c.type == "default" for c in n.children):
+            return _f(n, "value") or _f(n, "declaration")
+        a = (_kids(n) or [None])[0]
+        if a and a.type == "assignment_expression" and _txt(_f(a, "left")) == "module.exports":
+            return _f(a, "right")
     for n in _walk(root):
         if n.type == "assignment_expression" and _txt(_f(n, "left")) in {sym, f"exports.{sym}"}:
             return _f(n, "right")
@@ -157,6 +175,7 @@ class TypeScriptReader:
         self.fp = guard.file_path
         self.decls: dict[tuple[str, str], Node | None] = {}
         self.reads_identity = False
+        self.opaque: set[tuple[str, str]] = set()
         self.plan: list[bool] = []
         outs: set[str] = set()
         cmp_outs: dict[tuple[bool, ...], set[str]] = {}
@@ -177,6 +196,8 @@ class TypeScriptReader:
                 self.plan.pop()
             if not self.plan:
                 res = ["unresolved"] if any(len(v) > 1 for v in cmp_outs.values()) else sorted(outs)
+                if self.opaque and not self.reads_identity:
+                    res = ["unresolved"]
                 return res, self.reads_identity
             self.plan[-1] = False
         return ["unresolved"], self.reads_identity
@@ -352,7 +373,12 @@ class TypeScriptReader:
     def ev(self, n: Node | None) -> Val:
         t = n.type if n else "undefined"
         if t in _WRAPPERS:
-            return self.ev(_kids(n)[0])
+            v = self.ev(_kids(n)[0])
+            if t != "await_expression" or v.kind != "promise":
+                return v
+            if v.data[0]:
+                return v.data[1]
+            raise _Exit("throw", v.data[1])
         if t in {"identifier", "shorthand_property_identifier"}:
             return self.env.get(k := _txt(n), Val(_NAMES[k], "") if k in _NAMES else UNKNOWN)
         if t in _LITERALS:
@@ -397,6 +423,11 @@ class TypeScriptReader:
             return rhs
         if t == "call_expression":
             return self.call(n)
+        if t == "new_expression" and _txt(_f(n, "constructor")) == "Promise":
+            p_args = self.args(_f(n, "arguments"))
+            if not p_args:
+                raise _Exit("unresolved", UNDEF)
+            return self.promise(p_args[0])
         if t == "new_expression":
             return self.unread(_txt(_f(n, "constructor")), "new", self.args(_f(n, "arguments")))
         parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
@@ -451,6 +482,8 @@ class TypeScriptReader:
             if target.kind == "function":
                 target = replace(target, symbol=target.symbol or name)
             callee = Val(target.kind, target)
+            if (self.fp, name) in self.opaque:
+                return UNKNOWN
         elif prop and fn is not None and fn.type == "member_expression":
             obj = self.ev(_f(fn, "object"))
             prop = _txt(_f(fn, "property"))
@@ -471,11 +504,95 @@ class TypeScriptReader:
         if obj and obj.kind == "req" and obj.data in {"", "headers"} and prop in {"get", "header"}:
             hdr = str(args[0].data) if args and args[0].kind == "lit" else "?"
             return self.member(Val("req", "headers"), hdr)
+        if obj and obj.kind == "promise" and prop in {"then", "catch"} and len(args) == 1:
+            hit = obj.data[0] == (prop == "then")
+            return self.settle(args[0], [obj.data[1]]) if hit else obj
         if callee.kind == "unknown":
             return self.unread(name, prop, [obj, *args] if obj else args)
-        return self.invoke(callee, args)
+        if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
+            return self.invoke(callee, args)
+        start = self.pos
+        saved = (
+            self.env,
+            self.fn_scope,
+            self.fp,
+            self.stack[:],
+            set(self.seen),
+            len(self.cmp_prefixes),
+        )
+        try:
+            return self.invoke(callee, args)
+        except _Exit as left:
+            if left.args[0] != "unresolved":
+                raise
+            # A settings lookup we cannot read: its value is unknown, the guard is not.
+            self.opaque.add((self.fp, name))
+            del self.plan[start:]
+            self.pos = start
+            self.env, self.fn_scope, self.fp, self.stack, self.seen, cmp_len = saved
+            del self.cmp_prefixes[cmp_len:]
+            return UNKNOWN
+
+    def library(self, lib: str, args: list[Val]) -> Val:
+        """Configure a library guard: ``jwt({...})``, ``passport.authenticate('jwt', cb)``."""
+        if lib == "passport.authenticate":
+            names = args[0].data if args and args[0].kind == "lit" else None
+            if names not in _TOKEN_STRATEGIES:
+                raise _Exit("unresolved", UNDEF)
+            if args[-1].kind == "fn":
+                return Val("guard", args[-1])
+            if any(a.kind != "obj" for a in args[1:]):
+                raise _Exit("unresolved", UNDEF)
+            args = []
+        if lib in CLASS_A_LIBRARIES and any(a.kind != "obj" for a in args):
+            raise _Exit("unresolved", UNDEF)
+        opts = (
+            {k: v.data if v.kind == "lit" else v for a in args for k, v in a.data.items()}
+            if (lib in CLASS_A_LIBRARIES)
+            else {}
+        )
+        key = (CLASS_A_LIBRARIES.get(lib) or ("",))[0]
+        opts = {k: v for k, v in opts.items() if k in {key, "..."}}
+        if (out := _library_outcome(lib, opts)) == "unresolved":
+            raise _Exit("unresolved", UNDEF)
+        return Val("guard", out)
+
+    def settle(self, fn: Val, args: list[Val]) -> Val:
+        """Run a promise callback and keep what it settles to."""
+        try:
+            got = self.invoke(fn, args)
+        except _Exit as left:
+            if left.args[0] != "throw":
+                raise
+            return Val("promise", (False, left.args[1]))
+        return got if got.kind == "promise" else Val("promise", (True, got))
+
+    def promise(self, executor: Val) -> Val:
+        cell: list[tuple[bool, Val]] = []
+        got = self.settle(executor, [Val("settle", (cell, True)), Val("settle", (cell, False))])
+        if not got.data[0]:
+            cell.append(got.data)
+        if not cell:
+            raise _Exit("unresolved", UNDEF)
+        return Val("promise", cell[0])
 
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
+        if fn.kind == "settle":
+            fn.data[0].append((fn.data[1], args[0] if args else UNDEF))
+            return UNDEF
+        if fn.kind == "library":
+            return self.library(fn.data.library_name or "", args)
+        if fn.kind == "guard" and [a.kind for a in args] == ["req", "res", "next"]:
+            if fn.data == "ignored":
+                return self.invoke(args[2], [])
+            self.reads_identity = True
+            self.seen.add("id")
+            if isinstance(fn.data, Val):
+                return self.invoke(fn.data, [Val("lit", None), ID, UNKNOWN])
+            if fn.data == "continue":
+                return self.invoke(args[2], [])
+            self.sent = self.refuse(True)
+            return UNDEF
         if fn.kind == "next":
             if not self.test(args[0] if args else UNDEF):
                 raise _Exit("handler", UNDEF)
@@ -496,6 +613,13 @@ class TypeScriptReader:
             self.decls[fp, sym] = _find_decl(_get_ts_parser(fp).parse(raw).root_node, sym)
         if (node := self.decls[fp, sym]) is None:
             raise _Exit("unresolved", UNDEF)
+        if node.type == "identifier" and (target := self.ctx.resolve_name(_txt(node), fp)):
+            self.stack.append((fp, sym))
+            try:
+                nxt = replace(target, symbol=target.symbol or _txt(node))
+                return self.invoke(Val(target.kind, nxt), args, promote)
+            finally:
+                self.stack.pop()
         saved = (self.env, self.fp)
         self.stack.append((fp, sym))
         self.env = ChainMap({}, self.env.maps[-1])
@@ -517,7 +641,10 @@ class TypeScriptReader:
             for i, p in enumerate(ps):
                 pat = _f(p, "pattern") or p
                 if pat is not None and pat.type == "rest_pattern":
-                    raise _Exit("unresolved", UNDEF)
+                    if any(a.kind != "lit" for a in args[i:]):
+                        raise _Exit("unresolved", UNDEF)
+                    self.bind(pat, UNKNOWN, self.fn_scope)
+                    break
                 val = args[i] if i < len(args) else UNDEF
                 if val == UNDEF and (default := _f(p, "value")):
                     val = self.ev(default)
@@ -569,6 +696,18 @@ class TypeScriptReader:
         return out
 
 
+def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:
+    """What a Class A guard does with an anonymous caller; ``opts`` holds literal options."""
+    if lib in NON_LOGIN_LIBRARIES:
+        return "ignored"
+    if lib not in CLASS_A_LIBRARIES or opts is None or "..." in opts:
+        return "unresolved"
+    key, off = CLASS_A_LIBRARIES[lib] or ("", None)
+    if key in opts and not isinstance(opts[key], bool):
+        return "unresolved"
+    return "continue" if key in opts and opts[key] is off else "refused_auth"
+
+
 def resolve_guards(
     guards: list[GuardRef],
     resolve_name: NameResolver,
@@ -584,7 +723,10 @@ def resolve_guards(
         if target := resolve_name(g.name, g.file_path):
             if target.file_path:
                 ctx.files_read.append(target.file_path)
-            if target.kind == "function":
+            if target.kind == "library" and g.call_text is None:
+                out = _library_outcome(target.library_name or "", target.options)
+                outs_l, reads = ["continue" if out == "ignored" else out], out != "ignored"
+            elif target.kind in {"function", "library"}:
                 fn_t = replace(target, symbol=target.symbol or g.name)
                 outs_l, reads = (reader or TypeScriptReader()).analyze_function(fn_t, g, ctx, 0)
         outs = set(outs_l)
