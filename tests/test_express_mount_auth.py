@@ -156,9 +156,10 @@ def test_regex_table_limit_and_unsupported_regex(tmp_path: Path) -> None:
     assert routes[("GET", "/open")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
     assert _regex_scopes(r"^\/$", "") == [("/", "exact", False)]
-    assert _regex_scopes(r"^\/", "") == [("/", "any", False)]
+    assert _regex_scopes(r"^\/", "") == [("/", "exact", False)]
     assert _scope_covers(("/", "exact", False), "/") is True
     assert _scope_covers(("/", "exact", False), "/open") is False
+    # "any" mode (from trailing .* / (.*)) matches without a path boundary.
     assert _scope_covers(("/", "any", False), "/open") is True
     assert _regex_scopes(r"^\/(a|b)(c|d)(e|f)(g|h)(i|j)(k|l)", "") == [None]
     assert _regex_scopes(r"^\/\d+", "") == [None]
@@ -348,7 +349,7 @@ def test_conditional_non_login_middleware_preserves_optional(tmp_path: Path) -> 
     assert routes[("GET", "/articles")]["auth_status"] == AUTH_STATUS_OPTIONAL
 
 
-def test_unanchored_regex_prefix_matches_without_boundary(tmp_path: Path) -> None:
+def test_regex_prefix_requires_separator_boundary(tmp_path: Path) -> None:
     _write_auth(tmp_path)
     (tmp_path / "app.ts").write_text(
         "import express from 'express';\n"
@@ -367,7 +368,58 @@ def test_unanchored_regex_prefix_matches_without_boundary(tmp_path: Path) -> Non
         "app2.get('/open', optionalAuth, h);\n"
     )
     routes = _index_ts(tmp_path)
-    assert routes[("GET", "/api/users")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
-    assert routes[("GET", "/v2/users")]["auth_status"] == AUTH_STATUS_PROTECTED
-    assert routes[("GET", "/doc-items")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
-    assert routes[("GET", "/open")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/api/users")]["auth_status"] == AUTH_STATUS_OPTIONAL
+    assert routes[("GET", "/v2/users")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/doc-items")]["auth_status"] == AUTH_STATUS_OPTIONAL
+    assert routes[("GET", "/open")]["auth_status"] == AUTH_STATUS_OPTIONAL
+
+
+def test_regex_mount_path_separator_rules(tmp_path: Path) -> None:
+    open_dir = tmp_path / "open_cases"
+    open_dir.mkdir()
+    _write_auth(open_dir)
+    (open_dir / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import { requireAuth } from './auth';\n"
+        "const h = (req, res) => res.json({});\n"
+        "const a1 = express();\n"
+        "a1.use(/^\\/api/, requireAuth);\n"
+        "a1.get('/api-docs', h);\n"
+        "const a2 = express();\n"
+        "a2.use(/^\\/api\\//, requireAuth);\n"
+        "a2.get('/api/users', h);\n"
+        "const a3 = express();\n"
+        "a3.use(/^\\/(api|v2)/, requireAuth);\n"
+        "a3.get('/v20', h);\n"
+        "const a4 = express();\n"
+        "a4.use(/^\\/(api|v2)\\//, requireAuth);\n"
+        "a4.get('/api/u', h);\n"
+        "a4.get('/v2/x', h);\n"
+        "const a5 = express();\n"
+        "a5.use(/^\\//, requireAuth);\n"
+        "a5.get('/open', h);\n"
+        "const a6 = express();\n"
+        "a6.use(['/api', /^\\/v2/], requireAuth);\n"
+        "a6.get('/v2-docs', h);\n"
+    )
+    open_routes = _index_ts(open_dir)
+    for path in ("/api-docs", "/api/users", "/v20", "/api/u", "/v2/x", "/open", "/v2-docs"):
+        assert open_routes[("GET", path)]["auth_status"] != AUTH_STATUS_PROTECTED
+
+    wild_dir = tmp_path / "wildcard_cases"
+    wild_dir.mkdir()
+    _write_auth(wild_dir)
+    (wild_dir / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import { requireAuth } from './auth';\n"
+        "const h = (req, res) => res.json({});\n"
+        "const a7 = express();\n"
+        "a7.use(/^\\/api.*/, requireAuth);\n"
+        "a7.get('/api-docs', h);\n"
+        "const a8 = express();\n"
+        "a8.use(/^\\/api\\/.*$/, requireAuth);\n"
+        "a8.get('/api/users', h);\n"
+    )
+    wild_routes = _index_ts(wild_dir)
+    assert wild_routes[("GET", "/api-docs")]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert wild_routes[("GET", "/api/users")]["auth_status"] == AUTH_STATUS_PROTECTED
