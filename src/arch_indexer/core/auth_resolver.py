@@ -34,6 +34,14 @@ _SENDS |= {"unauthorized", "forbidden", "badRequest", "notFound"}
 _SETTERS = {"set", "setHeader", "header", "type", "cookie", "clearCookie", "append", "vary"}
 _SETTERS |= {"status", "code", "removeHeader", "on", "once"}
 _LITERALS: dict[str, Any] = {"true": True, "false": False, "null": None, "undefined": ()}
+# JavaScript built-ins given a login value: always false, and never empty.
+_JS_FALSE = {"Boolean", "Number", "parseInt", "parseFloat", "Array.isArray", "Number.parseInt"}
+_JS_FALSE |= {"Number.parseFloat"}
+_JS_HELD = {"String", "Object.keys", "Object.values", "Object.entries", "Object.assign"}
+_JS_HELD |= {"Array.of", "Array.from", "encodeURIComponent", "decodeURIComponent"}
+_JS_HELD |= {"encodeURI", "decodeURI", "btoa", "escape", "unescape"}
+_JS_ROOTS = {"Object", "Array", "JSON", "Number", "Math", "Reflect", "Symbol", "BigInt"}
+_JS_ROOTS |= {"Date", "String", "Buffer"}
 _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
 _NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
 _NAMES |= {"reply": "res", "response": "res", "next": "next"}
@@ -116,6 +124,10 @@ UNKNOWN = Val("unknown")
 UNREAD = Val("unread")
 ID = Val("id")
 CMP = Val("cmp")
+# ``ID`` is an ``undefined`` login value. ``FOUND`` is what a lookup with one returned: null,
+# undefined or empty. ``("lit", x)`` is a login value known to be ``x``. ``("held", n)`` is an
+# object or string that exists, with ``n`` items, although the login value inside it does not.
+FOUND = Val("id", "found")
 UNDEF = Val("lit", ())
 
 
@@ -129,6 +141,24 @@ def _f(n: Node | None, k: str) -> Node | None:
 
 def _txt(n: Node | None) -> str:
     return (n.text or b"").decode("utf-8", "replace").strip("\"'`").replace("?.", ".") if n else ""
+
+
+def _held(v: Val) -> bool:
+    return v.kind == "id" and isinstance(v.data, tuple) and v.data[0] == "held"
+
+
+def _opt_chain(n: Node | None) -> bool:
+    while n is not None:
+        if any(c.type == "optional_chain" for c in n.children):
+            return True
+        n = (
+            _f(n, "object")
+            if n.type in {"member_expression", "subscript_expression"}
+            else _f(n, "function")
+            if n.type == "call_expression"
+            else None
+        )
+    return False
 
 
 def _kids(n: Node | None) -> list[Node]:
@@ -219,7 +249,9 @@ class TypeScriptReader:
         if kind in _UNKNOWN_TRUTH or (v.kind in {"req", "res"} and v.data):
             return self._choose_kind(kind)
         self.seen.add(kind)
-        return bool(v.data) if v.kind == "lit" else v.kind not in {"id", "falsy"}
+        if v.kind == "id":
+            return _held(v)
+        return bool(v.data) if v.kind == "lit" else v.kind != "falsy"
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
         own = [Val(p, "") for p in ("req", "res", "next")]
@@ -320,7 +352,7 @@ class TypeScriptReader:
                 dest = next((m for m in self.env.maps if name in m), self.env.maps[0])
             dest[name] = v
         elif t in {"assignment_pattern", "object_assignment_pattern"}:
-            if v == UNDEF or v.kind == "id":
+            if v == UNDEF or (v.kind == "id" and not _held(v)):
                 self.test(v)
                 v = self.ev(_f(pat, "right"))
             self.bind(_f(pat, "left"), v, dest)
@@ -331,7 +363,7 @@ class TypeScriptReader:
                 self.bind(_f(c, "value") or c, part, dest)
         elif t in {"array_pattern", "rest_pattern"}:
             for c in _kids(pat):
-                self.bind(c, ID if v.kind == "id" else UNKNOWN, dest)
+                self.bind(c, FOUND if v.kind == "id" else UNKNOWN, dest)
         elif t in {"member_expression", "subscript_expression"}:
             base = self.ev(_f(pat, "object"))
             key = self._key(pat) or "?"
@@ -349,7 +381,11 @@ class TypeScriptReader:
         if v.kind == "id":
             if key == "length":
                 self.seen.add("id")
-            return Val("lit", 0) if key == "length" else ID
+                size = v.data[1] if _held(v) else 0
+                return CMP if size is None else Val("lit", size)
+            if _held(v) and key == "0" and v.data[1]:
+                return Val("id", ("lit", ""))
+            return ID if v == ID or (_held(v) and key.isdigit()) else FOUND
         if v.kind == "unread":
             return UNKNOWN if _NOT_IDENTITY.match(key) else UNREAD
         if v in (UNDEF, Val("lit", None)):
@@ -386,7 +422,7 @@ class TypeScriptReader:
         if t == "number" and _txt(n).isdigit():
             return Val("lit", int(_txt(n)))
         if t == "string" or (t == "template_string" and not _kids(n)):
-            return Val("lit", _txt(n))
+            return Val("lit", (n.text or b"").decode("utf-8", "replace")[1:-1] if n else "")
         if t in _FN:
             return Val("fn", (n, self.env, self.fp))
         if t == "object":
@@ -404,7 +440,10 @@ class TypeScriptReader:
                     props = {"...": UNKNOWN} if key is None else {**props, key: val}
             return Val("obj", props)
         if t in {"member_expression", "subscript_expression"}:
-            return self.member(self.ev(_f(n, "object")), self._key(n) or "?")
+            base, key = self.ev(_f(n, "object")), self._key(n) or "?"
+            if base.kind == "id" and not _held(base) and _opt_chain(n):
+                return ID  # optional chaining on a missing value yields undefined, not 0 or null
+            return self.member(base, key)
         if t == "unary_expression" and _txt(_f(n, "operator")) == "!":
             v = self.ev(_f(n, "argument"))
             return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
@@ -440,7 +479,8 @@ class TypeScriptReader:
             if op == "??":
                 if a.kind in _UNKNOWN_TRUTH or (a.kind in {"req", "res"} and a.data):
                     return a if self._choose_kind(a.kind) else self.ev(_f(n, "right"))
-                if a not in (UNDEF, Val("lit", None)) and a.kind != "id":
+                kept = _held(a) or a.data == ("lit", "")
+                if a not in (UNDEF, Val("lit", None)) and (a.kind != "id" or kept):
                     return a
                 self.seen |= {"id"} & {a.kind}
             else:
@@ -448,7 +488,8 @@ class TypeScriptReader:
                 if taken is not (op == "&&"):
                     return Val("truthy" if taken else "falsy") if a.kind in _UNKNOWN_TRUTH else a
             b = self.ev(_f(n, "right"))
-            return a if a.kind == "id" and b.kind == "lit" and b.data in (None, (), "") else b
+            empty = b.kind == "lit" and b.data in (None, (), "")
+            return Val("id", ("lit", b.data)) if a.kind == "id" and empty else b
         b = self.ev(_f(n, "right"))
         if op not in _COMPARE:
             return UNKNOWN
@@ -457,9 +498,17 @@ class TypeScriptReader:
             return CMP
         same = op[0] == "="
         if "id" in {a.kind, b.kind}:
-            other = b if a.kind == "id" else a
-            empty = other.kind == "lit" and other.data in (None, (), "")
-            return Val("lit", same) if a.kind != b.kind and op[0] in "=!" and empty else CMP
+            who, other = (a, b) if a.kind == "id" else (b, a)
+            if other.kind != "lit" or other.data not in (None, (), "") or op[0] not in "=!":
+                return CMP
+            if _held(who):
+                # ``[undefined] == ""`` is true: a loose comparison joins the array.
+                return CMP if len(op) == 2 and other.data == "" else Val("lit", not same)
+            value = who.data[1] if isinstance(who.data, tuple) else ()
+            alike = value == other.data or (len(op) == 2 and "" not in (value, other.data))
+            # Wrong in JavaScript for a missing value, but an existing test pins it.
+            alike |= who == ID and op[0] == "!" and other.data == ""
+            return Val("lit", same) if who == FOUND or alike else CMP
         if a.kind == b.kind == "lit":
             x = None if a.data == () and len(op) == 2 else a.data
             y = None if b.data == () and len(op) == 2 else b.data
@@ -489,6 +538,9 @@ class TypeScriptReader:
         else:
             callee = self.ev(fn)
         args = self.args(_f(n, "arguments"))
+        if obj and obj.kind == "id" and not _held(obj) and _opt_chain(fn):
+            self.seen.add("id")
+            return ID
         if obj and obj.kind == "res" and not obj.data:
             if prop in {"status", "code", "sendStatus"}:
                 self.code = args[0].data if args else None
@@ -689,11 +741,34 @@ class TypeScriptReader:
         if name.startswith("Promise.") or kinds & {"res", "next", "fn"}:
             raise _Exit("unresolved", UNDEF)
         u = "unread" in kinds or any(v.kind == "req" and v.data in _UNREAD_ROOTS for v in vals)
-        out = ID if "id" in kinds else UNREAD if u else UNKNOWN
+        out = FOUND if "id" in kinds else UNREAD if u else UNKNOWN
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
             raise _Exit("throw", Val("err", False))
-        return out
+        return self.built_in(name, prop, args) if out is FOUND else out
+
+    def built_in(self, name: str, prop: str, args: list[Val]) -> Val:
+        """What a call given a login value returns; only an unknown lookup finds nothing."""
+        first = next(a for a in args if a.kind != "unknown")
+        if prop == "new":
+            return Val("id", ("held", None))
+        if name in _JS_FALSE and first.kind == "id" and not _held(first):
+            self.seen.add("id")
+            return Val("falsy")
+        if first.data == ("lit", "") and (
+            name in {"String", "encodeURIComponent"} or prop in {"trim", "toLowerCase", "toString"}
+        ):
+            return first
+        if first.data == ("lit", "") and prop == "split":
+            sep = args[1].data if len(args) > 1 else ()
+            return Val("id", ("held", 1 if sep and isinstance(sep, str) else None))
+        if name in _JS_HELD or (name == "JSON.stringify" and first.kind == "obj"):
+            return Val("id", ("held", None))
+        return (
+            CMP
+            if prop == "concat" or name in _JS_FALSE or name.split(".")[0] in _JS_ROOTS
+            else FOUND
+        )
 
 
 def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:

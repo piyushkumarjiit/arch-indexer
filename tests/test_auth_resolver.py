@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from arch_indexer.core.auth_resolver import (
     EXPRESS_SEMANTICS,
     FASTIFY_HOOK_SEMANTICS,
@@ -3219,3 +3221,58 @@ def test_helper_resolved_without_symbol_defaults_to_call_name():
     )
     assert res.status == AUTH_STATUS_PROTECTED
     assert res.auth_symbols == ["guard"]
+
+
+NOT_REFUSED = [
+    "!JSON.stringify({ u: req.user })",
+    "!Object.keys({ u: req.user })",
+    "!Array.of(req.user)",
+    "!String(req.user)",
+    "req.user === null",
+    "!(req.user || \"''\")",
+    "req.user?.length === 0",
+    "req.headers.authorization?.trim().length === 0",
+    "lookup(req.user)?.length === 0",
+    "!new Boolean(req.user)",
+    "!decodeURIComponent(req.user)",
+    "![].concat(req.user)",
+]
+REFUSED = [
+    "!req.user",
+    "req.user == null",
+    "req.user === undefined",
+    "!req.user?.id",
+    "!lookup(req.user)",
+    "lookup(req.user) === null",
+    "!Boolean(req.user)",
+    "!rows(req.user?.id).length",
+    "!req.headers.authorization?.split(' ')[1]",
+    "!(req.headers.authorization || '').split(' ')[1]",
+    "(req.headers.authorization || '').split(' ').length !== 2",
+    "!(req.headers.authorization || '').startsWith('Bearer ')",
+]
+
+
+def _status(cond):
+    src = (
+        f"export function g(req, res, next) {{ if ({cond}) {{ return res.status(401).end(); }}"
+        " next(); }"
+    )
+
+    def names(n, f):
+        if n == "g":
+            return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g")
+        return None
+
+    return resolve_guards([GuardRef("g", "a.ts")], names, EXPRESS_SEMANTICS).status
+
+
+@pytest.mark.parametrize("cond", NOT_REFUSED)
+def test_condition_false_for_anonymous_is_not_protected(cond):
+    # ``optional`` when it certainly never refuses, ``not_determined`` when we cannot tell.
+    assert _status(cond) in {"optional", "not_determined"}
+
+
+@pytest.mark.parametrize("cond", REFUSED)
+def test_condition_true_for_anonymous_stays_protected(cond):
+    assert _status(cond) == "protected"
