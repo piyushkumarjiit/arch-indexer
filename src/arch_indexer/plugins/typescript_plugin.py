@@ -6020,7 +6020,9 @@ class TypeScriptPlugin(LanguagePlugin):
                             }
                             if block_end_line is not None:
                                 ep_dict["block_end_line"] = block_end_line
-                            guards = arg_nodes[:-1] if route_call_path is not None else arg_nodes[1:-1]
+                            guards = (
+                                arg_nodes[:-1] if route_call_path is not None else arg_nodes[1:-1]
+                            )
                             if guard_names is not None and guards:
                                 refs = _express_guard_refs(
                                     guards, rel_path, source_bytes, guard_names

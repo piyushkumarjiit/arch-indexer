@@ -460,7 +460,9 @@ def test_opaque_helper_called_later_with_req_fails_closed() -> None:
 
     def _resolve(name: str, _from_file: str) -> ResolvedTarget | None:
         if name == "guard":
-            return ResolvedTarget("function", file_path="guard.ts", source=guard_src, symbol="guard")
+            return ResolvedTarget(
+                "function", file_path="guard.ts", source=guard_src, symbol="guard"
+            )
         if name == "helper":
             return ResolvedTarget(
                 "function", file_path="helper.ts", source=helper_src, symbol="helper"
