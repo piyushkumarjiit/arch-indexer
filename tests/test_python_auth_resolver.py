@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.auth_resolver import (
     GuardRef,
@@ -1316,3 +1318,117 @@ def test_pep614_chained_decorator_is_not_misclassified_as_protected(tmp_path: Pa
     protected_ep = _ep(eps, "/direct-protected")
     assert resolve_route_auth_status(protected_ep) == AUTH_STATUS_PROTECTED
     assert json.loads(protected_ep["auth_symbols_json"]) == ["make_guard"]
+
+
+def test_django_rebound_direct_import_in_urls_is_unresolved(tmp_path: Path) -> None:
+    """Form (a): `from a import x` then `from b import x` in urls.py is unresolved."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/a.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "@login_required\n"
+                "def secret(request):\n"
+                '    return HttpResponse("ok")\n'
+            ),
+            "proj/b.py": (
+                "from django.http import HttpResponse\n"
+                "def secret(request):\n"
+                '    return HttpResponse("open")\n'
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj.a import secret\n"
+                "from proj.b import secret\n"
+                "urlpatterns = [\n"
+                '    path("secret/", secret),\n'
+                "]\n"
+            ),
+        },
+    )
+    assert not any(
+        ep["route_or_trigger"] == "/secret/"
+        and resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED
+        for ep in eps
+    )
+
+
+def test_django_reassigned_import_in_urls_is_unresolved(tmp_path: Path) -> None:
+    """Form (b): `views = other` after `from proj import views` in urls.py is unresolved."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/views.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "@login_required\n"
+                "def secret(request):\n"
+                '    return HttpResponse("ok")\n'
+            ),
+            "proj/other.py": (
+                "from django.http import HttpResponse\n"
+                "def secret(request):\n"
+                '    return HttpResponse("open")\n'
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj import views\n"
+                "from proj import other\n"
+                "views = other\n"
+                "urlpatterns = [\n"
+                '    path("secret/", views.secret),\n'
+                "]\n"
+            ),
+        },
+    )
+    assert not any(
+        ep["route_or_trigger"] == "/secret/"
+        and resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED
+        for ep in eps
+    )
+
+
+@pytest.mark.parametrize(
+    "sig",
+    [
+        "def disp(request, *, p=open_view):",
+        "def disp(request, *, p):",
+        "def disp(request, p: Callable = open_view):",
+        "def disp(request, p: Callable):",
+    ],
+)
+def test_django_dispatcher_kwonly_and_typed_param_shadowing_is_not_protected(
+    tmp_path: Path, sig: str
+) -> None:
+    """Forms (c) & (d): keyword-only and type-annotated params shadowing a guarded view."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/views.py": (
+                "from typing import Callable\n"
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "def open_view(request):\n"
+                '    return HttpResponse("open")\n'
+                "@login_required\n"
+                "def p(request):\n"
+                '    return HttpResponse("guarded")\n'
+                f"{sig}\n"
+                "    return p(request)\n"
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj import views\n"
+                "urlpatterns = [\n"
+                '    path("shadow/", views.disp),\n'
+                "]\n"
+            ),
+        },
+    )
+    ep = _ep(eps, "/shadow/")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+    assert json.loads(ep["auth_symbols_json"]) == []
