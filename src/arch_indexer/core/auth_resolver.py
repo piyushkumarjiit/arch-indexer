@@ -476,7 +476,9 @@ class TypeScriptReader:
         root, _, prop = name.partition(".")
         obj = target = None
         if root not in self.env and root not in _NAMES and re.fullmatch(r"[\w$.]+", name):
-            target = self.ctx.resolve_name(name, self.fp)
+            target = (
+            None if name.split(".", 1)[0] in self.env else self.ctx.resolve_name(name, self.fp)
+        )
         if target:
             if target.file_path:
                 self.ctx.files_read.append(target.file_path)
@@ -937,8 +939,11 @@ class PythonReader(TypeScriptReader):
         if t in {"lambda", "function_definition"}:
             return Val("fn", (n, self.env, self.fp))
         if t == "dictionary" and all(c.type == "pair" for c in _kids(n)):
-            pairs = [(self.ev(_f(c, "key")), self.ev(_f(c, "value"))) for c in _kids(n)]
-            return Val("obj", {str(k.data): v for k, v in pairs})
+            props: dict[str, Val] = {}
+            for c in _kids(n):
+                k, v = self.ev(_f(c, "key")), self.ev(_f(c, "value"))
+                props = {"...": UNKNOWN} if k.kind != "lit" else {**props, str(k.data): v}
+            return Val("obj", props)
         if t in {"attribute", "subscript"}:
             return self.member(self.ev(_f(n, "object") or _f(n, "value")), self._key(n) or "?")
         if t == "not_operator":
@@ -966,11 +971,9 @@ class PythonReader(TypeScriptReader):
                     norm = key.lower() if base.data == "headers" else key
                     self.env.maps[-1][f"req:{base.data}.{norm}"] = rhs
                 elif base.kind == "obj":
-                    if obj.type != "identifier" or (key := self._key(left)) is None:
+                    if (key := self._key(left)) is None:
                         raise _Exit("unresolved", UNDEF)
-                    name = _txt(obj)
-                    dest = next((m for m in self.env.maps if name in m), self.fn_scope)
-                    dest[name] = Val("obj", {**base.data, key: rhs})
+                    base.data[key] = rhs
             else:
                 raise _Exit("unresolved", UNDEF)
             return rhs
@@ -995,6 +998,8 @@ class PythonReader(TypeScriptReader):
             raise _Exit("unresolved", UNDEF)
         a, op, b = self.ev(kids[0]), _txt(kids[1]), self.ev(kids[2])
         if op in {"in", "not in"} and a.kind == "lit" and b.kind == "obj":
+            if str(a.data) not in b.data and "..." in b.data:
+                return UNKNOWN
             return Val("lit", (str(a.data) in b.data) is (op == "in"))
         if op in {"in", "not in"} and a.kind == "lit" and b.kind in {"req", "unread"}:
             v = self.member(b, str(a.data))
@@ -1017,7 +1022,9 @@ class PythonReader(TypeScriptReader):
         args = self.args(_f(n, "arguments"))
         if fn is None or fn.type not in {"identifier", "attribute"} or name in self.env:
             return self.invoke(self.ev(fn), args)
-        target = self.ctx.resolve_name(name, self.fp)
+        target = (
+            None if name.split(".", 1)[0] in self.env else self.ctx.resolve_name(name, self.fp)
+        )
         if target and target.kind == "function":
             return self.invoke(Val("function", target), args)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}

@@ -1055,3 +1055,121 @@ def test_rebound_dispatcher_dict_mutation_and_get_default_kwarg_not_protected(
     ep_empty = _ep(eps, "/get-kw-empty")
     assert resolve_route_auth_status(ep_empty) == AUTH_STATUS_PROTECTED
     assert json.loads(ep_empty["auth_symbols_json"]) == ["g_get_kw_empty"]
+
+
+def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protected(
+    tmp_path: Path,
+) -> None:
+    """Dynamic dict keys, aliased/helper dict mutations, and shadowed modules are not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app/helpers.py": (
+                "from flask import session\n"
+                "def is_admin():\n"
+                '    return bool(session.get("id"))\n'
+            ),
+            "app/dec.py": (
+                "import functools\n"
+                "import flask\n"
+                "from flask import abort, session\n"
+                "from app import helpers\n"
+                "def g_dyn_key_get(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        k = get_flag_name()\n"
+                "        cfg = {k: True}\n"
+                '        if not cfg.get("allow_anon", False):\n'
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_dyn_key_in(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        k = get_flag_name()\n"
+                "        cfg = {k: True}\n"
+                '        if "allow_anon" not in cfg:\n'
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_alias_mut(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        cfg = {"require_login": True}\n'
+                "        alias = cfg\n"
+                '        alias["require_login"] = False\n'
+                '        if cfg["require_login"] and not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def _disable(d):\n"
+                '    d["require_login"] = False\n'
+                "def g_helper_mut(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        cfg = {"require_login": True}\n'
+                "        _disable(cfg)\n"
+                '        if cfg["require_login"] and not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_shadow_mod(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        helpers = get_runtime_helpers()\n"
+                "        if not helpers.is_admin():\n"
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_shadow_flask(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        flask = get_dummy()\n"
+                "        flask.abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+            ),
+            "app/routes.py": (
+                "from flask import Flask\n"
+                "from app.dec import (\n"
+                "    g_alias_mut,\n"
+                "    g_dyn_key_get,\n"
+                "    g_dyn_key_in,\n"
+                "    g_helper_mut,\n"
+                "    g_shadow_flask,\n"
+                "    g_shadow_mod,\n"
+                ")\n"
+                "app = Flask(__name__)\n"
+                '@app.route("/dyn-get")\n'
+                "@g_dyn_key_get\n"
+                'def r_dg(): return "ok"\n'
+                '@app.route("/dyn-in")\n'
+                "@g_dyn_key_in\n"
+                'def r_di(): return "ok"\n'
+                '@app.route("/alias-mut")\n'
+                "@g_alias_mut\n"
+                'def r_am(): return "ok"\n'
+                '@app.route("/helper-mut")\n'
+                "@g_helper_mut\n"
+                'def r_hm(): return "ok"\n'
+                '@app.route("/shadow-mod")\n'
+                "@g_shadow_mod\n"
+                'def r_sm(): return "ok"\n'
+                '@app.route("/shadow-flask")\n'
+                "@g_shadow_flask\n"
+                'def r_sf(): return "ok"\n'
+            ),
+        },
+    )
+    for path in (
+        "/dyn-get",
+        "/dyn-in",
+        "/alias-mut",
+        "/helper-mut",
+        "/shadow-mod",
+        "/shadow-flask",
+    ):
+        ep = _ep(eps, path)
+        assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+        assert json.loads(ep["auth_symbols_json"]) == []
