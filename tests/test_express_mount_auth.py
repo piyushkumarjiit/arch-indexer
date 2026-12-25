@@ -155,9 +155,11 @@ def test_regex_table_limit_and_unsupported_regex(tmp_path: Path) -> None:
     assert routes[("GET", "/v3/users")]["auth_status"] == AUTH_STATUS_PROTECTED
     assert routes[("GET", "/open")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
-    assert _regex_scopes(r"^\/", "") == [("/", "exact", False)]
+    assert _regex_scopes(r"^\/$", "") == [("/", "exact", False)]
+    assert _regex_scopes(r"^\/", "") == [("/", "any", False)]
     assert _scope_covers(("/", "exact", False), "/") is True
     assert _scope_covers(("/", "exact", False), "/open") is False
+    assert _scope_covers(("/", "any", False), "/open") is True
     assert _regex_scopes(r"^\/(a|b)(c|d)(e|f)(g|h)(i|j)(k|l)", "") == [None]
     assert _regex_scopes(r"^\/\d+", "") == [None]
     assert _regex_scopes(r"^\/api", "g") == [None]
@@ -344,3 +346,28 @@ def test_conditional_non_login_middleware_preserves_optional(tmp_path: Path) -> 
     )
     routes = _index_ts(tmp_path)
     assert routes[("GET", "/articles")]["auth_status"] == AUTH_STATUS_OPTIONAL
+
+
+def test_unanchored_regex_prefix_matches_without_boundary(tmp_path: Path) -> None:
+    _write_auth(tmp_path)
+    (tmp_path / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import { requireAuth, optionalAuth } from './auth';\n"
+        "import { unknownMw } from './unknown';\n"
+        "const app = express();\n"
+        "const h = (req, res) => res.json({});\n"
+        "app.use(/^\\/api\\//, unknownMw);\n"
+        "app.get('/api/users', optionalAuth, h);\n"
+        "app.use(/^\\/v2\\//, requireAuth);\n"
+        "app.get('/v2/users', h);\n"
+        "app.use(/^\\/doc/, unknownMw);\n"
+        "app.get('/doc-items', optionalAuth, h);\n"
+        "const app2 = express();\n"
+        "app2.use(/^\\//, unknownMw);\n"
+        "app2.get('/open', optionalAuth, h);\n"
+    )
+    routes = _index_ts(tmp_path)
+    assert routes[("GET", "/api/users")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/v2/users")]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert routes[("GET", "/doc-items")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert routes[("GET", "/open")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED

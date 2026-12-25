@@ -4003,10 +4003,10 @@ def _regex_scopes(pattern: str, flags: str) -> list[_Scope]:
     options = [p.split("|") if i % 2 else [p] for i, p in enumerate(parts)]
     if math.prod(map(len, options)) > 32:
         return [None]
-    mode = "exact" if m.group(2) == "$" else "any" if m.group(2) else ""
+    mode = "exact" if m.group(2) == "$" else "any"
     ci = "i" in flags
     texts = ["".join(c) for c in itertools.product(*options)]
-    return [(t, mode or ("exact" if t.endswith("/") else "path"), ci) for t in texts]
+    return [(t, mode, ci) for t in texts]
 
 
 def _express_scopes(
