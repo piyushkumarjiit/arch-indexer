@@ -1199,3 +1199,69 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
         ep = _ep(eps, path)
         assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
         assert json.loads(ep["auth_symbols_json"]) == []
+
+
+def test_django_rebound_import_in_urls_is_unresolved(tmp_path: Path) -> None:
+    """Spec T6: a view module name bound twice in urls.py stays unresolved."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/views.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "@login_required\n"
+                "def secret(request):\n"
+                '    return HttpResponse("ok")\n'
+            ),
+            "proj/other.py": (
+                "from django.http import HttpResponse\n"
+                "def secret(request):\n"
+                '    return HttpResponse("open")\n'
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj import views\n"
+                "from proj import other as views\n"
+                "urlpatterns = [\n"
+                '    path("secret/", views.secret),\n'
+                "]\n"
+            ),
+        },
+    )
+    assert not any(
+        ep["route_or_trigger"] == "/secret/"
+        and resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED
+        for ep in eps
+    )
+
+
+def test_django_dispatcher_param_shadowing_guarded_view_is_not_protected(tmp_path: Path) -> None:
+    """Dispatcher parameter shadowing a guarded module-level view is not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/views.py": (
+                "from django.contrib.auth.decorators import login_required\n"
+                "from django.http import HttpResponse\n"
+                "def open_view(request):\n"
+                '    return HttpResponse("open")\n'
+                "@login_required\n"
+                "def p(request):\n"
+                '    return HttpResponse("guarded")\n'
+                "def disp(request, p=open_view):\n"
+                "    return p(request)\n"
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj import views\n"
+                "urlpatterns = [\n"
+                '    path("shadow/", views.disp),\n'
+                "]\n"
+            ),
+        },
+    )
+    ep = _ep(eps, "/shadow/")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+    assert json.loads(ep["auth_symbols_json"]) == []

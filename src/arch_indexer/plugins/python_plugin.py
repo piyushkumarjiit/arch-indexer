@@ -1399,7 +1399,7 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
 
 
 def _dispatched_views_flow(
-    body: Node | None, source_bytes: bytes, first_param: str | None
+    body: Node | None, source_bytes: bytes, first_param: str | None, pnames: set[str]
 ) -> tuple[list[str], bool] | None:
     """Return ``(views, terminates)`` for a body of ``if`` and ``return view(first_param, ...)``."""
     if not first_param:
@@ -1425,7 +1425,10 @@ def _dispatched_views_flow(
                 or any(a.type != "identifier" for a in args.named_children)
             ):
                 return None
-            views.append(re.sub(r"\s+", "", _get_node_text(fn, source_bytes)))
+            callee = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+            if callee.split(".", 1)[0] in pnames:
+                return None
+            views.append(callee)
             terminates = True
         elif n.type == "if_statement":
             branches = [n, *n.children_by_field_name("alternative")]
@@ -1433,7 +1436,7 @@ def _dispatched_views_flow(
             all_term = has_else
             for br in branches:
                 block = br.child_by_field_name("consequence") or br.child_by_field_name("body")
-                res = _dispatched_views_flow(block, source_bytes, first_param)
+                res = _dispatched_views_flow(block, source_bytes, first_param, pnames)
                 if res is None:
                     return None
                 views += res[0]
@@ -1445,10 +1448,20 @@ def _dispatched_views_flow(
 
 
 def _dispatched_views(
-    body: Node | None, source_bytes: bytes, first_param: str | None
+    body: Node | None, source_bytes: bytes, first_param: str | None, params: Node | None = None
 ) -> list[str] | None:
     """Views called by a body where every path ends in ``return view(first_param, ...)``."""
-    res = _dispatched_views_flow(body, source_bytes, first_param)
+    pnames: set[str] = set()
+    for p in params.named_children if params is not None else ():
+        pn = (
+            p
+            if p.type == "identifier"
+            else p.child_by_field_name("name")
+            or next((c for c in p.named_children if c.type == "identifier"), None)
+        )
+        if pn is not None:
+            pnames.add(_get_node_text(pn, source_bytes))
+    res = _dispatched_views_flow(body, source_bytes, first_param, pnames)
     return res[0] if res is not None and res[1] else None
 
 
@@ -2048,6 +2061,7 @@ def _gather_module_facts(
                             node.child_by_field_name("body"),
                             source_bytes,
                             facts.first_params.get(fn_name),
+                            node.child_by_field_name("parameters"),
                         )
                         or []
                     )
@@ -3594,6 +3608,8 @@ def _resolve_django_view(
         return None
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
     if as_view_target is None and txt.endswith(".urls"):
+        return None
+    if (mf := resolver.facts(module_name)) is not None and txt.split(".", 1)[0] in mf.rebound:
         return None
     target = resolver.resolve_django_symbol(module_name, txt)
     if target is not None and target[0] == "external":
