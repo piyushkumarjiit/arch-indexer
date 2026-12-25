@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from arch_indexer.core.auth_resolver import (
     EXPRESS_SEMANTICS,
     FASTIFY_HOOK_SEMANTICS,
@@ -1098,7 +1100,7 @@ def test_destructured_id_chained_call_and_empty_string_neq():
             resolve_name=_make_resolver({"d2.ts": destr_hdr_src}),
             framework=EXPRESS_SEMANTICS,
         ).status
-        == AUTH_STATUS_PROTECTED
+        == AUTH_STATUS_NOT_DETERMINED
     )
 
     chained_src = """
@@ -3219,3 +3221,112 @@ def test_helper_resolved_without_symbol_defaults_to_call_name():
     )
     assert res.status == AUTH_STATUS_PROTECTED
     assert res.auth_symbols == ["guard"]
+
+
+NOT_REFUSED = [
+    "!JSON.stringify({ u: req.user })",
+    "!Object.keys({ u: req.user })",
+    "!Array.of(req.user)",
+    "!String(req.user)",
+    "req.user === null",
+    "!(req.user || \"''\")",
+    "req.user?.length === 0",
+    "req.headers.authorization?.trim().length === 0",
+    "lookup(req.user)?.length === 0",
+    "!new Boolean(req.user)",
+    "!decodeURIComponent(req.user)",
+    "![].concat(req.user)",
+    "!Object.keys({ u: req.user })[0]",
+    "!String(req.user)[0]",
+    "!Object.assign({ a: 1 }, req.user).a",
+    "!String(req.user).trim()",
+    "decodeURIComponent(req.user || '')",
+    "String(lookup(req.user))",
+    "!(req.headers.authorization || '')?.split(' ')",
+    "(req.headers.authorization || '')?.length === undefined",
+    "rows(req.user?.id)?.length === undefined",
+    "!parseInt(rawVal, req.user)",
+    "!someStr.trim(req.user || '')",
+    "String('', req.user)",
+    "!String(Object.keys({ u: req.user })[0], req.user)",
+    "!'hello'.replace('x', req.user)",
+    "![1, 2].join(req.user)",
+    "!Array.isArray(rows(req.user?.id))",
+    "!isNaN(req.user)",
+]
+REFUSED = [
+    "!req.user",
+    "req.user == null",
+    "req.user === undefined",
+    "!req.user?.id",
+    "!lookup(req.user)",
+    "lookup(req.user) === null",
+    "!Boolean(req.user)",
+    "!rows(req.user?.id).length",
+    "!req.headers.authorization?.split(' ')[1]",
+    "!(req.headers.authorization || '').split(' ')[1]",
+    "(req.headers.authorization || '').split(' ').length !== 2",
+    "!(req.headers.authorization || '').startsWith('Bearer ')",
+]
+
+
+def _status(cond):
+    src = (
+        f"export function g(req, res, next) {{ if ({cond}) {{ return res.status(401).end(); }}"
+        " next(); }"
+    )
+
+    def names(n, f):
+        if n == "g":
+            return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g")
+        return None
+
+    return resolve_guards([GuardRef("g", "a.ts")], names, EXPRESS_SEMANTICS).status
+
+
+@pytest.mark.parametrize("cond", NOT_REFUSED)
+def test_condition_false_for_anonymous_is_not_protected(cond):
+    # ``optional`` when it certainly never refuses, ``not_determined`` when we cannot tell.
+    assert _status(cond) in {"optional", "not_determined"}
+
+
+@pytest.mark.parametrize("cond", REFUSED)
+def test_condition_true_for_anonymous_stays_protected(cond):
+    assert _status(cond) == "protected"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        (
+            "const [k] = Object.keys({ u: req.user });"
+            " if (!k) { return res.status(401).end(); } next();"
+        ),
+        "const s = String(req.user); if (!s.trim()) { return res.status(401).end(); } next();",
+        (
+            "const { a = undefined } = { a: req.headers.authorization ?? null };"
+            " if (a === undefined) { return res.status(401).end(); } next();"
+        ),
+        (
+            "const tok = lookup(req.user) ?? null;"
+            " if (tok === null) { return res.status(401).end(); } next();"
+        ),
+        (
+            "const [first, ...rest] = (req.headers.authorization || '').split(' ');"
+            " if (!rest) { return res.status(401).end(); } next();"
+        ),
+        "const { ...rest } = req.user; if (!rest) { return res.status(401).end(); } next();",
+    ],
+)
+def test_guard_body_false_for_anonymous_is_not_protected(body):
+    src = f"export function g(req, res, next) {{ {body} }}"
+
+    def names(n, f):
+        if n != "g":
+            return None
+        return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g")
+
+    assert resolve_guards([GuardRef("g", "a.ts")], names, EXPRESS_SEMANTICS).status in {
+        "optional",
+        "not_determined",
+    }
