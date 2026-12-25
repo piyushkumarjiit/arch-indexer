@@ -1129,11 +1129,21 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
                 "        flask.abort(401)\n"
                 "        return f(*a, **kw)\n"
                 "    return w\n"
+                "def g_dict_pop(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                '        cfg = {"require_login": True}\n'
+                '        cfg.pop("require_login")\n'
+                '        if cfg.get("require_login") and not session.get("id"):\n'
+                "            abort(401)\n"
+                "        return f(*a, **kw)\n"
+                "    return w\n"
             ),
             "app/routes.py": (
                 "from flask import Flask\n"
                 "from app.dec import (\n"
                 "    g_alias_mut,\n"
+                "    g_dict_pop,\n"
                 "    g_dyn_key_get,\n"
                 "    g_dyn_key_in,\n"
                 "    g_helper_mut,\n"
@@ -1159,6 +1169,9 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
                 '@app.route("/shadow-flask")\n'
                 "@g_shadow_flask\n"
                 'def r_sf(): return "ok"\n'
+                '@app.route("/dict-pop")\n'
+                "@g_dict_pop\n"
+                'def r_dp(): return "ok"\n'
             ),
         },
     )
@@ -1169,6 +1182,7 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
         "/helper-mut",
         "/shadow-mod",
         "/shadow-flask",
+        "/dict-pop",
     ):
         ep = _ep(eps, path)
         assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED

@@ -476,9 +476,7 @@ class TypeScriptReader:
         root, _, prop = name.partition(".")
         obj = target = None
         if root not in self.env and root not in _NAMES and re.fullmatch(r"[\w$.]+", name):
-            target = (
-            None if name.split(".", 1)[0] in self.env else self.ctx.resolve_name(name, self.fp)
-        )
+            target = self.ctx.resolve_name(name, self.fp)
         if target:
             if target.file_path:
                 self.ctx.files_read.append(target.file_path)
@@ -1053,6 +1051,8 @@ class PythonReader(TypeScriptReader):
             return Val("resp", login or short in _PY_LOGIN_ERRORS)
         if fn.type == "attribute":
             obj = self.ev(_f(fn, "object"))
+            if obj.kind == "obj" and short in {"pop", "popitem", "clear"}:
+                raise _Exit("unresolved", UNDEF)
             if short == "get" and first.kind == "lit":
                 val = self.member(obj, str(first.data))
                 default = args[1] if len(args) >= 2 else kw.get("default")
