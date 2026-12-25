@@ -3236,6 +3236,17 @@ NOT_REFUSED = [
     "!new Boolean(req.user)",
     "!decodeURIComponent(req.user)",
     "![].concat(req.user)",
+    "!Object.keys({ u: req.user })[0]",
+    "!String(req.user)[0]",
+    "!Object.assign({ a: 1 }, req.user).a",
+    "!String(req.user).trim()",
+    "decodeURIComponent(req.user || '')",
+    "String(lookup(req.user))",
+    "!(req.headers.authorization || '')?.split(' ')",
+    "(req.headers.authorization || '')?.length === undefined",
+    "rows(req.user?.id)?.length === undefined",
+    "!parseInt(rawVal, req.user)",
+    "!someStr.trim(req.user || '')",
 ]
 REFUSED = [
     "!req.user",
@@ -3276,3 +3287,26 @@ def test_condition_false_for_anonymous_is_not_protected(cond):
 @pytest.mark.parametrize("cond", REFUSED)
 def test_condition_true_for_anonymous_stays_protected(cond):
     assert _status(cond) == "protected"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "const [k] = Object.keys({ u: req.user }); if (!k) { return res.status(401).end(); } next();",
+        "const s = String(req.user); if (!s.trim()) { return res.status(401).end(); } next();",
+        (
+            "const { a = undefined } = { a: req.headers.authorization ?? null };"
+            " if (a === undefined) { return res.status(401).end(); } next();"
+        ),
+    ],
+)
+def test_guard_body_false_for_anonymous_is_not_protected(body):
+    src = f"export function g(req, res, next) {{ {body} }}"
+
+    def names(n, f):
+        return ResolvedTarget("function", file_path="a.ts", source=src, symbol="g") if n == "g" else None
+
+    assert resolve_guards([GuardRef("g", "a.ts")], names, EXPRESS_SEMANTICS).status in {
+        "optional",
+        "not_determined",
+    }

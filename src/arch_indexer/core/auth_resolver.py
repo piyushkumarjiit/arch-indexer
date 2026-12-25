@@ -37,9 +37,10 @@ _LITERALS: dict[str, Any] = {"true": True, "false": False, "null": None, "undefi
 # JavaScript built-ins given a login value: always false, and never empty.
 _JS_FALSE = {"Boolean", "Number", "parseInt", "parseFloat", "Array.isArray", "Number.parseInt"}
 _JS_FALSE |= {"Number.parseFloat"}
-_JS_HELD = {"String", "Object.keys", "Object.values", "Object.entries", "Object.assign"}
-_JS_HELD |= {"Array.of", "Array.from", "encodeURIComponent", "decodeURIComponent"}
-_JS_HELD |= {"encodeURI", "decodeURI", "btoa", "escape", "unescape"}
+_JS_STR = {"String", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI"}
+_JS_STR |= {"btoa", "escape", "unescape"}
+_JS_HELD = {"Object.keys", "Object.values", "Object.entries", "Object.assign"}
+_JS_HELD |= {"Array.of", "Array.from"} | _JS_STR
 _JS_ROOTS = {"Object", "Array", "JSON", "Number", "Math", "Reflect", "Symbol", "BigInt"}
 _JS_ROOTS |= {"Date", "String", "Buffer"}
 _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
@@ -352,9 +353,11 @@ class TypeScriptReader:
                 dest = next((m for m in self.env.maps if name in m), self.env.maps[0])
             dest[name] = v
         elif t in {"assignment_pattern", "object_assignment_pattern"}:
-            if v == UNDEF or (v.kind == "id" and not _held(v)):
+            if v == UNDEF or (v.kind == "id" and v.data in (None, ("lit", ()))):
                 self.test(v)
                 v = self.ev(_f(pat, "right"))
+            elif v == FOUND:
+                v = CMP
             self.bind(_f(pat, "left"), v, dest)
         elif t == "object_pattern":
             for c in _kids(pat):
@@ -362,8 +365,15 @@ class TypeScriptReader:
                 part = v if c.type == "rest_pattern" else self.member(v, _txt(key))
                 self.bind(_f(c, "value") or c, part, dest)
         elif t in {"array_pattern", "rest_pattern"}:
+            elem = (
+                CMP
+                if (_held(v) and v.data[1] is None) or v == CMP
+                else FOUND
+                if v.kind == "id"
+                else UNKNOWN
+            )
             for c in _kids(pat):
-                self.bind(c, FOUND if v.kind == "id" else UNKNOWN, dest)
+                self.bind(c, elem, dest)
         elif t in {"member_expression", "subscript_expression"}:
             base = self.ev(_f(pat, "object"))
             key = self._key(pat) or "?"
@@ -383,6 +393,8 @@ class TypeScriptReader:
                 self.seen.add("id")
                 size = v.data[1] if _held(v) else 0
                 return CMP if size is None else Val("lit", size)
+            if _held(v) and v.data[1] is None:
+                return CMP
             if _held(v) and key == "0" and v.data[1]:
                 return Val("id", ("lit", ""))
             return ID if v == ID or (_held(v) and key.isdigit()) else FOUND
@@ -441,8 +453,11 @@ class TypeScriptReader:
             return Val("obj", props)
         if t in {"member_expression", "subscript_expression"}:
             base, key = self.ev(_f(n, "object")), self._key(n) or "?"
-            if base.kind == "id" and not _held(base) and _opt_chain(n):
-                return ID  # optional chaining on a missing value yields undefined, not 0 or null
+            if _opt_chain(n):
+                if base.kind == "id" and base.data in (None, ("lit", None), ("lit", ())):
+                    return ID  # optional chaining on a missing value yields undefined, not 0 or null
+                if base == FOUND:
+                    return CMP
             return self.member(base, key)
         if t == "unary_expression" and _txt(_f(n, "operator")) == "!":
             v = self.ev(_f(n, "argument"))
@@ -538,9 +553,12 @@ class TypeScriptReader:
         else:
             callee = self.ev(fn)
         args = self.args(_f(n, "arguments"))
-        if obj and obj.kind == "id" and not _held(obj) and _opt_chain(fn):
-            self.seen.add("id")
-            return ID
+        if obj and _opt_chain(fn):
+            if obj.kind == "id" and obj.data in (None, ("lit", None), ("lit", ())):
+                self.seen.add("id")
+                return ID
+            if obj == FOUND:
+                return CMP
         if obj and obj.kind == "res" and not obj.data:
             if prop in {"status", "code", "sendStatus"}:
                 self.code = args[0].data if args else None
@@ -558,7 +576,7 @@ class TypeScriptReader:
             hit = obj.data[0] == (prop == "then")
             return self.settle(args[0], [obj.data[1]]) if hit else obj
         if callee.kind == "unknown":
-            return self.unread(name, prop, [obj, *args] if obj else args)
+            return self.unread(name, prop, args, obj)
         if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
             return self.invoke(callee, args)
         if (self.fp, name) in self.opaque:
@@ -714,7 +732,7 @@ class TypeScriptReader:
         finally:
             self.env, self.fn_scope, self.fp = saved
 
-    def unread(self, name: str, prop: str, args: list[Val]) -> Val:
+    def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         lits = [a.data for a in args if a.kind == "lit"]
         opts = [kv for a in args if a.kind == "obj" for kv in a.data.items()]
         codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
@@ -731,7 +749,7 @@ class TypeScriptReader:
         if name.split(".")[-1] == "abort" and codes:
             raise _Exit("throw", Val("err", bool(codes & {401, 403})))
         vals: list[Val] = []
-        pending = deque(args)
+        pending = deque([obj, *args] if obj else args)
         while pending:
             v = pending.popleft()
             vals.append(v)
@@ -745,30 +763,33 @@ class TypeScriptReader:
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
             raise _Exit("throw", Val("err", False))
-        return self.built_in(name, prop, args) if out is FOUND else out
+        return self.built_in(name, prop, args, obj) if out is FOUND else out
 
-    def built_in(self, name: str, prop: str, args: list[Val]) -> Val:
+    def built_in(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         """What a call given a login value returns; only an unknown lookup finds nothing."""
-        first = next(a for a in args if a.kind != "unknown")
         if prop == "new":
             return Val("id", ("held", None))
+        root = name.split(".")[0]
+        first = obj if obj is not None and root not in _JS_ROOTS else (args[0] if args else UNKNOWN)
+        if obj is not None and _held(obj):
+            return CMP
         if name in _JS_FALSE and first.kind == "id" and not _held(first):
             self.seen.add("id")
             return Val("falsy")
-        if first.data == ("lit", "") and (
-            name in {"String", "encodeURIComponent"} or prop in {"trim", "toLowerCase", "toString"}
-        ):
+        if name in _JS_STR:
+            if first.data == ("lit", ""):
+                return first
+            return CMP if first == FOUND or first.kind == "unknown" else Val("id", ("held", None))
+        if first.data == ("lit", "") and prop in {"trim", "toLowerCase", "toString"}:
             return first
         if first.data == ("lit", "") and prop == "split":
-            sep = args[1].data if len(args) > 1 else ()
+            sep = args[0].data if args else ()
             return Val("id", ("held", 1 if sep and isinstance(sep, str) else None))
         if name in _JS_HELD or (name == "JSON.stringify" and first.kind == "obj"):
             return Val("id", ("held", None))
-        return (
-            CMP
-            if prop == "concat" or name in _JS_FALSE or name.split(".")[0] in _JS_ROOTS
-            else FOUND
-        )
+        if first.kind == "unknown":
+            return CMP
+        return CMP if prop == "concat" or name in _JS_FALSE or root in _JS_ROOTS else FOUND
 
 
 def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:
