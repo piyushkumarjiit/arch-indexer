@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import ChainMap, deque
 from collections.abc import Callable, Iterator
@@ -819,11 +820,14 @@ class TypeScriptReader:
 
 _PY_SESSION = re.compile(r"session\.(id|user_id|_auth_user_id|user)$")
 _PY_IDENTITY = re.compile(
-    rf"((g\.)?user|authorization|META\.HTTP_(AUTHORIZATION|X_API_KEY)|{_PY_SESSION.pattern})$", re.I
+    rf"(user|authorization|META\.HTTP_(AUTHORIZATION|X_API_KEY)|{_PY_SESSION.pattern})$", re.I
 )
 # Values that hold the anonymous caller's request, by the import that provides them.
 _PY_GLOBALS = {"flask.request": Val("req", ""), "flask.session": Val("req", "session")}
-_PY_GLOBALS |= {"flask.g": Val("req", "g"), "flask_login.current_user": ID}
+USER = Val("id", "user")
+_PY_ANONYMOUS = {"is_authenticated": False, "is_anonymous": True, "is_active": False}
+_PY_ANONYMOUS |= {"is_staff": False, "is_superuser": False}
+_PY_GLOBALS |= {"flask.g": Val("req", "g"), "flask_login.current_user": USER}
 _PY_LOGIN_ERRORS = {"HttpResponseForbidden", "PermissionDenied", "Unauthorized", "Forbidden"}
 _PY_OTHER_ERRORS = {"HttpResponseBadRequest", "HttpResponseNotFound", "HttpResponseNotAllowed"}
 _PY_RESPONSES = {"HttpResponse", "JsonResponse", "Response", "make_response", "jsonify"}
@@ -1029,10 +1033,17 @@ class PythonReader(TypeScriptReader):
         elif t not in _PY_NO_OPS:
             raise _Exit("unresolved", UNDEF)
 
+    def test(self, v: Val) -> bool:
+        if v.kind == "id" and not isinstance(v.data, tuple):
+            return self._choose_kind("cmp")
+        return super().test(v)
+
     def member(self, v: Val, key: str) -> Val:
-        if v.kind == "id" and key == "is_anonymous":
+        if v.kind == "id" and v.data == "user" and key in _PY_ANONYMOUS:
             self.seen.add("id")
-            return Val("lit", True)
+            return Val("lit", _PY_ANONYMOUS[key])
+        if v.kind == "id":
+            return CMP
         norm = key.lower() if v.data == "headers" else key
         path = f"{v.data}.{norm}".lstrip(".")
         known = v.kind == "req" and f"req:{v.data}.{norm}" in self.env
@@ -1042,10 +1053,11 @@ class PythonReader(TypeScriptReader):
             body and re.fullmatch(r"api_?key", key, re.I)
         ):
             self.reads_identity = True
-            return ID if path == "user" else Val("id", ("lit", None))
+            return USER if path == "user" else Val("id", ("lit", None))
         if v.kind == "req" and not known and path in {"json", "body", "data", "POST", "form"}:
             return UNREAD
-        return super().member(v, key)
+        got = super().member(v, key)
+        return Val("id", ("lit", None)) if v.kind == "req" and got is ID else got
 
     def ev(self, n: Node | None) -> Val:
         t = n.type if n else "none"
@@ -1056,14 +1068,18 @@ class PythonReader(TypeScriptReader):
                 return self.env[k]
             found = self.ctx.resolve_name(k, self.fp)
             val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
-            self.reads_identity |= val is ID
+            self.reads_identity |= val is USER
             return val
         if t in _PY_LITERALS:
             return Val("lit", _PY_LITERALS[t])
         if t == "integer" and _txt(n).isdigit():
             return Val("lit", int(_txt(n)))
         if t == "string" and not any(c.type == "interpolation" for c in _kids(n)):
-            return Val("lit", _txt(n))
+            try:
+                text = ast.literal_eval((n.text or b"").decode("utf-8", "replace"))
+            except (ValueError, SyntaxError):
+                return UNKNOWN
+            return Val("lit", text) if isinstance(text, str) else UNKNOWN
         if t in {"lambda", "function_definition"}:
             return Val("fn", (n, self.env, self.fp))
         if t == "dictionary" and all(c.type == "pair" for c in _kids(n)):
@@ -1076,7 +1092,10 @@ class PythonReader(TypeScriptReader):
             base, key = self.ev(_f(n, "object") or _f(n, "value")), self._key(n)
             if key is None:
                 return UNKNOWN if base.kind == "obj" else self.member(base, "?")
-            return self.member(base, key)
+            got = self.member(base, key)
+            if t == "subscript" and base.kind in {"req", "unread", "id"}:
+                self.may_raise(got, got.data == ("lit", None))
+            return got
         if t == "not_operator":
             v = self.ev(_f(n, "argument"))
             return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
@@ -1117,6 +1136,12 @@ class PythonReader(TypeScriptReader):
             return Val("resp", parts[1].data in {401, 403})  # Flask's ``body, status``
         return CMP if any(p.kind in {"id", "cmp"} for p in parts) else UNKNOWN
 
+    def may_raise(self, v: Val, certain: bool) -> None:
+        """Inside ``try``, take the ``except`` path a missing login value leads to."""
+        if self.in_try and (certain or self.choose()):
+            self.seen.add("id" if v.kind == "id" else "unread")
+            raise _Exit("throw", Val("err", False))
+
     def _key(self, n: Node | None) -> str | None:
         if n and n.type == "attribute":
             return _txt(_f(n, "attribute"))
@@ -1138,7 +1163,8 @@ class PythonReader(TypeScriptReader):
         self.seen |= {"id"} & {a.kind, b.kind}
         same = {"is": True, "==": True, "is not": False, "!=": False}.get(op)
         if a.kind == b.kind == "lit" and same is not None:
-            return Val("lit", (a.data == b.data) is same)
+            alike = type(a.data) is type(b.data) or op in {"==", "!="}
+            return Val("lit", (alike and a.data == b.data) is same)
         if {a.kind, b.kind} == {"id", "lit"} and same is not None:
             who, other = (a, b) if a.kind == "id" else (b, a)
             if isinstance(who.data, tuple) and who.data[0] == "lit" and other.data in (None, ""):
@@ -1171,8 +1197,12 @@ class PythonReader(TypeScriptReader):
                 return Val("lit", str(first.data))
             return CMP if first.kind == "id" else UNKNOWN
         if name == "len" and first.kind in {"id", "lit"}:
+            data = first.data[1] if isinstance(first.data, tuple) and first.data else first.data
+            self.may_raise(first, first.data == ("lit", None))
+            if not isinstance(data, str):
+                return CMP
             self.seen.add(first.kind)
-            return Val("lit", 0 if first.kind == "id" else len(str(first.data)))
+            return Val("lit", len(data))
         codes = {a.data for a in [*args, *kw.values()] if a.kind == "lit" and type(a.data) is int}
         login = bool(codes & {401, 403})
         if (
@@ -1198,13 +1228,24 @@ class PythonReader(TypeScriptReader):
                 empty = default is None or (default.kind == "lit" and not default.data)
                 if val.kind != "id":
                     return val
-                return Val("id", ("lit", default.data if default else None)) if empty else CMP
+                return (
+                    Val("id", ("lit", default.data if default else None))
+                    if empty and val.data != "user"
+                    else CMP
+                )
             args.append(obj)
         return self.unread(name, short, [*args, *kw.values()])
 
-    def unread(self, name: str, prop: str, args: list[Val]) -> Val:
+    def built_in(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
+        return FOUND
+
+    def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         safe = "abort_noop" if name.split(".")[-1] == "abort" else name
-        return super().unread(safe, prop, args)
+        got = super().unread(safe, prop, args, obj)
+        first = args[-1] if args else UNKNOWN
+        if got.kind == "id" and prop in {"strip", "lower"} and first.data == ("lit", ""):
+            return first
+        return CMP if got.kind == "id" else got
 
 
 def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:

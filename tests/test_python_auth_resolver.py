@@ -1589,7 +1589,8 @@ def test_django_identity_is_none_false_positives_not_protected(
             "from flask import Flask, abort, session",
             'session.get("user_id", "") == ""',
         ),
-        ("ctrl_g_user_is_none", "from flask import Flask, abort, g", "g.user is None"),
+        # ctrl_g_user_is_none moved to test_flask_g_user_without_hook_is_not_determined:
+        # without a hook setting g.user, real Flask crashes instead of returning 401.
         (
             "ctrl_header_empty_default_eq_empty",
             "from flask import Flask, abort, request",
@@ -1624,5 +1625,530 @@ def test_flask_identity_comparison_controls_stay_protected(
         },
     )
     ep = _ep(eps, "/secret")
+    assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id
+
+
+def test_flask_g_user_without_hook_is_not_determined(tmp_path: Path) -> None:
+    """Replaces ctrl_g_user_is_none: without a hook setting g.user, Flask crashes instead of 401."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app.py": (
+                "from functools import wraps\n"
+                "from flask import Flask, abort, g\n"
+                "app = Flask(__name__)\n"
+                "def guard(f):\n"
+                "    @wraps(f)\n"
+                "    def inner(*args, **kwargs):\n"
+                "        if g.user is None:\n"
+                "            abort(401)\n"
+                "        return f(*args, **kwargs)\n"
+                "    return inner\n"
+                '@app.route("/secret")\n'
+                "@guard\n"
+                "def secret():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/secret")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
+    assert json.loads(ep["auth_symbols_json"]) == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "framework", "body"),
+    [
+        # Neon's 6 except cases
+        (
+            "fl_try_sub_open",
+            "flask",
+            'try:\n    u = session["user_id"]\nexcept KeyError:\n'
+            "    return f(*args, **kwargs)\n"
+            "if not u:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_try_sub_truthy",
+            "flask",
+            'try:\n    u = session["user_id"]\nexcept KeyError:\n    u = "anon"\n'
+            "if not u:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_try_hdr_open",
+            "flask",
+            'try:\n    h = request.headers["Authorization"]\nexcept KeyError:\n'
+            "    return f(*args, **kwargs)\n"
+            "if not h:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_try_len_open",
+            "flask",
+            'u = session.get("user_id")\ntry:\n    n = len(u)\nexcept TypeError:\n'
+            "    return f(*args, **kwargs)\n"
+            "if n == 0:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "dj_try_sub_open",
+            "django",
+            'try:\n    u = request.session["user_id"]\nexcept KeyError:\n'
+            "    return f(request, *args, **kwargs)\n"
+            'if not u:\n    return HttpResponseForbidden("no")\n'
+            "return f(request, *args, **kwargs)",
+        ),
+        (
+            "dj_try_hdr_open",
+            "django",
+            'try:\n    h = request.META["HTTP_AUTHORIZATION"]\nexcept KeyError:\n'
+            "    return f(request, *args, **kwargs)\n"
+            'if not h:\n    return HttpResponseForbidden("no")\n'
+            "return f(request, *args, **kwargs)",
+        ),
+        # Neon's 7 quote cases (Flask + Django)
+        (
+            "fl_q_eq",
+            "flask",
+            'u = session.get("user_id") or "\'\'"\n'
+            'if u == "":\n    abort(401)\nreturn f(*args, **kwargs)',
+        ),
+        (
+            "fl_q_dq",
+            "flask",
+            "u = '\"\"'\n"
+            'if not u or not session.get("user_id") and u == "":\n'
+            "    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_q_default",
+            "flask",
+            'u = session.get("user_id") or \'""\'\n'
+            "if not u:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_q_len",
+            "flask",
+            'u = session.get("user_id") or \'""\'\n'
+            "if len(u) == 0:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "fl_q_tick",
+            "flask",
+            'u = session.get("user_id") or "``"\n'
+            "if not u:\n    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "dj_q_eq",
+            "django",
+            'u = request.session.get("user_id") or "\'\'"\n'
+            'if u == "":\n    return HttpResponseForbidden("no")\n'
+            "return f(request, *args, **kwargs)",
+        ),
+        (
+            "dj_q_default",
+            "django",
+            'u = request.session.get("user_id") or \'""\'\n'
+            'if not u:\n    return HttpResponseForbidden("no")\n'
+            "return f(request, *args, **kwargs)",
+        ),
+    ],
+)
+def test_python_except_and_quote_false_positives_not_protected(
+    tmp_path: Path, case_id: str, framework: str, body: str
+) -> None:
+    """Neon's 6 except cases and 7 quote cases: route exists and is not protected."""
+    indented = "\n".join(f"        {line}" for line in body.splitlines())
+    if framework == "flask":
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, request, session\n"
+                    "app = Flask(__name__)\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    f"{indented}\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n'
+                    "@guard\n"
+                    "def view():\n"
+                    '    return "ok"\n'
+                ),
+            },
+        )
+        ep = _ep(eps, "/x")
+    else:
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+                "proj/__init__.py": "",
+                "proj/views.py": (
+                    "from functools import wraps\n"
+                    "from django.http import HttpResponse, HttpResponseForbidden\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(request, *args, **kwargs):\n"
+                    f"{indented}\n"
+                    "    return inner\n"
+                    "@guard\n"
+                    "def view(request):\n"
+                    '    return HttpResponse("ok")\n'
+                ),
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj import views\n"
+                    'urlpatterns = [path("x", views.view)]\n'
+                ),
+            },
+        )
+        ep = _ep(eps, "/x")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == [], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "framework", "body"),
+    [
+        (
+            "fl_try_session_sub_abort",
+            "flask",
+            'try:\n    u = session["user_id"]\nexcept KeyError:\n'
+            "    abort(401)\nreturn f(*args, **kwargs)",
+        ),
+        (
+            "dj_try_session_sub_forbidden",
+            "django",
+            'try:\n    u = request.session["user_id"]\nexcept KeyError:\n'
+            '    return HttpResponseForbidden("no")\n'
+            "return f(request, *args, **kwargs)",
+        ),
+    ],
+)
+def test_python_try_session_subscript_except_refusal_is_protected(
+    tmp_path: Path, case_id: str, framework: str, body: str
+) -> None:
+    """Missing session[...] inside try/except refusing in except stays protected."""
+    indented = "\n".join(f"        {line}" for line in body.splitlines())
+    if framework == "flask":
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    f"{indented}\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n'
+                    "@guard\n"
+                    "def view():\n"
+                    '    return "ok"\n'
+                ),
+            },
+        )
+    else:
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+                "proj/__init__.py": "",
+                "proj/views.py": (
+                    "from functools import wraps\n"
+                    "from django.http import HttpResponse, HttpResponseForbidden\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(request, *args, **kwargs):\n"
+                    f"{indented}\n"
+                    "    return inner\n"
+                    "@guard\n"
+                    "def view(request):\n"
+                    '    return HttpResponse("ok")\n'
+                ),
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj import views\n"
+                    'urlpatterns = [path("x", views.view)]\n'
+                ),
+            },
+        )
+    ep = _ep(eps, "/x")
+    assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id
+
+
+_DJ_GUARD = (
+    "import contextlib\n"
+    "from functools import wraps\n"
+    "from django.http import HttpResponse, HttpResponseForbidden\n"
+    "def guard(f):\n"
+    "    @wraps(f)\n"
+    "    def inner(request, *args, **kwargs):\n"
+    "        if not request.user.is_authenticated:\n"
+    '            return HttpResponseForbidden("no")\n'
+    "        return f(request, *args, **kwargs)\n"
+    "    return inner\n"
+)
+_DJ_VIEW = '@guard\ndef target(request):\n    return HttpResponse("ok")\n'
+_DJ_OPEN = (
+    "from django.http import HttpResponse\n"
+    'def target(request):\n    return HttpResponse("open")\n'
+    'def open_v(request):\n    return HttpResponse("open")\n'
+)
+_DJ_CBV = (
+    "from django.contrib.auth.mixins import LoginRequiredMixin\n"
+    "from django.views import View\n"
+    "class V(LoginRequiredMixin, View):\n"
+    "    def get(self, request):\n"
+    '        return HttpResponse("ok")\n'
+)
+_DJ_URLS_TARGET = (
+    "from django.urls import path\n"
+    "from proj import views\n"
+    'urlpatterns = [path("x", views.target)]\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "extra_files"),
+    [
+        (
+            "v_for",
+            {
+                "proj/views.py": (
+                    _DJ_GUARD
+                    + _DJ_VIEW
+                    + "from proj.other import open_v\nfor target in [open_v]:\n    pass\n"
+                ),
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "v_with",
+            {
+                "proj/views.py": (
+                    _DJ_GUARD
+                    + _DJ_VIEW
+                    + "from proj.other import open_v\n"
+                    + "with contextlib.nullcontext(open_v) as target:\n    pass\n"
+                ),
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "v_tuple",
+            {
+                "proj/views.py": (
+                    _DJ_GUARD + _DJ_VIEW + "from proj.other import open_v\ntarget, _ = open_v, 1\n"
+                ),
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "v_star",
+            {
+                "proj/views.py": _DJ_GUARD + _DJ_VIEW + "from proj.other import *\n",
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "v_walrus",
+            {
+                "proj/views.py": (
+                    _DJ_GUARD + _DJ_VIEW + "from proj.other import open_v\n(target := open_v)\n"
+                ),
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "u_dict",
+            {
+                "proj/views.py": _DJ_GUARD + _DJ_VIEW,
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj import other, views\n"
+                    'views.__dict__["target"] = other.target\n'
+                    'urlpatterns = [path("x", views.target)]\n'
+                ),
+            },
+        ),
+        (
+            "u_cbv",
+            {
+                "proj/views.py": _DJ_GUARD + _DJ_CBV,
+                "proj/other.py": (
+                    _DJ_OPEN
+                    + "from django.views import View\n"
+                    + "class V(View):\n    def get(self, request):\n"
+                    + '        return HttpResponse("open")\n'
+                ),
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj.views import V\n"
+                    "from proj import other\n"
+                    "for V in [other.V]:\n    pass\n"
+                    'urlpatterns = [path("x", V.as_view())]\n'
+                ),
+            },
+        ),
+        (
+            "g_match_case",
+            {
+                "proj/views.py": (
+                    _DJ_GUARD + "match (lambda f: f):\n    case guard:\n        pass\n" + _DJ_VIEW
+                ),
+                "proj/urls.py": _DJ_URLS_TARGET,
+            },
+        ),
+        (
+            "u_reexport_swap",
+            {
+                "proj/views.py": _DJ_GUARD + _DJ_VIEW,
+                "proj/api.py": "from proj.views import target\nfrom proj.other import target\n",
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj import api\n"
+                    'urlpatterns = [path("x", api.target)]\n'
+                ),
+            },
+        ),
+    ],
+)
+def test_django_rebind_and_reexport_swap_not_protected(
+    tmp_path: Path, case_id: str, extra_files: dict[str, str]
+) -> None:
+    """Rebinds, __dict__ writes, CBV rebinds, case, and re-export swaps drop protected."""
+    files = {
+        "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+        "proj/__init__.py": "",
+        "proj/other.py": _DJ_OPEN,
+        **extra_files,
+    }
+    eps = _index_repo(tmp_path, files)
+    ep = _ep(eps, "/x")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == [], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "urls_py"),
+    [
+        (
+            "ok_alias_views",
+            "from django.urls import path\n"
+            "from proj import views as v\n"
+            'urlpatterns = [path("x", v.target)]\n',
+        ),
+        (
+            "ok_alias_target",
+            "from django.urls import path\n"
+            "from proj.views import target as t\n"
+            'urlpatterns = [path("x", t)]\n',
+        ),
+        (
+            "ok_kw_view",
+            "from django.urls import path\n"
+            "from proj.views import target\n"
+            'urlpatterns = [path("x", view=target)]\n',
+        ),
+        (
+            "ok_keep_list",
+            "from django.urls import path\n"
+            "from proj.views import target\n"
+            "_KEEP = [target]\n"
+            'urlpatterns = [path("x", target)]\n',
+        ),
+    ],
+)
+def test_django_benign_view_imports_stay_protected(
+    tmp_path: Path, case_id: str, urls_py: str
+) -> None:
+    """Benign Django view import/reference forms remain protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/__init__.py": "",
+            "proj/views.py": _DJ_GUARD + _DJ_VIEW,
+            "proj/urls.py": urls_py,
+        },
+    )
+    ep = _ep(eps, "/x")
+    assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "framework", "attr"),
+    [
+        ("dj_is_staff", "django", "is_staff"),
+        ("dj_is_active", "django", "is_active"),
+        ("dj_is_superuser", "django", "is_superuser"),
+        ("fl_is_active", "flask", "is_active"),
+    ],
+)
+def test_python_user_flags_are_protected(
+    tmp_path: Path, case_id: str, framework: str, attr: str
+) -> None:
+    """N04 user flags (Django is_staff/is_active/is_superuser, Flask is_active) are protected."""
+    if framework == "flask":
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort\n"
+                    "from flask_login import current_user\n"
+                    "app = Flask(__name__)\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    f"        if not current_user.{attr}:\n"
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n'
+                    "@guard\n"
+                    "def view():\n"
+                    '    return "ok"\n'
+                ),
+            },
+        )
+    else:
+        eps = _index_repo(
+            tmp_path,
+            {
+                "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+                "proj/__init__.py": "",
+                "proj/views.py": (
+                    "from functools import wraps\n"
+                    "from django.http import HttpResponse, HttpResponseForbidden\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(request, *args, **kwargs):\n"
+                    f"        if not request.user.{attr}:\n"
+                    '            return HttpResponseForbidden("no")\n'
+                    "        return f(request, *args, **kwargs)\n"
+                    "    return inner\n"
+                    "@guard\n"
+                    "def view(request):\n"
+                    '    return HttpResponse("ok")\n'
+                ),
+                "proj/urls.py": (
+                    "from django.urls import path\n"
+                    "from proj import views\n"
+                    'urlpatterns = [path("x", views.view)]\n'
+                ),
+            },
+        )
+    ep = _ep(eps, "/x")
     assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
     assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id

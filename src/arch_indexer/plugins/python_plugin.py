@@ -1398,6 +1398,36 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
     return False
 
 
+def _record_rebinds(facts: _ModuleFacts, node: Node, source_bytes: bytes) -> None:
+    """Mark names that a loop, ``with``, walrus, ``del``, ``global`` or write may replace."""
+    if node.type == "wildcard_import":
+        facts.rebound.update(facts.bindings, facts.variables, facts.functions, facts.classes)
+    fields = {"for_statement": "left", "as_pattern": "alias", "named_expression": "name"}
+    fields |= {"assignment": "left", "augmented_assignment": "left"}
+    whole = {"global_statement", "delete_statement", "case_pattern"}
+    if node.type in fields:
+        left = node.child_by_field_name(fields[node.type])
+        todo = [left] if left is not None else []
+    else:
+        todo = node.named_children if node.type in whole else []
+    plain = node.type == "assignment" and bool(todo) and todo[0].type == "identifier"
+    while todo:
+        n = todo.pop()
+        text = re.sub(r"\s+", "", _get_node_text(n, source_bytes))
+        if n.type == "attribute":
+            facts.rebound.add(text)
+        elif n.type == "subscript":
+            if m := re.match(r"(?:vars\()?(\w+)(?:\)|\.__dict__)\[", text):
+                facts.rebound.add(m[1])
+        elif n.type == "identifier":
+            if not plain or any(
+                text in d for d in (facts.bindings, facts.functions, facts.classes)
+            ):
+                facts.rebound.add(text)
+        else:
+            todo += n.named_children
+
+
 def _dispatched_views_flow(
     body: Node | None, source_bytes: bytes, first_param: str | None, pnames: set[str]
 ) -> tuple[list[str], bool] | None:
@@ -1540,6 +1570,11 @@ class _ModuleFacts:
     star_imports: set[str] = field(default_factory=set)
     # module-level names bound more than once (duplicate import/def/reassignment)
     rebound: set[str] = field(default_factory=set)
+
+    def replaced(self, name: str) -> bool:
+        """Whether ``name``, or the name it starts with, may not be what its import or def says."""
+        return name in self.rebound or name.split(".", 1)[0] in self.rebound
+
     # module-level class name -> defined method names
     class_methods: dict[str, set[str]] = field(default_factory=dict)
     # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
@@ -1789,6 +1824,8 @@ def _gather_module_facts(
     stack: list[tuple[Node, bool, str | None, str | None]] = [(root, True, None, None)]
     while stack:
         node, module_level, class_scope, func_scope = stack.pop()
+        if module_level or node.type == "global_statement":
+            _record_rebinds(facts, node, source_bytes)
         if node.type in ("import_statement", "import_from_statement"):
             if node.type == "import_from_statement" and any(
                 c.type == "wildcard_import" for c in node.children
@@ -1796,6 +1833,8 @@ def _gather_module_facts(
                 mod_node = node.child_by_field_name("module_name")
                 if mod_node is not None:
                     facts.star_imports.add(_get_node_text(mod_node, source_bytes))
+                if module_level:
+                    _record_rebinds(facts, node.named_children[-1], source_bytes)
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
                 if (
                     local in facts.bindings
@@ -2276,10 +2315,25 @@ class _Resolver:
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
 
+    def replaced(self, module: str, name: str, depth: int = 0) -> bool:
+        """Whether any module ``name`` is imported through may have replaced it."""
+        facts = self.facts(module)
+        if facts is None or depth > MAX_RESOLVE_DEPTH:
+            return depth > MAX_RESOLVE_DEPTH
+        head, _, rest = name.partition(".")
+        if facts.replaced(name) or (bound := facts.bindings.get(head)) is None:
+            return facts.replaced(name)
+        dotted = self.translate(bound, facts.project, self.paths.get(facts.module, ""))
+        parts = (f"{dotted}.{rest}" if rest else dotted).split(".")
+        for i in range(len(parts) - 1, 0, -1):
+            if (mod := ".".join(parts[:i])) in self.paths:
+                return self.replaced(mod, ".".join(parts[i:]), depth + 1)
+        return False
+
     def guard_target(self, name: str, module: str) -> ResolvedTarget | None:
         """Resolve a guard or helper name; the login resolver's ``file_path`` is a module here."""
         mod_facts = self.facts(module)
-        if mod_facts is not None and name.split(".", 1)[0] in mod_facts.rebound:
+        if self.replaced(module, name):
             return None
         obj, _, attr = name.rpartition(".")
         if attr == "login_required" and (t := self.resolve_django_symbol(module, obj)):
@@ -3609,8 +3663,7 @@ def _resolve_django_view(
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
     if as_view_target is None and txt.endswith(".urls"):
         return None
-    if (mf := resolver.facts(module_name)) is not None and txt.split(".", 1)[0] in mf.rebound:
-        return None
+    trusted = not resolver.replaced(module_name, txt)
     target = resolver.resolve_django_symbol(module_name, txt)
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
@@ -3628,20 +3681,19 @@ def _resolve_django_view(
     is_cbv = as_view_target is not None or (
         target_facts is not None and target_name in target_facts.classes
     )
-    if target_facts is not None:
+    trusted = trusted and not (target_facts is not None and target_facts.replaced(target_name))
+    if target_facts is not None and trusted:
         guards = resolver.django_view_guards(target_mod, target_name)
         fn_facts = target_facts.functions.get(target_name)
-        if not guards and fn_facts is not None and target_name not in target_facts.rebound:
+        if not guards and fn_facts is not None:
             views = [
-                None
-                if v.split(".", 1)[0] in target_facts.rebound
-                else resolver.resolve(target_mod, v)
+                None if resolver.replaced(target_mod, v) else resolver.resolve(target_mod, v)
                 for v in fn_facts.dispatches_to
             ]
             found = [resolver.django_view_guards(v[1], v[2]) if v else [] for v in views]
             guards = [s for syms in found for s in syms] if all(found) else []
         auth_symbols = list(dict.fromkeys([*auth_symbols, *guards]))
-    class_stack = [(target_mod, target_name)]
+    class_stack = [(target_mod, target_name)] if trusted else []
     seen_classes: set[tuple[str, str]] = set()
     while class_stack:
         cls_key = class_stack.pop()
