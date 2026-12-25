@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -9,8 +10,8 @@ import re
 import shutil
 import subprocess
 import threading
-from collections import deque
-from collections.abc import Callable
+from collections import Counter, deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,13 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import RefRole, classify_ast_node
+from arch_indexer.core.auth_resolver import (
+    NON_LOGIN_LIBRARIES,
+    GuardRef,
+    ResolvedTarget,
+    _find_decl,
+    resolve_guards,
+)
 from arch_indexer.core.auth_status import (
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
@@ -89,6 +97,9 @@ _EXPRESS_MOUNT_MARKER = re.compile(
     rb"""(?<![\w$])(?:express\s*\(|(?:express\.)?Router\s*\()|\.use\s*\(""",
 )
 _EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
+_EXPRESS_ROUTE_MARKER = re.compile(
+    rb"""\.(?:get|post|put|delete|patch|options|all|use|route)\s*\("""
+)
 _HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
 _KOA_MODULE_MARKER = re.compile(rb"""['"](?:@koa/router|koa-router|koa)(?:/|['"])""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
@@ -3558,6 +3569,12 @@ def _enclosing_readdir_mount_dir(call_node: Node, curr_dir: str, source_bytes: b
     return None
 
 
+_INLINE_FN_TYPES = ("arrow_function", "function_expression", "function")
+_LIBRARY_MEMBERS = {"passport.authenticate"} | {
+    lib for lib in NON_LOGIN_LIBRARIES if lib.startswith("express.")
+}
+
+
 def _is_express_receiver(receiver: str, tracked: set[str]) -> bool:
     """Whether a call receiver is an Express app/router instance."""
     if receiver in tracked:
@@ -3673,6 +3690,195 @@ def _resolve_express_handler_ref(
             if ref is not None and ref[1] in callable_fqnames:
                 return ref[0], ref[1], None
     return "", None, None
+
+
+_IMPORT_SPEC_RE = re.compile(rb"""(?:\bfrom|\brequire\s*\(|\bimport)\s*['"]([^'"\n]+)['"]""")
+
+
+def _with_importers(
+    changed: list[str], rels: Iterable[str], read: Callable[[str], bytes]
+) -> set[str]:
+    """Add every file that imports a changed file, directly or not, matched by module name."""
+
+    def _stem(path: str) -> str:
+        head, _, last = re.sub(r"\.[cm]?[jt]sx?$", "", path).rpartition("/")
+        return head.rpartition("/")[2] if last == "index" else last
+
+    importers: dict[str, set[str]] = {}
+    for rel in rels:
+        for spec in _IMPORT_SPEC_RE.findall(read(rel)):
+            importers.setdefault(_stem(spec.decode("utf-8", "replace")), set()).add(rel)
+    found, todo = set(changed), list(changed)
+    while todo:
+        new = importers.get(_stem(todo.pop()), set()) - found
+        found |= new
+        todo += new
+    return found
+
+
+class _GuardNames:
+    """Resolve a guard's name the way the file using it would (the resolver's callback)."""
+
+    def __init__(
+        self,
+        load: Callable[[str], tuple[bytes, Node] | None],
+        resolve_import: Callable[[str, str], tuple[bool, str, str]],
+        barrel_target: Callable[[str, str | None], tuple[str, str | None]],
+    ) -> None:
+        self._load, self._resolve_import, self._barrel = load, resolve_import, barrel_target
+        self._imports: dict[str, dict[str, tuple[str, str | None]]] = {}
+        self._bound: dict[str, Counter[str]] = {}
+        self.inline: dict[str, tuple[str, str]] = {}
+
+    def _file_imports(self, rel: str) -> dict[str, tuple[str, str | None]]:
+        """Map each imported local name to ``(module, exported name or None for default)``."""
+        if rel in self._imports:
+            return self._imports[rel]
+        out = self._imports[rel] = {}
+        if (loaded := self._load(rel)) is None:
+            return out
+        src, root = loaded
+        bound = self._bound[rel] = Counter()
+        stack = [root]
+        while stack:
+            n = stack.pop()
+            stack.extend(n.named_children)
+            if n.type == "variable_declarator" and (info := _require_import_info(n, src)):
+                for sym, local in info[1]:
+                    bound[local] += 1
+                    entry = (info[0], sym)
+                    # Two scopes binding one name to different modules: trust neither.
+                    out[local] = entry if out.get(local, entry) == entry else ("", None)
+                continue
+            if n.type in ("variable_declarator", "function_declaration", "assignment_expression"):
+                name = n.child_by_field_name("name") or n.child_by_field_name("left")
+                if name is not None:
+                    if name.type == "member_expression":
+                        bound[_get_node_text(name, src)] += 1
+                    else:
+                        names: set[str] = set()
+                        _collect_pattern_names(name, src, names)
+                        for bname in names:
+                            bound[bname] += 1
+            elif n.type in ("required_parameter", "optional_parameter"):
+                names = set()
+                _collect_pattern_names(n, src, names)
+                for bname in names:
+                    bound[bname] += 1
+            elif n.type == "formal_parameters":
+                names = set()
+                for c in n.named_children:
+                    if c.type not in ("required_parameter", "optional_parameter"):
+                        _collect_pattern_names(c, src, names)
+                for bname in names:
+                    bound[bname] += 1
+            elif n.type == "arrow_function":
+                names = set()
+                _collect_pattern_names(n.child_by_field_name("parameter"), src, names)
+                for bname in names:
+                    bound[bname] += 1
+            if n.type == "import_statement" and (s := n.child_by_field_name("source")):
+                spec = _get_node_text(s, src).strip("'\"`")
+                specifiers, namespace = _import_specifiers(n, src)
+                if namespace:
+                    bound[namespace] += 1
+                    out[namespace] = (spec, "*")
+                for sp in specifiers:
+                    named = sp.child_by_field_name("name")
+                    alias = sp.child_by_field_name("alias") or named or sp
+                    sym = _get_node_text(named, src) if named else None
+                    bound[_get_node_text(alias, src)] += 1
+                    out[_get_node_text(alias, src)] = (spec, None if sym == "default" else sym)
+        return out
+
+    def __call__(
+        self, name: str, from_file: str, _seen: set[tuple[str, str]] | None = None
+    ) -> ResolvedTarget | None:
+        if name in self.inline:
+            fp, text = self.inline[name]
+            return ResolvedTarget("function", file_path=fp, source=text, symbol=name)
+        if name.startswith("require:"):
+            return self.exported(name[8:], None, "", from_file, _seen)
+        head, _, rest = name.partition(".")
+        entry = self._file_imports(from_file).get(head)
+        bound = self._bound.get(from_file, Counter())
+        if bound[head] > 1 or (rest and bound[name] > 0):
+            return None  # shadowed or reassigned: which one runs is not known
+        if entry is None:
+            if head != "module" and (loaded := self._load(from_file)):
+                found = _find_decl(loaded[1], name) is not None
+                src = loaded[0]
+                return ResolvedTarget("function", None, from_file, src, name) if found else None
+            return None
+        return self.exported(*entry, rest, from_file, _seen)
+
+    def exported(
+        self,
+        spec: str,
+        sym: str | None,
+        rest: str,
+        from_file: str,
+        _seen: set[tuple[str, str]] | None = None,
+    ) -> ResolvedTarget | None:
+        ok, target, _ = self._resolve_import(spec, posixpath.dirname(from_file))
+        if sym == "*":
+            sym, _, rest = rest.partition(".")
+        if not ok:
+            if spec.startswith(".") or not spec:
+                return None
+            member = f"{spec}.{rest or sym}"
+            if member in _LIBRARY_MEMBERS:
+                lib = member
+            elif (
+                rest
+                or (spec == "express-jwt" and sym not in (None, "expressjwt"))
+                or (spec == "express-basic-auth" and sym is not None)
+            ):
+                lib = ""
+            else:
+                lib = spec
+            return ResolvedTarget("library", library_name=lib)
+        target, sym = self._barrel(target, sym)
+        if (loaded := self._load(target)) is None:
+            return None
+        if sym is None:
+            decl = _unwrap_ts_value(_find_decl(loaded[1], "default"))
+            named = decl if decl is None or decl.type == "identifier" else None
+            sym = _get_node_text(named, loaded[0]) if named else "default"
+            if named and sym in self._file_imports(target):
+                seen = set(_seen or ())
+                if (target, sym) in seen:
+                    return None
+                seen.add((target, sym))
+                return self(f"{sym}.{rest}" if rest else sym, target, seen)
+        full = f"{sym}.{rest}" if rest else sym
+        return ResolvedTarget("function", file_path=target, source=loaded[0], symbol=full)
+
+
+def _express_guard_refs(
+    nodes: list[Node], rel_path: str, source_bytes: bytes, names: _GuardNames
+) -> list[GuardRef]:
+    """Turn the arguments before an Express handler into guards, in order."""
+    refs: list[GuardRef] = []
+    for node in nodes:
+        u = _unwrap_ts_value(node) or node
+        text = _get_node_text(u, source_bytes).strip()
+        if u.type == "array":
+            refs += _express_guard_refs(u.named_children, rel_path, source_bytes, names)
+        elif spec := _require_call_path(u, source_bytes):
+            refs.append(GuardRef(f"require:{spec}", rel_path, symbol=spec))
+        elif u.type in _INLINE_FN_TYPES:
+            key = f"__guard_{rel_path}_{u.start_byte}"
+            key = re.sub(r"\W", "_", key)
+            names.inline[key] = (rel_path, f"const {key} = {text};")
+            refs.append(GuardRef(key, rel_path, symbol=f"<inline>@L{u.start_point[0] + 1}"))
+        elif u.type == "call_expression":
+            fn = _unwrap_ts_value(u.child_by_field_name("function"))
+            fn_text = _get_node_text(fn, source_bytes).strip() if fn else text
+            refs.append(GuardRef(fn_text, rel_path, call_text=text))
+        elif u.type != "comment":
+            refs.append(GuardRef(text, rel_path))
+    return refs
 
 
 def _apply_express_mount_prefixes(
@@ -3965,7 +4171,11 @@ class TypeScriptPlugin(LanguagePlugin):
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
-        changed_express = any(_is_express(_read(rel)) for rel in changed_rels)
+        importers = _with_importers(changed_rels, path_by_rel, _read)
+        changed_express = any(_is_express(_read(rel)) for rel in importers) or (
+            any(_is_express(_read(rel)) for rel in path_by_rel)
+            and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)
+        )
         if (
             not changed_bootstrap
             and not changed_controller
@@ -3975,6 +4185,8 @@ class TypeScriptPlugin(LanguagePlugin):
         ):
             return changed_rels
         widened = set(changed_rels)
+        if changed_express:
+            widened |= importers
         for rel in path_by_rel:
             data = _read(rel)
             if (
@@ -4789,6 +5001,27 @@ class TypeScriptPlugin(LanguagePlugin):
         express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
         express_export_aliases: dict[tuple[str, str], str] = {}
 
+        loaded: dict[str, tuple[bytes, Node] | None] = {
+            rel_path: (source_bytes, tree.root_node)
+            for rel_path, _mod, source_bytes, tree in parsed_files
+        }
+
+        def _load(rel: str) -> tuple[bytes, Node] | None:
+            if rel not in loaded:
+                loaded[rel] = None
+                if rel.endswith(TS_EXTENSIONS) and not is_excluded_by_scope(rel, scope_options):
+                    with contextlib.suppress(OSError):
+                        data = (repo_root / rel).read_bytes()
+                        root = self._get_parser_for_path(rel).parse(data).root_node
+                        loaded[rel] = (data, root)
+            return loaded[rel]
+
+        guard_names = _GuardNames(
+            _load,
+            lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
+            _barrel_target_resolver,
+        )
+
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
                 tree.root_node,
@@ -4817,6 +5050,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 cjs_defaults=cjs_defaults,
                 express_mounts=express_mounts,
                 express_export_aliases=express_export_aliases,
+                guard_names=guard_names,
                 callable_fqnames=callable_fqnames,
             )
 
@@ -4876,6 +5110,7 @@ class TypeScriptPlugin(LanguagePlugin):
         cjs_defaults: _CjsDefaultResolver | None = None,
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
         express_export_aliases: dict[tuple[str, str], str] | None = None,
+        guard_names: _GuardNames | None = None,
         callable_fqnames: set[str] | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
@@ -5785,6 +6020,18 @@ class TypeScriptPlugin(LanguagePlugin):
                             }
                             if block_end_line is not None:
                                 ep_dict["block_end_line"] = block_end_line
+                            guards = (
+                                arg_nodes[:-1] if route_call_path is not None else arg_nodes[1:-1]
+                            )
+                            if guard_names is not None and guards:
+                                refs = _express_guard_refs(
+                                    guards, rel_path, source_bytes, guard_names
+                                )
+                                login = resolve_guards(refs, guard_names)
+                                # Router and app guards are not read yet: only a proof counts.
+                                if login.status == AUTH_STATUS_PROTECTED:
+                                    ep_dict["auth_status"] = login.status
+                                    ep_dict["auth_symbols_json"] = json.dumps(login.auth_symbols)
                             entrypoints.append(ep_dict)
 
                     # 4. Frontend API callers: fetch and axios. The URL comes from the
