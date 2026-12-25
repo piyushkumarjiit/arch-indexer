@@ -156,9 +156,10 @@ class TypeScriptReader:
         self.ctx = ctx
         self.fp = guard.file_path
         self.decls: dict[tuple[str, str], Node | None] = {}
-        self.reads_identity = compared = False
+        self.reads_identity = False
         self.plan: list[bool] = []
         outs: set[str] = set()
+        cmp_outs: dict[tuple[bool, ...], set[str]] = {}
         for _ in range(MAX_PATHS):
             self.env: ChainMap[str, Val] = ChainMap()
             self.fn_scope = self.env.maps[0]
@@ -166,14 +167,16 @@ class TypeScriptReader:
             self.pos = self.in_try = 0
             self.code = self.sent = None
             self.seen: set[str] = set()
+            self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             outs.add(out)
-            compared |= "cmp" in self.seen
+            for prefix in self.cmp_prefixes:
+                cmp_outs.setdefault(prefix, set()).add(out)
             while self.plan and not self.plan[-1]:
                 self.plan.pop()
             if not self.plan:
-                res = ["unresolved"] if compared and len(outs) > 1 else sorted(outs)
+                res = ["unresolved"] if any(len(v) > 1 for v in cmp_outs.values()) else sorted(outs)
                 return res, self.reads_identity
             self.plan[-1] = False
         return ["unresolved"], self.reads_identity
@@ -184,11 +187,17 @@ class TypeScriptReader:
         self.pos += 1
         return self.plan[self.pos - 1]
 
+    def _choose_kind(self, kind: str) -> bool:
+        self.seen.add(kind)
+        if kind == "cmp":
+            self.cmp_prefixes.append(tuple(self.plan[: self.pos]))
+        return self.choose()
+
     def test(self, v: Val) -> bool:
         kind = "unread" if v.kind == "req" and v.data and v.data in _UNREAD_ROOTS else v.kind
-        self.seen.add(kind)
         if kind in _UNKNOWN_TRUTH or (v.kind in {"req", "res"} and v.data):
-            return self.choose()
+            return self._choose_kind(kind)
+        self.seen.add(kind)
         return bool(v.data) if v.kind == "lit" else v.kind not in {"id", "falsy"}
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
@@ -399,8 +408,7 @@ class TypeScriptReader:
         if op in {"&&", "||", "??"}:
             if op == "??":
                 if a.kind in _UNKNOWN_TRUTH or (a.kind in {"req", "res"} and a.data):
-                    self.seen.add(a.kind)
-                    return a if self.choose() else self.ev(_f(n, "right"))
+                    return a if self._choose_kind(a.kind) else self.ev(_f(n, "right"))
                 if a not in (UNDEF, Val("lit", None)) and a.kind != "id":
                     return a
                 self.seen |= {"id"} & {a.kind}
@@ -440,6 +448,8 @@ class TypeScriptReader:
         if target:
             if target.file_path:
                 self.ctx.files_read.append(target.file_path)
+            if target.kind == "function":
+                target = replace(target, symbol=target.symbol or name)
             callee = Val(target.kind, target)
         elif prop and fn is not None and fn.type == "member_expression":
             obj = self.ev(_f(fn, "object"))

@@ -3135,3 +3135,87 @@ def test_appendix_b_additional_probes():
             framework=fw,
         )
         assert res.status == expected, fp
+
+
+def test_cmp_after_unrelated_branch_preserves_outcome():
+    """Unrelated earlier branches must not make an agreeing CMP branch unresolved."""
+    protected_src = """
+    export function guard(req, res, next) {
+      if (req.method === "OPTIONS") return res.status(204).end();
+      const t = req.headers.authorization;
+      if (typeof t !== "string") return res.status(401).end();
+      if (!t) return res.status(401).end();
+      next();
+    }
+    """
+    res_prot = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"cmp_prot.ts": protected_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_prot.status == AUTH_STATUS_PROTECTED
+    assert res_prot.auth_symbols == ["guard"]
+
+    setting_src = """
+    export function guard(req, res, next) {
+      if (settings.disableAuth) return next();
+      const t = req.headers.authorization;
+      if (typeof t !== "string") return res.status(401).end();
+      if (!t) return res.status(401).end();
+      next();
+    }
+    """
+    res_setting = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"cmp_set.ts": setting_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_setting.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_setting.reason == AUTH_REASON_SETTING_DEPENDENT
+
+    disagree_src = """
+    export function guard(req, res, next) {
+      const t = req.headers.authorization;
+      if (t === "secret") return next();
+      return res.status(401).end();
+    }
+    """
+    res_disagree = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=_make_resolver({"cmp_disagree.ts": disagree_src}),
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res_disagree.status == AUTH_STATUS_NOT_DETERMINED
+    assert res_disagree.reason == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_helper_resolved_without_symbol_defaults_to_call_name():
+    """A helper ResolvedTarget(kind='function', symbol=None) defaults symbol to the call name."""
+    guard_src = """
+    export function guard(req, res, next) {
+      if (!req.user) {
+        return sendUnauthorized(res);
+      }
+      next();
+    }
+    """
+    helper_src = """
+    export function sendUnauthorized(res) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    """
+
+    def resolve_without_symbol(name: str, from_file: str) -> ResolvedTarget | None:
+        if name == "guard":
+            return ResolvedTarget(kind="function", file_path="guard.ts", source=guard_src)
+        if name == "sendUnauthorized":
+            return ResolvedTarget(kind="function", file_path="helper.ts", source=helper_src)
+        return None
+
+    res = resolve_guards(
+        [GuardRef(name="guard", file_path="routes.ts")],
+        resolve_name=resolve_without_symbol,
+        framework=EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["guard"]
