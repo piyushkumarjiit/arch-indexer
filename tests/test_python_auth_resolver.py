@@ -960,10 +960,33 @@ def test_rebound_dispatcher_dict_mutation_and_get_default_kwarg_not_protected(
                 "            abort(401)\n"
                 "        return f(*a, **kw)\n"
                 "    return w\n"
+                "def g_dict_get_default(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        cfg = {}\n"
+                '        if not cfg.get("allow_anon", True):\n'
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
+                "def g_dict_get_kw_default(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        cfg = {}\n"
+                '        if not cfg.get("allow_anon", default=True):\n'
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
             ),
             "app/routes.py": (
                 "from flask import Flask\n"
-                "from app.dec import g_dict_mut, g_nested_mut, g_get_kw_fallback, g_get_kw_empty\n"
+                "from app.dec import (\n"
+                "    g_dict_get_default,\n"
+                "    g_dict_get_kw_default,\n"
+                "    g_dict_mut,\n"
+                "    g_get_kw_empty,\n"
+                "    g_get_kw_fallback,\n"
+                "    g_nested_mut,\n"
+                ")\n"
                 "app = Flask(__name__)\n"
                 '@app.route("/dict-mut")\n'
                 "@g_dict_mut\n"
@@ -977,6 +1000,12 @@ def test_rebound_dispatcher_dict_mutation_and_get_default_kwarg_not_protected(
                 '@app.route("/get-kw-empty")\n'
                 "@g_get_kw_empty\n"
                 'def r_gkwe(): return "ok"\n'
+                '@app.route("/dict-get-default")\n'
+                "@g_dict_get_default\n"
+                'def r_dgd(): return "ok"\n'
+                '@app.route("/dict-get-kw-default")\n'
+                "@g_dict_get_kw_default\n"
+                'def r_dgkd(): return "ok"\n'
             ),
             "app/priv.py": (
                 "from django.contrib.auth.decorators import login_required\n"
@@ -1014,6 +1043,8 @@ def test_rebound_dispatcher_dict_mutation_and_get_default_kwarg_not_protected(
         "/dict-mut",
         "/nested-mut",
         "/get-kw-fallback",
+        "/dict-get-default",
+        "/dict-get-kw-default",
         "/dispatch-redef/",
         "/dispatch-rebound/",
     ):

@@ -1049,6 +1049,8 @@ class PythonReader(TypeScriptReader):
             if short == "get" and first.kind == "lit":
                 val = self.member(obj, str(first.data))
                 default = args[1] if len(args) >= 2 else kw.get("default")
+                if obj.kind == "obj" and val == UNDEF:
+                    return Val("lit", None) if default is None else default
                 empty = default is None or (default.kind == "lit" and not default.data)
                 return val if empty or val.kind != "id" else CMP
             args.append(obj)
