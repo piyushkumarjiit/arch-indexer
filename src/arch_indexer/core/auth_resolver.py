@@ -925,7 +925,7 @@ class PythonReader(TypeScriptReader):
             body and re.fullmatch(r"api_?key", key, re.I)
         ):
             self.reads_identity = True
-            return ID
+            return ID if path == "user" else Val("id", ("lit", None))
         if v.kind == "req" and not known and path in {"json", "body", "data", "POST", "form"}:
             return UNREAD
         return super().member(v, key)
@@ -1023,8 +1023,10 @@ class PythonReader(TypeScriptReader):
         if a.kind == b.kind == "lit" and same is not None:
             return Val("lit", (a.data == b.data) is same)
         if {a.kind, b.kind} == {"id", "lit"} and same is not None:
-            other = b if a.kind == "id" else a
-            return Val("lit", same) if other.data in (None, "") else CMP
+            who, other = (a, b) if a.kind == "id" else (b, a)
+            if isinstance(who.data, tuple) and who.data[0] == "lit" and other.data in (None, ""):
+                return Val("lit", (other.data == who.data[1]) is same)
+            return CMP
         return CMP if {a.kind, b.kind} & {"id", "cmp"} else UNKNOWN
 
     def call(self, n: Node) -> Val:
@@ -1045,8 +1047,12 @@ class PythonReader(TypeScriptReader):
             raise _Exit("unresolved", UNDEF)
         if name == "bool":
             return Val("lit", self.test(first))
-        if name in {"str", "url_for"}:
+        if name == "url_for":
             return first
+        if name == "str":
+            if first.kind == "lit":
+                return Val("lit", str(first.data))
+            return CMP if first.kind == "id" else UNKNOWN
         if name == "len" and first.kind in {"id", "lit"}:
             self.seen.add(first.kind)
             return Val("lit", 0 if first.kind == "id" else len(str(first.data)))
@@ -1073,7 +1079,9 @@ class PythonReader(TypeScriptReader):
                 if obj.kind == "obj" and val == UNDEF:
                     return Val("lit", None) if default is None else default
                 empty = default is None or (default.kind == "lit" and not default.data)
-                return val if empty or val.kind != "id" else CMP
+                if val.kind != "id":
+                    return val
+                return Val("id", ("lit", default.data if default else None)) if empty else CMP
             args.append(obj)
         return self.unread(name, short, [*args, *kw.values()])
 

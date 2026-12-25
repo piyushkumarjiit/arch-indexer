@@ -1432,3 +1432,197 @@ def test_django_dispatcher_kwonly_and_typed_param_shadowing_is_not_protected(
     ep = _ep(eps, "/shadow/")
     assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED
     assert json.loads(ep["auth_symbols_json"]) == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "imports", "cond"),
+    [
+        # Opus Section 2 Item 1 (6 rows)
+        (
+            "opus_session_eq_empty",
+            "from flask import Flask, abort, session",
+            'session.get("user_id") == ""',
+        ),
+        (
+            "opus_not_session_ne_empty",
+            "from flask import Flask, abort, session",
+            'not (session.get("user_id") != "")',
+        ),
+        (
+            "opus_header_eq_empty",
+            "from flask import Flask, abort, request",
+            'request.headers.get("Authorization") == ""',
+        ),
+        ("opus_g_user_eq_empty", "from flask import Flask, abort, g", 'g.user == ""'),
+        (
+            "opus_session_empty_default_is_none",
+            "from flask import Flask, abort, session",
+            'session.get("user_id", "") is None',
+        ),
+        (
+            "opus_session_false_default_is_none",
+            "from flask import Flask, abort, session",
+            'session.get("user_id", False) is None',
+        ),
+        # C1 Flask rows (6 rows)
+        (
+            "c1_current_user_is_none",
+            "from flask import Flask, abort\nfrom flask_login import current_user",
+            "current_user is None",
+        ),
+        (
+            "c1_current_user_is_auth_is_none",
+            "from flask import Flask, abort\nfrom flask_login import current_user",
+            "current_user.is_authenticated is None",
+        ),
+        (
+            "c1_session_strip_is_none",
+            "from flask import Flask, abort, session",
+            'session.get("user_id", "").strip() is None',
+        ),
+        (
+            "c1_header_strip_is_none",
+            "from flask import Flask, abort, request",
+            'request.headers.get("Authorization", "").strip() is None',
+        ),
+        (
+            "c1_str_session_is_none",
+            "from flask import Flask, abort, session",
+            'str(session.get("user_id")) is None',
+        ),
+        (
+            "c1_not_str_session",
+            "from flask import Flask, abort, session",
+            'not str(session.get("user_id"))',
+        ),
+    ],
+)
+def test_flask_identity_comparison_and_str_false_positives_not_protected(
+    tmp_path: Path, case_id: str, imports: str, cond: str
+) -> None:
+    """Opus 6 rows + C1 Flask 6 rows: anonymous callers reach the handler, so not protected."""
+    before_hook = (
+        "@app.before_request\ndef _load_user():\n    g.user = None\n"
+        if case_id == "opus_g_user_eq_empty"
+        else ""
+    )
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app.py": (
+                "from functools import wraps\n"
+                f"{imports}\n"
+                "app = Flask(__name__)\n"
+                f"{before_hook}"
+                "def guard(f):\n"
+                "    @wraps(f)\n"
+                "    def inner(*args, **kwargs):\n"
+                f"        if {cond}:\n"
+                "            abort(401)\n"
+                "        return f(*args, **kwargs)\n"
+                "    return inner\n"
+                '@app.route("/secret")\n'
+                "@guard\n"
+                "def secret():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/secret")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == [], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "cond"),
+    [
+        # C1 Django rows (2 rows)
+        ("c1_django_request_user_is_none", "request.user is None"),
+        ("c1_django_request_user_is_auth_is_none", "request.user.is_authenticated is None"),
+    ],
+)
+def test_django_identity_is_none_false_positives_not_protected(
+    tmp_path: Path, case_id: str, cond: str
+) -> None:
+    """C1 Django 2 rows: AnonymousUser() / False is never None, so not protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\n',
+            "proj/views.py": (
+                "from functools import wraps\n"
+                "from django.http import HttpResponse, HttpResponseForbidden\n"
+                "def guard(f):\n"
+                "    @wraps(f)\n"
+                "    def inner(request, *args, **kwargs):\n"
+                f"        if {cond}:\n"
+                '            return HttpResponseForbidden("no")\n'
+                "        return f(request, *args, **kwargs)\n"
+                "    return inner\n"
+                "@guard\n"
+                "def secret(request):\n"
+                '    return HttpResponse("ok")\n'
+            ),
+            "proj/urls.py": (
+                "from django.urls import path\n"
+                "from proj import views\n"
+                'urlpatterns = [path("secret/", views.secret)]\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/secret/")
+    assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == [], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "imports", "cond"),
+    [
+        (
+            "ctrl_session_is_none",
+            "from flask import Flask, abort, session",
+            'session.get("user_id") is None',
+        ),
+        (
+            "ctrl_session_empty_default_eq_empty",
+            "from flask import Flask, abort, session",
+            'session.get("user_id", "") == ""',
+        ),
+        ("ctrl_g_user_is_none", "from flask import Flask, abort, g", "g.user is None"),
+        (
+            "ctrl_header_empty_default_eq_empty",
+            "from flask import Flask, abort, request",
+            'request.headers.get("Authorization", "") == ""',
+        ),
+    ],
+)
+def test_flask_identity_comparison_controls_stay_protected(
+    tmp_path: Path, case_id: str, imports: str, cond: str
+) -> None:
+    """C1 controls: genuine missing-identity checks remain protected."""
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app.py": (
+                "from functools import wraps\n"
+                f"{imports}\n"
+                "app = Flask(__name__)\n"
+                "def guard(f):\n"
+                "    @wraps(f)\n"
+                "    def inner(*args, **kwargs):\n"
+                f"        if {cond}:\n"
+                "            abort(401)\n"
+                "        return f(*args, **kwargs)\n"
+                "    return inner\n"
+                '@app.route("/secret")\n'
+                "@guard\n"
+                "def secret():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    ep = _ep(eps, "/secret")
+    assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
+    assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id
