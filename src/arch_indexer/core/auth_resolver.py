@@ -1,0 +1,603 @@
+"""Shared login guard resolver: follow an anonymous caller through a route's guards."""
+
+from __future__ import annotations
+
+import re
+from collections import ChainMap, deque
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from tree_sitter import Node
+
+from arch_indexer.core import auth_status as _as
+from arch_indexer.core.http_wrappers import _get_ts_parser
+
+MAX_CALL_DEPTH = 4
+MAX_PATHS = 256
+_LOGIN_ERR = re.compile(r"unauthori[sz]ed|unauthenticated|forbidden|\bauth\w*error", re.I)
+_LOGIN_URL = re.compile(r"\b(login|signin|sign-in|auth|sso|oauth)\b", re.I)
+_ERROR = re.compile(r"(error|exception|unauthori[sz]ed|forbidden)$", re.I)
+_NOT_IDENTITY = re.compile(r"(body|query|params)\b|.*(csrf|xsrf)", re.I)
+_IDENTITY = re.compile(
+    r"(user|auth|currentUser|account|principal|((session|state)\.(user|userId|auth))|locals\.user"
+    r"|headers\.(authorization|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-token))$"
+)
+_UNREAD_REQ = re.compile(r"^(cookies\.|signedCookies\.|headers\.cookie$|session\.)")
+_UNREAD_ROOTS = {"", "cookies", "signedCookies", "session"}
+_FN = {"arrow_function", "function_expression", "function_declaration", "method_definition"}
+_WRAPPERS = {"parenthesized_expression", "await_expression", "non_null_expression"}
+_WRAPPERS |= {"as_expression", "satisfies_expression"}
+_SENDS = {"json", "send", "end", "sendStatus", "redirect", "render"}
+_SENDS |= {"unauthorized", "forbidden", "badRequest", "notFound"}
+_SETTERS = {"set", "setHeader", "header", "type", "cookie", "clearCookie", "append", "vary"}
+_SETTERS |= {"status", "code", "removeHeader", "on", "once"}
+_LITERALS: dict[str, Any] = {"true": True, "false": False, "null": None, "undefined": ()}
+_COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
+_NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
+_NAMES |= {"reply": "res", "response": "res", "next": "next"}
+_UNKNOWN_TRUTH = {"unknown", "unread", "cmp"}
+
+
+@dataclass(frozen=True)
+class FrameworkSemantics:
+    """Whether a guard that ends without calling ``next()`` lets the request through."""
+
+    fallthrough_reaches_handler: bool = False
+
+
+EXPRESS_SEMANTICS = FrameworkSemantics()
+FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
+
+
+@dataclass(frozen=True)
+class GuardRef:
+    """A guard as the plugin found it. ``in_handler``: the handler returns what it returns."""
+
+    name: str
+    file_path: str
+    call_text: str | None = None
+    in_handler: bool = False
+    symbol: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    """What the caller's name-resolution callback found: a ``library`` or a ``function``."""
+
+    kind: str
+    library_name: str | None = None
+    file_path: str | None = None
+    source: str | bytes | None = None
+    symbol: str | None = None
+    options: dict[str, Any] | None = None
+
+
+NameResolver = Callable[[str, str], ResolvedTarget | None]
+
+
+@dataclass(frozen=True)
+class AuthResolutionResult:
+    """Login status of a route's guards combined."""
+
+    status: str
+    reason: str | None = None
+    auth_symbols: list[str] = field(default_factory=list)
+    files_read: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _ResolveContext:
+    resolve_name: NameResolver
+    framework: FrameworkSemantics
+    files_read: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Val:
+    kind: str  # unknown unread lit id cmp truthy falsy obj fn function req res next resp err
+    data: Any = None
+
+
+UNKNOWN = Val("unknown")
+UNREAD = Val("unread")
+ID = Val("id")
+CMP = Val("cmp")
+UNDEF = Val("lit", ())
+
+
+class _Exit(Exception):
+    pass
+
+
+def _f(n: Node | None, k: str) -> Node | None:
+    return n.child_by_field_name(k) if n else None
+
+
+def _txt(n: Node | None) -> str:
+    return (n.text or b"").decode("utf-8", "replace").strip("\"'`").replace("?.", ".") if n else ""
+
+
+def _kids(n: Node | None) -> list[Node]:
+    return [c for c in n.named_children if c.type != "comment"] if n else []
+
+
+def _walk(root: Node) -> Iterator[Node]:
+    todo = deque([root])
+    while todo:
+        n = todo.popleft()
+        yield n
+        todo.extend(n.named_children)
+
+
+def _find_decl(root: Node, sym: str) -> Node | None:
+    obj, _, mem = sym.rpartition(".")
+    for n in _walk(root):
+        if n.type == "assignment_expression" and _txt(_f(n, "left")) in {sym, f"exports.{sym}"}:
+            return _f(n, "right")
+        if n.type in _FN | {"variable_declarator", "class_declaration"}:
+            name = _txt(_f(n, "name"))
+            value = n if n.type in _FN else _f(n, "value") or _f(n, "body")
+            if name == sym:
+                return value
+            for c in _kids(value) if obj and name == obj else ():
+                if _txt(_f(c, "key") or _f(c, "name")) == mem:
+                    return _f(c, "value") or c
+    return None
+
+
+class TypeScriptReader:
+    """Runs a guard once per mix of unknown answers: path outcomes, and is identity read."""
+
+    def analyze_function(
+        self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
+    ) -> tuple[list[str], bool]:
+        self.ctx = ctx
+        self.fp = guard.file_path
+        self.decls: dict[tuple[str, str], Node | None] = {}
+        self.reads_identity = False
+        self.plan: list[bool] = []
+        outs: set[str] = set()
+        cmp_outs: dict[tuple[bool, ...], set[str]] = {}
+        for _ in range(MAX_PATHS):
+            self.env: ChainMap[str, Val] = ChainMap()
+            self.fn_scope = self.env.maps[0]
+            self.stack = [("", "")] * depth
+            self.pos = self.in_try = 0
+            self.code = self.sent = None
+            self.seen: set[str] = set()
+            self.cmp_prefixes: list[tuple[bool, ...]] = []
+            if (out := self.one_path(target, guard)) == "unresolved":
+                return ["unresolved"], self.reads_identity
+            outs.add(out)
+            for prefix in self.cmp_prefixes:
+                cmp_outs.setdefault(prefix, set()).add(out)
+            while self.plan and not self.plan[-1]:
+                self.plan.pop()
+            if not self.plan:
+                res = ["unresolved"] if any(len(v) > 1 for v in cmp_outs.values()) else sorted(outs)
+                return res, self.reads_identity
+            self.plan[-1] = False
+        return ["unresolved"], self.reads_identity
+
+    def choose(self) -> bool:
+        if self.pos == len(self.plan):
+            self.plan.append(True)
+        self.pos += 1
+        return self.plan[self.pos - 1]
+
+    def _choose_kind(self, kind: str) -> bool:
+        self.seen.add(kind)
+        if kind == "cmp":
+            self.cmp_prefixes.append(tuple(self.plan[: self.pos]))
+        return self.choose()
+
+    def test(self, v: Val) -> bool:
+        kind = "unread" if v.kind == "req" and v.data and v.data in _UNREAD_ROOTS else v.kind
+        if kind in _UNKNOWN_TRUTH or (v.kind in {"req", "res"} and v.data):
+            return self._choose_kind(kind)
+        self.seen.add(kind)
+        return bool(v.data) if v.kind == "lit" else v.kind not in {"id", "falsy"}
+
+    def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
+        own = [Val(p, "") for p in ("req", "res", "next")]
+        text = guard.call_text
+        try:
+            args = own
+            if text:
+                root = _get_ts_parser("a.ts").parse(text.encode()).root_node
+                call = next((n for n in _walk(root) if n.type == "call_expression"), None)
+                args = self.args(_f(call, "arguments"))
+            got = self.invoke(Val(target.kind, target), args, bool(guard.in_handler and text))
+            if text and not guard.in_handler:
+                got = self.invoke(got, own)
+            if self.sent:
+                return self.sent
+            if guard.in_handler and got.kind == "obj":
+                hs = [self.invoke(v, []) if v.kind == "fn" else v for v in got.data.values()]
+                rs = [v for v in hs if v.kind == "resp"]
+                got = next((v for w in (True, False, None) for v in rs if v.data is w), UNDEF)
+            if got.kind == "resp":
+                return "continue" if got.data is None else self.refuse(got.data)
+            reaches = guard.in_handler or self.ctx.framework.fallthrough_reaches_handler
+            return "continue" if reaches else "stopped_non_auth"
+        except _Exit as left:
+            how, val = left.args
+            if how == "unresolved":
+                return "unresolved"
+            return "continue" if how == "handler" else self.refuse(val.kind == "err" and val.data)
+
+    def args(self, n: Node | None) -> list[Val]:
+        kids = _kids(n)
+        if any(a.type == "spread_element" for a in kids):
+            raise _Exit("unresolved", UNDEF)
+        return [self.ev(a) for a in kids]
+
+    def refuse(self, login: bool) -> str:
+        asked = self.seen & {"id", "cmp"}
+        if login and "unread" in self.seen and not asked:
+            raise _Exit("unresolved", UNDEF)
+        return "refused_auth" if login and asked else "stopped_non_auth"
+
+    def _block(self, nodes: list[Node], param: Node | None = None, val: Val = UNDEF) -> None:
+        self.env = self.env.new_child()
+        try:
+            if param:
+                self.bind(param, val, self.env.maps[0])
+            for c in nodes:
+                self.stmt(c)
+        finally:
+            self.env = self.env.parents
+
+    def stmt(self, n: Node | None) -> None:
+        t = n.type if n else "comment"
+        if t in {"statement_block", "else_clause"}:
+            self._block(_kids(n))
+        elif t == "expression_statement":
+            self.ev(_kids(n)[0])
+        elif t in {"return_statement", "throw_statement"}:
+            raise _Exit(t.split("_")[0], self.ev(_kids(n)[0]) if _kids(n) else UNDEF)
+        elif t == "if_statement":
+            taken = self.test(self.ev(_f(n, "condition")))
+            self.stmt(_f(n, "consequence" if taken else "alternative"))
+        elif t in {"lexical_declaration", "variable_declaration"}:
+            dest = self.env.maps[0] if t == "lexical_declaration" else self.fn_scope
+            for d in _kids(n):
+                self.bind(_f(d, "name"), self.ev(_f(d, "value")), dest)
+        elif t in _FN:
+            self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
+        elif t == "try_statement":
+            if (handler := _f(n, "handler")) is None or _f(n, "finalizer"):
+                raise _Exit("unresolved", UNDEF)
+            self.in_try += 1
+            try:
+                return self.stmt(_f(n, "body"))
+            except _Exit as left:
+                if left.args[0] != "throw":
+                    raise
+                caught = left.args[1]
+            finally:
+                self.in_try -= 1
+            self._block(_kids(_f(handler, "body")), _f(handler, "parameter"), caught)
+        elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
+            raise _Exit("unresolved", UNDEF)
+
+    def _key(self, n: Node | None) -> str | None:
+        if n and n.type == "member_expression":
+            return _txt(_f(n, "property"))
+        if n and n.type in {"subscript_expression", "computed_property_name"}:
+            v = self.ev(_f(n, "index") or (_kids(n) or [None])[0])
+            return str(v.data) if v.kind == "lit" and v.data not in (None, ()) else None
+        return _txt(n) if n else None
+
+    def bind(self, pat: Node | None, v: Val, dest: dict[str, Val] | None = None) -> None:
+        t = pat.type if pat else ""
+        if t in {"identifier", "shorthand_property_identifier_pattern"}:
+            name = _txt(pat)
+            if dest is None:
+                dest = next((m for m in self.env.maps if name in m), self.env.maps[0])
+            dest[name] = v
+        elif t in {"assignment_pattern", "object_assignment_pattern"}:
+            if v == UNDEF or v.kind == "id":
+                self.test(v)
+                v = self.ev(_f(pat, "right"))
+            self.bind(_f(pat, "left"), v, dest)
+        elif t == "object_pattern":
+            for c in _kids(pat):
+                key = _f(c, "key") or _f(c, "left") or c
+                part = v if c.type == "rest_pattern" else self.member(v, _txt(key))
+                self.bind(_f(c, "value") or c, part, dest)
+        elif t in {"array_pattern", "rest_pattern"}:
+            for c in _kids(pat):
+                self.bind(c, ID if v.kind == "id" else UNKNOWN, dest)
+        elif t in {"member_expression", "subscript_expression"}:
+            base = self.ev(_f(pat, "object"))
+            key = self._key(pat) or "?"
+            if base.kind == "res" and not base.data and key == "statusCode":
+                self.code = v.data
+            elif base.kind in {"req", "res"}:
+                norm = key.lower() if base.data == "headers" else key
+                self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
+            elif base.kind == "obj":
+                self.bind(_f(pat, "object"), Val("obj", {**base.data, key: v}))
+        else:
+            raise _Exit("unresolved", UNDEF)
+
+    def member(self, v: Val, key: str) -> Val:
+        if v.kind == "id":
+            if key == "length":
+                self.seen.add("id")
+            return Val("lit", 0) if key == "length" else ID
+        if v.kind == "unread":
+            return UNKNOWN if _NOT_IDENTITY.match(key) else UNREAD
+        if v in (UNDEF, Val("lit", None)):
+            return UNDEF
+        if v.kind == "obj":
+            return v.data.get(key, UNKNOWN if "..." in v.data else UNDEF)
+        if v.kind in {"req", "res"}:
+            norm = key.lower() if v.data == "headers" else key
+            if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
+                return known
+            path = f"{v.data}.{norm}".lstrip(".")
+            if _NOT_IDENTITY.match(path):
+                return UNKNOWN
+            if _IDENTITY.match(path):
+                self.reads_identity = True
+                return ID
+            return UNREAD if v.kind == "req" and _UNREAD_REQ.match(path) else Val(v.kind, path)
+        code = {"UNAUTHORIZED": 401, "FORBIDDEN": 403}.get(key)
+        return Val("lit", code) if code else UNKNOWN
+
+    def ev(self, n: Node | None) -> Val:
+        t = n.type if n else "undefined"
+        if t in _WRAPPERS:
+            return self.ev(_kids(n)[0])
+        if t in {"identifier", "shorthand_property_identifier"}:
+            return self.env.get(k := _txt(n), Val(_NAMES[k], "") if k in _NAMES else UNKNOWN)
+        if t in _LITERALS:
+            return Val("lit", _LITERALS[t])
+        if t == "number" and _txt(n).isdigit():
+            return Val("lit", int(_txt(n)))
+        if t == "string" or (t == "template_string" and not _kids(n)):
+            return Val("lit", _txt(n))
+        if t in _FN:
+            return Val("fn", (n, self.env, self.fp))
+        if t == "object":
+            props: dict[str, Val] = {}
+            for c in _kids(n):
+                if c.type == "spread_element":
+                    sp = self.ev(_kids(c)[0])
+                    if sp.kind == "obj" and "..." not in sp.data:
+                        props.update(sp.data)
+                    else:
+                        props = dict(sp.data) if sp.kind == "obj" else {"...": UNKNOWN}
+                else:
+                    val = self.ev(_f(c, "value") or c)
+                    key = self._key(_f(c, "key") or _f(c, "name") or c)
+                    props = {"...": UNKNOWN} if key is None else {**props, key: val}
+            return Val("obj", props)
+        if t in {"member_expression", "subscript_expression"}:
+            return self.member(self.ev(_f(n, "object")), self._key(n) or "?")
+        if t == "unary_expression" and _txt(_f(n, "operator")) == "!":
+            v = self.ev(_f(n, "argument"))
+            return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
+        if t == "ternary_expression":
+            taken = self.test(self.ev(_f(n, "condition")))
+            return self.ev(_f(n, "consequence" if taken else "alternative"))
+        if t == "binary_expression":
+            return self.binary(n, _txt(_f(n, "operator")))
+        if t in {"assignment_expression", "augmented_assignment_expression", "update_expression"}:
+            lhs = _f(n, "left") or _f(n, "argument")
+            rhs = self.ev(_f(n, "right")) if _f(n, "right") else UNKNOWN
+            if t != "assignment_expression":
+                self.ev(lhs)
+                rhs = UNKNOWN
+            self.bind(lhs, rhs)
+            return rhs
+        if t == "call_expression":
+            return self.call(n)
+        if t == "new_expression":
+            return self.unread(_txt(_f(n, "constructor")), "new", self.args(_f(n, "arguments")))
+        parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
+        has_id = any(p.kind in {"id", "cmp"} for p in parts)
+        return CMP if has_id else Val("truthy") if t == "array" else UNKNOWN
+
+    def binary(self, n: Node, op: str) -> Val:
+        a = self.ev(_f(n, "left"))
+        if op in {"&&", "||", "??"}:
+            if op == "??":
+                if a.kind in _UNKNOWN_TRUTH or (a.kind in {"req", "res"} and a.data):
+                    return a if self._choose_kind(a.kind) else self.ev(_f(n, "right"))
+                if a not in (UNDEF, Val("lit", None)) and a.kind != "id":
+                    return a
+                self.seen |= {"id"} & {a.kind}
+            else:
+                taken = self.test(a)
+                if taken is not (op == "&&"):
+                    return Val("truthy" if taken else "falsy") if a.kind in _UNKNOWN_TRUTH else a
+            b = self.ev(_f(n, "right"))
+            return a if a.kind == "id" and b.kind == "lit" and b.data in (None, (), "") else b
+        b = self.ev(_f(n, "right"))
+        if op not in _COMPARE:
+            return UNKNOWN
+        self.seen |= {"id"} & {a.kind, b.kind}
+        if "cmp" in {a.kind, b.kind}:
+            return CMP
+        same = op[0] == "="
+        if "id" in {a.kind, b.kind}:
+            other = b if a.kind == "id" else a
+            empty = other.kind == "lit" and other.data in (None, (), "")
+            return Val("lit", same) if a.kind != b.kind and op[0] in "=!" and empty else CMP
+        if a.kind == b.kind == "lit":
+            x = None if a.data == () and len(op) == 2 else a.data
+            y = None if b.data == () and len(op) == 2 else b.data
+            if op[0] in "=!":
+                return Val("lit", (type(x) is type(y) and x == y) is same)
+            if type(x) is int and type(y) is int and op[0] in "<>":
+                return Val("lit", (x < y if op[0] == "<" else x > y) or (op[1:] == "=" and x == y))
+        return UNREAD if "unread" in {a.kind, b.kind} else UNKNOWN
+
+    def call(self, n: Node) -> Val:
+        fn = _f(n, "function")
+        name = _txt(fn)
+        root, _, prop = name.partition(".")
+        obj = target = None
+        if root not in self.env and root not in _NAMES and re.fullmatch(r"[\w$.]+", name):
+            target = self.ctx.resolve_name(name, self.fp)
+        if target:
+            if target.file_path:
+                self.ctx.files_read.append(target.file_path)
+            if target.kind == "function":
+                target = replace(target, symbol=target.symbol or name)
+            callee = Val(target.kind, target)
+        elif prop and fn is not None and fn.type == "member_expression":
+            obj = self.ev(_f(fn, "object"))
+            prop = _txt(_f(fn, "property"))
+            callee = obj.data.get(prop, UNKNOWN) if obj.kind == "obj" else UNKNOWN
+        else:
+            callee = self.ev(fn)
+        args = self.args(_f(n, "arguments"))
+        if obj and obj.kind == "res" and not obj.data:
+            if prop in {"status", "code", "sendStatus"}:
+                self.code = args[0].data if args else None
+            if prop in _SENDS:
+                is_login = any(a.kind == "lit" and _LOGIN_URL.search(str(a.data)) for a in args)
+                login = prop in {"unauthorized", "forbidden"} or self.code in (401, 403)
+                self.sent = self.refuse(is_login if prop == "redirect" else login)
+            elif prop not in _SETTERS:
+                raise _Exit("unresolved", UNDEF)
+            return Val("res", "")
+        if obj and obj.kind == "req" and obj.data in {"", "headers"} and prop in {"get", "header"}:
+            hdr = str(args[0].data) if args and args[0].kind == "lit" else "?"
+            return self.member(Val("req", "headers"), hdr)
+        if callee.kind == "unknown":
+            return self.unread(name, prop, [obj, *args] if obj else args)
+        return self.invoke(callee, args)
+
+    def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
+        if fn.kind == "next":
+            if not self.test(args[0] if args else UNDEF):
+                raise _Exit("handler", UNDEF)
+            self.sent = self.refuse(args[0].kind == "err" and args[0].data)
+            return UNDEF
+        if fn.kind == "fn":
+            return self.run(fn.data, args, promote)
+        if fn.kind != "function":
+            raise _Exit("unresolved", UNDEF)
+        fp = fn.data.file_path or self.fp
+        sym = fn.data.symbol or ""
+        self.ctx.files_read.append(fp)
+        if (fp, sym) in self.stack or len(self.stack) > MAX_CALL_DEPTH:
+            raise _Exit("unresolved", UNDEF)
+        if (fp, sym) not in self.decls:
+            src = fn.data.source or (Path(fp).read_bytes() if Path(fp).is_file() else b"")
+            raw = src.encode() if isinstance(src, str) else src
+            self.decls[fp, sym] = _find_decl(_get_ts_parser(fp).parse(raw).root_node, sym)
+        if (node := self.decls[fp, sym]) is None:
+            raise _Exit("unresolved", UNDEF)
+        saved = (self.env, self.fp)
+        self.stack.append((fp, sym))
+        self.env = ChainMap({}, self.env.maps[-1])
+        self.fp = fp
+        try:
+            return self.invoke(self.ev(node), args, promote)
+        finally:
+            self.stack.pop()
+            self.env, self.fp = saved
+
+    def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
+        fn, scope, fp = fn_data
+        saved = (self.env, self.fn_scope, self.fp)
+        self.env = scope.new_child()
+        self.fn_scope = self.env.maps[0]
+        self.fp = fp
+        try:
+            ps = _kids(p) if (p := _f(fn, "parameters")) else [_f(fn, "parameter")]
+            for i, p in enumerate(ps):
+                pat = _f(p, "pattern") or p
+                if pat is not None and pat.type == "rest_pattern":
+                    raise _Exit("unresolved", UNDEF)
+                val = args[i] if i < len(args) else UNDEF
+                if val == UNDEF and (default := _f(p, "value")):
+                    val = self.ev(default)
+                if promote and val.kind == "unknown" and pat and pat.type == "identifier":
+                    val = Val(_NAMES[_txt(pat)], "") if _txt(pat) in _NAMES else val
+                self.bind(pat, val, self.fn_scope)
+            if (body := _f(fn, "body")) is None or body.type != "statement_block":
+                return self.ev(body)
+            self.stmt(body)
+            return UNDEF
+        except _Exit as left:
+            if left.args[0] != "return":
+                raise
+            return left.args[1]
+        finally:
+            self.env, self.fn_scope, self.fp = saved
+
+    def unread(self, name: str, prop: str, args: list[Val]) -> Val:
+        lits = [a.data for a in args if a.kind == "lit"]
+        opts = [kv for a in args if a.kind == "obj" for kv in a.data.items()]
+        codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
+        if name.split(".")[0] in {"Response", "NextResponse"}:
+            is_login = any(_LOGIN_URL.search(str(x)) for x in lits)
+            login = is_login if prop == "redirect" else bool(codes & {401, 403})
+            return Val("resp", None if prop == "next" else login)
+        codes.update(x for x in lits if type(x) is int)
+        if _ERROR.search(name) and (prop == "new" or codes):
+            text = " ".join([name, *map(str, lits)])
+            return Val("err", bool(codes & {401, 403} or _LOGIN_ERR.search(text)))
+        if name == "URL" and args:
+            return args[0]
+        if name.split(".")[-1] == "abort" and codes:
+            raise _Exit("throw", Val("err", bool(codes & {401, 403})))
+        vals: list[Val] = []
+        pending = deque(args)
+        while pending:
+            v = pending.popleft()
+            vals.append(v)
+            if v.kind == "obj":
+                pending.extend(v.data.values())
+        kinds = {v.kind for v in vals}
+        if name.startswith("Promise.") or kinds & {"res", "next", "fn"}:
+            raise _Exit("unresolved", UNDEF)
+        u = "unread" in kinds or any(v.kind == "req" and v.data in _UNREAD_ROOTS for v in vals)
+        out = ID if "id" in kinds else UNREAD if u else UNKNOWN
+        if out is not UNKNOWN and self.in_try and self.choose():
+            self.seen.add(out.kind)
+            raise _Exit("throw", Val("err", False))
+        return out
+
+
+def resolve_guards(
+    guards: list[GuardRef],
+    resolve_name: NameResolver,
+    framework: FrameworkSemantics = EXPRESS_SEMANTICS,
+    reader: TypeScriptReader | None = None,
+) -> AuthResolutionResult:
+    """Combine an ordered list of guards into the route's login status."""
+    ctx = _ResolveContext(resolve_name, framework)
+    pairs: list[tuple[str, str | None]] = []
+    syms: list[str] = []
+    for g in guards:
+        outs_l, reads = ["unresolved"], False
+        if target := resolve_name(g.name, g.file_path):
+            if target.file_path:
+                ctx.files_read.append(target.file_path)
+            if target.kind == "function":
+                fn_t = replace(target, symbol=target.symbol or g.name)
+                outs_l, reads = (reader or TypeScriptReader()).analyze_function(fn_t, g, ctx, 0)
+        outs = set(outs_l)
+        if not reads and "unresolved" not in outs:
+            pairs.append((_as.AUTH_STATUS_PUBLIC, None))
+        elif outs == {"continue"}:
+            pairs.append((_as.AUTH_STATUS_OPTIONAL, None))
+        elif "refused_auth" not in outs or "unresolved" in outs:
+            pairs.append((_as.AUTH_STATUS_NOT_DETERMINED, _as.AUTH_REASON_UNRESOLVED_GUARD))
+        elif "continue" in outs:
+            pairs.append((_as.AUTH_STATUS_NOT_DETERMINED, _as.AUTH_REASON_SETTING_DEPENDENT))
+        else:
+            pairs.append((_as.AUTH_STATUS_PROTECTED, None))
+            syms.append(g.symbol or g.name)
+    status, reason = _as.combine_auth_status_pairs(pairs or [(_as.AUTH_STATUS_PUBLIC, None)])
+    return AuthResolutionResult(status, reason, syms, list(dict.fromkeys(ctx.files_read)))
