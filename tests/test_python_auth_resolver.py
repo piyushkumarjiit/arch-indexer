@@ -1136,6 +1136,15 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
                 "            abort(401)\n"
                 "        return f(*a, **kw)\n"
                 "    return w\n"
+                "def g_dyn_sub(f):\n"
+                "    @functools.wraps(f)\n"
+                "    def w(*a, **kw):\n"
+                "        k = get_flag_name()\n"
+                '        cfg = {"?": False, "allow_anon": True}\n'
+                "        if not cfg[k]:\n"
+                '            if not session.get("id"): abort(401)\n'
+                "        return f(*a, **kw)\n"
+                "    return w\n"
             ),
             "app/routes.py": (
                 "from flask import Flask\n"
@@ -1144,6 +1153,7 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
                 "    g_dict_pop,\n"
                 "    g_dyn_key_get,\n"
                 "    g_dyn_key_in,\n"
+                "    g_dyn_sub,\n"
                 "    g_helper_mut,\n"
                 "    g_shadow_flask,\n"
                 "    g_shadow_mod,\n"
@@ -1170,6 +1180,9 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
                 '@app.route("/dict-pop")\n'
                 "@g_dict_pop\n"
                 'def r_dp(): return "ok"\n'
+                '@app.route("/dyn-sub")\n'
+                "@g_dyn_sub\n"
+                'def r_ds(): return "ok"\n'
             ),
         },
     )
@@ -1181,6 +1194,7 @@ def test_dynamic_dict_keys_alias_mutation_and_local_module_shadowing_not_protect
         "/shadow-mod",
         "/shadow-flask",
         "/dict-pop",
+        "/dyn-sub",
     ):
         ep = _ep(eps, path)
         assert resolve_route_auth_status(ep) != AUTH_STATUS_PROTECTED

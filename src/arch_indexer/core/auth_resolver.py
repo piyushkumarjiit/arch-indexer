@@ -943,7 +943,10 @@ class PythonReader(TypeScriptReader):
                 props = {"...": UNKNOWN} if k.kind != "lit" else {**props, str(k.data): v}
             return Val("obj", props)
         if t in {"attribute", "subscript"}:
-            return self.member(self.ev(_f(n, "object") or _f(n, "value")), self._key(n) or "?")
+            base, key = self.ev(_f(n, "object") or _f(n, "value")), self._key(n)
+            if key is None:
+                return UNKNOWN if base.kind == "obj" else self.member(base, "?")
+            return self.member(base, key)
         if t == "not_operator":
             v = self.ev(_f(n, "argument"))
             return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
