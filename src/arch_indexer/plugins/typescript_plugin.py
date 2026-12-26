@@ -4099,7 +4099,8 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
         if i >= len(have) or (not w.startswith(":") and w != have[i]):
             return False
     if prefix.endswith("/*") and not (len(have) > len(want) or route.endswith("/")):
-        return None if re.search(r"[:*?(]", route) or re.search(r"[:*?(]", prefix) else False
+        # Express ``/x/*`` never matches bare ``/x``; Hono scopes never reach here with ``/*``.
+        return None if re.search(r"[:*?(]", route) else False
     return True
 
 
