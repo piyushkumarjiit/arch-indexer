@@ -4287,11 +4287,8 @@ class _HonoApps:
             name = _get_node_text(n, src)
             fn = n.parent
             while fn is not None:  # an app given to a function: which one is not known
-                params = (
-                    (fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter"))
-                    if fn.type in _FN_SCOPE_TYPES
-                    else None
-                )
+                params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
+                params = params if fn.type in _FN_SCOPE_TYPES else None
                 if params and any(_get_node_text(i, src) == name for i in _walk(params)):
                     name = f"{name}@{fn.start_byte}"
                     break
@@ -4301,13 +4298,10 @@ class _HonoApps:
         if not _HONO_NEW.match(_get_node_text(n, src)):
             return None
         top = n
-        while top.parent and top.parent.type in {"member_expression", "call_expression"}:
-            if (
-                top.parent.type == "call_expression"
-                and top.parent.child_by_field_name("function") != top
-            ):
+        while (up := top.parent) and up.type in {"member_expression", "call_expression"}:
+            if up.type == "call_expression" and up.child_by_field_name("function") != top:
                 break
-            top = top.parent
+            top = up
         holder = top.parent
         if holder and holder.type == "variable_declarator":
             return _get_node_text(holder.child_by_field_name("name"), src), base
@@ -4352,14 +4346,10 @@ class _HonoApps:
         elif prop == "use":
             path = _normalize_route_path(base, first) if first is not None else f"{base}/*"
             refs = _express_guard_refs(args[1:] if first is not None else args, rel, src, names)
-            wild = path.endswith("*")
+            mode = "path" if path.endswith("*") else "exact"
             slash = first is not None and len(first) > 1 and first.endswith("/")
             bad = slash or "{" in path or "?" in path or "*" in path[:-1]
-            scope = (
-                None
-                if bad
-                else (path.rstrip("*").rstrip("/") or "/", "path" if wild else "exact", False)
-            )
+            scope = None if bad else (path.rstrip("*").rstrip("/") or "/", mode, False)
             self.layers.uses.setdefault((rel, app), []).append((spot, [scope], refs, first is None))
         elif prop == "route" and len(args) > 1:
             # An unreadable prefix is ``?``; an unreadable child may be any app it mentions.
@@ -4400,12 +4390,9 @@ class _HonoApps:
             return any(self._own_value(k, rel, src, names) for k in kids if k is not None)
         if u.type == "identifier":
             made = names(_get_node_text(u, src), rel)
-            decl = (
-                _find_decl(_root(made.file_path or rel, made.source), made.symbol or "")
-                if (made and made.kind == "function" and made.source)
-                else None
-            )
-            u = _unwrap_ts_value(decl) or u
+            if made and made.kind == "function" and made.source:
+                decl = _find_decl(_root(made.file_path or rel, made.source), made.symbol or "")
+                u = _unwrap_ts_value(decl) or u
         return u.type in {"object", "string", "template_string", "number", "true", "array"}
 
     def _app(self, rel: str, name: str, names: _GuardNames) -> tuple[str, str]:

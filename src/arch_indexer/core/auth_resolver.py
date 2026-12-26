@@ -1845,11 +1845,8 @@ def _stored(code: Node) -> set[str]:
 def _run_guard(
     g: GuardRef, ctx: _ResolveContext, reader: TypeScriptReader | None
 ) -> tuple[set[str], bool, bool, set[str] | None, bool]:
-    """One guard: its outcomes, whether it reads identity or is a stub, what it may store, and
-    whether its source was unreadable.
-
-    The fourth is None for a guard we read in full, else the keys its own code may set.
-    """
+    """One guard: outcomes, reads identity, is a stub, keys it may store (None when read in
+    full), and whether its source was unreadable."""
     target = ctx.resolve_name(g.name, g.file_path)
     if target is None:
         return {"unresolved"}, False, False, set(), True
@@ -1902,8 +1899,7 @@ def resolve_guards(
         blind = False
         after: dict[str, dict[str, Val]] = {}
         for given in states:
-            # The answers about the path are all a guard learns from the route: same answers,
-            # same result.
+            # A guard learns only the path answers from the route: same answers, same result.
             old = hono.memo.setdefault((g, route is None, repr(given)), []) if hono else []
             same = (
                 o for o in old if all(_path_test(route or "", *q) == a for q, a in o[0].items())
@@ -1922,8 +1918,7 @@ def resolve_guards(
             if got[2]:
                 stubs.append(g.symbol or g.name)
         if hono and (hidden is not None or len(after) > MAX_STATES):
-            # We cannot see all it stored: keep what is certain, and any guest value found in
-            # the project is possible.
+            # Unseen stores: keep what is certain; any guest value in the project is possible.
             pool = [*states, *after.values()]
             drop = {f"c:{k}" for k in (hidden or set()) | (hono.guests if blind else set())}
             sure = {
