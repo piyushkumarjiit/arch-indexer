@@ -2347,7 +2347,7 @@ class _Resolver:
         target = self.resolve_django_symbol(module, name)
         if target is None and mod_facts is not None:
             if (
-                name in {"request", "session", "g", "abort", "url_for"}
+                name in {"request", "session", "g", "abort"}
                 and "flask" in mod_facts.star_imports
             ):
                 return ResolvedTarget("library", library_name=f"flask.{name}")
