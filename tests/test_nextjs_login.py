@@ -127,3 +127,85 @@ def test_editing_only_the_guard_file_equals_a_full_index(tmp_path: Path) -> None
     [row] = _routes(tmp_path, "app/api/x/route.ts")
     [full] = _routes(tmp_path, "app/api/x/route.ts", ".fresh")
     assert row["auth_status"] == full["auth_status"] != "protected"
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        (
+            "app/api/x/route.ts",
+            'import jwt from "jsonwebtoken";\n'
+            "export async function POST(req) {\n"
+            "  try {\n"
+            "    const { token } = await req.json();\n"
+            '    jwt.verify(token, "s");\n'
+            "    return Response.json({ ok: 1 });\n"
+            "  } catch { return Response.json({}, { status: 401 }); }\n"
+            "}\n",
+        ),
+        (
+            "app/api/x/route.ts",
+            'import jwt from "jsonwebtoken";\n'
+            "export async function GET(req) {\n"
+            "  try {\n"
+            "    const c = req.cookies.get(process.env.COOKIE_NAME);\n"
+            '    jwt.verify(c?.value, "s");\n'
+            "    return Response.json({ ok: 1 });\n"
+            "  } catch { return Response.json({}, { status: 401 }); }\n"
+            "}\n",
+        ),
+        (
+            "pages/api/x.ts",
+            'import jwt from "jsonwebtoken";\n'
+            "export default async function h(req, res) {\n"
+            "  try {\n"
+            '    jwt.verify(req.cookies.captcha_token, "s");\n'
+            "    return res.status(200).json({ ok: 1 });\n"
+            "  } catch { return res.status(401).json({}); }\n"
+            "}\n",
+        ),
+    ],
+)
+def test_non_login_token_sources_are_not_protected(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    assert _status(tmp_path, body, name) != "protected"
+
+
+def test_opaque_helper_after_session_read_is_not_determined(tmp_path: Path) -> None:
+    (tmp_path / "lib").mkdir(parents=True, exist_ok=True)
+    body = (
+        "async function guard() {\n"
+        "  const s = await getServerSession({});\n"
+        "  switch (s?.role) { case 'admin': return true; default: return false; }\n"
+        "}\n"
+        "export async function GET() { await guard(); return Response.json(await db.all()); }\n"
+    )
+    assert _status(tmp_path, body) == "not_determined"
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        (
+            "app/api/x/route.ts",
+            "export async function GET() {\n"
+            "  const s = await getServerSession({});\n"
+            "  if (!s) return Response.json({}, { status: db.code });\n"
+            "  return Response.json(await db.all());\n"
+            "}\n",
+        ),
+        (
+            "pages/api/x.ts",
+            "export default async function h(req, res) {\n"
+            "  const s = await getServerSession({});\n"
+            "  if (!s) return res.status(db.code).json({});\n"
+            "  return res.status(200).json(await db.all());\n"
+            "}\n",
+        ),
+    ],
+)
+def test_unknown_status_code_in_refusal_is_not_determined(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    assert _status(tmp_path, body, name) == "not_determined"

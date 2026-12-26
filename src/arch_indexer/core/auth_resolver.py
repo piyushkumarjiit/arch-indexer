@@ -38,6 +38,7 @@ _IDENTITY = re.compile(
 )
 _UNREAD_REQ = re.compile(r"^(cookies\.|signedCookies\.|headers\.cookie$|session\.)")
 _UNREAD_ROOTS = {"", "cookies", "signedCookies", "session"}
+_BODY_METHODS = {"json", "text", "formData", "arrayBuffer", "blob", "bytes"}
 _IDENTS = {"identifier", "shorthand_property_identifier"}
 _FN = {"arrow_function", "function_expression", "function_declaration", "method_definition"}
 _WRAPPERS = {"parenthesized_expression", "await_expression", "non_null_expression"}
@@ -320,7 +321,7 @@ class TypeScriptReader:
                     len(v) > 1 and not (whole and "continue" not in v) for v in cmp_outs.values()
                 )
                 res = ["unresolved"] if mixed else sorted(outs)
-                if self.opaque and not self.reads_identity:
+                if self.opaque and (not self.reads_identity or "continue" in outs):
                     res = ["unresolved"]
                 return res, self.reads_identity
             self.plan[-1] = False
@@ -525,6 +526,8 @@ class TypeScriptReader:
             base = self.ev(_f(pat, "object"))
             key = self._key(pat) or "?"
             if base.kind == "res" and not base.data and key == "statusCode":
+                if self.ctx.framework.is_handler and (v.kind != "lit" or type(v.data) is not int):
+                    raise _Exit("unresolved", UNDEF)
                 self.code = v.data
             elif base.kind in {"req", "res"}:
                 norm = key.lower() if base.data == "headers" else key
@@ -556,7 +559,9 @@ class TypeScriptReader:
             if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
                 return known
             path = f"{v.data}.{norm}".lstrip(".")
-            if _NOT_IDENTITY.match(path):
+            if _NOT_IDENTITY.match(path) or (
+                v.data in {"cookies", "signedCookies"} and _NOT_LOGIN_HEADER.search(norm)
+            ):
                 return UNKNOWN
             if _IDENTITY.match(path):
                 self.reads_identity = True
@@ -728,7 +733,12 @@ class TypeScriptReader:
                 return CMP
         if obj and obj.kind == "res" and not obj.data:
             if prop in {"status", "code", "sendStatus"}:
-                self.code = args[0].data if args else None
+                arg = args[0] if args else UNDEF
+                if self.ctx.framework.is_handler and (
+                    arg.kind != "lit" or type(arg.data) is not int
+                ):
+                    raise _Exit("unresolved", UNDEF)
+                self.code = arg.data if args else None
             if prop in _SENDS:
                 login = prop in {"unauthorized", "forbidden"} or self.code in (401, 403)
                 self.sent = self.answer(self.goes_to(args) if prop == "redirect" else login)
@@ -742,7 +752,7 @@ class TypeScriptReader:
                 first = self.constant(_txt((_kids(_f(n, "arguments")) or [None])[0]))
             hdr = str(first.data) if first.kind == "lit" else "?"
             if obj.data == "cookies":  # reading a cookie never throws
-                return UNKNOWN if _NOT_LOGIN_HEADER.search(hdr) else UNREAD
+                return UNKNOWN if hdr == "?" or _NOT_LOGIN_HEADER.search(hdr) else UNREAD
             return self.member(Val("req", "headers"), hdr)
         if obj and obj.kind == "promise" and prop in {"then", "catch"} and len(args) == 1:
             hit = obj.data[0] == (prop == "then")
@@ -781,6 +791,9 @@ class TypeScriptReader:
             self.stack[:],
             set(self.seen),
             len(self.cmp_prefixes),
+            self.reads_identity,
+            self.code,
+            self.sent,
         )
         try:
             return self.invoke(callee, args)
@@ -793,7 +806,17 @@ class TypeScriptReader:
             self.opaque.add((self.fp, name))
             del self.plan[start:]
             self.pos = start
-            self.env, self.fn_scope, self.fp, self.stack, self.seen, cmp_len = saved
+            (
+                self.env,
+                self.fn_scope,
+                self.fp,
+                self.stack,
+                self.seen,
+                cmp_len,
+                self.reads_identity,
+                self.code,
+                self.sent,
+            ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
 
@@ -1056,9 +1079,12 @@ class TypeScriptReader:
             self.env, self.fn_scope, self.fp = saved
 
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
+        if obj is not None and obj.kind == "req" and not obj.data and prop in _BODY_METHODS:
+            return UNKNOWN
         lits = [a.data for a in args if a.kind == "lit"]
         opts = [kv for a in args if a.kind == "obj" for kv in a.data.items()]
-        codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
+        status_vals = [v for k, v in opts if k in {"status", "statusCode"}]
+        codes = {v.data for v in status_vals if v.kind == "lit"}
         if name.split(".")[0] in {"Response", "NextResponse"}:
             is_login = any(_LOGIN_URL.search(str(x)) for x in lits)
             login = is_login if prop == "redirect" else bool(codes & {401, 403})
@@ -1066,6 +1092,8 @@ class TypeScriptReader:
                 return Val("resp", self.goes_to(args))
             if prop == "next" or login or not self.ctx.framework.is_handler:
                 return Val("resp", None if prop == "next" else login)
+            if any(v.kind != "lit" or type(v.data) is not int for v in status_vals):
+                raise _Exit("unresolved", UNDEF)
             failed = codes and all(type(c) is int and c >= 400 for c in codes)
             return Val("resp", False if failed else "ok")
         codes.update(x for x in lits if type(x) is int)
