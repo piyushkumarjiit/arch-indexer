@@ -2758,9 +2758,7 @@ def test_pr6a2_incremental_hook_add_edit_remove_matches_full(tmp_path: Path) -> 
                     "from functools import wraps\n"
                     "from flask import Flask, abort, session\n"
                     "app = Flask(__name__)\n"
-                    + "\n".join(
-                        f"def _f{i}():\n    _f{i + 1}()" for i in range(55)
-                    )
+                    + "\n".join(f"def _f{i}():\n    _f{i + 1}()" for i in range(55))
                     + '\ndef _f55():\n    x = 0\n    x += 1\n    session["user_id"] = "anon"\n'
                     "@app.before_request\n"
                     "def h():\n"
@@ -2830,9 +2828,7 @@ def test_pr6a2_incremental_hook_add_edit_remove_matches_full(tmp_path: Path) -> 
         ),
     ],
 )
-def test_pr6a2_hook_review_regressions(
-    tmp_path: Path, case_id: str, files: dict[str, str]
-) -> None:
+def test_pr6a2_hook_review_regressions(tmp_path: Path, case_id: str, files: dict[str, str]) -> None:
     """Regressions for case-insensitive session keys, duplicate hook names, and fallback."""
     eps = _index_repo(tmp_path, files)
     assert resolve_route_auth_status(_ep(eps, "/x")) != AUTH_STATUS_PROTECTED, case_id
@@ -2881,7 +2877,7 @@ def test_pr6a2_incremental_imperative_hook_helper_edit(tmp_path: Path) -> None:
 
 
 def test_pr6a2_test_file_hook_ignored_when_include_tests_false(tmp_path: Path) -> None:
-    """Test-file before_request hooks do not cancel production route auth when include_tests=False."""
+    """Test-file before_request hooks do not cancel production auth (include_tests=False)."""
     repo = tmp_path / "repo"
     cache = tmp_path / "cache"
     repo.mkdir()
