@@ -6,6 +6,7 @@ the view's source shows, before anything else can answer. When in doubt it says 
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable
 
@@ -79,6 +80,41 @@ def unread() -> _Exit:
 
 def flat(n: Node | None) -> str:
     return re.sub(r"\s+", "", _txt(n))
+
+
+def _str_key(n: Node | None) -> str | None:
+    """Decode a plain Python string literal node, rejecting interpolations and non-strings."""
+    if n is None or n.type != "string" or any(c.type == "interpolation" for c in n.children):
+        return None
+    try:
+        val = ast.literal_eval((n.text or b"").decode("utf-8", "replace"))
+    except (SyntaxError, ValueError):
+        return None
+    return val if isinstance(val, str) else None
+
+
+def _imported_names(n: Node) -> set[str]:
+    """Local names bound by an ``import`` or ``from ... import ...`` statement."""
+    if n.type == "import_statement":
+        out: set[str] = set()
+        for c in n.children:
+            if c.type == "dotted_name":
+                out.add(_txt(c).split(".", 1)[0])
+            elif c.type == "aliased_import":
+                if a := _f(c, "alias") or _f(c, "name"):
+                    out.add(_txt(a).split(".", 1)[0])
+        return out
+    if n.type == "import_from_statement":
+        mod = _f(n, "module_name")
+        out = set()
+        for c in n.children:
+            if c.type == "dotted_name" and c != mod:
+                out.add(_txt(c))
+            elif c.type == "aliased_import":
+                if a := _f(c, "alias") or _f(c, "name"):
+                    out.add(_txt(a))
+        return out
+    return set()
 
 
 def _targets(n: Node) -> list[Node]:
@@ -214,7 +250,13 @@ class DrfViews(PythonReader):
         for s in _kids(_f(node, "body")):
             e = _kids(s)[0] if s.type == "expression_statement" else s
             fn = _f(s, "definition") or s
-            bound |= {_txt(_f(fn, "name")), *(_txt(t) for n in _walk(e) for t in _targets(n))}
+            if any(n.type == "wildcard_import" for n in _walk(e)):
+                raise unread()
+            bound |= {
+                _txt(_f(fn, "name")),
+                *(_txt(t) for n in _walk(e) for t in _targets(n)),
+                *(name for n in _walk(e) for name in _imported_names(n)),
+            }
             if fn.type == "function_definition":
                 found += [s] if _txt(_f(fn, "name")) == name else []
             elif e.type == "assignment" and _txt(_f(e, "left")) == name:
@@ -284,17 +326,30 @@ class DrfViews(PythonReader):
             if kind == "dotted_name" and not (up.parent and up.parent.type == "aliased_import"):
                 continue
             if kind == "assignment" and _f(up, "left") == at:
-                out.append(self._from_dict(fp, _f(up, "right"), key))
+                top = (
+                    up.parent is not None
+                    and up.parent.type == "expression_statement"
+                    and up.parent.parent == self.trees[fp]
+                )
+                out.append(self._from_dict(fp, _f(up, "right"), key) if top else None)
             elif kind == "attribute" and re.search(r"\.get$", _txt(up)):
                 arg = (_kids(_f(up.parent, "arguments")) or [None])[0]
-                if arg is None or arg.type != "string" or _txt(arg) == key:
+                if (k := _str_key(arg)) is None or k == key:
                     out.append(None)
-            elif kind == "subscript" and (item := _kids(up)[-1]).type == "string":
+            elif kind == "subscript":
+                k = _str_key(_kids(up)[-1])
                 user = up.parent
-                if _txt(item) != key or user is None or user.type == "comparison_operator":
+                if k is None:
+                    out.append(None)
+                elif k != key or (user is not None and user.type == "comparison_operator"):
                     continue
-                if user.type == "assignment" and _f(user, "left") == up:
-                    out.append(self._classes(fp, _f(user, "right")))
+                elif user is not None and user.type == "assignment" and _f(user, "left") == up:
+                    top = (
+                        user.parent is not None
+                        and user.parent.type == "expression_statement"
+                        and user.parent.parent == self.trees[fp]
+                    )
+                    out.append(self._classes(fp, _f(user, "right")) if top else None)
                 else:
                     out.append(None)
             else:
@@ -305,9 +360,10 @@ class DrfViews(PythonReader):
         pairs = _kids(node)
         if node is None or node.type != "dictionary" or any(p.type != "pair" for p in pairs):
             return None
-        if any((_f(p, "key") or p).type != "string" for p in pairs):
+        keys = [_str_key(_f(p, "key")) for p in pairs]
+        if any(k is None for k in keys):
             return None
-        if vals := [_f(p, "value") for p in pairs if _txt(_f(p, "key")) == key]:
+        if vals := [_f(p, "value") for p, k in zip(pairs, keys) if k == key]:
             return self._classes(fp, vals[-1])
         return Items([Val("cls", ("", PERMS + "AllowAny"))] if "PERM" in key else [])
 

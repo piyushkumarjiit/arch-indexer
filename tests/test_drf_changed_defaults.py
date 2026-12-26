@@ -62,3 +62,92 @@ def test_settings_get_values_items(tmp_path: Path, extra: str, expected: str) ->
     files = {**FILES, "shop/settings.py": f"{SETTINGS}\n{extra}\n"}
     _write(tmp_path / "repo", files)
     assert _index(tmp_path / "repo", tmp_path / "cache")["/Default/", "GET"][0] == expected
+
+
+@pytest.mark.parametrize(
+    ("settings_py", "expected"),
+    [
+        (
+            'if not DEBUG:\n    REST_FRAMEWORK = {"DEFAULT_PERMISSION_CLASSES": '
+            '["rest_framework.permissions.IsAuthenticated"]}\n',
+            "not_determined",
+        ),
+        (
+            'def _setup():\n    REST_FRAMEWORK = {"DEFAULT_PERMISSION_CLASSES": '
+            '["rest_framework.permissions.IsAuthenticated"]}\n',
+            "not_determined",
+        ),
+        (
+            f"{SETTINGS}\nif not DEBUG:\n"
+            '    REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"] = []\n',
+            "not_determined",
+        ),
+        (
+            f'{SETTINGS}\nkind = "PERMISSION"\nREST_FRAMEWORK[f"DEFAULT_{{kind}}_CLASSES"] = []\n',
+            "not_determined",
+        ),
+        (
+            f'{SETTINGS}\nkind = "PERMISSION"\n'
+            'REST_FRAMEWORK.get(f"DEFAULT_{kind}_CLASSES").clear()\n',
+            "not_determined",
+        ),
+        (
+            'kind = "PERMISSION"\nREST_FRAMEWORK = {\n'
+            '    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],\n'
+            '    f"DEFAULT_{kind}_CLASSES": [],\n'
+            "}\n",
+            "not_determined",
+        ),
+        (
+            f'{SETTINGS}\nREST_FRAMEWORK[r"DEFAULT_PERMISSION_CLASSES"] = []\n',
+            "not_determined",
+        ),
+        (
+            'REST_FRAMEWORK = {r"DEFAULT_PERMISSION_CLASSES": '
+            '["rest_framework.permissions.IsAuthenticated"]}\n',
+            "protected",
+        ),
+    ],
+    ids=[
+        "conditional_dict_assignment",
+        "function_dict_assignment",
+        "conditional_subscript_assignment",
+        "fstring_subscript_clear",
+        "fstring_get_clear",
+        "fstring_dict_key",
+        "raw_string_subscript_clear",
+        "raw_string_dict_protected",
+    ],
+)
+def test_settings_conditionals_and_string_keys(
+    tmp_path: Path, settings_py: str, expected: str
+) -> None:
+    files = {**FILES, "shop/settings.py": settings_py}
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/Default/", "GET"][0] == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "    from rest_framework.permissions import AllowAny as IsAuthenticated\n"
+            "    permission_classes = [IsAuthenticated]\n",
+            "not_determined",
+        ),
+        (
+            "    from rest_framework.permissions import *\n"
+            "    permission_classes = [IsAuthenticated]\n",
+            "not_determined",
+        ),
+    ],
+    ids=["aliased_import_shadows_module", "wildcard_import_in_class"],
+)
+def test_class_body_import_shadowing(tmp_path: Path, body: str, expected: str) -> None:
+    files = dict(FILES)
+    files["shop/views.py"] += f"\nclass ShadowedImportView(Base):\n{body}"
+    files["shop/urls.py"] += (
+        "\nurlpatterns.append(path('ShadowedImport/', views.ShadowedImportView.as_view()))\n"
+    )
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/ShadowedImport/", "GET"][0] == expected
