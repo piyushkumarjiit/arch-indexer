@@ -124,7 +124,9 @@ def _index_statuses(tmp_path: Path, files: dict[str, str]) -> dict[str, str]:
 
 
 def test_unreadable_and_conditional_guards_invalidate_prior_context_keys(tmp_path: Path) -> None:
-    src = HEAD + """
+    src = (
+        HEAD
+        + """
 const loadUser = async (c: any, next: any) => {
   const s = await getServerSession();
   c.set("user", s?.user ?? null);
@@ -156,13 +158,18 @@ if (process.env.DEMO) { app2.use("*", guest); }
 app2.use("*", needUser);
 app2.get("/cond-guest", (c) => c.json({ ok: true }));
 """
-    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    )
+    got = _index_statuses(
+        tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src}
+    )
     assert got["/switch-guest"] != "protected"
     assert got["/cond-guest"] != "protected"
 
 
 def test_multi_mounted_sub_app_and_exact_param_use_are_not_protected(tmp_path: Path) -> None:
-    src = HEAD + """
+    src = (
+        HEAD
+        + """
 const guest = async (c: any, next: any) => {
   c.set("user", { id: "guest" });
   await next();
@@ -186,7 +193,10 @@ paramApp.use("/:id", guest);
 paramApp.use("*", need);
 paramApp.get("/x", (c) => c.json({ ok: true }));
 """
-    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    )
+    got = _index_statuses(
+        tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src}
+    )
     data_routes = [k for k in got if k.endswith("/data")]
     assert data_routes
     assert all(got[k] != "protected" for k in data_routes)
@@ -194,7 +204,9 @@ paramApp.get("/x", (c) => c.json({ ok: true }));
 
 
 def test_optional_slash_and_segment_path_exempt_checks(tmp_path: Path) -> None:
-    src = HEAD + """
+    src = (
+        HEAD
+        + """
 const guard1 = async (c: any, next: any) => {
   if (c.req.path === "/a") return next();
   if (!(await getServerSession())) return c.text("no", 401);
@@ -213,7 +225,10 @@ const api = new Hono();
 api.use("*", guard2);
 api.get("/api/:id?", (c) => c.json({ ok: true }));
 """
-    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    )
+    got = _index_statuses(
+        tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src}
+    )
     assert got["/a"] != "protected"
     assert got["/api/:id?"] != "protected"
     assert _path_test("/api/:type?/:id?", "is", "/api") == UNKNOWN

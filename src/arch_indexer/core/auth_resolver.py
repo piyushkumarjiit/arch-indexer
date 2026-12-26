@@ -1927,7 +1927,9 @@ def resolve_guards(
             pool = [*states, *after.values()]
             drop = {f"c:{k}" for k in (hidden or set()) | (hono.guests if blind else set())}
             sure = {
-                k: v for k, v in pool[0].items() if k not in drop and all(o.get(k) == v for o in pool)
+                k: v
+                for k, v in pool[0].items()
+                if k not in drop and all(o.get(k) == v for o in pool)
             }
             maybe = {f"c:{k}" for k in hono.guests | (hidden or set())}.union(*pool)
             states = [{k: sure.get(k, UNKNOWN) for k in sorted(maybe)}]
