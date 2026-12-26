@@ -78,8 +78,7 @@ def test_settings_get_values_items(tmp_path: Path, extra: str, expected: str) ->
             "not_determined",
         ),
         (
-            f"{SETTINGS}\nif not DEBUG:\n"
-            '    REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"] = []\n',
+            f'{SETTINGS}\nif not DEBUG:\n    REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"] = []\n',
             "not_determined",
         ),
         (
@@ -184,8 +183,7 @@ def test_class_body_import_shadowing(tmp_path: Path, body: str, expected: str) -
         (
             {
                 "shop/reexport.py": (
-                    "from shop.views import Closed\n"
-                    "from shop.opened_views import *\n"
+                    "from shop.views import Closed\nfrom shop.opened_views import *\n"
                 ),
                 "shop/opened_views.py": (
                     "from rest_framework.permissions import AllowAny\n"
@@ -316,7 +314,7 @@ def test_writes_hook_mutation_in_method(tmp_path: Path) -> None:
 def test_safe_settings_explicit_unauthenticated_token_none(tmp_path: Path) -> None:
     files = dict(FILES)
     files["shop/settings.py"] = (
-        'REST_FRAMEWORK = {\n'
+        "REST_FRAMEWORK = {\n"
         '    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],\n'
         '    "UNAUTHENTICATED_TOKEN": None,\n'
         "}\n"
