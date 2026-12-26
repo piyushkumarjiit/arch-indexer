@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.auth_resolver import UNKNOWN, _path_test
 from arch_indexer.core.auth_status import resolve_route_auth_status
 from arch_indexer.indexer import run_index
 
@@ -215,6 +216,8 @@ api.get("/api/:id?", (c) => c.json({ ok: true }));
     got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
     assert got["/a"] != "protected"
     assert got["/api/:id?"] != "protected"
+    assert _path_test("/api/:type?/:id?", "is", "/api") == UNKNOWN
+    assert _path_test("/api/:type?/:id?", "startsWith", "/api/") == UNKNOWN
 
 
 def test_hono_parser_edge_cases_and_at_hono_incremental_widening(tmp_path: Path) -> None:

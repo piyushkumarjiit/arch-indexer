@@ -269,8 +269,8 @@ def _one_path_test(route: str, how: str, text: Any) -> Val:
         tests = {"is": route == text, "startsWith": route.startswith(text)}
         tests |= {"endsWith": route.endswith(text), "includes": text in route}
         return Val("lit", tests[how])
-    suffix = route[len(fixed) :]
-    if len(fixed) > 1 and fixed.endswith("/") and (suffix.startswith("*") or (suffix.endswith("?") and "/" not in suffix)):
+    first = route[len(fixed) :].split("/", 1)[0]
+    if len(fixed) > 1 and fixed.endswith("/") and (first.startswith("*") or first.endswith("?")):
         fixed = fixed[:-1]
     if how == "startsWith" and fixed.startswith(text):
         return Val("lit", True)
