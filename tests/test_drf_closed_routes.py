@@ -633,6 +633,38 @@ urlpatterns = [path("open_fn/", open_fn)]
         },
         "/open_fn/",
     ),
+    "UrlConfCachePage": (
+        {
+            "atk/urls.py": """
+from django.urls import path
+from django.views.decorators.cache import cache_page
+from atk.base import Base
+urlpatterns = [path("cached/", cache_page(60)(Base.as_view()))]
+""",
+        },
+        "/cached/",
+    ),
+    "UrlConfCustomWrapper": (
+        {
+            "atk/fn.py": """
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+def custom_wrapper(fn): return fn
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def closed_fn(request): return Response("in")
+""",
+            "atk/urls.py": """
+from django.urls import path
+from atk.fn import closed_fn, custom_wrapper
+urlpatterns = [path("wrapped/", custom_wrapper(closed_fn))]
+""",
+        },
+        "/wrapped/",
+    ),
 }
 REFUSED_SETTINGS = {
     "token_none": 'REST_FRAMEWORK["UNAUTHENTICATED_TOKEN"] = None\n',
@@ -680,3 +712,17 @@ def test_a_default_written_out_in_the_settings_keeps_the_label(tmp_path: Path, n
     files = {**FILES, "atk/settings.py": SETTINGS + REFUSED_SETTINGS[name]}
     _write(tmp_path / "repo", files)
     assert _index(tmp_path / "repo", tmp_path / "cache")["/Base/", "GET"][0] == "protected"
+
+
+def test_a_neutral_urlconf_wrapper_keeps_the_label(tmp_path: Path) -> None:
+    files = {
+        **FILES,
+        "atk/urls.py": """
+from django.urls import path
+from django.views.decorators.csrf import csrf_exempt
+from atk.base import Base
+urlpatterns = [path("csrf/", csrf_exempt(Base.as_view()))]
+""",
+    }
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/csrf/", "GET"][0] == "protected"

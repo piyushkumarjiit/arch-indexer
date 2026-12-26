@@ -2421,15 +2421,26 @@ class _Resolver:
         *,
         routed: bool = False,
         given: tuple[str, list[tuple[str, Node]]] = ("", []),
+        wrappers: list[Node] | tuple[Node, ...] = (),
     ) -> tuple[list[str], str | None]:
         """Permissions of a Django REST view that always refuse an anonymous caller."""
-        key = (*view, method, action, routed, given[0], *(f"{k}={v.text!r}" for k, v in given[1]))
+        key = (
+            *view,
+            method,
+            action,
+            routed,
+            given[0],
+            *(f"{k}={v.text!r}" for k, v in given[1]),
+            *(w.text for w in wrappers),
+        )
         if key not in self._drf_cache:
             facts = self.facts(view[0])
             if facts is None or facts.replaced(view[1]):
                 return [], None
             target = ResolvedTarget("function", None, view[0], facts.source_bytes, view[1])
-            self._drf_cache[key] = self.drf_reader().login(target, method, action, routed, given)
+            self._drf_cache[key] = self.drf_reader().login(
+                target, method, action, routed, given, wrappers
+            )
         return self._drf_cache[key]
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
@@ -3792,15 +3803,20 @@ def _drf_status(symbols: list[str], reason: str | None) -> dict[str, str | None]
     }
 
 
-def _as_view_call(node: Node, source_bytes: bytes) -> tuple[dict[str, str], list[tuple[str, Node]]]:
-    """The method-to-action map and the keyword arguments of the ``as_view()`` call in ``node``."""
+def _as_view_call(
+    node: Node, source_bytes: bytes
+) -> tuple[dict[str, str], list[tuple[str, Node]], list[Node]]:
+    """The method-to-action map, keyword arguments of ``as_view()``, and outer wrappers in ``node``."""
+    wrappers: list[Node] = []
     while node.type == "call" and _django_as_view_target(node, source_bytes) is None:
+        fn_node = node.child_by_field_name("function")
         inner = _nth_positional_arg(node, 0)
-        if inner is None:
-            return {}, []
+        if fn_node is None or inner is None:
+            return {}, [], wrappers
+        wrappers.append(fn_node)
         node = inner
     if node.type != "call":
-        return {}, []
+        return {}, [], wrappers
     actions: dict[str, str] = {}
     mapping = _nth_positional_arg(node, 0)
     for pair in mapping.named_children if mapping is not None else ():
@@ -3816,7 +3832,7 @@ def _as_view_call(node: Node, source_bytes: bytes) -> tuple[dict[str, str], list
             given.append((_get_node_text(name, source_bytes), value))
         elif a.type in {"dictionary_splat", "list_splat"}:
             given.append(("*", a))
-    return actions, given
+    return actions, given, wrappers
 
 
 def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
@@ -6245,7 +6261,7 @@ class PythonPlugin(LanguagePlugin):
                         if resolved_view is None:
                             continue
                         handler_name, handler_fqname, auth_symbols, methods = resolved_view
-                        actions_by_verb, given = _as_view_call(view_node, source_bytes)
+                        actions_by_verb, given, wrappers = _as_view_call(view_node, source_bytes)
                         view_key = tuple(handler_fqname.rsplit(".", 1))
                         names = re.findall(
                             r"[^\W\d][\w.]*",
@@ -6266,6 +6282,7 @@ class PythonPlugin(LanguagePlugin):
                                         m,
                                         actions_by_verb.get(m),
                                         given=(module_name, given),
+                                        wrappers=wrappers,
                                     )
                                 add_entrypoint(
                                     {
