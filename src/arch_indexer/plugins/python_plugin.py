@@ -44,7 +44,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.drf_permissions import DrfReader
-from arch_indexer.core.drf_views import PATCHES, Cls
+from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2319,7 +2319,7 @@ class _Resolver:
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
         self._drf: DrfReader | None = None
-        self._drf_cache: dict[tuple[str | bool | None, ...], tuple[list[str], str | None]] = {}
+        self._drf_cache: dict[tuple[str | None, ...], tuple[list[str], str | None]] = {}
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
         """Whether any module ``name`` is imported through may have replaced it."""
@@ -2414,22 +2414,16 @@ class _Resolver:
         return "", name
 
     def drf_login(
-        self,
-        view: tuple[str, str],
-        method: str,
-        action: str | None = None,
-        *,
-        routed: bool = False,
-        given: tuple[str, list[tuple[str, Node]]] = ("", []),
+        self, view: Cls, method: str, action: str | None = None, given: Given = ("", [])
     ) -> tuple[list[str], str | None]:
         """Permissions of a Django REST view that always refuse an anonymous caller."""
-        key = (*view, method, action, routed, given[0], *(f"{k}={v.text!r}" for k, v in given[1]))
+        key = (*view, method, action, given[0], *(f"{k}={v.text!r}" for k, v in given[1]))
         if key not in self._drf_cache:
             facts = self.facts(view[0])
             if facts is None or facts.replaced(view[1]):
                 return [], None
             target = ResolvedTarget("function", None, view[0], facts.source_bytes, view[1])
-            self._drf_cache[key] = self.drf_reader().login(target, method, action, routed, given)
+            self._drf_cache[key] = self.drf_reader().login(target, method, action, given)
         return self._drf_cache[key]
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
@@ -6237,13 +6231,11 @@ class PythonPlugin(LanguagePlugin):
                         if resolved_view is None:
                             continue
                         handler_name, handler_fqname, auth_symbols, methods = resolved_view
-                        given = _as_view_call(view_node, source_bytes)
                         view_key = tuple(handler_fqname.rsplit(".", 1))
-                        names = re.findall(
-                            r"[^\W\d][\w.]*",
-                            _get_node_text(view_node, source_bytes).replace(".as_view", ""),
-                        )
+                        given = _get_node_text(view_node, source_bytes)
+                        names = re.findall(r"[^\W\d][\w.]*", given.replace(".as_view", ""))
                         swapped = any(resolver.replaced(module_name, x) for x in names)
+                        args = module_name, _as_view_call(view_node, source_bytes)
                         seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
                             full_route = _join_route_paths(*prefixes, norm_route)
@@ -6253,11 +6245,7 @@ class PythonPlugin(LanguagePlugin):
                                 seen_paths.add((m, full_route))
                                 symbols, reason = auth_symbols, None
                                 if not (symbols or swapped):
-                                    symbols, reason = resolver.drf_login(
-                                        view_key,
-                                        m,
-                                        given=(module_name, given),
-                                    )
+                                    symbols, reason = resolver.drf_login(view_key, m, given=args)
                                 add_entrypoint(
                                     {
                                         "kind": "http",
@@ -6350,9 +6338,7 @@ class PythonPlugin(LanguagePlugin):
                         for sub_p, v, nm, fq, act in specs:
                             symbols, reason = [], None
                             if not resolver.replaced(module_name, vs_txt):
-                                symbols, reason = resolver.drf_login(
-                                    (vs_mod, vs_name), v, act, routed=True
-                                )
+                                symbols, reason = resolver.drf_login((vs_mod, vs_name), v, act)
                             add_entrypoint(
                                 {
                                     "kind": "http",

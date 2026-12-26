@@ -14,20 +14,17 @@ from arch_indexer.core.drf_views import (
     HOOKS,
     MUTATORS,
     PERMS,
+    RULES,
     VIEW_BASES,
     Cls,
     DrfViews,
+    Given,
     Items,
     unread,
 )
 
-# The keyword arguments of ``as_view()``, and the module they stand in.
-Given = tuple[str, list[tuple[str, Node]]]
 _API_VIEW = "rest_framework.decorators.api_view"
-_POLICY = {
-    "rest_framework.decorators.permission_classes": "permission_classes",
-    "rest_framework.decorators.authentication_classes": "authentication_classes",
-}
+_POLICY = {f"rest_framework.decorators.{rule}": rule for rule in RULES}
 # Methods that can swap ``has_permission``, or the whole object.
 _MAKERS = ("__init__", "__new__", "__init_subclass__", "__getattribute__")
 
@@ -140,11 +137,8 @@ class DrfReader(DrfViews):
         if _API_VIEW not in names:
             return None
         at, given = names.index(_API_VIEW), []
-        above = [
-            lib in _POLICY or not self.neutral(d, cls[0])
-            for lib, d in zip(names, decs, strict=True)
-        ]
-        if any(above[:at]) or "*" in self.writes(cls[0]) or cls[1] in self.patched:
+        fine = all(self.neutral(d, cls[0]) for d in decs[:at]) and not {*names[:at]} & {*_POLICY}
+        if not fine or "*" in self.writes(cls[0]) or cls[1] in self.patched:
             raise unread()
         for lib, d in zip(names[at + 1 :], decs[at + 1 :], strict=True):
             if (kind := _POLICY.get(lib)) and all(kind != g[1] for g in given):
@@ -182,20 +176,15 @@ class DrfReader(DrfViews):
         return cls, attrs
 
     def login(
-        self,
-        target: ResolvedTarget,
-        method: str,
-        action: str | None = None,
-        routed: bool = False,
-        given: Given = ("", []),
+        self, target: ResolvedTarget, method: str, action: str | None, given: Given
     ) -> tuple[list[str], str | None]:
         """Permissions that refuse a stranger, and why the answer is not known when it is not.
 
-        ``routed`` is a router's route, which applies the arguments of ``@action``. ``given``
-        holds the keyword arguments of ``as_view()``, any wrapper as ``()``, and their module.
+        ``action`` is the method that a router's route runs, with the arguments of ``@action``.
+        ``given`` has a wrapper around ``as_view()`` as ``()``.
         """
         try:
-            found = self.gather(target, method, action if routed else None, given)
+            found = self.gather(target, method, action, given)
         except _Exit:
             return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if found is None:

@@ -30,6 +30,7 @@ from arch_indexer.core.auth_resolver import (
 # A class: ``(module, name)`` in the project, or ``("", dotted name)`` in a library.
 Cls = tuple[str, str]
 Decorated = tuple[Node | None, list[Node]]
+Given = tuple[str, list[tuple[str, Node]]]  # the module and arguments of an ``as_view()`` call
 DRF = "rest_framework."
 PERMS = "rest_framework.permissions."
 RULES = {"permission_classes", "authentication_classes"}
@@ -58,30 +59,45 @@ _REPLACERS += ("__getattribute__", "__setattr__", "__new__", "__init_subclass__"
 # What else DRF calls before the permission check.
 _EARLY = ("__init__", "setup", "default_response_headers", "allowed_methods", "get_parsers")
 _EARLY += ("get_parser_context", "get_content_negotiator", "perform_content_negotiation")
-_EARLY += ("determine_version", "get_format_suffix", "get_renderers")
+_EARLY += ("determine_version", "get_format_suffix", "get_renderers", "get_renderer_context")
+_EARLY += ("get_exception_handler_context", "get_authenticate_header")
 HOOKS = {*_CHOOSERS, *_CHECKS, *_ANSWERS, *_REPLACERS, *_EARLY}
 _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_users_only"}
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
 MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
-_IDENTITY = {
-    "user", "_user", "auth", "_auth", "_authenticator", "authenticators",
-    "_force_auth_user", "_force_auth_token",
-}
-_REQUEST = {"request", "_request", "method", "action", "action_map"}
-_CREDENTIAL_MAPS = re.compile(
-    rf"(\.|^)(META|COOKIES|session|environ|__dict__|vars\(\w+\))(\.{MUTATORS})?$"
+_IDENTITY = {"user", "_user", "auth", "_auth", "_authenticator", "authenticators", "is_staff"}
+_IDENTITY |= {"is_active", "is_superuser", "is_authenticated", "is_anonymous"}
+_IDENTITY |= {"_force_auth_user", "_force_auth_token"}
+_REQUEST = {"request", "_request", "method", "action", "action_map", "accepted_renderer"}
+_CREDENTIAL_MAPS = re.compile(rf"(\.|^)(META|COOKIES|session|environ)(\.{MUTATORS})?$")
+# What leads on from the view or the request to something that decides who is let in.
+_LIVE = RULES | {"request", "_request", "user", "_user", "META", "COOKIES", "session", "environ"}
+_LIVE |= {"parser_context", "accepted_renderer", "__class__"}
+# Calls that sign a caller in or go round the names that ``tampers`` watches.
+_ODD_CALLS = re.compile(
+    r"^sys\.|(^|\.)(login|login_user|force_authenticate|setattr|exc_info|_getframe|currentframe"
+    r"|exec|eval|locals|globals|vars)$"
 )
-_SIGN_INS = {"login", "login_user", "force_authenticate"}
-_CALLERS = {"request", "self.request", "request._request", "self.request._request", "self"}
+_ODD_PARTS = re.compile(
+    r"self\.response$|(?!super\(.*\)\.__init__$).*\.(__(?!(name|class)__)\w+__|\w*_post_render\w+)$"
+)
+_PLAIN_GET = re.compile(rf"getattr\([^,]+,[\"'](?!({'|'.join(_LIVE)})[\"'])\w+[\"'][,)]")
+# Where a value is only looked at, and what may be read or set on an answer or a refusal.
+_TESTS = {"if_statement", "elif_clause", "not_operator", "comparison_operator", "interpolation"}
+_WRAPS = {"boolean_operator", "parenthesized_expression", "list_splat", "dictionary_splat"}
+_PARTS = {"status_code", "data", "headers", "content", "get", "items", "has_header", "set_cookie"}
+_PARTS |= {"delete_cookie", "csrf_exempt", "detail", "args", "get_codes", "get_full_details"}
+_LOOKS = re.compile(r"(logging\.\w+|isinstance|hasattr|str|repr|print|bool|len)$")
 HARMLESS = re.compile(
     r"(?!.*\blogin$)((django|rest_framework|drf_spectacular|logging)\..*"
-    r"|(getattr|hasattr|isinstance|type|str|repr|print|bool|id|len|super)$)"
+    r"|(getattr|hasattr|isinstance|str|repr|print|bool|id|len|super)$)"
 )
+# The parameter in which an override gets the refusal or the answer.
+_HOLDS = {"handle_exception": 1, "finalize_response": 2}
+_LIBRARY_ERROR = re.compile(r"(rest_framework|django)\..|[A-Z]\w*(Error|Exception)$")
 _ERROR_STATUS = re.compile(r"([\w.]*\.)?status(_code)?=([\w.]*\.)?(HTTP_)?[45]\d\d(_\w+)?$")
-_ERROR_ANSWER = re.compile(
-    r"([\w.]*\.)?HttpResponse(Forbidden|BadRequest|NotFound|Gone|ServerError)\("
-)
+_ERROR_ANSWER = re.compile(r"[\w.]*HttpResponse(Forbidden|BadRequest|NotFound|Gone|ServerError)\(")
 
 # What an exception handler may not hold: it can bind names, or run later.
 _ODD = re.compile(r"import_|lambda$|\w+_definition$|(global|nonlocal|match)_statement$")
@@ -143,8 +159,17 @@ def _targets(n: Node) -> list[Node]:
     return out
 
 
-def _binds(node: Node, names: set[str]) -> bool:
-    return any(_txt(t) in names for n in _walk(node) for t in _targets(n))
+def _around(n: Node) -> Node:
+    """What uses the value ``n``, past ``and``, ``or``, brackets and stars."""
+    up = n.parent or n
+    while up.type in _WRAPS and up.parent:
+        up = up.parent
+    return up
+
+
+def _params(fn: Node | None) -> list[str]:
+    ps = [p for p in _kids(_f(fn, "parameters")) if not p.type.endswith("_separator")]
+    return [re.split("[:=]", flat(p))[0] for p in ps]
 
 
 class DrfViews(PythonReader):
@@ -207,7 +232,7 @@ class DrfViews(PythonReader):
             return self.neutral(_kids(_f(d, "arguments"))[0], fp, writes)
         if lib == "django.views.decorators.cache.cache_page":
             return writes
-        return head in {"classmethod", "override"} or bool(
+        return head in {"classmethod", "staticmethod", "property", "override"} or bool(
             not mod and _NEUTRAL_DECORATORS.match(lib)
         )
 
@@ -341,106 +366,87 @@ class DrfViews(PythonReader):
             # A class between two of DRF's own can change what the first one seems to settle.
             if i > bases[0] or any(self.own(c, name) for name in _CHOOSERS):
                 return False
-            for name in _CHECKS + _ANSWERS:
+            for name in (*_CHECKS, *_ANSWERS, "__init__"):
                 if (node := self.own(c, name)) is None:
                     continue
-                decs = [_kids(d)[0] for d in _kids(node) if d.type == "decorator"]
-                fn = _f(node, "definition") or node
-                if (
-                    not all(self.neutral(d, c[0], writes) for d in decs)
-                    or fn.type != "function_definition"
-                ):
+                fn, decs = _f(node, "definition") or node, _kids(node)[:-1]
+                if fn != node and not all(self.neutral(_kids(d)[0], c[0], writes) for d in decs):
                     return False
-                ps = [p for p in _kids(_f(fn, "parameters")) if not p.type.endswith("_separator")]
-                if name == "as_view" and any("default" in p.type for p in ps):
-                    return False  # hands DRF a value that the route does not show
-                params = [re.split("[:=]", flat(p))[0] for p in ps]
-                if lazy(fn) or not self.hands_over(_kids(_f(fn, "body")), params, name, c):
+                if fn.type != "function_definition" or not self.hands_over(fn, name, c):
                     return False
-        return bool(bases) and not self.tampers(cls, (*_CHECKS, "dispatch", *_CHOOSERS, *_EARLY))
+        return bool(bases) and not self.tampers(cls, (*_CHOOSERS, *_CHECKS, *_ANSWERS, *_EARLY))
 
     @staticmethod
     def _super_calls(cls_name: str, name: str, node: Node) -> list[Node]:
         head = re.compile(rf"super\(({re.escape(cls_name)},(self|cls))?\)\.{name}$")
         return [n for n in _walk(node) if n.type == "call" and head.match(flat(_f(n, "function")))]
 
-    def hands_over(self, todo: list[Node], params: list[str], name: str, cls: Cls) -> bool:
-        """Whether the statements always call ``super().<name>()`` and pass its answer on."""
-        fp, names = cls[0], {p.strip("*") for p in params}
-        star = next((p.strip("*") for p in params[:3] if p.startswith("*")), None)
-        if name == "finalize_response" and len(params) < 3 and star is None:
+    def hands_over(self, fn: Node, name: str, cls: Cls) -> bool:
+        """Whether ``fn`` always calls ``super().<name>()`` with what it was given.
+
+        The refusal it gets and DRF's answer may only be looked at, and that answer returned.
+        """
+        fp, params, calls = cls[0], _params(fn), self._super_calls(cls[1], name, fn)
+        body, answers = _f(fn, "body") or fn, name in _ANSWERS
+        fixed = name in {"as_view", "__init__"}  # gets the rules that the route gives
+        preset = fixed and any("default" in p.type for p in _kids(_f(fn, "parameters")))
+        args = _f(calls[0], "arguments") if len(calls) == 1 else None
+        given = [re.sub(r"^(\w+)=\1$", r"\1", flat(a)) for a in _kids(args)]
+        same = given == params[1:] or name == "permission_denied"
+        if args is None or lazy(fn) or preset or not same:
             return False
-        for i, s in enumerate(todo):
-            if not self._super_calls(cls[1], name, s):
-                early = any(n.type == "return_statement" for n in _walk(s))
-                used = name == "as_view" and any(_txt(n) in names - {"cls"} for n in _walk(s))
-                if early or used or _binds(s, names):
-                    return False
-                if name == "finalize_response" and (
-                    any(_txt(n) == star for n in _walk(s))
-                    if star
-                    else not self.kept([s], params[2:3], fp)
-                ):
-                    return False
+        made = calls[0].parent or fn
+        into = _txt(_f(made, "left")) if made.type == "assignment" else ""
+        stmt = made.parent if into and made.parent else made
+        passes = stmt.type == "expression_statement" and (into.isidentifier() or not answers)
+        passes = passes or stmt.type == "return_statement"
+        at, errors = stmt.parent, []  # the ``except`` clauses, which may answer with errors only
+        while at and at != body:
+            if not answers or at.type not in {"block", "try_statement", "with_statement"}:
+                return False  # may be skipped, or the refusal swallowed
+            errors += [c for c in _kids(at) if c.type.startswith("except")]
+            at = at.parent
+        if not passes or not all(self._only_errors(c, fp, name) for c in errors):
+            return False
+        names, last = {p.strip("*") for p in params}, _HOLDS.get(name, 0)
+        held = {p.strip("*") for i, p in enumerate(params[: last + 1]) if i == last or p[0] == "*"}
+        held = (names - {"self", "cls"} if fixed else held if last else set()) | {into}
+        for n in _walk(body):
+            if any(c.start_byte <= n.start_byte < c.end_byte for c in [args, *errors]):
                 continue
-            if name in _ANSWERS and s.type in {"try_statement", "with_statement"}:
-                inner, after = _kids(_f(s, "body")), todo[i + 1 :]
-                for part in _kids(s):
-                    if part.type in {"except_clause", "except_group_clause"}:
-                        if not self._only_errors(part, fp):
-                            return False
-                    elif part.type == "finally_clause":
-                        if any(n.type == "return_statement" for n in _walk(part)):
-                            return False
-                        after = _kids(_kids(part)[-1]) + after
-                    elif part.type == "else_clause":
-                        after = _kids(_kids(part)[-1]) + after
-                    elif part.type == "with_clause" and _binds(part, names):
-                        return False
-                return self.hands_over([*inner, *after], params, name, cls)
-            value = (_kids(s) or [None])[0]
-            into = _f(value, "left") if value and value.type == "assignment" else None
-            call = self._bare(_f(value, "right") if into else value, fp)
-            if s.type not in {"expression_statement", "return_statement"} or not (
-                call and self._super_calls(cls[1], name, call)[:1] == [call]
-            ):
-                return False  # under an ``if``, or in a ``try`` that may swallow the refusal
-            given = [re.sub(r"^(\w+)=\1$", r"\1", flat(a)) for a in _kids(_f(call, "arguments"))]
-            if given != params[1:] and name != "permission_denied":
+            if n.type == "finally_clause" and any(r.type == "return_statement" for r in _walk(n)):
                 return False
-            if name not in _ANSWERS:
-                return True
-            if name == "finalize_response" and star and any(
-                _txt(n) == star for t in todo[i + 1 :] for n in _walk(t)
+            if n.type == "return_statement" and n != stmt:
+                late = n.start_byte > stmt.start_byte
+                if not late or answers and (not into or _txt((_kids(n) or [None])[0]) != into):
+                    return False
+            bound = {_txt(t) for t in _targets(n) if n != made}
+            bound |= set(re.findall(r"\w+", _txt(n))) if _ODD.match(n.type) else set()
+            # What ``handle_exception()`` catches leads back to the refusal.
+            if bound & {*names, into} or (n.type, name) == ("except_clause", "handle_exception"):
+                return False
+            if n.type != "identifier" or _txt(n) not in held or n == _f(made, "left"):
+                continue
+            if n not in {_f(n.parent, "attribute"), _f(n.parent, "name")} and (
+                fixed and _txt(n) != into or not self._only_read(n, fp)
             ):
                 return False
-            if s.type == "return_statement":  # a later one is reached when an ``except`` goes on
-                return not any(
-                    n.type == "return_statement" for t in todo[i + 1 :] for n in _walk(t)
-                )
-            return into is not None and self.kept(todo[i + 1 :], [_txt(into)], fp)
-        return False
+        return True
 
-    def _bare(self, value: Node | None, fp: str) -> Node | None:
-        """``x`` out of ``csrf_exempt(x)``."""
-        while value and value.type == "call" and self.neutral(_f(value, "function") or value, fp):
-            value = _kids(_f(value, "arguments"))[0]
-        return value
-
-    def _is_error(self, value: Node | None, fp: str) -> bool:
+    def _is_error(self, value: Node | None, fp: str, name: str = "") -> bool:
         """Whether an answer carries a 4xx or 5xx status, or comes from ``handle_exception()``."""
         if value is None or value.type != "call":
             return False
         if (head := flat(_f(value, "function"))) == "self.handle_exception":
-            return True
+            return name == "dispatch"
         if not re.match(r"(rest_framework\.response|django\.http)\.", self.cls_named(head, fp)[1]):
             return False  # a project's own class may drop the status
-        args = _kids(_f(value, "arguments"))
-        return bool(_ERROR_ANSWER.match(flat(value))) or any(
-            _ERROR_STATUS.match(flat(a)) for a in args
-        )
+        args = [flat(a) for a in _kids(_f(value, "arguments"))]
+        if given := [a for a in args if a.startswith(("status=", "*"))]:
+            return all(_ERROR_STATUS.match(a) for a in given)
+        return bool(_ERROR_ANSWER.match(flat(value))) and len(args) < 2
 
-    def _only_errors(self, clause: Node, fp: str) -> bool:
+    def _only_errors(self, clause: Node, fp: str, name: str) -> bool:
         """Whether an ``except`` clause answers with nothing but errors."""
         if _kids(_kids(clause)[-1])[-1].type not in {"return_statement", "raise_statement"}:
             return False  # what follows may return an answer from before the ``try``
@@ -449,116 +455,111 @@ class DrfViews(PythonReader):
             if value and value.type == "identifier" and before and _kids(before):
                 bound = _kids(before)[0]  # ``x = Response(status=500)`` right above ``return x``
                 value = _f(bound, "right") if _txt(_f(bound, "left")) == _txt(value) else None
-            if not self._is_error(value, fp):
+            if not self._is_error(value, fp, name):
                 return False
         return True
 
-    def kept(self, todo: list[Node], answer: list[str], fp: str) -> bool:
-        """Whether the statements return DRF's answer, if any, with the status it came with."""
-        for n in (n for s in todo for n in _walk(s)):
-            up = n.parent
-            if n.type == "return_statement":
-                value = self._bare((_kids(n) or [None])[0], fp)
-                if value is None or [_txt(value)] != answer:
-                    return False
-            if n.type != "identifier" or [_txt(n)] != answer or up is None:
-                continue
-            lent = up.type == "argument_list" and up.parent
-            if not (self.neutral(_f(lent, "function") or up, fp) if lent else self._only_read(n)):
-                return False
-        return True
+    def _only_read(self, n: Node, fp: str) -> bool:
+        """Whether the answer or refusal called ``n`` is only looked at, or changed harmlessly."""
+        up = _around(n)
+        if up.type == "attribute":
+            named = flat(up.parent) == f"{_txt(n)}.__class__.__name__"
+            return named or _txt(_f(up, "attribute")) in _PARTS
+        if up.type == "subscript" and up.parent:  # ``x["Header"] = ...``, but not ``f(args[0])``
+            used = up.parent.type == "comparison_operator" or up in _targets(up.parent)
+            return used and _f(up, "value") == n
+        if up.type == "argument_list":
+            head = flat(_f(up.parent, "function"))
+            mod, lib = self.cls_named(head, fp)
+            return not mod and bool(_LOOKS.match(head if lib == "?" else lib))
+        return up.type in _TESTS or up.type == "return_statement"
 
-    @staticmethod
-    def _only_read(n: Node) -> bool:
-        """Whether the answer called ``n`` is only looked at here, or given an error status."""
-        up = n.parent
-        if up and up.type == "attribute" and _f(up, "object") == n:
-            attr, setter = _txt(_f(up, "attribute")), up.parent
-            # ``x.status_code, y = 200, 1``
-            packed = setter and re.search("pattern|parenthes", setter.type)
-            if attr == "status_code" and setter and (packed or up in _targets(setter)):
-                return bool(_ERROR_STATUS.match(flat(setter)))
-            return not (attr.startswith("__") or "initkwargs" in attr or attr == "cls")
-        return up is not None and (
-            up.type in {"attribute", "return_statement", "comparison_operator"}
-            or up.type in {"if_statement", "not_operator", "interpolation"}
-            or (up.type == "subscript" and _f(up, "value") == n)
-            or (up.type == "keyword_argument" and _f(up, "name") == n)
-        )
+    def tampers(self, cls: Cls, names: tuple[str, ...], fine: re.Pattern[str] = HARMLESS) -> bool:
+        """Whether code around the check may change the caller, the view's rules or the answer.
 
-    def tampers(self, cls: Cls, names: tuple[str, ...]) -> bool:
-        """Whether code that runs before the check may change the caller or the view's rules.
-
-        Follows ``self.<method>()`` and the project's own functions.
+        Follows ``self.<method>()`` and the project's own functions. The view, the request and what
+        they lead to may be looked at and given to such code or to ``fine``, but get no other name.
         """
         order = [c for c in self.mro(cls) or [] if c[0]]
-
-        def bodies(name: str) -> list[tuple[Cls, Node]]:
-            defs = [(c, _f(s, "definition") or s) for c in order for s in self._body(c)]
-            return [(c, d) for c, d in defs if _txt(_f(d, "name")) == name]
-
-        todo: list[tuple[str, Node, bool, bool]] = []  # the last: may get the request
+        todo: list[tuple[str, Node, int, bool, int]] = []  # parameters that may be live, and end
         for name in names:
-            for c, d in bodies(name):
-                parts = _kids(_f(d, "body"))
-                if name in {"dispatch", "initial", "check_permissions"}:  # later code is too late
-                    at = [bool(self._super_calls(c[1], name, s)) for s in parts]
-                    if True in at:  # a ``try`` or ``with`` around the call is read as a whole
-                        end = at.index(True)
-                        parts = parts[
-                            : end + (parts[end].type in {"try_statement", "with_statement"})
-                        ]
-                todo += [(c[0], s, name in _CHOOSERS, True) for s in parts]
-        seen: set[tuple[str, int, bool, bool]] = set()
+            for c in order:
+                if node := self.own(c, name):
+                    calls = self._super_calls(c[1], name, node) if name in _CHECKS else []
+                    end = calls[0].end_byte if calls else node.end_byte  # later code is too late
+                    todo.append((c[0], node, 2, name in _CHOOSERS, end))
+        seen: set[tuple[str, int, int, bool]] = set()
         while todo:
-            fp, node, chooses, lent = todo.pop()
-            if (fp, node.id, chooses, lent) in seen:
+            fp, fn, live, chooses, end = todo.pop()
+            if (fp, fn.id, live, chooses) in seen:
                 continue
-            seen.add((fp, node.id, chooses, lent))
-            fn = node if node.type in {"function_definition", "class_definition"} else node.parent
-            fn = fn.parent if fn and fn.type == "block" else fn
-            given = [re.split("[:=]", flat(p))[0].strip("*") for p in _kids(_f(fn, "parameters"))]
-            callers = _CALLERS | set(given[: 99 * lent] if fn == node else given[:2])
-            errors = [n for n in _walk(fn or node) if n.type == "except_clause"]
-            caught = {_txt(_f(_kids(n)[0], "alias")) for n in errors} - callers
-            for n in _walk(fn or node):  # other names for the request
-                if n.type == "assignment" and flat(_f(n, "right")) in callers:
-                    callers.add(_txt(_f(n, "left")))
-                    caught -= callers
-            for n in _walk(node):
+            seen.add((fp, fn.id, live, chooses))
+            if fn.type == "decorated_definition":
+                if not all(self.neutral(_kids(d)[0], fp, True) for d in _kids(fn)[:-1]):
+                    return True
+                fn = _f(fn, "definition") or fn
+            watched = {"self", "cls", "request", *(p.strip("*") for p in _params(fn)[:live])}
+            nodes = [n for n in _walk(_f(fn, "body") or fn) if n.start_byte < end]
+            lent: set[int] = set()  # calls that get a watched value
+            for n in reversed(nodes):  # what is inside a call comes before the call
                 if self._changes_caller(n, chooses):
                     return True
-                if n.type == "attribute" and re.match(
-                    r"(self|cls)$|super\(", _txt(_f(n, "object"))
-                ):
-                    todo += [(c[0], d, chooses, True) for c, d in bodies(_txt(_f(n, "attribute")))]
-                if n.type != "call" or re.match(
-                    r"(self|cls)\.\w+$|super\(", head := flat(_f(n, "function"))
-                ):
-                    continue
-                sent = {  # ``[request]`` and ``request.__dict__`` count, ``request.path`` does not
-                    flat(x).split(".__")[0]
-                    for x in _walk(_f(n, "arguments") or n)
-                    if x.type in {"identifier", "attribute"}
-                    and not (x.parent and x.parent.type == "attribute")
-                }
-                target = self.cls_named(head, fp)
-                if target[0] and (d := self.definition(target)[0]):
-                    todo.append((target[0], d, chooses, bool(sent - caught)))
-                    continue
-                if sent & callers and not HARMLESS.match(head if target[1] == "?" else target[1]):
-                    return True  # code that is not read gets the request
+                if self._is_live(n, watched, chooses):
+                    up, part = _around(n), False
+                    if up.type == "subscript" and _f(up, "value") == n:
+                        part = not re.search(r"^\w+$|_context$", flat(n))  # not for ``args[0]``
+                        up = _around(up)
+                    up = up.parent if up.type == "keyword_argument" and up.parent else up
+                    if up.type == "argument_list" and up.parent and not part:
+                        lent.add(up.parent.id)
+                    elif not (part or up.type in {*_TESTS, "attribute"} or n in _targets(up)):
+                        return True
+                if n.type == "raise_statement" and _kids(n):
+                    head = flat(_f(_kids(n)[0], "function") or _kids(n)[0])
+                    mod, lib = self.cls_named(head, fp)
+                    if mod or not _LIBRARY_ERROR.match(head if lib == "?" else lib):
+                        return True  # DRF answers with the status that it carries
+                called = n.type == "call"
+                head = flat(_f(n, "function") if called else n)
+                if own := re.match(r"(?:self|cls|super\(.*\))\.(\w+)$", head):
+                    if own[1] == "__init__" and _txt(_f(fn, "name")) != own[1]:
+                        return True  # sets any attribute of the view
+                    for c in order if own[1] not in names else ():
+                        if (node := self.own(c, own[1])) and node.type.endswith("_definition"):
+                            todo.append((c[0], node, 99, chooses, node.end_byte))
+                        elif node and called:
+                            return True
+                elif called:
+                    target = self.cls_named(head, fp)
+                    d, decs = self.definition(target) if target[0] else (None, [])
+                    if d and (d.type == "function_definition" or n.id not in lent):
+                        if not all(self.neutral(x, target[0]) for x in decs):
+                            return True
+                        todo.append((target[0], d, 99 * (n.id in lent), chooses, d.end_byte))
+                    elif n.id in lent and not fine.match(head if target[1] == "?" else target[1]):
+                        return True  # code that is not read gets the request
         return False
 
-    def _body(self, cls: Cls) -> list[Node]:
-        return _kids(_f(self.definition(cls)[0], "body"))
+    @staticmethod
+    def _is_live(n: Node, watched: set[str], chooses: bool) -> bool:
+        """Whether ``n`` is the whole name of the view, the request or what they lead to."""
+        up = n.parent
+        if n.type not in {"identifier", "attribute"} or up is None or up.type == "attribute":
+            return False
+        root, *more = flat(n).split(".")
+        named = up.type == "keyword_argument" and _f(up, "name") == n
+        live = _LIVE - RULES if chooses else _LIVE
+        return root in watched and set(more) <= live and not named and "param" not in up.type
 
     @staticmethod
     def _changes_caller(n: Node, chooses: bool) -> bool:
         if n.type == "call":
             head = flat(_f(n, "function"))
             held = _CREDENTIAL_MAPS.search(head)
-            return head.rpartition(".")[2] in _SIGN_INS or bool(held and held[3])
+            odd = _ODD_CALLS.search(head) or (head == "getattr" and not _PLAIN_GET.match(flat(n)))
+            return bool(odd or (held and held[3]))
+        if n.type == "attribute":
+            return bool(_ODD_PARTS.match(flat(n)))
         for t in _targets(n):
             if t.type == "subscript" and _CREDENTIAL_MAPS.search(flat(_f(t, "value"))):
                 return True
@@ -566,9 +567,9 @@ class DrfViews(PythonReader):
             value = _txt(_f(n, "right"))
             if name in HOOKS or name == "__class__" or (name in RULES and not chooses):
                 return True
-            if name in _REQUEST and value != name:
-                return True
-            if name in _IDENTITY and obj != "self" and value != "None":
+            opens = name == "status_code" and not _ERROR_STATUS.match(flat(n))
+            foreign = name in _IDENTITY and obj != "self" and value != "None"
+            if opens or foreign or (name in _REQUEST and value != name):
                 return True
         return False
 
@@ -683,36 +684,47 @@ class DrfViews(PythonReader):
             return False
         exc = re.split("[:=]", flat((_kids(_f(node, "parameters")) or [None])[0]))[0]
         sets: dict[str, list[Node]] = {}
+        live = {p.strip("*") for p in _params(node)} - {
+            exc
+        }  # what leads to the view and the request
         for n in nodes:
             for t in _targets(n):
                 sets.setdefault(flat(t), []).append(n)
+                live |= {flat(t)} if live & {*re.findall(r"\w+", _txt(n))} else set()
 
         def is_answer(v: Node | None) -> bool:
             """Whether ``v`` is an error, DRF's own answer, or nothing, which DRF raises again."""
             if v is None or v.type != "call":
                 return v is None or v.type == "none" or _txt(v) in held
             fn, first = flat(_f(v, "function")), _kids(_f(v, "arguments"))[:1]
-            late = all(n.start_byte > v.start_byte for n in sets.get(exc, []))
+            late = all(n.start_byte >= v.start_byte for n in [*sets.get(exc, []), *lends])
             asks = late and fn not in sets and [flat(a) for a in first] == [exc]
-            return self._is_error(v, cls[0]) or (
-                asks and self.cls_named(fn, cls[0])[1] in _EXC_HANDLERS
-            )
+            asks = asks and self.cls_named(fn, cls[0])[1] in _EXC_HANDLERS
+            return asks or self._is_error(v, cls[0])
 
         def binds_answer(n: Node, name: str) -> bool:
             whole = n.type == "assignment" and flat(_f(n, "left")) == name
             return whole and is_answer(_f(n, "right"))
 
+        uses = [n for n in _walk(_f(node, "body")) if n.type == "identifier" and _txt(n) == exc]
+        lends = [n for n in uses if not self._only_read(n, cls[0])]
         held = {x for x in sets if x.isidentifier()}
         while bad := {x for x in held if not all(binds_answer(n, x) for n in sets[x])}:
             held -= bad
         for n in nodes:
-            rule = [t for t in _targets(n) if re.search(r"\.(status_code|__\w+__)$", flat(t))]
-            if rule and not _ERROR_STATUS.match(flat(n)):
+            if n.type == "call" and (live - held) & {*re.findall(r"\w+", _txt(n))}:
+                head = flat(_f(n, "function"))
+                root, lib = head.split(".")[0], self.cls_named(head, cls[0])[1].replace("?", head)
+                log = _txt(self.definition(self.cls_named(root, cls[0]))[0])
+                known = lib in _EXC_HANDLERS or root in held or log.startswith("logging.getLogger(")
+                if not (known or HARMLESS.match(lib) or re.search(r"\.(get|items)$", head)):
+                    return False  # code that is not read gets the view
+            sets_rule = re.compile(rf"\.(status_code|{_RN}|__\w+__)$").search
+            if any(sets_rule(flat(t)) for t in _targets(n)) and not _ERROR_STATUS.match(flat(n)):
                 return False
-            up = n.parent
-            if n.type != "identifier" or _txt(n) not in held or up is None or self._only_read(n):
-                continue
-            if up.type != "assignment" or flat(_f(up, "left")) not in held:
+            up, answer = n.parent, n.type == "identifier" and _txt(n) in held
+            used = up if answer and up and not self._only_read(n, cls[0]) else None
+            if used and (used.type != "assignment" or flat(_f(used, "left")) not in held):
                 return False
         returns = [n for n in nodes if n.type == "return_statement"]
         return bool(returns) and all(is_answer((_kids(r) or [None])[0]) for r in returns)
