@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -996,7 +996,9 @@ _PY_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+([\w.]+\s+import\s+(?:\([^)]*\)|.*))|import\s+(.+))", re.MULTILINE
 )
 # A route in a file without any of these cannot depend on another file's guards.
-_ROUTE_MARKER_RE = re.compile(r"^\s*@|urlpatterns|add_url_rule", re.MULTILINE)
+_ROUTE_MARKER_RE = re.compile(
+    r"^\s*@|urlpatterns|add_url_rule|before_(?:app_)?request", re.MULTILINE
+)
 _DJANGO_REFUSALS = {"HttpResponseNotAllowed", "HttpResponseBadRequest", "HttpResponseNotFound"}
 _DJANGO_AUTH_MIXINS = frozenset(
     {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
@@ -1398,16 +1400,24 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
     return False
 
 
-_SESSION_WRITE_RE = re.compile(
-    r"\bsession(?:\[([^\]]+)\]\s*(?:=(?!=)|\|=)|\.setdefault\(\s*([^,)]+)|\.(update)\(|\s*(\|)=)"
+_SESSION_WRITE_SUFFIX = (
+    r"(?:\[([^\]]+)\]\s*(?:=(?!=)|\|=)|\.setdefault\(\s*([^,)]+)|\.(update)\(|\s*(\|)=)"
 )
+_SESSION_WRITE_RE = re.compile(rf"\bsession{_SESSION_WRITE_SUFFIX}")
 
 
-def _session_writes(body: str) -> set[str]:
+def _session_writes(body: str, names: Collection[str] = ("session",)) -> set[str]:
     """Session keys written in ``body``; ``*`` when a key cannot be read."""
+    pat = (
+        _SESSION_WRITE_RE
+        if set(names) == {"session"}
+        else re.compile(
+            rf"\b(?:{'|'.join(re.escape(n) for n in sorted(names))}){_SESSION_WRITE_SUFFIX}"
+        )
+    )
     return {
         m[1] if (m := re.fullmatch(r"""["'](\w+)["']""", (s or d).strip())) and not any(b) else "*"
-        for s, d, *b in _SESSION_WRITE_RE.findall(body)
+        for s, d, *b in pat.findall(body)
     }
 
 
@@ -2381,14 +2391,29 @@ class _Resolver:
         todo, seen = [(target.file_path or module, target.symbol or hook)], set()
         while todo:
             mod, name = todo.pop()
-            if name and (mod, name) not in seen and len(seen) <= 50 and (facts := self.facts(mod)):
-                seen.add((mod, name))
-                root = self.parser.parse(facts.source_bytes).root_node
-                body = _fn_text(root, facts.source_bytes, name)
-                keys |= _session_writes(body)
-                for callee in set(re.findall(r"([\w.]+)\s*\(", body)):
-                    if (t := self.resolve(mod, callee)) and t[0] == "internal":
-                        todo.append((t[1], t[2]))
+            if not name or (mod, name) in seen:
+                continue
+            if len(seen) >= 50 or (facts := self.facts(mod)) is None:
+                return keys | {"*"}
+            seen.add((mod, name))
+            root = self.parser.parse(facts.source_bytes).root_node
+            body = _fn_text(root, facts.source_bytes, name)
+            if not body:
+                return keys | {"*"}
+            session_names = {"session"} | {
+                k
+                for k in facts.bindings
+                if (t := self.resolve(mod, k)) and t[:2] == ("external", "flask.session")
+            }
+            keys |= _session_writes(body, session_names)
+            for callee, call_args in set(re.findall(r"([\w.]+)\s*\(([^)]*)\)", body)):
+                if (t := self.resolve(mod, callee)) and t[0] == "internal":
+                    if any(
+                        re.search(rf"(?<![.\w]){re.escape(s)}(?![.\w])", call_args)
+                        for s in session_names
+                    ):
+                        return keys | {"*"}
+                    todo.append((t[1], t[2]))
         return keys
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:

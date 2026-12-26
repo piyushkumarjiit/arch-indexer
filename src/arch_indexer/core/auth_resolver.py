@@ -821,7 +821,8 @@ class TypeScriptReader:
 # Session keys that name the signed-in account, or say that someone signed in.
 _PY_SESSION = re.compile(
     r"session\.(id|user_id|_auth_user_id|user|username|userid|logged_in|loggedin"
-    r"|authenticated|is_admin|admin|admin_logged_in)$"
+    r"|authenticated|is_admin|admin|admin_logged_in)$",
+    re.I,
 )
 _PY_IDENTITY = re.compile(
     rf"(user|authorization|META\.HTTP_(AUTHORIZATION|X_API_KEY)|{_PY_SESSION.pattern})$", re.I
@@ -928,12 +929,14 @@ class PythonReader(TypeScriptReader):
                 raw = target.source or b""
                 if fp not in self.trees:
                     self.trees[fp] = Parser(Language(tspython.language())).parse(raw).root_node
-                for n in _walk(self.trees[fp]):
-                    if n.type == "function_definition" and _txt(_f(n, "name")) == target.symbol:
-                        self.invoke(Val("fn", (n, self.env, fp)), [])
-                        break
-                else:
+                matches = [
+                    n
+                    for n in _walk(self.trees[fp])
+                    if n.type == "function_definition" and _txt(_f(n, "name")) == target.symbol
+                ]
+                if len(matches) != 1:
                     return "unresolved"
+                self.invoke(Val("fn", (matches[0], self.env, fp)), [])
             except _Exit as left:
                 if left.args[0] == "unresolved":
                     return "unresolved"

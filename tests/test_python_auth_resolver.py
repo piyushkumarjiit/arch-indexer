@@ -2653,3 +2653,176 @@ def test_pr6a2_incremental_hook_add_edit_remove_matches_full(tmp_path: Path) -> 
     (repo / "hooks.py").write_text("def noop():\n    pass\n")
     run_index(repo, offline=True, tier2_only=True, cache_dir=cache)
     assert _status(cache) == AUTH_STATUS_PROTECTED
+
+
+@pytest.mark.parametrize(
+    ("case_id", "files"),
+    [
+        (
+            "uppercase_session_key_hook_cancel",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    "@app.before_request\n"
+                    "def h():\n"
+                    '    session["USER_ID"] = "anon"\n'
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "USER_ID" not in session:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+        (
+            "duplicate_hook_fn_name",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    "def h():\n"
+                    "    pass\n"
+                    "def register():\n"
+                    "    @app.before_request\n"
+                    "    def h():\n"
+                    '        session["user_id"] = "anon"\n'
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in session:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+        (
+            "fallback_session_alias",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session as sess\n"
+                    "app = Flask(__name__)\n"
+                    "@app.before_request\n"
+                    "def h():\n"
+                    "    x = 0\n"
+                    "    x += 1\n"
+                    '    sess["user_id"] = "anon"\n'
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in sess:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+        (
+            "fallback_helper_passes_session",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    "def _set(s):\n"
+                    "    x = 0\n"
+                    "    x += 1\n"
+                    '    s["user_id"] = "anon"\n'
+                    "@app.before_request\n"
+                    "def h():\n"
+                    "    _set(session)\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in session:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+        (
+            "fallback_walk_cap",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    + "\n".join(
+                        f"def _f{i}():\n    _f{i + 1}()" for i in range(55)
+                    )
+                    + '\ndef _f55():\n    x = 0\n    x += 1\n    session["user_id"] = "anon"\n'
+                    "@app.before_request\n"
+                    "def h():\n"
+                    "    _f0()\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in session:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+    ],
+)
+def test_pr6a2_hook_review_regressions(
+    tmp_path: Path, case_id: str, files: dict[str, str]
+) -> None:
+    """Regressions for case-insensitive session keys, duplicate hook names, and fallback."""
+    eps = _index_repo(tmp_path, files)
+    assert resolve_route_auth_status(_ep(eps, "/x")) != AUTH_STATUS_PROTECTED, case_id
+
+
+def test_pr6a2_incremental_imperative_hook_helper_edit(tmp_path: Path) -> None:
+    """Editing a helper imported by an imperative before_request file updates guarded routes."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0.1.0"\n')
+    (repo / "app.py").write_text(
+        "from functools import wraps\n"
+        "from flask import Flask, abort, session\n"
+        "app = Flask(__name__)\n"
+        "def guard(f):\n"
+        "    @wraps(f)\n"
+        "    def inner(*args, **kwargs):\n"
+        '        if "user_id" not in session:\n'
+        "            abort(401)\n"
+        "        return f(*args, **kwargs)\n"
+        "    return inner\n"
+        '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+    )
+    (repo / "helper.py").write_text("def set_session():\n    pass\n")
+    (repo / "hooks.py").write_text(
+        "import helper\nfrom app import app\napp.before_request(helper.set_session)\n"
+    )
+
+    def _status() -> str | None:
+        paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+        with IndexStore(paths.index_db) as store:
+            row = store.conn.execute(
+                "SELECT auth_status FROM entrypoints WHERE route_or_trigger = '/x'"
+            ).fetchone()
+        return row[0] if row else None
+
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache)
+    assert _status() == AUTH_STATUS_PROTECTED
+
+    (repo / "helper.py").write_text(
+        'from flask import session\ndef set_session():\n    session["user_id"] = "anon"\n'
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache)
+    assert _status() != AUTH_STATUS_PROTECTED
