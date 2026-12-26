@@ -268,3 +268,48 @@ def test_writes_non_direct_self_mutation(tmp_path: Path, method_body: str) -> No
     )
     _write(tmp_path / "repo", files)
     assert _index(tmp_path / "repo", tmp_path / "cache")["/MutatedInMethod/", "GET"][0] == "not_determined"
+
+
+@pytest.mark.parametrize(
+    "patch_line",
+    [
+        "del views.Closed.permission_classes\n",
+        "views.Closed.permission_classes *= 0\n",
+    ],
+    ids=["cross_module_del", "cross_module_imul"],
+)
+def test_cross_module_del_and_imul_patches(tmp_path: Path, patch_line: str) -> None:
+    files = dict(FILES)
+    files["shop/urls.py"] += f"\n{patch_line}"
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/Closed/", "GET"][0] == "not_determined"
+
+
+def test_writes_hook_mutation_in_method(tmp_path: Path) -> None:
+    files = dict(FILES)
+    files["shop/views.py"] += (
+        "\nclass HookMutatedInMethod(Base):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request):\n"
+        "        return Response({})\n"
+        "    @classmethod\n"
+        "    def weaken(cls):\n"
+        "        cls.check_permissions = lambda self, r: None\n"
+    )
+    files["shop/urls.py"] += (
+        "\nurlpatterns.append(path('HookMutated/', views.HookMutatedInMethod.as_view()))\n"
+    )
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/HookMutated/", "GET"][0] == "not_determined"
+
+
+def test_safe_settings_explicit_unauthenticated_token_none(tmp_path: Path) -> None:
+    files = dict(FILES)
+    files["shop/settings.py"] = (
+        'REST_FRAMEWORK = {\n'
+        '    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],\n'
+        '    "UNAUTHENTICATED_TOKEN": None,\n'
+        "}\n"
+    )
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/Default/", "GET"][0] == "protected"
