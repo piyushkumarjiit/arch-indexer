@@ -269,6 +269,9 @@ def _one_path_test(route: str, how: str, text: Any) -> Val:
         tests = {"is": route == text, "startsWith": route.startswith(text)}
         tests |= {"endsWith": route.endswith(text), "includes": text in route}
         return Val("lit", tests[how])
+    suffix = route[len(fixed) :]
+    if len(fixed) > 1 and fixed.endswith("/") and (suffix.startswith("*") or (suffix.endswith("?") and "/" not in suffix)):
+        fixed = fixed[:-1]
     if how == "startsWith" and fixed.startswith(text):
         return Val("lit", True)
     if how in {"is", "startsWith"} and not (text.startswith(fixed) or fixed.startswith(text)):
@@ -623,7 +626,7 @@ class TypeScriptReader:
             return Val("resp", login)
         if prop == "get" and given:
             return self.member(Val("c", "var"), given)
-        if prop == "set" and given:
+        if prop == "set" and given and len(args) > 1:
             self.env.maps[-1][f"c:{given}"] = args[1]
         elif prop == "status":
             self.code = given
@@ -1841,30 +1844,31 @@ def _stored(code: Node) -> set[str]:
 
 def _run_guard(
     g: GuardRef, ctx: _ResolveContext, reader: TypeScriptReader | None
-) -> tuple[set[str], bool, bool, set[str] | None]:
-    """One guard: its outcomes, whether it reads identity or is a stub, and what it may store.
+) -> tuple[set[str], bool, bool, set[str] | None, bool]:
+    """One guard: its outcomes, whether it reads identity or is a stub, what it may store, and
+    whether its source was unreadable.
 
-    The last is None for a guard we read in full, else the keys its own code may set.
+    The fourth is None for a guard we read in full, else the keys its own code may set.
     """
     target = ctx.resolve_name(g.name, g.file_path)
     if target is None:
-        return {"unresolved"}, False, False, set()
+        return {"unresolved"}, False, False, set(), True
     if target.file_path:
         ctx.files_read.append(target.file_path)
     if target.kind == "library" and g.call_text is None:
         out = _library_outcome(target.library_name or "", target.options)
-        return {"continue" if out == "ignored" else out}, out != "ignored", False, None
+        return {"continue" if out == "ignored" else out}, out != "ignored", False, None, False
     if target.kind not in {"function", "library"}:
-        return {"unresolved"}, False, False, set()
+        return {"unresolved"}, False, False, set(), True
     fn_t = replace(target, symbol=target.symbol or g.name)
     outs, reads = (reader or TypeScriptReader()).analyze_function(fn_t, g, ctx, 0)
     ours = target.kind == "function" or target.symbol in SAME_FUNCTION
     stub = outs == ["stopped_non_auth"] and target.kind == "function" and _is_stub(fn_t)
     if not ours or "unresolved" not in outs:
-        return set(outs), reads, stub, None
+        return set(outs), reads, stub, None, False
     code = _ts_decl(target.file_path or "a.ts", target.source or b"", fn_t.symbol or "")
     code = code or _root("a.ts", g.call_text or target.source or b"")
-    return set(outs), reads, stub, _stored(code)
+    return set(outs), reads, stub, _stored(code), False
 
 
 @dataclass
@@ -1895,6 +1899,7 @@ def resolve_guards(
         outs: set[str] = set()
         reads = False
         hidden: set[str] | None = None
+        blind = False
         after: dict[str, dict[str, Val]] = {}
         for given in states:
             # The answers about the path are all a guard learns from the route: same answers,
@@ -1911,6 +1916,7 @@ def resolve_guards(
             outs |= got[0]
             reads |= got[1]
             hidden = hidden if got[3] is None else (hidden or set()) | got[3]
+            blind |= got[4]
             after |= left
             files += read
             if got[2]:
@@ -1919,7 +1925,10 @@ def resolve_guards(
             # We cannot see all it stored: keep what is certain, and any guest value found in
             # the project is possible.
             pool = [*states, *after.values()]
-            sure = {k: v for k, v in pool[0].items() if all(o.get(k) == v for o in pool)}
+            drop = {f"c:{k}" for k in (hidden or set()) | (hono.guests if blind else set())}
+            sure = {
+                k: v for k, v in pool[0].items() if k not in drop and all(o.get(k) == v for o in pool)
+            }
             maybe = {f"c:{k}" for k in hono.guests | (hidden or set())}.union(*pool)
             states = [{k: sure.get(k, UNKNOWN) for k in sorted(maybe)}]
         elif after:

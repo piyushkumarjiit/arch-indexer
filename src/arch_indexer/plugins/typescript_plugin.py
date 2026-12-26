@@ -4090,7 +4090,7 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
     if mode != "path":
         if route.startswith(prefix) if mode == "any" else route == prefix:
             return True
-        return None if re.search(r"[:*?(]", route) else False
+        return None if re.search(r"[:*?(]", route) or re.search(r"[:*?(]", prefix) else False
     want = [p for p in prefix.removesuffix("/*").split("/") if p and prefix != "*"]
     have = [p for p in route.split("/") if p]
     for i, w in enumerate(want):
@@ -4099,7 +4099,7 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
         if i >= len(have) or (not w.startswith(":") and w != have[i]):
             return False
     if prefix.endswith("/*") and not (len(have) > len(want) or route.endswith("/")):
-        return None if re.search(r"[:*?(]", route) else False
+        return None if re.search(r"[:*?(]", route) or re.search(r"[:*?(]", prefix) else False
     return True
 
 
@@ -4113,11 +4113,11 @@ def _apply_express_login(
     refs: list[GuardRef] = []
     for key, spot, path in reversed(chain):
         refs += layers.guards(key, spot, path, names)
-    if chain[-1][0] not in layers.apps:
-        # Hono: whatever runs first in an app we did not see created may store a user.
+    top, _, full = chain[-1]
+    if top not in layers.apps or (layers.hono and top in layers.mounted):
+        # Hono: whatever runs first in an app we did not see created or mounted may store a user.
         at = 0 if layers.hono else len(refs)
         refs.insert(at, GuardRef("?", ep["file_path"]))
-    top, _, full = chain[-1]
     unsure = layers.loose or top in layers.mounted or top not in layers.apps
     route = None if unsure else full
     refs += ep.pop("_express_guards", [])
@@ -4277,7 +4277,8 @@ class _HonoApps:
                 break
             if _get_node_text(fn.child_by_field_name("property"), src) == "basePath":
                 args = _arg_nodes(n.child_by_field_name("arguments"))
-                base = _normalize_route_path(_literal_path(args[0], src) or "?", base)
+                if args:
+                    base = _normalize_route_path(_literal_path(args[0], src) or "?", base)
             n = fn.child_by_field_name("object")
         if n is None:
             return None
@@ -4286,7 +4287,9 @@ class _HonoApps:
             fn = n.parent
             while fn is not None:  # an app given to a function: which one is not known
                 params = (
-                    fn.child_by_field_name("parameters") if fn.type in _FN_SCOPE_TYPES else None
+                    (fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter"))
+                    if fn.type in _FN_SCOPE_TYPES
+                    else None
                 )
                 if params and any(_get_node_text(i, src) == name for i in _walk(params)):
                     name = f"{name}@{fn.start_byte}"
@@ -4706,7 +4709,14 @@ class TypeScriptPlugin(LanguagePlugin):
         widened = set(changed_rels)
         if changed_express or changed_login:
             widened |= importers
-            widened |= {rel for rel in path_by_rel if _HONO_MODULE_MARKER.search(_read(rel))}
+            hono_files = {
+                rel
+                for rel in path_by_rel
+                if _HONO_MODULE_MARKER.search(_read(rel)) or b"@hono/" in _read(rel)
+            }
+            widened |= hono_files
+            if hono_files:
+                widened |= {rel for rel in path_by_rel if b".set(" in _read(rel)}
         for rel in path_by_rel:
             data = _read(rel)
             if (
@@ -5578,7 +5588,7 @@ class TypeScriptPlugin(LanguagePlugin):
 
         hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
         sources = [src for _rel, _mod, src, _tree in parsed_files]
-        uses_hono = any(map(_HONO_MODULE_MARKER.search, sources))
+        uses_hono = any(_HONO_MODULE_MARKER.search(s) or b"@hono/" in s for s in sources)
         for rel_path, _mod, source_bytes, tree in parsed_files if uses_hono else ():
             named = _HONO_MODULE_MARKER.search(source_bytes) or b"@hono/" in source_bytes
             hono.collect(tree.root_node, rel_path, source_bytes, guard_names, bool(named))

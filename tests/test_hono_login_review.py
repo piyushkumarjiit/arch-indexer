@@ -105,3 +105,146 @@ def test_a_real_refusal_is_protected(tmp_path: Path, case: str) -> None:
 def test_the_status_is_not_read_from_the_body(tmp_path: Path) -> None:
     guard = "const s = await getServerSession(); if (!s) return c.json({ status: 401 });"
     assert _status(tmp_path, guard) != "protected"
+
+
+def _index_statuses(tmp_path: Path, files: dict[str, str]) -> dict[str, str]:
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    cache = tmp_path.parent / f"{tmp_path.name}.cache"
+    run_index(tmp_path, offline=True, tier2_only=True, cache_dir=cache)
+    con = sqlite3.connect(RepoCachePaths.from_repo(tmp_path, cache_dir_override=cache).index_db)
+    con.row_factory = sqlite3.Row
+    return {
+        str(r["route_or_trigger"]): str(resolve_route_auth_status(dict(r)))
+        for r in con.execute("SELECT * FROM entrypoints WHERE kind = 'http'")
+    }
+
+
+def test_unreadable_and_conditional_guards_invalidate_prior_context_keys(tmp_path: Path) -> None:
+    src = HEAD + """
+const loadUser = async (c: any, next: any) => {
+  const s = await getServerSession();
+  c.set("user", s?.user ?? null);
+  await next();
+};
+const needUser = async (c: any, next: any) => {
+  if (!c.get("user")) return c.text("no", 401);
+  await next();
+};
+const guest = async (c: any, next: any) => {
+  c.set("user", { id: "guest" });
+  await next();
+};
+const unreadable = async (c: any, next: any) => {
+  switch (c.req.header("x-mode")) {
+    case "guest": c.set("user", { id: "guest" }); break;
+  }
+  await next();
+};
+const app1 = new Hono();
+app1.use("*", loadUser);
+app1.use("*", unreadable);
+app1.use("*", needUser);
+app1.get("/switch-guest", (c) => c.json({ ok: true }));
+
+const app2 = new Hono();
+app2.use("*", loadUser);
+if (process.env.DEMO) { app2.use("*", guest); }
+app2.use("*", needUser);
+app2.get("/cond-guest", (c) => c.json({ ok: true }));
+"""
+    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    assert got["/switch-guest"] != "protected"
+    assert got["/cond-guest"] != "protected"
+
+
+def test_multi_mounted_sub_app_and_exact_param_use_are_not_protected(tmp_path: Path) -> None:
+    src = HEAD + """
+const guest = async (c: any, next: any) => {
+  c.set("user", { id: "guest" });
+  await next();
+};
+const need = async (c: any, next: any) => {
+  if (!c.get("user")) return c.text("no", 401);
+  await next();
+};
+const sub = new Hono();
+sub.get("/data", need, (c) => c.json({ ok: true }));
+
+const open = new Hono();
+open.use("*", guest);
+open.route("/o", sub);
+
+const closed = new Hono();
+closed.route("/p", sub);
+
+const paramApp = new Hono();
+paramApp.use("/:id", guest);
+paramApp.use("*", need);
+paramApp.get("/x", (c) => c.json({ ok: true }));
+"""
+    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    data_routes = [k for k in got if k.endswith("/data")]
+    assert data_routes
+    assert all(got[k] != "protected" for k in data_routes)
+    assert got["/x"] != "protected"
+
+
+def test_optional_slash_and_segment_path_exempt_checks(tmp_path: Path) -> None:
+    src = HEAD + """
+const guard1 = async (c: any, next: any) => {
+  if (c.req.path === "/a") return next();
+  if (!(await getServerSession())) return c.text("no", 401);
+  await next();
+};
+const guard2 = async (c: any, next: any) => {
+  if (!c.req.path.startsWith("/api/")) return next();
+  if (!(await getServerSession())) return c.text("no", 401);
+  await next();
+};
+const app = new Hono({ strict: false });
+app.use("*", guard1);
+app.get("/a/", (c) => c.json({ ok: true }));
+
+const api = new Hono();
+api.use("*", guard2);
+api.get("/api/:id?", (c) => c.json({ ok: true }));
+"""
+    got = _index_statuses(tmp_path, {"package.json": '{"dependencies":{"hono":"4.0.0"}}', "src/app.ts": src})
+    assert got["/a"] != "protected"
+    assert got["/api/:id?"] != "protected"
+
+
+def test_hono_parser_edge_cases_and_at_hono_incremental_widening(tmp_path: Path) -> None:
+    helper = 'export const setGuest = (c: any) => { c.set("user", { id: "guest" }); };\n'
+    app_src = """import { OpenAPIHono } from "@hono/zod-openapi";
+import { setGuest } from "./guest";
+const app = new OpenAPIHono();
+const registerBare = app => {
+  app.use("*", async (c: any, next: any) => {
+    if (!c.req.header("authorization")) return c.text("no", 401);
+    await next();
+  });
+};
+app.use("*", async (c: any, next: any) => { c.set("k"); setGuest(c); await next(); });
+app.basePath().get("/bp", (c: any) => c.json({ ok: true }));
+app.get("/pub", async (c: any, next: any) => {
+  if (!c.get("user")) return c.text("no", 401);
+  await next();
+}, (c: any) => c.json({ ok: true }));
+"""
+    files = {
+        "package.json": '{"dependencies":{"@hono/zod-openapi":"0.1.0"}}',
+        "src/guest.ts": helper,
+        "src/app.ts": app_src,
+    }
+    got = _index_statuses(tmp_path, files)
+    assert got["/pub"] != "protected"
+    # Incremental run editing only app.ts must still widen src/guest.ts so guest key is known
+    got_inc = _index_statuses(
+        tmp_path,
+        {"src/app.ts": app_src + "\n// edited\n"},
+    )
+    assert got_inc["/pub"] != "protected"
