@@ -11,6 +11,7 @@ from arch_indexer.core.auth_resolver import ResolvedTarget, Val, _Exit, _f, _kid
 from arch_indexer.core.drf_views import (
     AUTHENTICATORS,
     DRF,
+    HELPERS,
     HOOKS,
     MUTATORS,
     PERMS,
@@ -145,6 +146,9 @@ class DrfReader(DrfViews):
                 given.append((cls[0], kind, _kids(_f(d, "arguments"))[0]))
             elif not self.neutral(d, cls[0]):
                 raise unread()
+            helper = lib.rpartition(".")[2] in HELPERS
+            if helper and not self.library(_kids(_f(d, "arguments"))[0], cls[0]):
+                raise unread()
         return given
 
     def gather(
@@ -160,7 +164,7 @@ class DrfReader(DrfViews):
         order = self.mro(cls)
         if order is not None and not any(c[1].startswith(DRF) for c in order if not c[0]):
             return None
-        if not self.is_usable(cls, method) or not self.safe_settings():
+        if not self.is_usable(cls) or not self.safe_settings():
             raise unread()
         hit = self.find(cls, action) if action else None
         for d in _kids(hit[2])[:-1] if hit and hit[2] else ():
@@ -172,6 +176,8 @@ class DrfReader(DrfViews):
         writes = method in {"POST", "PUT", "PATCH", "DELETE"}
         for at, k, v in attrs:
             if k in HOOKS or k == "*" or (k == "()" and not self.neutral(v, at, writes)):
+                raise unread()
+            if k in HELPERS and not self.library(v, at):
                 raise unread()
         return cls, attrs
 

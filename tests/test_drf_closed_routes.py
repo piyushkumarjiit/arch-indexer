@@ -726,6 +726,9 @@ REFUSED_SETTINGS = {
     ),
 }
 REFUSED_HANDLERS = ("keeps_status",)
+# Refused in fact, but by a view with an override, and no override is read.
+NOT_PROVEN = {"/LogsErrors/", "/StarArgsPassThroughFinalize/", "/TryKeepsDispatch/"}
+NOT_PROVEN |= {"/NamedStatusExcept/", "/NamedStatusFinalize/", "/PassesValuesInitial/"}
 REFUSED_HANDLERS_LATER = ("hands_to_table", "rebuilds", "delegates")
 
 
@@ -743,7 +746,7 @@ def test_an_open_route_is_not_protected(routes: dict, route: str) -> None:
 
 @pytest.mark.parametrize("route", sorted(REFUSED_ROUTES))
 def test_a_close_relative_that_refuses_keeps_its_label(routes: dict, route: str) -> None:
-    assert routes[route, "GET"][0] == "protected"
+    assert routes[route, "GET"][0] == ("not_determined" if route in NOT_PROVEN else "protected")
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_CHANGES))
@@ -754,10 +757,10 @@ def test_a_change_elsewhere_that_opens_a_route_is_seen(tmp_path: Path, name: str
 
 
 @pytest.mark.parametrize("name", REFUSED_HANDLERS)
-def test_a_handler_that_keeps_the_error_status_keeps_the_label(tmp_path: Path, name: str) -> None:
+def test_a_handler_with_other_statements_is_not_proven(tmp_path: Path, name: str) -> None:
     files = {**FILES, "atk/settings.py": SETTINGS + _HANDLER.format(name)}
     _write(tmp_path / "repo", files)
-    assert _index(tmp_path / "repo", tmp_path / "cache")["/Base/", "GET"][0] == "protected"
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/Base/", "GET"][0] == "not_determined"
 
 
 @pytest.mark.parametrize("name", sorted(REFUSED_SETTINGS))

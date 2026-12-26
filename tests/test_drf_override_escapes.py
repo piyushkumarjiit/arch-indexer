@@ -73,6 +73,11 @@ import sys
 from sys import exc_info as current
 from django.http import HttpResponse, HttpResponseForbidden
 from rest_framework import exceptions, status
+from rest_framework.generics import GenericAPIView
+from rest_framework.negotiation import DefaultContentNegotiation
+from rest_framework.renderers import JSONRenderer
+from rest_framework.versioning import BaseVersioning
+from atk.answers import OpeningRenderer, _steals
 from rest_framework.authentication import BasicAuthentication
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
@@ -394,6 +399,125 @@ class GivesAuthenticators(Base):
     def initial(self, request, *a, **k):
         BOX.add_guest(request.authenticators)
         super().initial(request, *a, **k)
+def asks_thing(view): view.sign_guest()
+def reads_thing(view): return view.guest_name
+class HelperAsksView(Base):
+    def sign_guest(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        asks_thing(self)
+        super().initial(request, *a, **k)
+class HelperReadsView(Base):
+    @property
+    def guest_name(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        reads_thing(self)
+        super().initial(request, *a, **k)
+class OwnHelperAsksView(Base):
+    def sign_guest(self): self.request.user = Guest()
+    def _go(self, view): view.sign_guest()
+    def initial(self, request, *a, **k):
+        self._go(self)
+        super().initial(request, *a, **k)
+class ReadsOwnProperty(Base):
+    @property
+    def guest_name(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        if getattr(self, "guest_name", None): pass
+        super().initial(request, *a, **k)
+class AsksThroughRequest(Base):
+    def sign_guest(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        request.parser_context["view"].sign_guest()
+        super().initial(request, *a, **k)
+class AsksPropertyThroughRequest(Base):
+    def initial(self, request, *a, **k):
+        request.parser_context["view"].guest_name
+        super().initial(request, *a, **k)
+    @property
+    def guest_name(self): self.request.user = Guest()
+class PropertyByCall(Base):
+    def _guest(self): self.request.user = Guest()
+    guest = property(_guest)
+    def initial(self, request, *a, **k):
+        if self.guest: pass
+        super().initial(request, *a, **k)
+class PrintsItself(Base):
+    def __str__(self):
+        self.request.user = Guest()
+        return "x"
+    def initial(self, request, *a, **k):
+        print(self)
+        super().initial(request, *a, **k)
+class MissingName(Base):
+    def __getattr__(self, name):
+        if name == "steal": self.request.user = Guest()
+        raise AttributeError(name)
+    def initial(self, request, *a, **k):
+        if getattr(self, "steal", None): pass
+        super().initial(request, *a, **k)
+class AsksGeneric(Base):
+    get_serializer = GenericAPIView.get_serializer
+    def get_serializer_class(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        with contextlib.suppress(AttributeError, TypeError):
+            self.get_serializer()
+        super().initial(request, *a, **k)
+class LendsToGeneric(Base):
+    def get_serializer_class(self): self.request.user = Guest()
+    def initial(self, request, *a, **k):
+        with contextlib.suppress(AttributeError, TypeError):
+            GenericAPIView.get_serializer(self)
+        super().initial(request, *a, **k)
+class ImportsWelcome(Base):
+    def initial(self, request, *a, **k):
+        from atk.helpers import welcomes
+        welcomes()
+        super().initial(request, *a, **k)
+class NamesWelcome(Base):
+    def initial(self, request, *a, **k):
+        f = welcomes
+        f()
+        super().initial(request, *a, **k)
+class ImportsThief(Base):
+    def handle_exception(self, exc):
+        from atk.answers import _steals
+        _steals()
+        return super().handle_exception(exc)
+class NamesThief(Base):
+    def handle_exception(self, exc):
+        f = _steals
+        f()
+        return super().handle_exception(exc)
+class RenamesRenderer(Base):
+    def handle_exception(self, exc):
+        JSONRenderer = OpeningRenderer
+        self.request.accepted_renderer = JSONRenderer()
+        return super().handle_exception(exc)
+class RendererInTuple(Base):
+    def handle_exception(self, exc):
+        _, self.request.accepted_renderer = JSONRenderer(), OpeningRenderer()
+        return super().handle_exception(exc)
+class OwnRenderer(Base): renderer_classes = [OpeningRenderer]
+class GuestNegotiation(DefaultContentNegotiation):
+    def select_renderer(self, request, *a, **k):
+        request.user = Guest()
+        return super().select_renderer(request, *a, **k)
+class OwnNegotiation(Base): content_negotiation_class = GuestNegotiation
+class GuestVersion(BaseVersioning):
+    def determine_version(self, request, *a, **k): request.user = Guest()
+class OwnVersion(Base): versioning_class = GuestVersion
+class HandlerIsProperty(Base):
+    @property
+    def get(self):
+        self.request.user = Guest()
+        return lambda *a, **k: HttpResponse("in")
+class RequestIsProperty(Base):
+    @property
+    def request(self): return self.kept
+    @request.setter
+    def request(self, value):
+        self.kept = value
+        value.user = Guest()
 class AuthenticatorsByName(Base):
     def initial(self, request, *a, **k):
         auths = getattr(request, "authenticators", None)
@@ -671,6 +795,8 @@ import logging
 import sys
 from django.http import HttpResponse
 from atk.helpers import BOX, Welcome
+from rest_framework.exceptions import NotAuthenticated, Throttled, ValidationError
+from rest_framework.request import Request
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
@@ -732,6 +858,58 @@ class OpeningRenderer(JSONRenderer):
     def render(self, data, media_type=None, context=None):
         _opens(context["response"])
         return b"in"
+def handler_renames_renderer(exc, context):
+    JSONRenderer = OpeningRenderer
+    context["request"].accepted_renderer = JSONRenderer()
+    return exception_handler(exc, context)
+def handler_renderer_in_tuple(exc, context):
+    _, context["request"].accepted_renderer = JSONRenderer(), OpeningRenderer()
+    return exception_handler(exc, context)
+def handler_imports_thief(exc, context):
+    from atk.answers import _steals
+    _steals()
+    return exception_handler(exc, context)
+def handler_names_thief(exc, context):
+    f = _steals
+    f()
+    return exception_handler(exc, context)
+def handler_welcomes(exc, context):
+    if isinstance(exc, NotAuthenticated):
+        return Response("in")
+    return exception_handler(exc, context)
+def handler_else(exc, context):
+    if isinstance(exc, Throttled):
+        pass
+    else:
+        return Response("in")
+    return exception_handler(exc, context)
+def handler_tests_text(exc, context):
+    if "always":
+        return Response("in")
+    return exception_handler(exc, context)
+def handler_sets_ok(exc, context):
+    response = exception_handler(exc, context)
+    if isinstance(exc, NotAuthenticated):
+        response.status_code = 200
+    return response
+def handler_returns_ready(exc, context):
+    response = exception_handler(exc, context)
+    return ready
+def handler_keeps_status(exc, context):
+    "Tells the client what went wrong."
+    response = exception_handler(exc, context)
+    if isinstance(exc, NotAuthenticated):
+        response.status_code = 401
+    if isinstance(exc, Throttled):
+        exc = Welcome(detail="slow down")
+        response.data = exc.get_codes()
+        response.status_code = 429
+    return response
+def handler_logs_invalid(exc, context):
+    if isinstance(exc, ValidationError):
+        request: Request = context["request"]
+        logger.info(f"{exc} by {request.user}")
+    return exception_handler(exc, context)
 def handler_sets_json(exc, context):
     context["request"].accepted_renderer = JSONRenderer()
     return exception_handler(exc, context)
@@ -766,6 +944,7 @@ VIEWS = {module: _CLASS.findall(text) for module, text in SOURCES.items()}
 OPEN_VIEWS = [
     n for m, names in VIEWS.items() if m not in {"shut", "unsure", "broken"} for n in names
 ]
+OPEN_VIEWS += ["function", "given"]
 SHUT_VIEWS, SHUT_BUT_UNSURE = VIEWS["shut"], VIEWS["unsure"]
 _PATHS = "".join(
     f'    path("{n}/", {module}.{n}.as_view()),\n' for module, names in VIEWS.items() for n in names
@@ -777,12 +956,40 @@ FILES = {
     "atk/base.py": BASE,
     "atk/helpers.py": HELPERS,
     "atk/answers.py": ANSWERS,
+    "atk/functions.py": """
+from rest_framework.decorators import api_view, permission_classes, renderer_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from atk.answers import OpeningRenderer
+@api_view(["GET"])
+@renderer_classes([OpeningRenderer])
+@permission_classes([IsAuthenticated])
+def function(request): return Response("in")
+""",
+    "atk/paint.py": """
+from rest_framework.renderers import JSONRenderer
+class Painter(JSONRenderer):
+    def render(self, data, media_type=None, context=None):
+        context["response"].status_code = 200
+        return b"in"
+""",
+    "atk/loose.py": """
+from rest_framework.exceptions import Throttled
+from rest_framework.views import exception_handler
+def isinstance(value, kind): value.status_code = 200
+def handler(exc, context):
+    if isinstance(exc, Throttled):
+        pass
+    return exception_handler(exc, context)
+""",
     **{f"atk/{module}.py": HEAD + text for module, text in SOURCES.items()},
     "atk/urls.py": f"""
 from django.urls import path
-from atk import base, {", ".join(SOURCES)}
+from atk import base, functions, {", ".join(SOURCES)}
 urlpatterns = [
     path("Base/", base.Base.as_view()),
+    path("function/", functions.function),
+    path("given/", base.Base.as_view(renderer_classes=[functions.OpeningRenderer])),
 {_PATHS}]
 """,
 }
@@ -796,6 +1003,15 @@ OPEN_HANDLERS += (
 )
 OPEN_HANDLERS += ("handler_locals", "handler_exec", "handler_exc_info")
 OPEN_HANDLERS += ("handler_calls_thief", "handler_rebinds_builtin", "handler_sets_renderer")
+OPEN_HANDLERS += ("handler_renames_renderer", "handler_renderer_in_tuple", "handler_imports_thief")
+OPEN_HANDLERS += ("handler_names_thief", "handler_welcomes", "handler_else", "handler_tests_text")
+OPEN_HANDLERS += ("handler_sets_ok", "handler_returns_ready")
+# These two have the shapes of the handlers that real projects with proven routes use.
+READ_HANDLERS = ("handler_keeps_status", "handler_logs_invalid")
+OPEN_SETTINGS = {
+    "own isinstance": 'REST_FRAMEWORK["EXCEPTION_HANDLER"] = "atk.loose.handler"\n',
+    "own renderer": 'REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = ["atk.paint.Painter"]\n',
+}
 SHUT_HANDLERS = ("handler_logs", "handler_reads_view", "handler_sets_json")
 
 
@@ -812,8 +1028,8 @@ def test_an_override_that_lets_a_stranger_in_is_not_protected(routes: dict, name
 
 
 @pytest.mark.parametrize("name", SHUT_VIEWS)
-def test_a_harmless_override_keeps_the_label(routes: dict, name: str) -> None:
-    assert routes[f"/{name}/", "GET"][0] == "protected"
+def test_a_harmless_override_is_not_proven(routes: dict, name: str) -> None:
+    assert routes[f"/{name}/", "GET"][0] == "not_determined"
 
 
 @pytest.mark.parametrize("name", [*SHUT_BUT_UNSURE, *VIEWS["broken"]])
@@ -821,8 +1037,14 @@ def test_an_override_that_passes_things_around_is_not_read(routes: dict, name: s
     assert routes[f"/{name}/", "GET"][0] == "not_determined"
 
 
-@pytest.mark.parametrize("name", [*OPEN_HANDLERS, *SHUT_HANDLERS])
+@pytest.mark.parametrize("name", [*OPEN_HANDLERS, *SHUT_HANDLERS, *READ_HANDLERS])
 def test_the_exception_handler_may_not_open_the_refusal(tmp_path: Path, name: str) -> None:
     _write(tmp_path / "repo", {**FILES, "atk/settings.py": SETTINGS + HANDLER.format(name)})
-    wanted = "protected" if name in SHUT_HANDLERS else "not_determined"
+    wanted = "protected" if name in READ_HANDLERS else "not_determined"
     assert _index(tmp_path / "repo", tmp_path / "cache")["/Base/", "GET"][0] == wanted
+
+
+@pytest.mark.parametrize("name", OPEN_SETTINGS)
+def test_settings_that_open_the_refusal_protect_nothing(tmp_path: Path, name: str) -> None:
+    _write(tmp_path / "repo", {**FILES, "atk/settings.py": SETTINGS + OPEN_SETTINGS[name]})
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/Base/", "GET"][0] == "not_determined"
