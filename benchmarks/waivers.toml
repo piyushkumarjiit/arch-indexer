@@ -8,12 +8,6 @@ reason = "Next.js auth helper detection below 50% floor (203 required routes)"
 removed_by = "PR 7"
 
 [[waivers]]
-repo = "ctfd"
-category = "login"
-reason = "Flask decorator auth detection below 50% floor (197 required routes)"
-removed_by = "PR 6"
-
-[[waivers]]
 repo = "memos"
 category = "login"
 reason = "Go interceptor/middleware auth detection below 50% floor (157 required routes)"
