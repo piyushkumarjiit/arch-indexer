@@ -176,9 +176,7 @@ def test_editing_only_the_guard_file_equals_a_full_index(tmp_path: Path) -> None
         ),
     ],
 )
-def test_non_login_token_sources_are_not_protected(
-    tmp_path: Path, name: str, body: str
-) -> None:
+def test_non_login_token_sources_are_not_protected(tmp_path: Path, name: str, body: str) -> None:
     assert _status(tmp_path, body, name) != "protected"
 
 
