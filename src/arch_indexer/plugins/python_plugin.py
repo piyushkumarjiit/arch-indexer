@@ -2346,10 +2346,7 @@ class _Resolver:
                 return ResolvedTarget("library", library_name="flask_httpauth", options={})
         target = self.resolve_django_symbol(module, name)
         if target is None and mod_facts is not None:
-            if (
-                name in {"request", "session", "g", "abort"}
-                and "flask" in mod_facts.star_imports
-            ):
+            if name in {"request", "session", "g", "abort"} and "flask" in mod_facts.star_imports:
                 return ResolvedTarget("library", library_name=f"flask.{name}")
             if name == "current_user" and "flask_login" in mod_facts.star_imports:
                 return ResolvedTarget("library", library_name="flask_login.current_user")
