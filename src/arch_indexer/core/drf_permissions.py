@@ -33,6 +33,7 @@ from arch_indexer.core.drf_views import (
     PERMS,
     RULES,
     VIEW_BASES,
+    _NEUTRAL,
     Cls,
     DrfViews,
     Given,
@@ -241,7 +242,18 @@ class DrfReader(DrfViews):
         order = (self.mro(c.data) if c.kind == "cls" else None) or []
         hit = self.find(c.data, "__init__") if order and c.data[0] else None
         own = "".join(_txt(self.definition(k)[0]) for k in order if k[0])
-        odd = not order or bool(_SWAPS.search(own))
+        bad_lib = any(
+            not k[0]
+            and not (
+                k[1].startswith(PERMS)
+                or k[1] == "builtins.object"
+                or AUTHENTICATORS.match(k[1])
+                or VIEW_BASES.match(k[1])
+                or (_NEUTRAL.match(k[1]) and "cached_property" not in k[1])
+            )
+            for k in order
+        )
+        odd = not order or bad_lib or bool(_SWAPS.search(own))
         self.touched |= any(map(_live, args)) and (odd or not (hit and hit[2]))
         if odd:
             return UNKNOWN
@@ -277,9 +289,7 @@ class DrfReader(DrfViews):
                 for c in n.children_by_field_name("subscript")
                 for x in ([k for k in _kids(c) if k.is_named] if c.type == "slice" else [c])
             ]
-            if (_live(base) and not isinstance(base.data, Items)) or any(
-                _live(self.ev(s)) for s in subs
-            ):
+            if _live(base) or any(_live(self.ev(s)) for s in subs):
                 raise unread()
         if t == "assignment" and (to := _f(n, "left")) and to.type != "identifier":
             base = self.ev(_f(to, "object") or _f(to, "value"))
@@ -401,10 +411,8 @@ class DrfReader(DrfViews):
             hit = self.find(obj.data.cls, key.data) if isinstance(obj.data, Obj) else True
             known = isinstance(obj.data, Obj) and key.data in obj.data
             got = self.member(obj, key.data) if known or hit else UNKNOWN
-            if name == "getattr" and rest:
-                if _live(rest[0]):
-                    raise unread()
-                return rest[0] if not known and not hit else got
+            if name == "getattr" and rest and _live(rest[0]):
+                raise unread()
             if name == "getattr" or got is UNKNOWN:
                 return got
             return Val("lit", True) if isinstance(obj.data, Obj) else UNKNOWN

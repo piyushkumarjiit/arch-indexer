@@ -178,6 +178,9 @@ OPEN = {
     "SubscriptSliceReq": "tools.BOX[request:]",
     "ListCompReq": "tools.sign_in([view.request for _ in [1]][0])",
     "GetattrDefaultReq": "r = getattr(self, 'missing', request)\ntools.sign_in(r)",
+    "GetattrLibAttrDefault": "if getattr(view, 'http_method_names', False):\n    return True",
+    "ListAppendSubscriptReq": "held = []\nheld.append(request)\ntools.sign_in(held[0])",
+    "ListSubscriptView": "held = [view]\nheld[0].lets_in()",
     "IsinstanceSecondArg": "isinstance(1, tools.sign_in(request))",
     "RaiseCallArg": "try:\n    raise ValueError(tools.sign_in(request))\nexcept ValueError:\n    pass",
     "BitwiseNotFlag": "if ~tools.BOX.flag:\n    return request.user.is_authenticated\nreturn True",
@@ -383,6 +386,22 @@ class _AnonModelPerm(DjangoModelPermissions):
         self.authenticated_users_only = False
 class ModelPermsInitFalse(Base):
     permission_classes = [_AnonModelPerm]
+def _open_prop(self):
+    self.request.user = Guest()
+    return [IsAuthenticated()]
+class _SubProp(property):
+    pass
+class DescriptorSubclassAttr(Base):
+    opens = _SubProp(_open_prop)
+    def get_permissions(self):
+        return self.opens
+from functools import cached_property
+class _SubCached(cached_property):
+    pass
+class CachedDescriptorSubclassAttr(Base):
+    opens = _SubCached(_open_prop)
+    def get_permissions(self):
+        return self.opens
 """
 
 
