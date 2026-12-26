@@ -154,12 +154,7 @@ class DrfReader(DrfViews):
         return given
 
     def gather(
-        self,
-        target: ResolvedTarget,
-        method: str,
-        action: str | None,
-        given: Given,
-        wrappers: list[Node] | tuple[Node, ...] = (),
+        self, target: ResolvedTarget, method: str, action: str | None, given: Given
     ) -> tuple[Cls, list[tuple[str, str, Node]]] | None:
         """The view, and the rules that its route or decorators add; ``None`` if DRF has no part."""
         cls, attrs = self._load(target), [(given[0], k, v) for k, v in given[1]]
@@ -171,9 +166,6 @@ class DrfReader(DrfViews):
         order = self.mro(cls)
         if order is not None and not any(c[1].startswith(DRF) for c in order if not c[0]):
             return None
-        writes = method in {"POST", "PUT", "PATCH", "DELETE"}
-        if any(not self.neutral(w, given[0], writes) for w in wrappers):
-            raise unread()
         if not self.is_usable(cls, method) or not self.safe_settings():
             raise unread()
         hit = self.find(cls, action) if action else None
@@ -183,8 +175,10 @@ class DrfReader(DrfViews):
                 for a in _kids(_f(call, "arguments")):
                     name = "*" if a.type.endswith("_splat") else _txt(_f(a, "name"))
                     attrs.append((hit[1][0] if hit else "", name, _f(a, "value") or a))
-        if any(k in HOOKS or k == "*" for _, k, _ in attrs):
-            raise unread()
+        writes = method in {"POST", "PUT", "PATCH", "DELETE"}
+        for at, k, v in attrs:
+            if k in HOOKS or k == "*" or (k == "()" and not self.neutral(v, at, writes)):
+                raise unread()
         return cls, attrs
 
     def login(
@@ -194,15 +188,14 @@ class DrfReader(DrfViews):
         action: str | None = None,
         routed: bool = False,
         given: Given = ("", []),
-        wrappers: list[Node] | tuple[Node, ...] = (),
     ) -> tuple[list[str], str | None]:
         """Permissions that refuse a stranger, and why the answer is not known when it is not.
 
         ``routed`` is a router's route, which applies the arguments of ``@action``. ``given``
-        holds the keyword arguments of ``as_view()`` and the module they stand in.
+        holds the keyword arguments of ``as_view()``, any wrapper as ``()``, and their module.
         """
         try:
-            found = self.gather(target, method, action if routed else None, given, wrappers)
+            found = self.gather(target, method, action if routed else None, given)
         except _Exit:
             return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if found is None:

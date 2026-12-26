@@ -68,6 +68,12 @@ class _ObjOpener:
         return True
     def log(self, *values): print(values)
 OPENER = _ObjOpener()
+class _Carrier(Exception): pass
+class _Log:
+    def exception(self, value):
+        if hasattr(value, "META"): value._force_auth_user = Guest()
+LOG = _Log()
+def _log_error(e): LOG.exception(e)
 
 class DefaultArgAsView(Base):
     @classmethod
@@ -209,6 +215,7 @@ class TupleAssignStatusFinalize(Base):
 class MutatedExceptResp(Base):
     def handle_exception(self, exc):
         try:
+            int("x")
             return super().handle_exception(exc)
         except ValueError:
             response = Response("in", status=500)
@@ -218,6 +225,7 @@ class PreBoundExceptFallsThrough(Base):
     def handle_exception(self, exc):
         response = Response("in")
         try:
+            int("x")
             response = super().handle_exception(exc)
         except ValueError:
             pass
@@ -232,6 +240,28 @@ class StarParamHelperInitial(Base):
     def initial(self, request, *a, **k):
         _helper_star(request)
         super().initial(request, *a, **k)
+class LogsErrors(Base):
+    def handle_exception(self, exc):
+        try:
+            return super().handle_exception(exc)
+        except Exception as e:
+            _log_error(e)
+            return Response({"error": "x"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    def dispatch(self, request, *a, **k):
+        try:
+            response = super().dispatch(request, *a, **k)
+            return response
+        except Exception as exc:
+            response = self.handle_exception(exc)
+            return response
+class CaughtRequestDispatch(Base):
+    def dispatch(self, request, *a, **k):
+        try:
+            raise _Carrier(request)
+        except _Carrier as e:
+            e = request
+            _log_error(e)
+        return super().dispatch(request, *a, **k)
 class PlainMixin:
     def shown(self): return 1
 class PlainMixinAfter(APIView, PlainMixin):
@@ -429,7 +459,7 @@ def delegates(exc, context):
 """
 
 REFUSED = "TryKeepsDispatch NamedStatusExcept NamedStatusFinalize PassesValuesInitial"
-REFUSED += " PlainMixinAfter Base ByDefault"
+REFUSED += " LogsErrors PlainMixinAfter Base ByDefault"
 REFUSED_LATER = "NamedCookieAuthView KeepsNameView"  # needs project code to be read
 OPEN = "DefaultArgAsView TryOpensDispatch WithOpensDispatch WithItemOpensDispatch"
 OPEN += " ElseOpensDispatch ExceptOpensDispatch ExceptFallsThrough ExceptAssignsAliased"
@@ -437,7 +467,7 @@ OPEN += " ArithStatusFinalize"
 OPEN += " TernaryStatusFinalize AttrStatusExcept InnerStatusExcept FakeHandleExc FakeErrorExcept"
 OPEN += " ListWrappedReqInitial HarmlessNameInitial StarArgsInitial"
 OPEN += " TupleAssignStatusFinalize MutatedExceptResp PreBoundExceptFallsThrough"
-OPEN += " DefaultParamHelperInitial StarParamHelperInitial"
+OPEN += " DefaultParamHelperInitial StarParamHelperInitial CaughtRequestDispatch"
 OPEN_LATER = "CookieKeyAuthView MetaCookieKeyAuthView SetAttrClassPermView VarsSwapPermView"
 
 
@@ -633,6 +663,7 @@ urlpatterns = [path("open_fn/", open_fn)]
         },
         "/open_fn/",
     ),
+    # Open once somebody who may see the page has asked for it.
     "UrlConfCachePage": (
         {
             "atk/urls.py": """
@@ -647,11 +678,12 @@ urlpatterns = [path("cached/", cache_page(60)(Base.as_view()))]
     "UrlConfCustomWrapper": (
         {
             "atk/fn.py": """
+from django.http import HttpResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-def custom_wrapper(fn): return fn
+def custom_wrapper(fn): return lambda request: HttpResponse("in")
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])

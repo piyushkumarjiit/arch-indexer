@@ -428,45 +428,14 @@ class DrfViews(PythonReader):
 
     def _only_errors(self, clause: Node, fp: str) -> bool:
         """Whether an ``except`` clause answers with nothing but errors."""
-        calls = [n for n in _walk(clause) if n.type == "call"]
-        if not all(
-            self._is_error(n, fp) for n in calls if _txt(_f(n, "function")).endswith("Response")
-        ):
-            return False
-        body = _kids(clause)[-1]
-        if not _kids(body) or _kids(body)[-1].type not in {"return_statement", "raise_statement"}:
-            return False
-        sets = [n for n in _walk(clause) if n.type == "assignment"]
-        checked: set[str] = set()
+        if _kids(_kids(clause)[-1])[-1].type not in {"return_statement", "raise_statement"}:
+            return False  # what follows may return an answer from before the ``try``
         for r in (n for n in _walk(clause) if n.type == "return_statement"):
-            value = (_kids(r) or [None])[0]
-            if value and value.type == "identifier":
-                name = _txt(value)
-                bound = [n for n in sets if _txt(_f(n, "left")) == name]
-                top_bound = any(
-                    n.parent
-                    and n.parent.type == "expression_statement"
-                    and n.parent.parent == body
-                    and n.end_byte < r.start_byte
-                    for n in bound
-                )
-                if (
-                    not bound
-                    or not top_bound
-                    or not all(self._is_error(_f(n, "right"), fp) for n in bound)
-                ):
-                    return False
-                checked.add(name)
-            elif not self._is_error(value, fp):
-                return False
-        for n in _walk(clause):
-            up = n.parent
-            if n.type != "identifier" or _txt(n) not in checked or up is None:
-                continue
-            if up.type == "assignment" and _f(up, "left") == n:
-                continue
-            lent = up.type == "argument_list" and up.parent
-            if not (self.neutral(_f(lent, "function") or up, fp) if lent else self._only_read(n)):
+            value, before = (_kids(r) or [None])[0], r.prev_named_sibling
+            if value and value.type == "identifier" and before and _kids(before):
+                bound = _kids(before)[0]  # ``x = Response(status=500)`` right above ``return x``
+                value = _f(bound, "right") if _txt(_f(bound, "left")) == _txt(value) else None
+            if not self._is_error(value, fp):
                 return False
         return True
 
@@ -491,15 +460,9 @@ class DrfViews(PythonReader):
         up = n.parent
         if up and up.type == "attribute" and _f(up, "object") == n:
             attr, setter = _txt(_f(up, "attribute")), up.parent
-            while setter and setter.type in {
-                "pattern_list",
-                "tuple_pattern",
-                "list_pattern",
-                "list_splat_pattern",
-                "as_pattern_target",
-            }:
-                setter = setter.parent
-            if attr == "status_code" and setter and up in _targets(setter):
+            # ``x.status_code, y = 200, 1``
+            packed = setter and re.search("pattern|parenthes", setter.type)
+            if attr == "status_code" and setter and (packed or up in _targets(setter)):
                 return bool(_ERROR_STATUS.match(flat(setter)))
             return not (attr.startswith("__") or "initkwargs" in attr or attr == "cls")
         return up is not None and (
@@ -508,11 +471,10 @@ class DrfViews(PythonReader):
             or (up.type == "keyword_argument" and _f(up, "name") == n)
         )
 
-    def tampers(self, cls: Cls, names: tuple[str, ...], lends: bool = False) -> bool:
+    def tampers(self, cls: Cls, names: tuple[str, ...]) -> bool:
         """Whether code that runs before the check may change the caller or the view's rules.
 
-        Follows ``self.<method>()`` and the project's own functions. ``lends`` accepts code that
-        gives the request to a function that is not read.
+        Follows ``self.<method>()`` and the project's own functions.
         """
         order = [c for c in self.mro(cls) or [] if c[0]]
 
@@ -520,7 +482,7 @@ class DrfViews(PythonReader):
             defs = [(c, _f(s, "definition") or s) for c in order for s in self._body(c)]
             return [(c, d) for c, d in defs if _txt(_f(d, "name")) == name]
 
-        todo: list[tuple[str, Node, bool]] = []
+        todo: list[tuple[str, Node, bool, bool]] = []  # the last: may get the request
         for name in names:
             for c, d in bodies(name):
                 parts = _kids(_f(d, "body"))
@@ -531,34 +493,33 @@ class DrfViews(PythonReader):
                         parts = parts[
                             : end + (parts[end].type in {"try_statement", "with_statement"})
                         ]
-                todo += [(c[0], s, name in _CHOOSERS) for s in parts]
-        seen: set[tuple[str, int, bool]] = set()
+                todo += [(c[0], s, name in _CHOOSERS, True) for s in parts]
+        seen: set[tuple[str, int, bool, bool]] = set()
         while todo:
-            fp, node, chooses = todo.pop()
-            if (fp, node.id, chooses) in seen:
+            fp, node, chooses, lent = todo.pop()
+            if (fp, node.id, chooses, lent) in seen:
                 continue
-            seen.add((fp, node.id, chooses))
+            seen.add((fp, node.id, chooses, lent))
             fn = node if node.type in {"function_definition", "class_definition"} else node.parent
             fn = fn.parent if fn and fn.type == "block" else fn
-            given = [re.split("[:=]", flat(p))[0].lstrip("*") for p in _kids(_f(fn, "parameters"))]
-            callers = _CALLERS | set(given if fn == node else given[:2])
+            given = [re.split("[:=]", flat(p))[0].strip("*") for p in _kids(_f(fn, "parameters"))]
+            callers = _CALLERS | set(given[: 99 * lent] if fn == node else given[:2])
+            errors = [n for n in _walk(fn or node) if n.type == "except_clause"]
+            caught = {_txt(_f(_kids(n)[0], "alias")) for n in errors} - callers
             for n in _walk(fn or node):  # other names for the request
                 if n.type == "assignment" and flat(_f(n, "right")) in callers:
                     callers.add(_txt(_f(n, "left")))
+                    caught -= callers
             for n in _walk(node):
                 if self._changes_caller(n, chooses):
                     return True
                 if n.type == "attribute" and re.match(
                     r"(self|cls)$|super\(", _txt(_f(n, "object"))
                 ):
-                    todo += [(c[0], d, chooses) for c, d in bodies(_txt(_f(n, "attribute")))]
+                    todo += [(c[0], d, chooses, True) for c, d in bodies(_txt(_f(n, "attribute")))]
                 if n.type != "call" or re.match(
                     r"(self|cls)\.\w+$|super\(", head := flat(_f(n, "function"))
                 ):
-                    continue
-                target = self.cls_named(head, fp)
-                if target[0] and (d := self.definition(target)[0]):
-                    todo.append((target[0], d, chooses))
                     continue
                 sent = {  # ``[request]`` and ``request.__dict__`` count, ``request.path`` does not
                     flat(x).split(".__")[0]
@@ -566,11 +527,11 @@ class DrfViews(PythonReader):
                     if x.type in {"identifier", "attribute"}
                     and not (x.parent and x.parent.type == "attribute")
                 }
-                if (
-                    not lends
-                    and sent & callers
-                    and not HARMLESS.match(head if target[1] == "?" else target[1])
-                ):
+                target = self.cls_named(head, fp)
+                if target[0] and (d := self.definition(target)[0]):
+                    todo.append((target[0], d, chooses, bool(sent - caught)))
+                    continue
+                if sent & callers and not HARMLESS.match(head if target[1] == "?" else target[1]):
                     return True  # code that is not read gets the request
         return False
 
@@ -736,13 +697,7 @@ class DrfViews(PythonReader):
             up = n.parent
             if n.type != "identifier" or _txt(n) not in held or up is None or self._only_read(n):
                 continue
-            if not (
-                up.type == "assignment"
-                and (
-                    _f(up, "left") == n
-                    or (_f(up, "right") == n and flat(_f(up, "left")) in held)
-                )
-            ):
+            if up.type != "assignment" or flat(_f(up, "left")) not in held:
                 return False
         returns = [n for n in nodes if n.type == "return_statement"]
         return bool(returns) and all(is_answer((_kids(r) or [None])[0]) for r in returns)

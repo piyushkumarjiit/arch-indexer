@@ -320,7 +320,7 @@ Core tables:
       - a class-based view that overrides `dispatch`
       - a Flask request hook (`before_request` / `before_app_request`) or middleware that logs every caller in
       - `setattr`, `globals()`, `exec`, or another file replacing a view at run time
-      - Django REST: middleware that signs every caller in, a decorator around `as_view()` in the URLconf, a version, parser or negotiation class that signs the caller in, or rules replaced through `setattr()` or `globals()`
+      - Django REST: middleware that signs every caller in, a version, parser or negotiation class that signs the caller in, or rules replaced through `setattr()` or `globals()`
       - an outer decorator or Django URLconf wrapper that skips or undoes the guard (for example calling `f.__wrapped__`, assigning `request.user` or `session`, or short-circuiting with a cached response)
     - Hono routes (`HONO_SEMANTICS`, `builtin:routes.hono`) are replayed for an anonymous caller across mounted apps, `basePath`, `.use` middleware (tracking `c.set`/`c.get`/`c.var`, `c.req.path`, `hono/cookie` and `hono/*` libraries) and route guards (`protected` or `not_determined`/`unresolved_guard`, never `public` because handlers are not read; empty-body login-named stubs count as `protected`). Known limits:
       - A middleware we cannot read, which hands `c` to a separate helper or to an unlisted library that stores a guest made by a call, is not noticed.
