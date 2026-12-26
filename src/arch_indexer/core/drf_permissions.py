@@ -150,9 +150,7 @@ class DrfReader(DrfViews):
             if (kind := _POLICY.get(lib)) and all(kind != g[1] for g in given):
                 given.append((cls[0], kind, _kids(_f(d, "arguments"))[0]))
             elif not self.neutral(d, cls[0]):
-                if all(g[1] != "permission_classes" for g in given):
-                    raise unread()
-                break
+                raise unread()
         return given
 
     def gather(

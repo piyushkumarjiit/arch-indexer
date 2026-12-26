@@ -433,16 +433,40 @@ class DrfViews(PythonReader):
             self._is_error(n, fp) for n in calls if _txt(_f(n, "function")).endswith("Response")
         ):
             return False
+        body = _kids(clause)[-1]
+        if not _kids(body) or _kids(body)[-1].type not in {"return_statement", "raise_statement"}:
+            return False
         sets = [n for n in _walk(clause) if n.type == "assignment"]
-        ends = _kids(_kids(clause)[-1])[-1].type in {"return_statement", "raise_statement"}
-        if not ends and not all(self._is_error(_f(n, "right"), fp) for n in sets):
-            return False  # what follows may return it
+        checked: set[str] = set()
         for r in (n for n in _walk(clause) if n.type == "return_statement"):
             value = (_kids(r) or [None])[0]
-            values = [value]
             if value and value.type == "identifier":
-                values = [_f(n, "right") for n in sets if _txt(_f(n, "left")) == _txt(value)]
-            if not values or not all(self._is_error(v, fp) for v in values):
+                name = _txt(value)
+                bound = [n for n in sets if _txt(_f(n, "left")) == name]
+                top_bound = any(
+                    n.parent
+                    and n.parent.type == "expression_statement"
+                    and n.parent.parent == body
+                    and n.end_byte < r.start_byte
+                    for n in bound
+                )
+                if (
+                    not bound
+                    or not top_bound
+                    or not all(self._is_error(_f(n, "right"), fp) for n in bound)
+                ):
+                    return False
+                checked.add(name)
+            elif not self._is_error(value, fp):
+                return False
+        for n in _walk(clause):
+            up = n.parent
+            if n.type != "identifier" or _txt(n) not in checked or up is None:
+                continue
+            if up.type == "assignment" and _f(up, "left") == n:
+                continue
+            lent = up.type == "argument_list" and up.parent
+            if not (self.neutral(_f(lent, "function") or up, fp) if lent else self._only_read(n)):
                 return False
         return True
 
@@ -467,6 +491,14 @@ class DrfViews(PythonReader):
         up = n.parent
         if up and up.type == "attribute" and _f(up, "object") == n:
             attr, setter = _txt(_f(up, "attribute")), up.parent
+            while setter and setter.type in {
+                "pattern_list",
+                "tuple_pattern",
+                "list_pattern",
+                "list_splat_pattern",
+                "as_pattern_target",
+            }:
+                setter = setter.parent
             if attr == "status_code" and setter and up in _targets(setter):
                 return bool(_ERROR_STATUS.match(flat(setter)))
             return not (attr.startswith("__") or "initkwargs" in attr or attr == "cls")
@@ -508,7 +540,7 @@ class DrfViews(PythonReader):
             seen.add((fp, node.id, chooses))
             fn = node if node.type in {"function_definition", "class_definition"} else node.parent
             fn = fn.parent if fn and fn.type == "block" else fn
-            given = [flat(p).split(":")[0] for p in _kids(_f(fn, "parameters"))]
+            given = [re.split("[:=]", flat(p))[0].lstrip("*") for p in _kids(_f(fn, "parameters"))]
             callers = _CALLERS | set(given if fn == node else given[:2])
             for n in _walk(fn or node):  # other names for the request
                 if n.type == "assignment" and flat(_f(n, "right")) in callers:
@@ -694,7 +726,7 @@ class DrfViews(PythonReader):
             whole = n.type == "assignment" and flat(_f(n, "left")) == name
             return whole and is_answer(_f(n, "right"))
 
-        held = set(sets)
+        held = {x for x in sets if x.isidentifier()}
         while bad := {x for x in held if not all(binds_answer(n, x) for n in sets[x])}:
             held -= bad
         for n in nodes:
@@ -704,7 +736,13 @@ class DrfViews(PythonReader):
             up = n.parent
             if n.type != "identifier" or _txt(n) not in held or up is None or self._only_read(n):
                 continue
-            if up.type != "assignment":
+            if not (
+                up.type == "assignment"
+                and (
+                    _f(up, "left") == n
+                    or (_f(up, "right") == n and flat(_f(up, "left")) in held)
+                )
+            ):
                 return False
         returns = [n for n in nodes if n.type == "return_statement"]
         return bool(returns) and all(is_answer((_kids(r) or [None])[0]) for r in returns)

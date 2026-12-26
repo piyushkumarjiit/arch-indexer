@@ -201,6 +201,37 @@ class PassesValuesInitial(Base):
     def initial(self, request, *a, **k):
         OPENER.log(self.kwargs, request.path)
         super().initial(request, *a, **k)
+class TupleAssignStatusFinalize(Base):
+    def finalize_response(self, request, response, *a, **k):
+        response = super().finalize_response(request, response, *a, **k)
+        response.status_code, response.data = 200, "in"
+        return response
+class MutatedExceptResp(Base):
+    def handle_exception(self, exc):
+        try:
+            return super().handle_exception(exc)
+        except ValueError:
+            response = Response("in", status=500)
+            response.status_code = 200
+            return response
+class PreBoundExceptFallsThrough(Base):
+    def handle_exception(self, exc):
+        response = Response("in")
+        try:
+            response = super().handle_exception(exc)
+        except ValueError:
+            pass
+        return response
+def _helper_default(req=None): req.user = Guest()
+class DefaultParamHelperInitial(Base):
+    def initial(self, request, *a, **k):
+        _helper_default(request)
+        super().initial(request, *a, **k)
+def _helper_star(*args): args[0].user = Guest()
+class StarParamHelperInitial(Base):
+    def initial(self, request, *a, **k):
+        _helper_star(request)
+        super().initial(request, *a, **k)
 class PlainMixin:
     def shown(self): return 1
 class PlainMixinAfter(APIView, PlainMixin):
@@ -328,6 +359,18 @@ def exc_table_item(exc, context):
     table = {"NotAuthenticated": _wrap}
     table["NotAuthenticated"] = _answer_ok
     return table["NotAuthenticated"](exc, context, response)
+def exc_dict_escape(exc, context):
+    response = exception_handler(exc, context)
+    d = {}
+    d["x"] = response
+    _opens(d["x"])
+    return response
+def exc_rebound_escape(exc, context):
+    response = exception_handler(exc, context)
+    other = 1
+    other = response
+    _opens(other)
+    return response
 
 def keeps_status(exc, context):
     response = exception_handler(exc, context)
@@ -393,6 +436,8 @@ OPEN += " ElseOpensDispatch ExceptOpensDispatch ExceptFallsThrough ExceptAssigns
 OPEN += " ArithStatusFinalize"
 OPEN += " TernaryStatusFinalize AttrStatusExcept InnerStatusExcept FakeHandleExc FakeErrorExcept"
 OPEN += " ListWrappedReqInitial HarmlessNameInitial StarArgsInitial"
+OPEN += " TupleAssignStatusFinalize MutatedExceptResp PreBoundExceptFallsThrough"
+OPEN += " DefaultParamHelperInitial StarParamHelperInitial"
 OPEN_LATER = "CookieKeyAuthView MetaCookieKeyAuthView SetAttrClassPermView VarsSwapPermView"
 
 
@@ -556,8 +601,38 @@ urlpatterns = [path("api/", include(router.urls))]
             "exc_inner",
             "exc_table_changed",
             "exc_table_item",
+            "exc_dict_escape",
+            "exc_rebound_escape",
         )
     },
+    "ApiViewCustomBelowPerm": (
+        {
+            "atk/fn.py": """
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from atk.base import Guest
+
+class GuestAuth(BaseAuthentication):
+    def authenticate(self, request): return (Guest(), None)
+
+def custom_dec(fn): return fn
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@custom_dec
+@authentication_classes([GuestAuth])
+def open_fn(request): return Response("in")
+""",
+            "atk/urls.py": """
+from django.urls import path
+from atk.fn import open_fn
+urlpatterns = [path("open_fn/", open_fn)]
+""",
+        },
+        "/open_fn/",
+    ),
 }
 REFUSED_SETTINGS = {
     "token_none": 'REST_FRAMEWORK["UNAUTHENTICATED_TOKEN"] = None\n',
