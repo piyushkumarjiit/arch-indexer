@@ -140,8 +140,27 @@ def test_settings_conditionals_and_string_keys(
             "    permission_classes = [IsAuthenticated]\n",
             "not_determined",
         ),
+        (
+            "    if True:\n"
+            "        class IsAuthenticated(AllowAny):\n"
+            "            pass\n"
+            "    permission_classes = [IsAuthenticated]\n",
+            "not_determined",
+        ),
+        (
+            "    if True:\n"
+            "        def IsAuthenticated():\n"
+            "            pass\n"
+            "    permission_classes = [IsAuthenticated]\n",
+            "not_determined",
+        ),
     ],
-    ids=["aliased_import_shadows_module", "wildcard_import_in_class"],
+    ids=[
+        "aliased_import_shadows_module",
+        "wildcard_import_in_class",
+        "nested_class_shadows_module",
+        "nested_func_shadows_module",
+    ],
 )
 def test_class_body_import_shadowing(tmp_path: Path, body: str, expected: str) -> None:
     files = dict(FILES)
@@ -151,3 +170,40 @@ def test_class_body_import_shadowing(tmp_path: Path, body: str, expected: str) -
     )
     _write(tmp_path / "repo", files)
     assert _index(tmp_path / "repo", tmp_path / "cache")["/ShadowedImport/", "GET"][0] == expected
+
+
+@pytest.mark.parametrize(
+    ("extra_files", "url_line"),
+    [
+        (
+            {},
+            "from shop.views import Closed, Open\n"
+            "Closed = Open\n"
+            "urlpatterns.append(path('ReplacedClosed/', Closed.as_view()))\n",
+        ),
+        (
+            {
+                "shop/reexport.py": (
+                    "from shop.views import Closed\n"
+                    "from shop.opened_views import *\n"
+                ),
+                "shop/opened_views.py": (
+                    "from rest_framework.permissions import AllowAny\n"
+                    "from rest_framework.views import APIView\n"
+                    "class Closed(APIView):\n"
+                    "    permission_classes = [AllowAny]\n"
+                ),
+            },
+            "from shop.reexport import Closed as ReexportedClosed\n"
+            "urlpatterns.append(path('ReplacedClosed/', ReexportedClosed.as_view()))\n",
+        ),
+    ],
+    ids=["rebound_in_urls", "star_import_shadowed_in_reexport"],
+)
+def test_urlconf_replaced_view_not_protected(
+    tmp_path: Path, extra_files: dict[str, str], url_line: str
+) -> None:
+    files = {**FILES, **extra_files}
+    files["shop/urls.py"] += f"\n{url_line}"
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/ReplacedClosed/", "GET"][0] != "protected"

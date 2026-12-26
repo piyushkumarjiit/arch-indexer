@@ -253,7 +253,11 @@ class DrfViews(PythonReader):
             if any(n.type == "wildcard_import" for n in _walk(e)):
                 raise unread()
             bound |= {
-                _txt(_f(fn, "name")),
+                *(
+                    _txt(_f(n, "name"))
+                    for n in _walk(e)
+                    if n.type in {"class_definition", "function_definition"}
+                ),
                 *(_txt(t) for n in _walk(e) for t in _targets(n)),
                 *(name for n in _walk(e) for name in _imported_names(n)),
             }

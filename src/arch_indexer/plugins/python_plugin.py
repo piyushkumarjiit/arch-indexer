@@ -3716,6 +3716,7 @@ def _resolve_django_view(
                 target[1],
                 auth_symbols,
                 wrapper_methods or list(_DJANGO_CBV_DEFAULT_VERBS[short]),
+                trusted,
             )
     if target is None or target[0] != "internal":
         return None
@@ -3770,7 +3771,13 @@ def _resolve_django_view(
         methods = list(target_fn.http_methods)
     else:
         methods = ["ANY"]
-    return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols, methods
+    return (
+        target_name.rsplit(".", 1)[-1],
+        f"{target_mod}.{target_name}",
+        auth_symbols,
+        methods,
+        trusted,
+    )
 
 
 def _drf_status(symbols: list[str], reason: str | None) -> dict[str, str | None]:
@@ -6207,7 +6214,7 @@ class PythonPlugin(LanguagePlugin):
                         )
                         if resolved_view is None:
                             continue
-                        handler_name, handler_fqname, auth_symbols, methods = resolved_view
+                        handler_name, handler_fqname, auth_symbols, methods, trusted = resolved_view
                         view_key = tuple(handler_fqname.rsplit(".", 1))
                         given = _get_node_text(view_node, source_bytes)
                         seen_paths: set[tuple[str, str]] = set()
@@ -6218,7 +6225,7 @@ class PythonPlugin(LanguagePlugin):
                                     continue
                                 seen_paths.add((m, full_route))
                                 symbols, reason = auth_symbols, None
-                                if not symbols and not GIVEN.search(given):
+                                if trusted and not symbols and not GIVEN.search(given):
                                     symbols, reason = resolver.drf_login(view_key, m)
                                 add_entrypoint(
                                     {
