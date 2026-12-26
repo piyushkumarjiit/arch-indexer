@@ -132,7 +132,7 @@ class FrameworkSemantics:
     promises: bool = False
 
 
-EXPRESS_SEMANTICS = FrameworkSemantics()
+EXPRESS_SEMANTICS = FrameworkSemantics(promises=True)
 FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
 HONO_SEMANTICS = FrameworkSemantics(params=("c", "next"), promises=True)
 NEXT_ROUTE_SEMANTICS = FrameworkSemantics(True, ("req", "unknown"), True, True)
@@ -884,10 +884,17 @@ class TypeScriptReader:
                 return self.member(obj, hdr)
             return self.member(Val("req", "headers"), hdr)
         if obj and obj.kind == "promise":
-            if prop not in {"then", "catch"} or len(args) != 1:
-                raise _Exit("unresolved", UNDEF)
-            hit = obj.data[0] == (prop == "then")
-            return self.settle(lambda: self.invoke(args[0], [obj.data[1]])) if hit else obj
+            if prop == "then" and len(args) in {1, 2}:
+                if obj.data[0]:
+                    return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
+                if len(args) == 2:
+                    return self.settle(lambda: self.invoke(args[1], [obj.data[1]]))
+                return obj
+            if prop == "catch" and len(args) == 1:
+                if not obj.data[0]:
+                    return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
+                return obj
+            raise _Exit("unresolved", UNDEF)
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data)
         if target and target.kind == "library":
