@@ -1059,6 +1059,13 @@ class PythonReader(TypeScriptReader):
         got = super().member(v, key)
         return Val("id", ("lit", None)) if v.kind == "req" and got is ID else got
 
+    def imported(self, name: str) -> Val:
+        """Resolve a global or ``import flask`` attribute to a known request/identity value."""
+        found = self.ctx.resolve_name(name, self.fp)
+        val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
+        self.reads_identity |= val is USER
+        return val
+
     def ev(self, n: Node | None) -> Val:
         t = n.type if n else "none"
         if t in {"parenthesized_expression", "await"}:
@@ -1066,10 +1073,7 @@ class PythonReader(TypeScriptReader):
         if t == "identifier":
             if (k := _txt(n)) in self.env:
                 return self.env[k]
-            found = self.ctx.resolve_name(k, self.fp)
-            val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
-            self.reads_identity |= val is USER
-            return val
+            return self.imported(k)
         if t in _PY_LITERALS:
             return Val("lit", _PY_LITERALS[t])
         if t == "integer" and _txt(n).isdigit():
@@ -1088,6 +1092,12 @@ class PythonReader(TypeScriptReader):
                 k, v = self.ev(_f(c, "key")), self.ev(_f(c, "value"))
                 props = {"...": UNKNOWN} if k.kind != "lit" else {**props, str(k.data): v}
             return Val("obj", props)
+        if (
+            t == "attribute"
+            and (k := re.sub(r"\s+", "", _txt(n))).split(".")[0] not in self.env
+            and (val := self.imported(k)) is not UNKNOWN
+        ):
+            return val
         if t in {"attribute", "subscript"}:
             base, key = self.ev(_f(n, "object") or _f(n, "value")), self._key(n)
             if key is None:
@@ -1190,7 +1200,9 @@ class PythonReader(TypeScriptReader):
             raise _Exit("unresolved", UNDEF)
         if name == "bool":
             return Val("lit", self.test(first))
-        if name == "url_for":
+        if name == "url_for" or (
+            target and target.kind == "library" and target.library_name == "flask.url_for"
+        ):
             return first
         if name == "str":
             if first.kind == "lit":
