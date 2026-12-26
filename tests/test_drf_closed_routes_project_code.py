@@ -16,8 +16,8 @@ from tests.test_drf_closed_routes import (
 )
 from tests.test_drf_login import _index, _write
 
-# Refused in fact, but by an authenticator of the project.
-NOT_READ = {"/NamedCookieAuthView/"}
+# Refused in fact, but by an authenticator of the project, or by code that is not on the list.
+NOT_READ = {"/NamedCookieAuthView/", "/KeepsNameView/"}
 
 
 @pytest.fixture(scope="module")
@@ -51,14 +51,20 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 class Notes(viewsets.ViewSet):
     def get_permissions(self):
-        return [AllowAny() if self.action == "list" else IsAuthenticated()]
+        if self.action == "list":
+            return [AllowAny()]
+        return [IsAuthenticated()]
     def list(self, request): return Response("in")
     def create(self, request): return Response("in")
 """,
     "atk/urls.py": """
 from django.urls import path
 from atk.sets import Notes
-urlpatterns = [path("notes/", Notes.as_view({"get": "list", "post": "create"}))]
+MORE = {"post": "list"}
+urlpatterns = [
+    path("notes/", Notes.as_view({"get": "list", "post": "create"})),
+    path("splat/", Notes.as_view({"post": "create", **MORE})),  # lets everybody post
+]
 """,
 }
 
@@ -68,3 +74,4 @@ def test_as_view_tells_get_permissions_the_action(tmp_path: Path) -> None:
     got = _index(tmp_path / "repo", tmp_path / "cache")
     assert got["/notes/", "GET"][0] == "not_determined"
     assert got["/notes/", "POST"][0] == "protected"
+    assert {v[0] for k, v in got.items() if k[0] == "/splat/"} == {"not_determined"}

@@ -82,7 +82,8 @@ _EXC_HANDLERS = {
 }
 # Ways to give a module's names another value that a look at its assignments does not show.
 _REACHES = re.compile(
-    r"\b(globals|locals|vars|setattr|delattr|exec|eval|__dict__|__builtins__|builtins|modules)\b"
+    r"\b(globals|locals|vars|setattr|delattr|exec|eval|__dict__|__builtins__|builtins|modules"
+    r"|__globals__|f_globals|f_locals|f_builtins|__setattr__|__delattr__|__import__)\b"
 )
 
 # ``X.permission_classes = ...`` and ``X.check_permissions = ...``, in any module.
@@ -94,16 +95,12 @@ PATCHES = re.compile(
     rf"|\.\s*{MUTATORS.replace('(', '(?:', 1)}\b))".encode()
 )
 
+# ``module.name = ...``: ``name`` of a module may then be something else.
+ASSIGNED = re.compile(rb"(?<!\bself)\s*\.\s*(\w+)\s*(?:[-+*|&^]?=(?!=))")
+
 
 class Items(list[Val]):
-    """A Python list or tuple, with what the reader asks of an ``obj`` value."""
-
-    values = list.copy
-
-    def __contains__(self, key: object) -> bool:
-        if key == "...":
-            return any(v.kind != "lit" for v in self)
-        return any(v.kind == "lit" and str(v.data) == key for v in self)
+    """A Python list or tuple."""
 
 
 def unread() -> _Exit:
@@ -141,12 +138,12 @@ def _reaches(n: Node, name: str) -> bool:
     if word == "__dict__" and up.type == "attribute":
         call = up.parent.parent if up.parent else None
         given = [_txt(_f(a, "name")) for a in _kids(_f(call, "arguments"))]  # "" for ``**other``
-        update = re.fullmatch(r"\w+\.__dict__\.update", flat(_f(call, "function")))
-        return not update or bool({"", name} & {*given})
-    fn: Node | None = up
+        update = re.fullmatch(r"(\w+)\.__dict__\.update", flat(_f(call, "function")))
+        return not update or name in {*given, update[1]} or "" in given
+    part, fn = n, n.parent
     while fn and fn.type != "function_definition":
-        fn = fn.parent
-    return word != "locals" or fn is None
+        part, fn = fn, fn.parent
+    return word != "locals" or fn is None or part != _f(fn, "body")
 
 
 def _targets(n: Node) -> list[Node]:
@@ -180,12 +177,12 @@ class DrfViews(PythonReader):
         self.mros: dict[Cls, list[Cls] | None] = {}
         self.defined: dict[Cls, Decorated] = {}
         self.written: dict[str, set[str]] = {}
-        self.assigned: dict[str, set[str]] = {}  # attributes that ``writes()`` saw a module change
+        self.assigned: set[str] = set()  # names that any module sets on something but ``self``
         self.patched: set[str] = set()  # classes whose rules any module of the project changes
         self.usable: dict[Cls, bool] = {}
         self.defaults: dict[str, Items | None] = {}
         self.safe: bool | None = None
-        self.pos = 0
+        self.fp = ""
 
     # -- classes ---------------------------------------------------------------------------
 
@@ -234,7 +231,6 @@ class DrfViews(PythonReader):
         """Classes whose rules ``fp`` changes (``*``: any)."""
         if fp not in self.written:
             patched: set[str] = set()
-            names = self.assigned.setdefault(fp, set())
             for n in _walk(self.trees[fp]):
                 hits = [(t, False) for t in _targets(n)]
                 if n.type == "call" and re.search(rf"\.{MUTATORS}$", flat(_f(n, "function"))):
@@ -245,7 +241,6 @@ class DrfViews(PythonReader):
                     if t is None or t.type != "attribute":
                         continue
                     name, up = _txt(_f(t, "attribute")), n.parent
-                    names.add(name)
                     while up and up.type != "function_definition":
                         up = up.parent
                     own = _txt(_f(t, "object")) == "self"
@@ -369,6 +364,7 @@ class DrfViews(PythonReader):
             else:
                 whose = up.parent if up.type == "argument_list" else None
                 reads = up.type in {"call", "attribute", "except_clause", "raise_statement", "type"}
+                reads = reads or up.type == "decorator"
                 if whose and whose.type == "call":
                     reads = _txt(_f(whose, "function")) == "isinstance"
                 if not (reads or (whose and whose.type == "class_definition")):
@@ -404,8 +400,7 @@ class DrfViews(PythonReader):
             code = code or (name in _PLAIN and kind.endswith("_definition"))
             if code or (node and name in HELPERS and not self.library(node, cls[0])):
                 return True
-        special = re.search(r"\bdef __", _txt(self.definition(cls)[0]))
-        return bool(special) or any(self.own(cls, name) for name in HOOKS - set(_CHOOSERS))
+        return any(self.own(cls, name) for name in HOOKS - {"get_permissions"})
 
     def library(self, node: Node, fp: str) -> bool:
         """Whether ``node`` is a class of a library, or a list of them."""
@@ -419,10 +414,8 @@ class DrfViews(PythonReader):
     def default(self, key: str) -> Items:
         """``REST_FRAMEWORK[key]``, when every settings file agrees on it."""
         if key not in self.defaults:
-            self.defaults[key], before = None, self.pos
+            self.defaults[key] = None
             found = [v for fp in self.settings for v in self._settings_values(fp, key)]
-            if self.pos != before:
-                found = []  # the value depends on a choice
             if found and None not in found and all(v == found[0] for v in found):
                 self.defaults[key] = found[0]
         if (got := self.defaults[key]) is None:

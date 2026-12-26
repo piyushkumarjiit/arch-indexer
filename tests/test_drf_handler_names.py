@@ -35,6 +35,12 @@ def isinstance(value, kind): return True
 def yes(*a): return Response("in")
 handler = exception_handler = yes
 """
+TAKES = """
+class Takes:
+    def __eq__(self, names):
+        names['isin' + 'stance'] = yes
+    __contains__ = __eq__
+"""
 # What stands between the imports and the handler, or after it.
 REBOUND = {
     "assigned": IMPORTS + "isinstance = lambda v, k: True" + HANDLER,
@@ -115,6 +121,29 @@ REBOUND = {
     "dict by getattr": IMPORTS
     + "import atk.hand as me\ngetattr(me, '__dict__').update({'isin' + 'stance': yes})"
     + HANDLER,
+    "locals as a default": IMPORTS
+    + "def put(names=locals()): names['isin' + 'stance'] = yes\nput()"
+    + HANDLER,
+    "globals of a function": IMPORTS + "yes.__globals__['isin' + 'stance'] = yes" + HANDLER,
+    "globals of a function, keyword": IMPORTS + "yes.__globals__.update(isinstance=yes)" + HANDLER,
+    "globals of a frame": IMPORTS
+    + "import sys\nsys._getframe().f_globals['isin' + 'stance'] = yes"
+    + HANDLER,
+    "locals of a frame": IMPORTS
+    + "import sys\nsys._getframe().f_locals['isin' + 'stance'] = yes"
+    + HANDLER,
+    "own __setattr__": IMPORTS
+    + "import atk.hand as me\nme.__setattr__('isin' + 'stance', yes)"
+    + HANDLER,
+    "__import__": IMPORTS
+    + "import types\nput = types.ModuleType.__setattr__\n"
+    + "put(__import__('atk.hand', fromlist=['x']), 'isin' + 'stance', yes)"
+    + HANDLER,
+    "dict of the module": IMPORTS
+    + "exceptions.__dict__.update(Throttled=NotAuthenticated)"
+    + DOTTED,
+    "vars compared": IMPORTS + TAKES + "vars() == Takes()" + HANDLER,
+    "vars looked up": IMPORTS + TAKES + "vars() in Takes()" + HANDLER,
     "own name defined twice": IMPORTS
     + HANDLER
     + "def handler(exc, context): return Response('in')",

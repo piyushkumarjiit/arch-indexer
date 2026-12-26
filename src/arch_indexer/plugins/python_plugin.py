@@ -44,7 +44,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.drf_permissions import DrfReader
-from arch_indexer.core.drf_views import PATCHES, Cls, Given
+from arch_indexer.core.drf_views import ASSIGNED, PATCHES, Cls, Given
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2393,6 +2393,7 @@ class _Resolver:
                 fp = self.repo_root / path
                 raw = fp.read_bytes() if fp.is_file() and not is_test_path(path) else b""
                 self._drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
+                self._drf.assigned |= {name.decode() for name in ASSIGNED.findall(raw)}
                 if b"__set_name__" in raw and PATCHES.search(raw):
                     self._drf.patched.add("*")
                 if re.search(rb"\bREST_FRAMEWORK\b", raw):

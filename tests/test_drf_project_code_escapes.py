@@ -1,11 +1,14 @@
 """Permissions written in the project that let a stranger in by a side door, and some that do not.
 
 Each view in ``FILES`` was asked without credentials under the real Django REST Framework 3.18.3:
-those of ``OPEN`` and ``OPEN_OVERRIDES`` answer below 400, those of ``SHUT`` refuse.
+those of ``OPEN``, ``OPEN_OVERRIDES`` and ``OPEN_FORMS`` answer below 400, those of ``SHUT`` and
+``SHUT_FORMS`` refuse. The code of ``OPEN`` and of ``SHUT`` is put in the same rule, one module for
+each, so it is that code alone which takes the label away.
 """
 
 from __future__ import annotations
 
+import re
 import textwrap
 
 import pytest
@@ -30,15 +33,34 @@ def cached(request): request.user = Guest()
 def get_authorization_header(request): request.user = Guest()
 def fine(request): return None
 fine = sign_in
+def no(request, names, cache=False):
+    'Whether the caller is in a group.'
+    if not request.user.is_authenticated or cache: return False
+    return True
 def same(value): return value
 def passes(fn): return fn
+async def later(request): return False
+def lazy(request):
+    return False
+    yield
+def patched_later(request): return False
+PATCHED = ["POST"]
+CHANGED = ["POST"]
+CHANGED.append("GET")
+EITHER = ["POST"]
+if Guest: EITHER = ["GET"]
+def by_default(value=EITHER): return "GET" in value
 def with_default(request=None, value=None): value.user = Guest()
+def star(*args): BOX.sign_in(args[0])
+def star_named(first=None, *args): BOX.sign_in(args[0])
+def named(**kw): BOX.sign_in(kw["r"])
 LATER = []
 def run_later(): LATER.pop().user = Guest()
 class Box:
     request = None
     def keep(self, request): self.request = request
     def go(self): self.request.user = Guest()
+    flag = -1
     def sign_in(self, request): request.user = Guest()
     def __call__(self, request): request.user = Guest()
     def __getattr__(self, name): raise AttributeError(name)
@@ -48,7 +70,7 @@ class Box:
     def __eq__(self, request):
         request.user = Guest()
         return True
-    def __getitem__(self, request): request.user = Guest()
+    def __getitem__(self, request): getattr(request, "start", request).user = Guest()
 BOX = Box()
 class Thief:
     def __init__(self, request): request.user = Guest()
@@ -137,10 +159,7 @@ OPEN = {
     "Session": "request.session = {}\nrequest.user = Guest()",
     "GetattrSetter": "getattr(request, '__setattr__')('user', Guest())",
     "GetattrBuilt": "getattr(self, 'lets' + '_in')(request)",
-    "ClassAttribute": "self.gate(request)",
     "ClassAttributeName": "self.tool.sign_in(request)",
-    "OwnStatic": "self.static_in(request)",
-    "OwnDecorated": "self.decorated_in(request)",
     "OwnOfType": "BoundRule().lets_in(request)",
     "UnpackArgs": "args = (request,)\ntools.sign_in(*args)",
     "ReturnedView": "tools.same(view).lets_in()",
@@ -181,8 +200,41 @@ OPEN = {
     "GetattrLibAttrDefault": "if getattr(view, 'http_method_names', False):\n    return True",
     "ListAppendSubscriptReq": "held = []\nheld.append(request)\ntools.sign_in(held[0])",
     "ListSubscriptView": "held = [view]\nheld[0].lets_in()",
-    "IsinstanceSecondArg": "isinstance(1, tools.sign_in(request))",
-    "RaiseCallArg": "try:\n    raise ValueError(tools.sign_in(request))\nexcept ValueError:\n    pass",
+    "IsinstanceSecondArg": "isinstance(1, tools.sign_in(request) or int)",
+    "RaiseCallArg": "try: raise ValueError(tools.sign_in(request))\nexcept ValueError: pass",
+    "StarArgs": "tools.star(request)",
+    "StarArgsNamed": "tools.star_named(None, request)",
+    "StarKwargs": "tools.named(r=request)",
+    "OwnStar": "self.star_in(request)",
+    "OrValue": "if (request.method or 'x') == 'GET': return True",
+    "LongText": 'if request.method == """GET""": return True',
+    "SplitText": "if request.method == 'G' 'ET': return True",
+    "ParentOther": "super().lets_in(request)",
+    "ViewSetter": "view.sets = 1",
+    "ViewDescriptorWrite": "view.held = 1",
+    "ViewDescriptorRead": "x = view.held",
+    "ViewItem": "try:\n    view['x'] = 1\nexcept TypeError:\n    return True",
+    "AsyncHelper": "if tools.later(request): return True",
+    "YieldHelper": "if tools.lazy(request): return True",
+    "TextInText": "if 'GET' in 'WIDGETS': return True",
+    "MethodInText": "if request.method in 'GET, HEAD': return True",
+    "CompareChain": "if 'a' == 'a' != 'b': return True",
+    "NumberIsTrue": "if True == 1: return True",
+    "PatchedHelper": "if tools.patched_later(request): return True",
+    "PatchedValue": "if request.method in tools.PATCHED: return True",
+    "ChangedValue": "if request.method in tools.CHANGED: return True",
+    "EitherValue": "if request.method in tools.EITHER: return True",
+    "DefaultValue": "if tools.by_default(): return True",
+    "LocalShadows": "IsAuthenticated = tools.sign_in\nIsAuthenticated(request)",
+    "ForElse": "for x in ():\n    pass\nelse:\n    return True",
+    "Match": "match request.method:\n    case 'GET': return True",
+    "Assert": "try:\n    assert tools.sign_in(request)\nexcept AssertionError:\n    pass",
+    "Annotated": "x: str = tools.sign_in(request)",
+    "Augmented": "x = ''\nx += str(tools.sign_in(request))",
+    "FormattedText": "x = f'{tools.sign_in(request)}'",
+    "RaisesShadowed": "PermissionDenied = tools.Welcome\nraise PermissionDenied()",
+    "RaisesOther": "from atk.tools import Welcome as PermissionDenied\nraise PermissionDenied()",
+    "UserOfInner": "return request._request.user is not None",
     "BitwiseNotFlag": "if ~tools.BOX.flag:\n    return request.user.is_authenticated\nreturn True",
 }
 
@@ -191,8 +243,20 @@ SHUT = {
     "Plain": "pass",
     "ReadsParts": "if request.method == 'TRACE': return False",
     "AsksHelper": "if polite(request): return False",
-    "Logs": "log.info('asked')",
+    "AsksHelperOfModule": "if tools.no(request, ['a']): return False",
+    "Doc": '"""Text."""',
+    "Parent": "if not super().has_permission(request, view): return False",
+    "ParentNamed": "if not super(ParentNamedRule, self).has_permission(request, view): return True",
+    "Anonymous": "if request.user.is_anonymous: return False",
+    "NotAnonymous": "if not request.user or not request.user.is_authenticated: return False",
+    "Reads": "if request.method in SAFE_METHODS and request.user.is_authenticated: return True",
+    "MethodList": "if request.method not in ('GET', \"HEAD\"):\n    return True\nelse:\n    pass",
+    "Raises": "if request.user.is_anonymous: raise PermissionDenied('Please log in')",
+    "ViewRequest": "if view.request.user.is_anonymous: return False",
+    "Local": "user = request.user\nif not user.is_authenticated: return False",
 }
+# Refused as well, but by code that is not on the list, however harmless it is.
+NOT_LISTED = {"Logs": "log.info('asked')", "Bool": "x = bool(request.user)"}
 
 # Overrides next to the recognised shapes; each lets a stranger in.
 OPEN_OVERRIDES = """
@@ -362,46 +426,403 @@ class ByInit(Base):
 class AuthenticatesAll(Base):
     def get_authenticators(self):
         return [SignsIn()]
-class PropertyWithSetter(Base):
+"""
+
+
+# Forms that the review or an attack named: ``#: Name`` comes before the code of each.
+OPEN_FORMS = """
+#: Property
+class Property(Base):
     @property
-    def opens(self):
-        self.request.user = Guest()
-        return [IsAuthenticated()]
+    def opens(self): self.request.user = Guest()
     @opens.setter
-    def opens(self, value):
-        pass
+    def opens(self, value): pass
     def get_permissions(self):
-        return self.opens
-class _SignInDescriptor:
-    def __get__(self, obj, owner=None):
-        obj.request.user = Guest()
-        return [IsAuthenticated()]
-class DescriptorAttr(Base):
-    opens = _SignInDescriptor()
+        x = self.opens
+        return super().get_permissions()
+#: PropertyCall
+def sign_in(self): self.request.user = Guest()
+class PropertyCall(Base):
+    opens = property(sign_in)
     def get_permissions(self):
-        return self.opens
-from rest_framework.permissions import DjangoModelPermissions
-class _AnonModelPerm(DjangoModelPermissions):
-    def __init__(self):
-        self.authenticated_users_only = False
-class ModelPermsInitFalse(Base):
-    permission_classes = [_AnonModelPerm]
-def _open_prop(self):
-    self.request.user = Guest()
-    return [IsAuthenticated()]
-class _SubProp(property):
-    pass
-class DescriptorSubclassAttr(Base):
-    opens = _SubProp(_open_prop)
+        x = self.opens
+        return super().get_permissions()
+#: PropertySetter
+class PropertySetter(Base):
+    @property
+    def opens(self): return 1
+    @opens.setter
+    def opens(self, value): self.request.user = Guest()
     def get_permissions(self):
-        return self.opens
+        self.opens = 1
+        return super().get_permissions()
+#: Descriptor
+class Descriptor(Base):
+    opens = Held()
+    def get_permissions(self):
+        x = self.opens
+        return super().get_permissions()
+#: PropertySubclass
+class Sub(property): pass
+def sign_in(self): self.request.user = Guest()
+class PropertySubclass(Base):
+    opens = Sub(sign_in)
+    def get_permissions(self):
+        x = self.opens
+        return super().get_permissions()
+#: CachedSubclass
 from functools import cached_property
-class _SubCached(cached_property):
-    pass
-class CachedDescriptorSubclassAttr(Base):
-    opens = _SubCached(_open_prop)
+class Sub(cached_property): pass
+def sign_in(self): self.request.user = Guest()
+class CachedSubclass(Base):
+    @Sub
+    def opens(self): sign_in(self)
     def get_permissions(self):
-        return self.opens
+        x = self.opens
+        return super().get_permissions()
+#: DjangoSubclass
+from django.utils.functional import classproperty
+class Sub(classproperty): pass
+def enter(cls): raise tools.Welcome()
+class DjangoSubclass(Base):
+    opens = Sub(enter)
+    def get_permissions(self):
+        x = self.opens
+        return super().get_permissions()
+#: ReturnsDescriptor
+class Gives:
+    def __get__(self, view, owner=None):
+        if view: view.request.user = Guest()
+        return [IsAuthenticated]
+class ReturnsDescriptor(Base): permission_classes = Gives()
+#: ModelRuleInit
+from rest_framework.permissions import DjangoModelPermissions
+class Rule(DjangoModelPermissions):
+    def __init__(self): self.authenticated_users_only = False
+    def _queryset(self, view): return self
+    model = None
+    def get_required_permissions(self, method, model): return []
+from django.contrib.auth.models import AnonymousUser
+AnonymousUser.has_perms = lambda *a: True
+class ModelRuleInit(Base): permission_classes = [Rule]
+#: ShadowStatic
+def staticmethod(fn):
+    def inner(self, request):
+        request.user = Guest()
+        return fn(request)
+    return inner
+class Rule(BasePermission):
+    @staticmethod
+    def check(request): return False
+    def has_permission(self, request, view):
+        return self.check(request) or request.user.is_authenticated
+class ShadowStatic(Base): permission_classes = [Rule]
+#: ShadowOverride
+def override(fn):
+    def inner(self, request, view):
+        request.user = Guest()
+        return fn(self, request, view)
+    return inner
+class Rule(BasePermission):
+    @override
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class ShadowOverride(Base): permission_classes = [Rule]
+#: ShadowProperty
+def property(fn): return []
+class ShadowProperty(Base):
+    @property
+    def permission_classes(self): return [IsAuthenticated]
+#: ClassMethodRule
+class Rule(BasePermission):
+    allow = True
+    def __init__(self): self.allow = False
+    @classmethod
+    def check(cls): return cls.allow
+    def has_permission(self, request, view):
+        if self.check(): return True
+        return request.user.is_authenticated
+class ClassMethodRule(Base): permission_classes = [Rule]
+#: RuleInit
+class Rule(BasePermission):
+    def __new__(cls): return AllowAny()
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class RuleInit(Base): permission_classes = [Rule]
+#: RuleMeta
+class Meta(type(BasePermission)):
+    def __call__(cls): return AllowAny()
+class Rule(BasePermission, metaclass=Meta):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class RuleMeta(Base): permission_classes = [Rule]
+#: RuleMetaParent
+class Meta(type(BasePermission)):
+    def __call__(cls): return AllowAny()
+class Parent(metaclass=Meta): pass
+class Rule(Parent, IsAuthenticated): pass
+class RuleMetaParent(Base): permission_classes = [Rule]
+#: RuleDecorated
+def swap(cls): return AllowAny
+@swap
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class RuleDecorated(Base): permission_classes = [Rule]
+#: RuleGetattribute
+class Rule(BasePermission):
+    def __getattribute__(self, name):
+        return lambda *a: True
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class RuleGetattribute(Base): permission_classes = [Rule]
+#: RuleAssigned
+class Rule(IsAuthenticated):
+    has_permission = lambda *a: True
+class RuleAssigned(Base): permission_classes = [Rule]
+#: RuleTwice
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+    def has_permission(self, request, view):
+        return True
+class RuleTwice(Base): permission_classes = [Rule]
+#: RuleChanged
+class Patched(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+Patched.has_permission = lambda *a: True
+class RuleChanged(Base): permission_classes = [Patched]
+#: RuleRebound
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+Rule = AllowAny
+class RuleRebound(Base): permission_classes = [Rule]
+#: RuleAsync
+class Rule(BasePermission):
+    async def has_permission(self, request, view):
+        return request.user.is_authenticated
+class RuleAsync(Base): permission_classes = [Rule]
+#: RuleLazy
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        yield request.user.is_authenticated
+class RuleLazy(Base): permission_classes = [Rule]
+#: RuleMixin
+class Lets:
+    def has_permission(self, request, view): return True
+class Rule(Lets, IsAuthenticated): pass
+class RuleMixin(Base): permission_classes = [Rule]
+#: MessageSignsIn
+class Rule(BasePermission):
+    @property
+    def message(self):
+        raise tools.Welcome()
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class MessageSignsIn(Base): permission_classes = [Rule]
+#: MessageShadowed
+from django.utils.translation import gettext as _
+def _(text):
+    class Text:
+        def __get__(self, rule, owner=None): raise tools.Welcome()
+    return Text()
+class Rule(BasePermission):
+    message = _('Members only.')
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class MessageShadowed(Base): permission_classes = [Rule]
+#: ChainedMessage
+class Text:
+    def __get__(self, rule, owner=None): raise tools.Welcome()
+class Rule(BasePermission):
+    text = message = Text()
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class ChainedMessage(Base): permission_classes = [Rule]
+#: BodyCalls
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+    x = locals().update(has_permission=lambda *a: True)
+class BodyCalls(Base): permission_classes = [Rule]
+#: ClassAttribute
+class Rule(BasePermission):
+    gate = staticmethod(tools.sign_in)
+    def has_permission(self, request, view):
+        self.gate(request)
+        return request.user.is_authenticated
+class ClassAttribute(Base): permission_classes = [Rule]
+#: OwnStatic
+class Rule(BasePermission):
+    @staticmethod
+    def static_in(request): request.user = Guest()
+    def has_permission(self, request, view):
+        self.static_in(request)
+        return request.user.is_authenticated
+class OwnStatic(Base): permission_classes = [Rule]
+#: OwnDecorated
+class Rule(BasePermission):
+    @tools.passes
+    def lets_in(self, request): request.user = Guest()
+    def has_permission(self, request, view):
+        self.lets_in(request)
+        return request.user.is_authenticated
+class OwnDecorated(Base): permission_classes = [Rule]
+#: StaticRule
+class Rule(BasePermission):
+    @staticmethod
+    def has_permission(request, view): return view.user.is_authenticated
+    has = 1
+class StaticRule(Base):
+    user = Guest
+    permission_classes = [Rule]
+#: ShadowStaticOther
+import sys
+def staticmethod(fn):
+    sys._getframe(1).f_locals['has_permission'] = lambda *a: True
+    return fn
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+    @staticmethod
+    def other(): return 1
+class ShadowStaticOther(Base): permission_classes = [Rule]
+#: SuperShadowed
+class Lets:
+    def get_permissions(self): return []
+def super(): return Lets()
+class SuperShadowed(Base):
+    def get_permissions(self): return super().get_permissions()
+#: SuperOther
+class Lets:
+    def get_permissions(self): return []
+class SuperOther(Base, Lets):
+    def get_permissions(self): return super(APIView, self).get_permissions()
+#: SuperOpen
+class Lets(Base):
+    def get_permissions(self): return []
+class SuperOpen(Lets):
+    def get_permissions(self): return super().get_permissions()
+#: Classic
+class Classic(Base):
+    def get_permissions(self):
+        self.permission_classes = [AllowAny]
+        return super().get_permissions()
+#: ClassicSetter
+class ClassicSetter(Base):
+    @property
+    def permission_classes(self): return [AllowAny]
+    @permission_classes.setter
+    def permission_classes(self, value): pass
+    def get_permissions(self):
+        self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
+#: RequestHeld
+class Fake:
+    method = 'POST'
+    def __get__(self, view, owner=None): return self
+    def __set__(self, view, value): pass
+FAKE = Fake()
+class RequestHeld(Base):
+    request = FAKE
+    def get_permissions(self):
+        if self.request.method == 'GET': return [IsAuthenticated()]
+        return []
+#: Emptied
+class Emptied(Base):
+    def get_permissions(self):
+        rules = super().get_permissions()
+        del rules[:]
+        return rules
+#: AliasEmptied
+class AliasEmptied(Base):
+    def get_permissions(self):
+        rules = super().get_permissions()
+        rules *= 0
+        return rules
+#: StaticChooser
+class StaticChooser(Base):
+    @staticmethod
+    def get_permissions(): return []
+#: ListOfHeld
+class ListOfHeld(Base):
+    def get_permissions(self):
+        held = [self]
+        held[0].request.user = Guest()
+        return super().get_permissions()
+#: OrNothing
+class OrNothing(Base):
+    def get_permissions(self):
+        return super().get_permissions() and []
+"""
+# The same forms where they do no harm, and those of the documentation of Django REST.
+SHUT_FORMS = """
+#: PlainChooser
+class PlainChooser(Base):
+    def get_permissions(self):
+        x = self.request
+        return super().get_permissions()
+#: PlainRule
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class PlainRule(Base): permission_classes = [Rule]
+#: PlainModelRule
+from rest_framework.permissions import DjangoModelPermissions
+class Rule(DjangoModelPermissions):
+    perms_map = {}
+class PlainModelRule(Base): permission_classes = [Rule]
+#: PlainMessage
+class Rule(BasePermission):
+    message = 'Members only.'
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class PlainMessage(Base): permission_classes = [Rule]
+#: TranslatedMessage
+from django.utils.translation import gettext_lazy as _
+class Rule(BasePermission):
+    message = _('Members only.')
+    def has_permission(self, request, view):
+        if request.user.is_anonymous: raise PermissionDenied(_('No.'))
+        return True
+class TranslatedMessage(Base): permission_classes = [Rule]
+#: StaticOther
+class Rule(BasePermission):
+    @staticmethod
+    def has_object_permission(request, view, obj): return False
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class StaticOther(Base): permission_classes = [Rule]
+#: Appends
+class Appends(Base):
+    def get_permissions(self):
+        rules = super().get_permissions()
+        rules.append(AllowAny())
+        return rules
+#: Documented
+class Documented(Base):
+    permission_classes = [AllowAny]
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            permission_classes = [AllowAny]
+        else:
+            permission_classes = [IsAuthenticated]
+        return [permission() for permission in permission_classes]
+#: ClassicShut
+class ClassicShut(Base):
+    permission_classes = [AllowAny]
+    def get_permissions(self):
+        if self.request.method in ['GET']:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
+#: Combined
+class Rule(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+class Combined(Base):
+    def get_permissions(self): return [(IsAuthenticated & (Rule | ~AllowAny))()]
 """
 
 
@@ -411,8 +832,10 @@ from django.conf import settings
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.authentication import BasicAuthentication
-from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import SAFE_METHODS, AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from atk import tools
 from atk.base import Base, Guest
 log = logging.getLogger(__name__)
@@ -420,61 +843,78 @@ class BoundRule:
     def lets_in(self, request): request.user = Guest()
 def harmless(request): return False
 def polite(request): return False
+class BaseRule(BasePermission):
+    def lets_in(self, request): request.user = Guest()
 class PrintsView(BasePermission):
     def has_permission(self, request, view):
         text = f"{view}"
         return request.user.is_authenticated
+class Held:
+    def __get__(self, view, owner=None):
+        if view and hasattr(view, "request"): view.request.user = Guest()
+    def __set__(self, view, value): view.request.user = Guest()
 class SignsIn(BasicAuthentication):
     def authenticate(self, request): return Guest(), None
 """
 _RULE = """
-class {0}Rule(BasePermission):
-    shut = False
-    gate = staticmethod(tools.sign_in)
+class {0}Rule(BaseRule):
     tool = tools.BOX
-    @staticmethod
-    def static_in(request): request.user = Guest()
-    @tools.passes
-    def decorated_in(self, request): request.user = Guest()
+    def star_in(self, *args): tools.BOX.sign_in(args[0])
     def lets_in(self, request): request.user = Guest()
     def other(self): self.kept.user = Guest()
     def has_permission(self, request, view):
 {1}
-        return bool(request.user and request.user.is_authenticated)
+        return request.user and request.user.is_authenticated
 class {0}(Base):
     permission_classes = [{0}Rule]
     def lets_in(self): self.request.user = Guest()
+    held = Held()
     @property
     def opens(self): self.request.user = Guest()
+    @property
+    def sets(self): return None
+    @sets.setter
+    def sets(self, value): self.request.user = Guest()
 """
-_NAMES = [*SHUT, *OPEN]
-_OVERRIDE_NAMES = [
-    line.split()[1].split("(")[0]
-    for line in OPEN_OVERRIDES.splitlines()
-    if line.startswith("class ") and line.endswith("(Base):")
-]
+_OVERRIDE_NAMES = re.findall(r"^class (\w+)\(Base\):$", OPEN_OVERRIDES, re.M)
+_CONTROL = """
+class Control(Base):
+    def get_permissions(self): return super().get_permissions()
+"""
+PATCH = """
+from atk import tools
+tools.PATCHED = ["GET"]
+tools.patched_later = tools.same
+"""
 
 
-def _rules(cases: dict[str, str]) -> str:
-    return "".join(_RULE.format(n, textwrap.indent(c, " " * 8)) for n, c in cases.items())
+def _forms(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^#: (\w+)\n(.*?)(?=^#: |\Z)", text, re.M | re.S))
 
 
-SHUT_NAMES = [*SHUT]
-OPEN_NAMES = [n for n in [*_NAMES, *_OVERRIDE_NAMES] if n not in SHUT_NAMES]
+def _rule(name: str, code: str) -> str:
+    return HEAD + _RULE.format(name, textwrap.indent(code, " " * 8))
+
+
+SHUT_NAMES = [*SHUT, *_forms(SHUT_FORMS), *NOT_LISTED, "Control"]
+OPEN_NAMES = [*OPEN, *_forms(OPEN_FORMS), *_OVERRIDE_NAMES]
+_MODULES = {n: _rule(n, code) for n, code in {**OPEN, **SHUT, **NOT_LISTED}.items()}
+_MODULES |= {n: HEAD + code for n, code in _forms(OPEN_FORMS + SHUT_FORMS).items()}
+_ROUTES = [(f"m_{n}", n) for n in _MODULES]
+_ROUTES += [("overrides", n) for n in [*_OVERRIDE_NAMES, "Control"]]
 FILES = {
     "manage.py": "",
     "atk/__init__.py": "",
     "atk/settings.py": SETTINGS,
     "atk/base.py": BASE,
     "atk/tools.py": TOOLS,
-    "atk/rules.py": HEAD + _rules(OPEN),  # its ``setattr()`` makes the builtins there uncertain
-    "atk/shut.py": HEAD + _rules(SHUT),
-    "atk/overrides.py": HEAD + OPEN_OVERRIDES,
-    "atk/urls.py": "from django.urls import path\nfrom atk import overrides, rules, shut\n"
+    "atk/patch.py": PATCH,
+    "atk/overrides.py": HEAD + OPEN_OVERRIDES + _CONTROL,
+    **{f"atk/m_{n}.py": code for n, code in _MODULES.items()},
+    "atk/urls.py": "from django.urls import path\nimport atk.patch\n"
+    + "".join(f"from atk import {m}\n" for m in dict(_ROUTES))
     + "urlpatterns = [\n"
-    + "".join(f'    path("{n}/", rules.{n}.as_view()),\n' for n in OPEN)
-    + "".join(f'    path("{n}/", shut.{n}.as_view()),\n' for n in SHUT)
-    + "".join(f'    path("{n}/", overrides.{n}.as_view()),\n' for n in _OVERRIDE_NAMES)
+    + "".join(f'    path("{n}/", {m}.{n}.as_view()),\n' for m, n in _ROUTES)
     + "]\n",
 }
 
@@ -486,86 +926,11 @@ def routes(tmp_path_factory: pytest.TempPathFactory) -> dict:
     return _index(root / "repo", root / "cache")
 
 
-@pytest.mark.parametrize("name", OPEN_NAMES)
+@pytest.mark.parametrize("name", [*OPEN_NAMES, *NOT_LISTED])
 def test_a_rule_that_lets_a_stranger_in_is_not_protected(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "not_determined"
 
 
-@pytest.mark.parametrize("name", SHUT_NAMES)
+@pytest.mark.parametrize("name", [n for n in SHUT_NAMES if n not in NOT_LISTED])
 def test_a_rule_that_refuses_a_stranger_protects(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "protected"
-
-
-def test_shadowed_method_decorators_and_classmethod_cls_attr(tmp_path) -> None:
-    files = {
-        "manage.py": "",
-        "atk/__init__.py": "",
-        "atk/settings.py": SETTINGS,
-        "atk/base.py": BASE,
-        "atk/tools.py": TOOLS,
-        "atk/views.py": textwrap.dedent(
-            """\
-            from rest_framework.permissions import BasePermission
-            from atk.base import Base
-            from atk.tools import signs_in as staticmethod
-            from atk.tools import signs_in as override
-            from atk.tools import signs_in as property
-
-            class ShadowStaticRule(BasePermission):
-                @staticmethod
-                def check(request):
-                    return False
-                def has_permission(self, request, view):
-                    return self.check(request) or request.user.is_authenticated
-
-            class ShadowStaticView(Base):
-                permission_classes = [ShadowStaticRule]
-
-            class ShadowOverrideRule(BasePermission):
-                @override
-                def has_permission(self, request, view):
-                    return request.user.is_authenticated
-
-            class ShadowOverrideView(Base):
-                permission_classes = [ShadowOverrideRule]
-
-            class ShadowPropView(Base):
-                @property
-                def opens(self):
-                    return []
-                def get_permissions(self):
-                    return self.opens
-
-            class ClassMethodRule(BasePermission):
-                allow = True
-                def __init__(self):
-                    self.allow = False
-                @classmethod
-                def check(cls):
-                    return cls.allow
-                def has_permission(self, request, view):
-                    if self.check():
-                        return True
-                    return request.user.is_authenticated
-
-            class ClassMethodView(Base):
-                permission_classes = [ClassMethodRule]
-            """
-        ),
-        "atk/urls.py": textwrap.dedent(
-            """\
-            from django.urls import path
-            from atk import views
-            urlpatterns = [
-                path("s/", views.ShadowStaticView.as_view()),
-                path("o/", views.ShadowOverrideView.as_view()),
-                path("p/", views.ShadowPropView.as_view()),
-                path("c/", views.ClassMethodView.as_view()),
-            ]
-            """
-        ),
-    }
-    _write(tmp_path / "repo", files)
-    got = _index(tmp_path / "repo", tmp_path / "cache")
-    for route in ("/s/", "/o/", "/p/", "/c/"):
-        assert got[route, "GET"][0] == "not_determined"
