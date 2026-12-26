@@ -645,6 +645,33 @@ def _query_impacted_files(
     return impacted
 
 
+def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
+    """Python route files, when a changed file may move the login rule of a Django REST view.
+
+    That rule can stand in any file: the settings, a view, a permission or its helpers. The
+    previous index still knows about ``rest_framework`` when an edit removes its last mention.
+    """
+    if not changed:
+        return set()
+    with IndexStore(db_path, read_only=True) as store:
+        known = store.conn.execute(
+            "SELECT 1 FROM unresolved_refs WHERE language = 'python' "
+            "AND raw_symbol >= 'rest_framework' AND raw_symbol < 'rest_framework/' LIMIT 1"
+        ).fetchone()
+        if not known and not any(
+            p.is_file() and b"rest_framework" in p.read_bytes() for p in changed
+        ):
+            return set()
+        routes = {p for p in list_entrypoint_files(store.conn, kind="http") if p.endswith(".py")}
+        admin = store.conn.execute(
+            "SELECT symbol_fqname FROM entrypoints WHERE kind = 'http' "
+            "AND route_or_trigger LIKE '/admin/%' AND file_path LIKE '%.py'"
+        ).fetchall()
+    # The route of a ``ModelAdmin`` is written while reading the file that registers the class.
+    owners = {(row[0] or "").rpartition(".")[0] for row in admin} - {""}
+    return routes | _query_impacted_files(db_path, owners, set(), http_route_config_changed=False)
+
+
 def _promote_impacted_dependents(
     db_path: Path,
     plans: list[_UnitPlan],
@@ -698,6 +725,16 @@ def _promote_impacted_dependents(
         removed_fqs,
         added_fqs,
         http_route_config_changed=http_route_config_changed,
+    )
+    impacted |= _django_rest_route_files(
+        db_path,
+        [
+            path
+            for plan in plans
+            if plan.plugin.name == "python"
+            for rel, path in plan.path_by_rel.items()
+            if rel in reindexed_paths
+        ],
     )
     impacted -= reindexed_paths
     if not impacted:

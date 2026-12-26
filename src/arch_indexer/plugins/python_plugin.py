@@ -43,6 +43,8 @@ from arch_indexer.core.config import (
     get_node_heap_mb,
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
+from arch_indexer.core.drf_permissions import DrfReader
+from arch_indexer.core.drf_views import GIVEN, PATCHES, Cls
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2314,6 +2316,8 @@ class _Resolver:
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
+        self._drf: DrfReader | None = None
+        self._drf_cache: dict[tuple[str, str, str], tuple[list[str], str | None]] = {}
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
         """Whether any module ``name`` is imported through may have replaced it."""
@@ -2378,6 +2382,45 @@ class _Resolver:
             return []
         known = [attr for _, attr in fn.decorators if attr in _DJANGO_AUTH_WRAPPERS]
         return list(dict.fromkeys([*known, *self.login_guards(module, fn.decorator_texts)]))
+
+    def drf_reader(self) -> DrfReader:
+        """The reader for Django REST views, with the project's settings files loaded."""
+        if self._drf is None:
+            self._drf = DrfReader(self.guard_target, self._drf_dotted, [])
+            for module, path in self.paths.items():
+                fp = self.repo_root / path
+                raw = fp.read_bytes() if fp.is_file() and not is_test_path(path) else b""
+                self._drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
+                if b"__set_name__" in raw and PATCHES.search(raw):
+                    self._drf.patched.add("*")
+                if re.search(rb"\bREST_FRAMEWORK\b", raw):
+                    self._drf.settings.append(module)
+                    self._drf._decl(module, "", raw)
+        return self._drf
+
+    def _drf_dotted(self, name: str) -> Cls | None:
+        """The class a settings string such as ``"app.permissions.IsOwner"`` names."""
+        mod, _, cls = name.rpartition(".")
+        for settings in self.drf_reader().settings:
+            facts = self.facts(settings)
+            target = self.resolve_django_module(mod, facts) if facts and mod else None
+            if target and target[0] == "module" and (found := self.facts(target[1])):
+                if found.replaced(cls):
+                    return None
+                self.drf_reader()._decl(target[1], "", found.source_bytes)
+                return target[1], cls
+        return "", name
+
+    def drf_login(self, view: tuple[str, str], method: str) -> tuple[list[str], str | None]:
+        """Permissions of a Django REST view that always refuse an anonymous caller."""
+        key = (*view, method)
+        if key not in self._drf_cache:
+            facts = self.facts(view[0])
+            if facts is None or facts.replaced(view[1]):
+                return [], None
+            target = ResolvedTarget("function", None, view[0], facts.source_bytes, view[1])
+            self._drf_cache[key] = self.drf_reader().login(target, method)
+        return self._drf_cache[key]
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
         """Return raw ``(is_class_factory, type_text)`` annotation for ``fqname``."""
@@ -3728,6 +3771,15 @@ def _resolve_django_view(
     else:
         methods = ["ANY"]
     return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols, methods
+
+
+def _drf_status(symbols: list[str], reason: str | None) -> dict[str, str | None]:
+    if symbols:
+        return {"auth_status": AUTH_STATUS_PROTECTED}
+    return {
+        "auth_status": AUTH_STATUS_NOT_DETERMINED if reason else None,
+        "auth_status_reason": reason,
+    }
 
 
 def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
@@ -6156,7 +6208,10 @@ class PythonPlugin(LanguagePlugin):
                         if resolved_view is None:
                             continue
                         handler_name, handler_fqname, auth_symbols, methods = resolved_view
-                        login = AUTH_STATUS_PROTECTED if auth_symbols else None
+                        view_key = tuple(handler_fqname.rsplit(".", 1))
+                        given = _get_node_text(view_node, source_bytes)
+                        names = re.findall(r"[^\W\d][\w.]*", given.replace(".as_view", ""))
+                        swapped = any(resolver.replaced(module_name, x) for x in names)
                         seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
                             full_route = _join_route_paths(*prefixes, norm_route)
@@ -6164,6 +6219,9 @@ class PythonPlugin(LanguagePlugin):
                                 if (m, full_route) in seen_paths:
                                     continue
                                 seen_paths.add((m, full_route))
+                                symbols, reason = auth_symbols, None
+                                if not (symbols or swapped or GIVEN.search(given)):
+                                    symbols, reason = resolver.drf_login(view_key, m)
                                 add_entrypoint(
                                     {
                                         "kind": "http",
@@ -6173,8 +6231,8 @@ class PythonPlugin(LanguagePlugin):
                                         "file_path": rel_path,
                                         "line": call_node.start_point[0] + 1,
                                         "symbol_fqname": handler_fqname,
-                                        "auth_symbols_json": json.dumps(auth_symbols),
-                                        "auth_status": login,
+                                        "auth_symbols_json": json.dumps(symbols),
+                                        **_drf_status(symbols, reason),
                                     }
                                 )
 
