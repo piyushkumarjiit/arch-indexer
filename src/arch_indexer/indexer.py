@@ -645,12 +645,19 @@ def _query_impacted_files(
     return impacted
 
 
+def _has_flask_hook_marker(path: Path) -> bool:
+    raw = path.read_bytes() if path.is_file() else b""
+    return b"before_request" in raw or b"before_app_request" in raw
+
+
 def _promote_impacted_dependents(
     db_path: Path,
     plans: list[_UnitPlan],
     prev_units: dict[str, dict[str, Any]],
     prev_files: dict[str, dict[str, Any]],
     prev_symbols: dict[str, list[dict[str, Any]]],
+    *,
+    include_tests: bool = False,
 ) -> None:
     """Promote unchanged units/files that reference removed or newly added symbols."""
     removed_fqs: set[str] = set()
@@ -685,13 +692,26 @@ def _promote_impacted_dependents(
             new_fqs = new_by_file.get(rel, set())
             removed_fqs.update(old_fqs - new_fqs)
             added_fqs.update(new_fqs - old_fqs)
-            if plan.plugin.name == "python":
+            if plan.plugin.name == "python" and (include_tests or not is_test_path(rel)):
                 try:
                     raw = plan.path_by_rel[rel].read_bytes()
-                    if b"include_router" in raw or b"register_blueprint" in raw:
+                    markers = (
+                        b"include_router",
+                        b"register_blueprint",
+                        b"before_request",
+                        b"before_app_request",
+                    )
+                    if any(m in raw for m in markers):
                         http_route_config_changed = True
                 except OSError:
                     pass
+
+    if not http_route_config_changed and reindexed_paths:
+        with IndexStore(db_path, read_only=True) as ro_store:
+            if reindexed_paths & set(
+                json.loads(ro_store.get_meta("python_hook_files_json") or "[]")
+            ):
+                http_route_config_changed = True
 
     impacted = _query_impacted_files(
         db_path,
@@ -1224,7 +1244,12 @@ def run_index(
     )
     if incremental_available:
         _promote_impacted_dependents(
-            cache_paths.index_db, unit_plans, prev_units, prev_files, prev_symbols
+            cache_paths.index_db,
+            unit_plans,
+            prev_units,
+            prev_files,
+            prev_symbols,
+            include_tests=include_tests,
         )
 
     run_inputs_fp = _run_inputs_fingerprint(
@@ -1660,6 +1685,13 @@ def run_index(
         names_by_language.clear()
         files_by_language.clear()
         indexed_units = [plan.unit for plan in unit_plans]
+        hook_files = [
+            r
+            for p in unit_plans
+            if p.plugin.name == "python"
+            for r, fp in p.path_by_rel.items()
+            if (include_tests or not is_test_path(r)) and _has_flask_hook_marker(fp)
+        ]
         repo_files.clear()
         unit_plans.clear()
         tier1_results.clear()
@@ -1891,6 +1923,7 @@ def run_index(
         store.set_meta("persist_profile_json", json.dumps(persist_profile, sort_keys=True))
         store.set_meta("created_at_commit", head_commit)
         store.set_meta("run_inputs_fingerprint", run_inputs_fp)
+        store.set_meta("python_hook_files_json", json.dumps(hook_files))
 
     # Test files stay in state.json (they are indexed for references), but they must not
     # route requirements into worker packets unless tests are explicitly in scope (gap S5).
