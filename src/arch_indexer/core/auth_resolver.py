@@ -818,7 +818,11 @@ class TypeScriptReader:
         return FOUND
 
 
-_PY_SESSION = re.compile(r"session\.(id|user_id|_auth_user_id|user)$")
+# Session keys that name the signed-in account, or say that someone signed in.
+_PY_SESSION = re.compile(
+    r"session\.(id|user_id|_auth_user_id|user|username|userid|logged_in|loggedin"
+    r"|authenticated|is_admin|admin|admin_logged_in)$"
+)
 _PY_IDENTITY = re.compile(
     rf"(user|authorization|META\.HTTP_(AUTHORIZATION|X_API_KEY)|{_PY_SESSION.pattern})$", re.I
 )
@@ -899,15 +903,42 @@ def _find_py_decl(root: Node, sym: str) -> Node | None:
 class PythonReader(TypeScriptReader):
     """Runs a Python decorator, then the wrapper it returns, for an anonymous caller."""
 
-    def __init__(self) -> None:
+    def __init__(self, visitor_keys: Callable[[], set[str]] = set) -> None:
         self.trees: dict[str, Node] = {}
+        self.hook_keys: set[str] | None = None
+        self.visitor_keys = visitor_keys  # session keys a request hook gives every visitor
 
     def _decl(self, fp: str, sym: str, raw: bytes) -> Node | None:
         if fp not in self.trees:
             self.trees[fp] = Parser(Language(tspython.language())).parse(raw).root_node
         return _find_py_decl(self.trees[fp], sym)
 
+    def hook_writes(self, target: ResolvedTarget, module: str, resolve: NameResolver) -> set[str]:
+        """Session keys a request hook may set for an anonymous caller; ``*`` when unreadable."""
+        self.hook_keys = set()
+        ctx = _ResolveContext(resolve, EXPRESS_SEMANTICS)
+        outs, _ = self.analyze_function(target, GuardRef(target.symbol or "", module), ctx, 0)
+        keys, self.hook_keys = self.hook_keys, None
+        return {"*"} if "unresolved" in outs else keys
+
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
+        if self.hook_keys is not None:
+            try:
+                fp = target.file_path or guard.file_path
+                raw = target.source or b""
+                if fp not in self.trees:
+                    self.trees[fp] = Parser(Language(tspython.language())).parse(raw).root_node
+                for n in _walk(self.trees[fp]):
+                    if n.type == "function_definition" and _txt(_f(n, "name")) == target.symbol:
+                        self.invoke(Val("fn", (n, self.env, fp)), [])
+                        break
+                else:
+                    return "unresolved"
+            except _Exit as left:
+                if left.args[0] == "unresolved":
+                    return "unresolved"
+            self.hook_keys.update(k[12:] for k in self.env.maps[-1] if k.startswith("req:session."))
+            return "continue"
         try:
             got, args = Val(target.kind, target), []
             if guard.call_text:
@@ -1047,6 +1078,14 @@ class PythonReader(TypeScriptReader):
         norm = key.lower() if v.data == "headers" else key
         path = f"{v.data}.{norm}".lstrip(".")
         known = v.kind == "req" and f"req:{v.data}.{norm}" in self.env
+        if (
+            v.kind == "req"
+            and v.data == "session"
+            and not known
+            and _PY_SESSION.match(path)
+            and self.visitor_keys() & {key, "*"}
+        ):
+            return UNREAD
         # An API key may arrive in the request body, but never in a settings object.
         body = v.kind == "unread" or (v.kind == "req" and v.data in {"json", "POST", "form"})
         if (v.kind == "req" and not known and _PY_IDENTITY.match(path)) or (
@@ -1059,6 +1098,13 @@ class PythonReader(TypeScriptReader):
         got = super().member(v, key)
         return Val("id", ("lit", None)) if v.kind == "req" and got is ID else got
 
+    def imported(self, name: str) -> Val:
+        """Resolve a global or ``import flask`` attribute to a known request/identity value."""
+        found = self.ctx.resolve_name(name, self.fp)
+        val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
+        self.reads_identity |= val is USER
+        return val
+
     def ev(self, n: Node | None) -> Val:
         t = n.type if n else "none"
         if t in {"parenthesized_expression", "await"}:
@@ -1066,10 +1112,7 @@ class PythonReader(TypeScriptReader):
         if t == "identifier":
             if (k := _txt(n)) in self.env:
                 return self.env[k]
-            found = self.ctx.resolve_name(k, self.fp)
-            val = _PY_GLOBALS.get(found.library_name or "" if found else "", UNKNOWN)
-            self.reads_identity |= val is USER
-            return val
+            return self.imported(k)
         if t in _PY_LITERALS:
             return Val("lit", _PY_LITERALS[t])
         if t == "integer" and _txt(n).isdigit():
@@ -1088,6 +1131,12 @@ class PythonReader(TypeScriptReader):
                 k, v = self.ev(_f(c, "key")), self.ev(_f(c, "value"))
                 props = {"...": UNKNOWN} if k.kind != "lit" else {**props, str(k.data): v}
             return Val("obj", props)
+        if (
+            t == "attribute"
+            and (k := re.sub(r"\s+", "", _txt(n))).split(".")[0] not in self.env
+            and (val := self.imported(k)) is not UNKNOWN
+        ):
+            return val
         if t in {"attribute", "subscript"}:
             base, key = self.ev(_f(n, "object") or _f(n, "value")), self._key(n)
             if key is None:
@@ -1186,11 +1235,29 @@ class PythonReader(TypeScriptReader):
             return self.invoke(Val("function", target), args)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
         first = args[0] if args else UNKNOWN
+        if self.hook_keys is not None and short in {"setdefault", "update"}:
+            obj = self.ev(_f(fn, "object")) if fn.type == "attribute" else UNKNOWN
+            if obj.kind != "req" or obj.data != "session":
+                return UNKNOWN
+            if short == "setdefault" and first.kind == "lit":
+                dflt = args[1] if len(args) >= 2 else kw.get("default", Val("lit", None))
+                return self.env.maps[-1].setdefault(f"req:session.{first.data}", dflt)
+            if (
+                short == "update"
+                and len(args) <= 1
+                and (not args or (first.kind == "obj" and "..." not in first.data))
+            ):
+                items = {**(first.data if args else {}), **kw}
+                self.env.maps[-1].update({f"req:session.{k}": v for k, v in items.items()})
+                return UNKNOWN
+            raise _Exit("unresolved", UNDEF)
         if short in _PY_SIGN_INS:
             raise _Exit("unresolved", UNDEF)
         if name == "bool":
             return Val("lit", self.test(first))
-        if name == "url_for":
+        if name == "url_for" or (
+            target and target.kind == "library" and target.library_name == "flask.url_for"
+        ):
             return first
         if name == "str":
             if first.kind == "lit":

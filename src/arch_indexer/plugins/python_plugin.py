@@ -1398,6 +1398,35 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
     return False
 
 
+_SESSION_WRITE_RE = re.compile(
+    r"\bsession(?:\[([^\]]+)\]\s*(?:=(?!=)|\|=)|\.setdefault\(\s*([^,)]+)|\.(update)\(|\s*(\|)=)"
+)
+
+
+def _session_writes(body: str) -> set[str]:
+    """Session keys written in ``body``; ``*`` when a key cannot be read."""
+    return {
+        m[1] if (m := re.fullmatch(r"""["'](\w+)["']""", (s or d).strip())) and not any(b) else "*"
+        for s, d, *b in _SESSION_WRITE_RE.findall(body)
+    }
+
+
+def _fn_text(node: Node, source: bytes, name: str) -> str:
+    if (
+        node.type == "function_definition"
+        and (nm := node.child_by_field_name("name"))
+        and _get_node_text(nm, source) == name
+    ):
+        return _get_node_text(node, source)
+    return "\n".join(t for c in node.children if (t := _fn_text(c, source, name)))
+
+
+_FLASK_HOOK_RE = re.compile(
+    r"\.before_(?:app_)?request(?:\(\s*([\w.]+)\s*\)"
+    r"|\b[^\n]*\n(?:\s*@[^\n]*\n|\s*#[^\n]*\n)*\s*(?:async\s+)?def\s+(\w+))"
+)
+
+
 def _record_rebinds(facts: _ModuleFacts, node: Node, source_bytes: bytes) -> None:
     """Mark names that a loop, ``with``, walrus, ``del``, ``global`` or write may replace."""
     if node.type == "wildcard_import":
@@ -2313,7 +2342,54 @@ class _Resolver:
         self.mounts: dict[_Target, list[_MountRecord]] = {}
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
-        self._guard_reader = PythonReader()
+        self._guard_reader = PythonReader(self.visitor_session_keys)
+        self._visitor_keys: set[str] | None = None
+
+    def visitor_session_keys(self) -> set[str]:
+        """Session keys written by a Flask request hook, which runs for anonymous callers too."""
+        if self._visitor_keys is None:
+            self._visitor_keys = set()
+            for module, path in self.paths.items():
+                fp = Path(self.repo_root, path)
+                text = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
+                if "before_request" not in text and "before_app_request" not in text:
+                    continue
+                if "before_request_funcs" in text:
+                    self._visitor_keys.add("*")
+                    break
+                pairs = _FLASK_HOOK_RE.findall(text)
+                calls = sum(1 for c, _ in pairs if c) + len(
+                    re.findall(r"@[^\n]*\.before_(?:app_)?request\s*\(", text)
+                )
+                if len(re.findall(r"\.before_(?:app_)?request\s*\(", text)) > calls:
+                    self._visitor_keys.add("*")
+                    break
+                for hook in {name for pair in pairs for name in pair if name}:
+                    self._visitor_keys |= self._hook_session_keys(module, hook)
+        return self._visitor_keys
+
+    def _hook_session_keys(self, module: str, hook: str) -> set[str]:
+        target = self.guard_target(hook, module)
+        if target is None and "." not in hook and (facts := self.facts(module)) is not None:
+            target = ResolvedTarget("function", None, module, facts.source_bytes, hook)
+        if target is None or target.kind != "function":
+            return {"*"}
+        may = PythonReader().hook_writes(target, target.file_path or module, self.guard_target)
+        if "*" not in may:
+            return may
+        keys: set[str] = set()
+        todo, seen = [(target.file_path or module, target.symbol or hook)], set()
+        while todo:
+            mod, name = todo.pop()
+            if name and (mod, name) not in seen and len(seen) <= 50 and (facts := self.facts(mod)):
+                seen.add((mod, name))
+                root = self.parser.parse(facts.source_bytes).root_node
+                body = _fn_text(root, facts.source_bytes, name)
+                keys |= _session_writes(body)
+                for callee in set(re.findall(r"([\w.]+)\s*\(", body)):
+                    if (t := self.resolve(mod, callee)) and t[0] == "internal":
+                        todo.append((t[1], t[2]))
+        return keys
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
         """Whether any module ``name`` is imported through may have replaced it."""
@@ -2346,7 +2422,10 @@ class _Resolver:
                 return ResolvedTarget("library", library_name="flask_httpauth", options={})
         target = self.resolve_django_symbol(module, name)
         if target is None and mod_facts is not None:
-            if name in {"request", "session", "g", "abort"} and "flask" in mod_facts.star_imports:
+            if (
+                name in {"request", "session", "g", "abort", "url_for"}
+                and "flask" in mod_facts.star_imports
+            ):
                 return ResolvedTarget("library", library_name=f"flask.{name}")
             if name == "current_user" and "flask_login" in mod_facts.star_imports:
                 return ResolvedTarget("library", library_name="flask_login.current_user")
