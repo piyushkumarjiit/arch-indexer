@@ -64,7 +64,10 @@ _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
 MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
-_IDENTITY = {"user", "_user", "auth", "_auth", "_authenticator", "authenticators"}
+_IDENTITY = {
+    "user", "_user", "auth", "_auth", "_authenticator", "authenticators",
+    "_force_auth_user", "_force_auth_token",
+}
 _REQUEST = {"request", "_request", "method", "action", "action_map"}
 _CREDENTIAL_MAPS = re.compile(
     rf"(\.|^)(META|COOKIES|session|environ|__dict__|vars\(\w+\))(\.{MUTATORS})?$"
@@ -364,13 +367,20 @@ class DrfViews(PythonReader):
     def hands_over(self, todo: list[Node], params: list[str], name: str, cls: Cls) -> bool:
         """Whether the statements always call ``super().<name>()`` and pass its answer on."""
         fp, names = cls[0], {p.strip("*") for p in params}
+        star = next((p.strip("*") for p in params[:3] if p.startswith("*")), None)
+        if name == "finalize_response" and len(params) < 3 and star is None:
+            return False
         for i, s in enumerate(todo):
             if not self._super_calls(cls[1], name, s):
                 early = any(n.type == "return_statement" for n in _walk(s))
                 used = name == "as_view" and any(_txt(n) in names - {"cls"} for n in _walk(s))
                 if early or used or _binds(s, names):
                     return False
-                if name == "finalize_response" and not self.kept([s], params[2:3], fp):
+                if name == "finalize_response" and (
+                    any(_txt(n) == star for n in _walk(s))
+                    if star
+                    else not self.kept([s], params[2:3], fp)
+                ):
                     return False
                 continue
             if name in _ANSWERS and s.type in {"try_statement", "with_statement"}:
@@ -400,6 +410,10 @@ class DrfViews(PythonReader):
                 return False
             if name not in _ANSWERS:
                 return True
+            if name == "finalize_response" and star and any(
+                _txt(n) == star for t in todo[i + 1 :] for n in _walk(t)
+            ):
+                return False
             if s.type == "return_statement":  # a later one is reached when an ``except`` goes on
                 return not any(
                     n.type == "return_statement" for t in todo[i + 1 :] for n in _walk(t)
@@ -466,8 +480,9 @@ class DrfViews(PythonReader):
                 return bool(_ERROR_STATUS.match(flat(setter)))
             return not (attr.startswith("__") or "initkwargs" in attr or attr == "cls")
         return up is not None and (
-            up.type in {"attribute", "subscript", "return_statement", "comparison_operator"}
+            up.type in {"attribute", "return_statement", "comparison_operator"}
             or up.type in {"if_statement", "not_operator", "interpolation"}
+            or (up.type == "subscript" and _f(up, "value") == n)
             or (up.type == "keyword_argument" and _f(up, "name") == n)
         )
 

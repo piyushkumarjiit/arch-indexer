@@ -240,6 +240,26 @@ class StarParamHelperInitial(Base):
     def initial(self, request, *a, **k):
         _helper_star(request)
         super().initial(request, *a, **k)
+class StarArgsFinalize(Base):
+    def finalize_response(self, request, *args, **kwargs):
+        args[0].status_code = 200
+        args[0].data = "in"
+        return super().finalize_response(request, *args, **kwargs)
+class SubscriptKeyFinalize(Base):
+    def finalize_response(self, request, response, *a, **k):
+        response = super().finalize_response(request, response, *a, **k)
+        d = {}
+        d[response] = 1
+        next(iter(d)).status_code = 200
+        next(iter(d)).data = "in"
+        return response
+class ForceAuthUserDispatch(Base):
+    def dispatch(self, request, *a, **k):
+        request._force_auth_user = Guest()
+        return super().dispatch(request, *a, **k)
+class StarArgsPassThroughFinalize(Base):
+    def finalize_response(self, *args, **kwargs):
+        return super().finalize_response(*args, **kwargs)
 class LogsErrors(Base):
     def handle_exception(self, exc):
         try:
@@ -459,7 +479,7 @@ def delegates(exc, context):
 """
 
 REFUSED = "TryKeepsDispatch NamedStatusExcept NamedStatusFinalize PassesValuesInitial"
-REFUSED += " LogsErrors PlainMixinAfter Base ByDefault"
+REFUSED += " LogsErrors StarArgsPassThroughFinalize PlainMixinAfter Base ByDefault"
 REFUSED_LATER = "NamedCookieAuthView KeepsNameView"  # needs project code to be read
 OPEN = "DefaultArgAsView TryOpensDispatch WithOpensDispatch WithItemOpensDispatch"
 OPEN += " ElseOpensDispatch ExceptOpensDispatch ExceptFallsThrough ExceptAssignsAliased"
@@ -468,6 +488,7 @@ OPEN += " TernaryStatusFinalize AttrStatusExcept InnerStatusExcept FakeHandleExc
 OPEN += " ListWrappedReqInitial HarmlessNameInitial StarArgsInitial"
 OPEN += " TupleAssignStatusFinalize MutatedExceptResp PreBoundExceptFallsThrough"
 OPEN += " DefaultParamHelperInitial StarParamHelperInitial CaughtRequestDispatch"
+OPEN += " StarArgsFinalize SubscriptKeyFinalize ForceAuthUserDispatch"
 OPEN_LATER = "CookieKeyAuthView MetaCookieKeyAuthView SetAttrClassPermView VarsSwapPermView"
 
 
