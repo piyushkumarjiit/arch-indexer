@@ -2776,6 +2776,58 @@ def test_pr6a2_incremental_hook_add_edit_remove_matches_full(tmp_path: Path) -> 
                 )
             },
         ),
+        (
+            "fallback_helper_passes_module_session",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "import flask as f\n"
+                    "app = f.Flask(__name__)\n"
+                    "def _set(s):\n"
+                    "    x = 0\n"
+                    "    x += 1\n"
+                    '    s["user_id"] = "anon"\n'
+                    "@app.before_request\n"
+                    "def h():\n"
+                    "    _set(f.session)\n"
+                    "def guard(fn):\n"
+                    "    @wraps(fn)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in f.session:\n'
+                    "            f.abort(401)\n"
+                    "        return fn(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
+        (
+            "fallback_helper_passes_session_after_nested_call",
+            {
+                "app.py": (
+                    "from functools import wraps\n"
+                    "from flask import Flask, abort, session\n"
+                    "app = Flask(__name__)\n"
+                    "def get_id():\n"
+                    '    return "anon"\n'
+                    "def _set(uid, s):\n"
+                    "    x = 0\n"
+                    "    x += 1\n"
+                    '    s["user_id"] = uid\n'
+                    "@app.before_request\n"
+                    "def h():\n"
+                    "    _set(get_id(), session)\n"
+                    "def guard(f):\n"
+                    "    @wraps(f)\n"
+                    "    def inner(*args, **kwargs):\n"
+                    '        if "user_id" not in session:\n'
+                    "            abort(401)\n"
+                    "        return f(*args, **kwargs)\n"
+                    "    return inner\n"
+                    '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+                )
+            },
+        ),
     ],
 )
 def test_pr6a2_hook_review_regressions(
@@ -2826,3 +2878,47 @@ def test_pr6a2_incremental_imperative_hook_helper_edit(tmp_path: Path) -> None:
     )
     run_index(repo, offline=True, tier2_only=True, cache_dir=cache)
     assert _status() != AUTH_STATUS_PROTECTED
+
+
+def test_pr6a2_test_file_hook_ignored_when_include_tests_false(tmp_path: Path) -> None:
+    """Test-file before_request hooks do not cancel production route auth when include_tests=False."""
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0.1.0"\n')
+    (repo / "app.py").write_text(
+        "from functools import wraps\n"
+        "from flask import Flask, abort, session\n"
+        "app = Flask(__name__)\n"
+        "def guard(f):\n"
+        "    @wraps(f)\n"
+        "    def inner(*args, **kwargs):\n"
+        '        if "user_id" not in session:\n'
+        "            abort(401)\n"
+        "        return f(*args, **kwargs)\n"
+        "    return inner\n"
+        '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+    )
+    (repo / "tests").mkdir()
+    (repo / "tests" / "conftest.py").write_text(
+        "from flask import session\nfrom app import app\n"
+        '@app.before_request\ndef fake_login():\n    session["user_id"] = 1\n'
+    )
+
+    def _status() -> str | None:
+        paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache)
+        with IndexStore(paths.index_db) as store:
+            row = store.conn.execute(
+                "SELECT auth_status FROM entrypoints WHERE route_or_trigger = '/x'"
+            ).fetchone()
+        return row[0] if row else None
+
+    run_index(repo, offline=True, tier2_only=True, include_tests=False, cache_dir=cache)
+    assert _status() == AUTH_STATUS_PROTECTED
+
+    (repo / "tests" / "conftest.py").write_text(
+        "from flask import session\nfrom app import app\n"
+        '@app.before_request\ndef fake_login():\n    session["user_id"] = 2\n'
+    )
+    run_index(repo, offline=True, tier2_only=True, include_tests=False, cache_dir=cache)
+    assert _status() == AUTH_STATUS_PROTECTED

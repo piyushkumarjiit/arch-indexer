@@ -656,6 +656,8 @@ def _promote_impacted_dependents(
     prev_units: dict[str, dict[str, Any]],
     prev_files: dict[str, dict[str, Any]],
     prev_symbols: dict[str, list[dict[str, Any]]],
+    *,
+    include_tests: bool = False,
 ) -> None:
     """Promote unchanged units/files that reference removed or newly added symbols."""
     removed_fqs: set[str] = set()
@@ -690,7 +692,7 @@ def _promote_impacted_dependents(
             new_fqs = new_by_file.get(rel, set())
             removed_fqs.update(old_fqs - new_fqs)
             added_fqs.update(new_fqs - old_fqs)
-            if plan.plugin.name == "python":
+            if plan.plugin.name == "python" and (include_tests or not is_test_path(rel)):
                 try:
                     raw = plan.path_by_rel[rel].read_bytes()
                     markers = (
@@ -1242,7 +1244,12 @@ def run_index(
     )
     if incremental_available:
         _promote_impacted_dependents(
-            cache_paths.index_db, unit_plans, prev_units, prev_files, prev_symbols
+            cache_paths.index_db,
+            unit_plans,
+            prev_units,
+            prev_files,
+            prev_symbols,
+            include_tests=include_tests,
         )
 
     run_inputs_fp = _run_inputs_fingerprint(
@@ -1683,7 +1690,7 @@ def run_index(
             for p in unit_plans
             if p.plugin.name == "python"
             for r, fp in p.path_by_rel.items()
-            if _has_flask_hook_marker(fp)
+            if (include_tests or not is_test_path(r)) and _has_flask_hook_marker(fp)
         ]
         repo_files.clear()
         unit_plans.clear()

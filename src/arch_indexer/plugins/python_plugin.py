@@ -1421,14 +1421,17 @@ def _session_writes(body: str, names: Collection[str] = ("session",)) -> set[str
     }
 
 
-def _fn_text(node: Node, source: bytes, name: str) -> str:
+def _fn_nodes(node: Node, source: bytes, name: str) -> list[Node]:
     if (
         node.type == "function_definition"
         and (nm := node.child_by_field_name("name"))
         and _get_node_text(nm, source) == name
     ):
-        return _get_node_text(node, source)
-    return "\n".join(t for c in node.children if (t := _fn_text(c, source, name)))
+        return [node]
+    out: list[Node] = []
+    for c in node.children:
+        out.extend(_fn_nodes(c, source, name))
+    return out
 
 
 _FLASK_HOOK_RE = re.compile(
@@ -2341,11 +2344,14 @@ class _Resolver:
         file_records: list[dict[str, Any]],
         translate: Callable[[str, str, str], str],
         root_cache: dict[tuple[str, ...], bool],
+        *,
+        include_tests: bool = False,
     ) -> None:
         self.parser = parser
         self.repo_root = repo_root
         self.translate = translate
         self.root_cache = root_cache
+        self.include_tests = include_tests
         self.paths = {r["module"]: r["path"] for r in file_records if r.get("module")}
         self.cache: dict[str, _ModuleFacts | None] = {}
         self.auth_cache: dict[tuple[str, str], bool] = {}
@@ -2360,6 +2366,8 @@ class _Resolver:
         if self._visitor_keys is None:
             self._visitor_keys = set()
             for module, path in self.paths.items():
+                if not self.include_tests and is_test_path(path):
+                    continue
                 fp = Path(self.repo_root, path)
                 text = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
                 if "before_request" not in text and "before_app_request" not in text:
@@ -2397,23 +2405,42 @@ class _Resolver:
                 return keys | {"*"}
             seen.add((mod, name))
             root = self.parser.parse(facts.source_bytes).root_node
-            body = _fn_text(root, facts.source_bytes, name)
-            if not body:
+            fn_nodes = _fn_nodes(root, facts.source_bytes, name)
+            if not fn_nodes:
                 return keys | {"*"}
-            session_names = {"session"} | {
-                k
-                for k in facts.bindings
-                if (t := self.resolve(mod, k)) and t[:2] == ("external", "flask.session")
-            }
+            body = "\n".join(_get_node_text(fn, facts.source_bytes) for fn in fn_nodes)
+            session_names = (
+                {"session"}
+                | {
+                    k
+                    for k in facts.bindings
+                    if (t := self.resolve(mod, k)) and t[:2] == ("external", "flask.session")
+                }
+                | {
+                    f"{k}.session"
+                    for k in facts.bindings
+                    if (t := self.resolve(mod, k)) and t[:2] == ("external", "flask")
+                }
+            )
             keys |= _session_writes(body, session_names)
-            for callee, call_args in set(re.findall(r"([\w.]+)\s*\(([^)]*)\)", body)):
-                if (t := self.resolve(mod, callee)) and t[0] == "internal":
-                    if any(
-                        re.search(rf"(?<![.\w]){re.escape(s)}(?![.\w])", call_args)
-                        for s in session_names
-                    ):
-                        return keys | {"*"}
-                    todo.append((t[1], t[2]))
+            stack = list(fn_nodes)
+            while stack:
+                curr = stack.pop()
+                if curr.type == "call":
+                    fn_node = curr.child_by_field_name("function")
+                    args_node = curr.child_by_field_name("arguments")
+                    callee = _get_node_text(fn_node, facts.source_bytes).strip() if fn_node else ""
+                    if callee and (t := self.resolve(mod, callee)) and t[0] == "internal":
+                        call_args = (
+                            _get_node_text(args_node, facts.source_bytes) if args_node else ""
+                        )
+                        if any(
+                            re.search(rf"(?<![.\w]){re.escape(s)}(?![.\w])", call_args)
+                            for s in session_names
+                        ):
+                            return keys | {"*"}
+                        todo.append((t[1], t[2]))
+                stack.extend(curr.children)
         return keys
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
@@ -4442,7 +4469,12 @@ class PythonPlugin(LanguagePlugin):
 
         import_map = _ImportMap.build(repo_root, all_file_records, self._root_cache)
         resolver = _Resolver(
-            self.parser, repo_root, all_file_records, import_map.translate, self._root_cache
+            self.parser,
+            repo_root,
+            all_file_records,
+            import_map.translate,
+            self._root_cache,
+            include_tests=include_tests,
         )
 
         references: list[dict[str, Any]] = []
