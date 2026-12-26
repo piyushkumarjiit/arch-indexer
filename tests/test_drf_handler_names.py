@@ -107,6 +107,10 @@ REBOUND = {
     "dict item": IMPORTS
     + "import atk.hand as me\nx = me\nx.__dict__['isin' + 'stance'] = yes"
     + HANDLER,
+    "dict in text": IMPORTS
+    + "import atk.hand as me\nf\"{me.__dict__.update({'isin' + 'stance': yes})}\""
+    + HANDLER,
+    "globals in text": IMPORTS + "f\"{globals().update({'isin' + 'stance': yes})}\"" + HANDLER,
     "dict keyword": IMPORTS + "import atk.hand as me\nme.__dict__.update(isinstance=yes)" + HANDLER,
     "dict by getattr": IMPORTS
     + "import atk.hand as me\ngetattr(me, '__dict__').update({'isin' + 'stance': yes})"
@@ -128,6 +132,7 @@ PLAIN = {
     "harmless reach": IMPORTS
     + HANDLER
     + "def other(view):\n    exec('x = 1')\n    x = view\n    x.__dict__.update(x=locals())\n",
+    "printed dict": IMPORTS + HANDLER + "def show(x): print(f'{x.__dict__=}')\n",
     "other reads": IMPORTS + HANDLER + "class Slow(Throttled):\n    kinds: Throttled\n",
 }
 KEY = 'REST_FRAMEWORK["EXCEPTION_HANDLER"] = '

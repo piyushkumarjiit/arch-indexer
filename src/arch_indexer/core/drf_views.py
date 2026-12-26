@@ -96,7 +96,14 @@ PATCHES = re.compile(
 
 
 class Items(list[Val]):
-    """A Python list or tuple."""
+    """A Python list or tuple, with what the reader asks of an ``obj`` value."""
+
+    values = list.copy
+
+    def __contains__(self, key: object) -> bool:
+        if key == "...":
+            return any(v.kind != "lit" for v in self)
+        return any(v.kind == "lit" and str(v.data) == key for v in self)
 
 
 def unread() -> _Exit:
@@ -120,7 +127,7 @@ def _reaches(n: Node, name: str) -> bool:
     plain string that neither has ``name`` nor imports.
     """
     if n.type == "string":
-        return bool(_REACHES.search(_txt(n)))
+        return any(_REACHES.search(_txt(c)) for c in _kids(n) if c.type == "string_content")
     if n.type != "identifier" or not _REACHES.fullmatch(_txt(n)) or n.parent is None:
         return False
     up, word = n.parent, _txt(n)
@@ -129,6 +136,8 @@ def _reaches(n: Node, name: str) -> bool:
         plain = [c.type for c in code] == ["string"]
         plain = plain and all(c.type != "interpolation" for c in _kids(code[0]))
         return not plain or bool(re.search(rf"\b(import|{name})\b|\\", _txt(code[0])))
+    if word == "__dict__" and up.parent and up.parent.type == "interpolation":
+        return False  # ``f"{x.__dict__}"`` only prints
     if word == "__dict__" and up.type == "attribute":
         call = up.parent.parent if up.parent else None
         given = [_txt(_f(a, "name")) for a in _kids(_f(call, "arguments"))]  # "" for ``**other``
@@ -171,11 +180,12 @@ class DrfViews(PythonReader):
         self.mros: dict[Cls, list[Cls] | None] = {}
         self.defined: dict[Cls, Decorated] = {}
         self.written: dict[str, set[str]] = {}
+        self.assigned: dict[str, set[str]] = {}  # attributes that ``writes()`` saw a module change
         self.patched: set[str] = set()  # classes whose rules any module of the project changes
         self.usable: dict[Cls, bool] = {}
         self.defaults: dict[str, Items | None] = {}
         self.safe: bool | None = None
-        self.fp = ""
+        self.pos = 0
 
     # -- classes ---------------------------------------------------------------------------
 
@@ -224,6 +234,7 @@ class DrfViews(PythonReader):
         """Classes whose rules ``fp`` changes (``*``: any)."""
         if fp not in self.written:
             patched: set[str] = set()
+            names = self.assigned.setdefault(fp, set())
             for n in _walk(self.trees[fp]):
                 hits = [(t, False) for t in _targets(n)]
                 if n.type == "call" and re.search(rf"\.{MUTATORS}$", flat(_f(n, "function"))):
@@ -234,6 +245,7 @@ class DrfViews(PythonReader):
                     if t is None or t.type != "attribute":
                         continue
                     name, up = _txt(_f(t, "attribute")), n.parent
+                    names.add(name)
                     while up and up.type != "function_definition":
                         up = up.parent
                     own = _txt(_f(t, "object")) == "self"
@@ -316,12 +328,12 @@ class DrfViews(PythonReader):
             raise unread()  # a name of the class body, not of the module
         return value
 
-    def find(self, cls: Cls, name: str) -> tuple[int, Cls, Node | None] | None:
+    def find(self, cls: Cls, name: str, start: int = 0) -> tuple[int, Cls, Node | None] | None:
         """The first class in MRO that has ``name``; no node means a library has it."""
         order = self.mro(cls)
         if order is None:
             raise unread()
-        for i, c in enumerate(order):
+        for i, c in enumerate(order[start:], start):
             if c[0]:
                 if (node := self.own(c, name)) is not None:
                     return i, c, node
@@ -392,7 +404,8 @@ class DrfViews(PythonReader):
             code = code or (name in _PLAIN and kind.endswith("_definition"))
             if code or (node and name in HELPERS and not self.library(node, cls[0])):
                 return True
-        return any(self.own(cls, name) for name in HOOKS)
+        special = re.search(r"\bdef __", _txt(self.definition(cls)[0]))
+        return bool(special) or any(self.own(cls, name) for name in HOOKS - set(_CHOOSERS))
 
     def library(self, node: Node, fp: str) -> bool:
         """Whether ``node`` is a class of a library, or a list of them."""
@@ -406,8 +419,10 @@ class DrfViews(PythonReader):
     def default(self, key: str) -> Items:
         """``REST_FRAMEWORK[key]``, when every settings file agrees on it."""
         if key not in self.defaults:
-            self.defaults[key] = None
+            self.defaults[key], before = None, self.pos
             found = [v for fp in self.settings for v in self._settings_values(fp, key)]
+            if self.pos != before:
+                found = []  # the value depends on a choice
             if found and None not in found and all(v == found[0] for v in found):
                 self.defaults[key] = found[0]
         if (got := self.defaults[key]) is None:

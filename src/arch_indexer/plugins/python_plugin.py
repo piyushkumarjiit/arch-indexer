@@ -3802,6 +3802,8 @@ def _as_view_call(node: Node, source_bytes: bytes) -> list[tuple[str, Node]]:
             given.append((_get_node_text(name, source_bytes), value))
         elif a.type in {"dictionary_splat", "list_splat"}:
             given.append(("*", a))
+        elif a.type == "dictionary":  # ``as_view({"get": "list"})``
+            given.append(("action", a))
     return given
 
 
