@@ -25,7 +25,12 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import _get_language
-from arch_indexer.core.auth_status import AUTH_STATUS_PROTECTED, combine_auth_statuses
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    combine_auth_statuses,
+)
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 from arch_indexer.synthetic import module_symbol_fqname, shared_module_names
@@ -1581,6 +1586,11 @@ def _extract_spec_routes(
     return [(m, hn, hfq, cn, dedup_auth) for m, hn, hfq, cn in pending]
 
 
+def _call_property(call: Node | None) -> Node | None:
+    fn = call.child_by_field_name("function") if call is not None else None
+    return fn.child_by_field_name("property") if fn is not None else None
+
+
 def _extract_fluent_routes_from_bytes(
     pack: RoutePack,
     source_bytes: bytes,
@@ -1614,9 +1624,12 @@ def _extract_fluent_routes_from_bytes(
         h_fq: str | None,
         node: Node,
         auth_syms: Sequence[str] = (),
+        call: Node | None = None,
     ) -> dict[str, Any]:
         dedup = list(dict.fromkeys(s for s in auth_syms if s))
+        prop = _call_property(call) if pack.framework == "hono" else None
         return {
+            **({"_at": prop.start_byte} if prop is not None else {}),
             "kind": pack.kind,
             "name": h_name or f"{method} {full_path}",
             "method": method,
@@ -1851,7 +1864,9 @@ def _extract_fluent_routes_from_bytes(
                     )
                     for meth in methods:
                         dest.append(
-                            _make_route(meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth])
+                            _make_route(
+                                meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth], call_node
+                            )
                         )
                 elif args:
                     pos_args = [a for a in args if a.type != "keyword_argument"]
@@ -1886,7 +1901,9 @@ def _extract_fluent_routes_from_bytes(
                     ) or [spec]
                     for meth in methods_list:
                         dest.append(
-                            _make_route(meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth])
+                            _make_route(
+                                meth, full_p, hn, hfq, span_node, [*cur_auth, *mw_auth], call_node
+                            )
                         )
         if out_dest is None:
             if target_var:
@@ -2169,6 +2186,22 @@ def _extract_fluent_builder_pack(
                 shared_suffix=shared_suffix,
             )
         )
+    if pack.framework == "hono":
+        unknown = [AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, "[]", []]
+        logins: dict[tuple[str, int], list[Any]] = {}
+        for fp, raw in conn.execute(
+            "SELECT file_path, args_json FROM facts WHERE kind = 'route_login'"
+        ):
+            at, *login = json.loads(raw)
+            logins[str(fp), at] = login
+        for r in routes:
+            # A middleware's name never proves login: without a resolved guard nothing is known.
+            *login, stubs = logins.get((r["file_path"], r.pop("_at", -1)), unknown)
+            # A login-named function with an empty body lets nobody through.
+            named = [s for s in json.loads(r["auth_symbols_json"]) if s in stubs]
+            if named and login[0] != AUTH_STATUS_PROTECTED:
+                login = [AUTH_STATUS_PROTECTED, None, json.dumps(named)]
+            r["auth_status"], r["auth_status_reason"], r["auth_symbols_json"] = login
     return routes
 
 

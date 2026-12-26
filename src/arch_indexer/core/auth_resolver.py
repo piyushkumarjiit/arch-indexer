@@ -21,6 +21,7 @@ from arch_indexer.core.http_wrappers import _get_ts_parser
 MAX_CALL_DEPTH = 4
 MAX_PATHS = 256
 MAX_OPEN_PATHS = 32
+MAX_STATES = 8
 _LOGIN_ERR = re.compile(r"unauthori[sz]ed|unauthenticated|forbidden|\bauth\w*error", re.I)
 _LOGIN_URL = re.compile(r"\b(login|signin|sign-in|auth|sso|oauth)\b", re.I)
 # Request headers that carry a login token, and words that say a header or cookie does not.
@@ -59,7 +60,7 @@ _JS_ROOTS = {"Object", "Array", "JSON", "Number", "Math", "Reflect", "Symbol", "
 _JS_ROOTS |= {"Date", "String", "Buffer"}
 _ASSIGNS = {"assignment_expression", "augmented_assignment_expression", "update_expression"}
 _LOUD = _ASSIGNS | {"throw_statement", "new_expression"}
-_PLAIN = {"lit", "unknown", "id", "cmp", "unread", "req", "truthy", "falsy", "err"}
+_PLAIN = {"lit", "unknown", "id", "cmp", "unread", "req", "truthy", "falsy", "err", "c"}
 _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
 _NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
 _NAMES |= {"reply": "res", "response": "res", "next": "next"}
@@ -69,6 +70,10 @@ CLASS_A_LIBRARIES: dict[str, tuple[str, Any] | None] = {
     "express-jwt": ("credentialsRequired", False),
     "express-basic-auth": None,
     "passport.authenticate": None,
+    "hono/bearer-auth": None,
+    "hono/basic-auth": None,
+    "hono/jwt": None,
+    "hono/jwk": ("allow_anon", True),
     "flask_httpauth": ("optional", True),
 }
 # Other passport strategies start a login (OAuth) or check the request body (local).
@@ -105,6 +110,15 @@ NEXT_EXITS = {
 # Library wrappers that return the function they are given.
 SAME_FUNCTION = {"react.cache", "hono/factory.createMiddleware", "express-async-handler.default"}
 
+NON_LOGIN_LIBRARIES |= {"@hono/sentry", "@hono/otel", "@hono/zod-validator", "hono-rate-limiter"}
+NON_LOGIN_LIBRARIES |= {
+    f"hono/{m}"
+    for m in ("cors", "logger", "secure-headers", "pretty-json", "timing", "request-id", "etag")
+    + ("compress", "body-limit", "csrf", "cache", "timeout", "context-storage", "powered-by")
+}
+_CONTEXT_IDENTITY = {"user", "userId", "auth", "session", "currentUser", "account", "jwtPayload"}
+_ANSWERS = {"json", "text", "html", "body", "newResponse", "notFound", "redirect"}
+
 
 @dataclass(frozen=True)
 class FrameworkSemantics:
@@ -120,6 +134,7 @@ class FrameworkSemantics:
 
 EXPRESS_SEMANTICS = FrameworkSemantics()
 FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
+HONO_SEMANTICS = FrameworkSemantics(params=("c", "next"), promises=True)
 NEXT_ROUTE_SEMANTICS = FrameworkSemantics(True, ("req", "unknown"), True, True)
 NEXT_API_SEMANTICS = FrameworkSemantics(True, ("req", "res"), True, True)
 
@@ -158,13 +173,24 @@ class AuthResolutionResult:
     reason: str | None = None
     auth_symbols: list[str] = field(default_factory=list)
     files_read: list[str] = field(default_factory=list)
+    # Guards whose body is empty: they never call ``next()``, so no caller gets past them.
+    stubs: list[str] = field(default_factory=list)
+    # Whether a guard stored a value (``c.set``) that a later guard may read.
+    writes: bool = False
 
 
 @dataclass
 class _ResolveContext:
     resolve_name: NameResolver
     framework: FrameworkSemantics
+    # The route's full path, when every app above it is known; else None.
+    route: str | None = None
     files_read: list[str] = field(default_factory=list)
+    # ``c.set`` values when the guard starts, and on each way a stranger gets past it.
+    given: dict[str, Val] = field(default_factory=dict)
+    left: dict[str, dict[str, Val]] = field(default_factory=dict)
+    # Every question asked about the route's path, with its answer.
+    asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
 
 
 @dataclass
@@ -226,6 +252,31 @@ def _opt_chain(n: Node | None) -> bool:
 @lru_cache(maxsize=4096)
 def _ts_decl(fp: str, src: str | bytes, sym: str) -> Node | None:
     return _find_decl(_root(fp, src), sym)
+
+
+def _path_test(route: str, how: str, text: Any) -> Val:
+    """A test on the path; unknown when a trailing slash, which Hono may allow, changes it."""
+    got = _one_path_test(route, how, text)
+    return got if got == _one_path_test(route.rstrip("/") + "/", how, text) else UNKNOWN
+
+
+def _one_path_test(route: str, how: str, text: Any) -> Val:
+    """``startsWith`` and the like on the route's own path; unknown once a parameter decides."""
+    if not isinstance(text, str) or how not in {"is", "startsWith", "endsWith", "includes"}:
+        return UNKNOWN
+    fixed = re.split(r"[:*{?(\[]", route)[0]
+    if fixed == route:
+        tests = {"is": route == text, "startsWith": route.startswith(text)}
+        tests |= {"endsWith": route.endswith(text), "includes": text in route}
+        return Val("lit", tests[how])
+    first = route[len(fixed) :].split("/", 1)[0]
+    if len(fixed) > 1 and fixed.endswith("/") and (first.startswith("*") or first.endswith("?")):
+        fixed = fixed[:-1]
+    if how == "startsWith" and fixed.startswith(text):
+        return Val("lit", True)
+    if how in {"is", "startsWith"} and not (text.startswith(fixed) or fixed.startswith(text)):
+        return Val("lit", False)
+    return Val("lit", False) if how == "is" and len(text) < len(fixed) else UNKNOWN
 
 
 def _kids(n: Node | None) -> list[Node]:
@@ -313,7 +364,7 @@ class TypeScriptReader:
         for tried in range(MAX_PATHS):
             if whole and tried >= MAX_OPEN_PATHS and "continue" in outs:
                 break  # it can no longer be protected: stop looking
-            self.env: ChainMap[str, Val] = ChainMap()
+            self.env: ChainMap[str, Val] = ChainMap(dict(ctx.given))
             self.fn_scope = self.env.maps[0]
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
@@ -323,6 +374,9 @@ class TypeScriptReader:
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             outs.add(out)
+            if out == "continue":
+                kept = {k: _kept(v) for k, v in self.env.maps[-1].items() if k.startswith("c:")}
+                ctx.left[repr(kept)] = kept
             for prefix in self.cmp_prefixes:
                 cmp_outs.setdefault(prefix, set()).add(out)
             while self.plan and not self.plan[-1]:
@@ -558,7 +612,46 @@ class TypeScriptReader:
         else:
             raise _Exit("unresolved", UNDEF)
 
+    def path_test(self, route: str, how: str, text: Any) -> Val:
+        return self.ctx.asked.setdefault((how, text), _path_test(route, how, text))
+
+    def context(self, prop: str, args: list[Val]) -> Val:
+        """A call on Hono's context: an answer, a variable, or a response header."""
+        given = args[0].data if args and args[0].kind == "lit" else None
+        if prop in _ANSWERS:
+            code = next((a.data for a in args[1:] if a.kind == "lit" and type(a.data) is int), None)
+            login = (self.code if code is None else code) in (401, 403)
+            if prop == "redirect":
+                login = bool(_LOGIN_URL.search(str(given)))
+            return Val("resp", login)
+        if prop == "get" and given:
+            return self.member(Val("c", "var"), given)
+        if prop == "set" and given and len(args) > 1:
+            self.env.maps[-1][f"c:{given}"] = args[1]
+        elif prop == "status":
+            self.code = given
+        elif prop != "header":
+            raise _Exit("unresolved", UNDEF)
+        return UNDEF
+
     def member(self, v: Val, key: str) -> Val:
+        if v.kind == "c":
+            if v.data != "var":
+                return {"req": Val("req", ""), "var": Val("c", "var")}.get(key, UNKNOWN)
+            known = self.env.get(f"c:{key}")
+            empty = known in (UNDEF, Val("lit", None))
+            if known is not None and not (empty and key in _CONTEXT_IDENTITY):
+                self.reads_identity |= known.kind in {"id", "cmp"}
+                return known
+            if key in _CONTEXT_IDENTITY:
+                self.reads_identity = True
+                return ID
+            return UNKNOWN
+        if v == Val("req", "") and key in {"raw", "path"} and "c" in self.ctx.framework.params:
+            path = Val("path", self.ctx.route) if self.ctx.route else UNKNOWN
+            return v if key == "raw" else path
+        if v.kind == "path":
+            return UNKNOWN
         if v.kind == "id":
             if key == "length":
                 self.seen.add("id")
@@ -714,6 +807,10 @@ class TypeScriptReader:
             value = who.data[1] if isinstance(who.data, tuple) else ()
             alike = value == other.data or (len(op) == 2 and "" not in (value, other.data))
             return Val("lit", same) if who == FOUND or alike else CMP
+        if {"path", "lit"} == {a.kind, b.kind} and op[0] in "=!":
+            path, text = (a.data, b.data) if a.kind == "path" else (b.data, a.data)
+            hit = self.path_test(path, "is", text)
+            return hit if same or hit is UNKNOWN else Val("lit", not hit.data)
         if a.kind == b.kind == "lit":
             x = None if a.data == () and len(op) == 2 else a.data
             y = None if b.data == () and len(op) == 2 else b.data
@@ -755,6 +852,17 @@ class TypeScriptReader:
                 return ID
             if obj == FOUND:
                 return CMP
+        if obj and obj.kind == "c":
+            return self.context(prop, args)
+        if obj and obj.kind == "path":
+            text = args[0].data if args and args[0].kind == "lit" else None
+            return self.path_test(obj.data, prop, text)
+        if target and target.library_name == "hono/cookie" and args:
+            if target.symbol not in {"hono/cookie.getCookie", "hono/cookie.getSignedCookie"}:
+                return UNDEF
+            at = 1 if target.symbol == "hono/cookie.getCookie" else 2
+            got = self.member(Val("req", "cookies"), self.named(n, args, at))
+            return got if at == 1 else Val("promise", (True, got))
         if obj and obj.kind == "res" and not obj.data:
             if prop in {"status", "code", "sendStatus"}:
                 arg = args[0] if args else UNDEF
@@ -1019,15 +1127,15 @@ class TypeScriptReader:
             return UNDEF
         if fn.kind == "library":
             return self.library(fn.data.library_name or "", args)
-        if fn.kind == "guard" and [a.kind for a in args] == ["req", "res", "next"]:
+        if fn.kind == "guard" and len(args) > 1 and args[-1].kind in {"next", "fn"}:
             if fn.data == "ignored":
-                return self.invoke(args[2], [])
+                return self.invoke(args[-1], [])
             self.reads_identity = True
             self.seen.add("id")
             if isinstance(fn.data, Val):
                 return self.invoke(fn.data, [Val("lit", None), ID, UNKNOWN])
             if fn.data == "continue":
-                return self.invoke(args[2], [])
+                return self.invoke(args[-1], [])
             self.sent = self.refuse(True)
             return UNDEF
         if fn.kind == "next":
@@ -1161,7 +1269,7 @@ class TypeScriptReader:
         plain = [v for v in vals if v.kind != "fn" or not self.quiet(v)]
         closes = len(plain) < len(vals) and any(self.uses_id(v) for v in vals if v.kind == "fn")
         kinds = {v.kind for v in plain}
-        if name.startswith("Promise.") or kinds & {"res", "next", "fn"}:
+        if name.startswith("Promise.") or kinds & {"res", "c", "next", "fn"}:
             raise _Exit("unresolved", UNDEF)
         u = "unread" in kinds or any(v.kind == "req" and v.data in _UNREAD_ROOTS for v in vals)
         closes = closes or "cmp" in kinds
@@ -1190,7 +1298,7 @@ class TypeScriptReader:
         """A callback that only computes: it cannot answer, continue, throw or assign."""
         for n in _walk(fn.data[0]):
             if n.type in loud or (
-                n.type == "identifier" and self.word(n, fn) in {"res", "next", "resp"}
+                n.type == "identifier" and self.word(n, fn) in {"res", "c", "next", "resp"}
             ):
                 return False
         return True
@@ -1199,6 +1307,9 @@ class TypeScriptReader:
         name = _txt(n)
         if name in {"Response", "NextResponse"}:
             return "resp"
+        up = n.parent
+        if up and up.type == "member_expression" and _txt(_f(up, "property")) in {"req", "env"}:
+            return "unknown"
         return fn.data[1].get(name, Val(_NAMES.get(name, "unknown"))).kind
 
     def uses_id(self, fn: Val) -> bool:
@@ -1703,28 +1814,122 @@ def _library_outcome(lib: str, opts: dict[str, Any] | None) -> str:
     return "continue" if key in opts and opts[key] is off else "refused_auth"
 
 
+def _kept(v: Val) -> Val:
+    """A ``c.set`` value as a later middleware sees it; functions only need to exist."""
+    plain = v.kind in _PLAIN or (v.kind == "obj" and all(x.kind in _PLAIN for x in v.data.values()))
+    return v if plain else Val("truthy")
+
+
+def _is_stub(target: ResolvedTarget) -> bool:
+    """A function with an empty body."""
+    node = _ts_decl(target.file_path or "a.ts", target.source or b"", target.symbol or "")
+    body = _f(node, "body") if node is not None and node.type in _FN else None
+    return body is not None and body.type == "statement_block" and not _kids(body)
+
+
+def _stored(code: Node) -> set[str]:
+    """The keys that ``c.set`` may store in this code; a computed key may be any login key."""
+    fns = [f for f in _walk(code) if f.type in _FN]
+    params = [_f(f, "parameter") or next(iter(_kids(_f(f, "parameters"))), None) for f in fns]
+    firsts = {_txt(i) for p in params if p for i in _walk(p) if i.type == "identifier"}
+    out: set[str] = set()
+    for n in _walk(code):
+        fn = _f(n, "function") if n.type == "call_expression" else None
+        if fn is None or _txt(_f(fn, "property")) != "set" or _txt(_f(fn, "object")) not in firsts:
+            continue
+        key = (_kids(_f(n, "arguments")) or [n])[0]
+        out |= {_txt(key)[1:-1]} if key.type == "string" else _CONTEXT_IDENTITY
+    return out
+
+
+def _run_guard(
+    g: GuardRef, ctx: _ResolveContext, reader: TypeScriptReader | None
+) -> tuple[set[str], bool, bool, set[str] | None, bool]:
+    """One guard: outcomes, reads identity, is a stub, keys it may store (None when read in
+    full), and whether its source was unreadable."""
+    target = ctx.resolve_name(g.name, g.file_path)
+    if target is None:
+        return {"unresolved"}, False, False, set(), True
+    if target.file_path:
+        ctx.files_read.append(target.file_path)
+    if target.kind == "library" and g.call_text is None:
+        out = _library_outcome(target.library_name or "", target.options)
+        return {"continue" if out == "ignored" else out}, out != "ignored", False, None, False
+    if target.kind not in {"function", "library"}:
+        return {"unresolved"}, False, False, set(), True
+    fn_t = replace(target, symbol=target.symbol or g.name)
+    outs, reads = (reader or TypeScriptReader()).analyze_function(fn_t, g, ctx, 0)
+    ours = target.kind == "function" or target.symbol in SAME_FUNCTION
+    stub = outs == ["stopped_non_auth"] and target.kind == "function" and _is_stub(fn_t)
+    if not ours or "unresolved" not in outs:
+        return set(outs), reads, stub, None, False
+    code = _ts_decl(target.file_path or "a.ts", target.source or b"", fn_t.symbol or "")
+    code = code or _root("a.ts", g.call_text or target.source or b"")
+    return set(outs), reads, stub, _stored(code), False
+
+
+@dataclass
+class HonoProject:
+    """What is known across a project's Hono routes."""
+
+    # Guard results by guard and incoming values, each with the path answers it depended on.
+    memo: dict[Any, list[Any]] = field(default_factory=dict)
+    # ``c.set`` keys that some code gives a value of its own, such as ``{ id: "guest" }``.
+    guests: set[str] = field(default_factory=set)
+
+
 def resolve_guards(
     guards: list[GuardRef],
     resolve_name: NameResolver,
     framework: FrameworkSemantics = EXPRESS_SEMANTICS,
     reader: TypeScriptReader | None = None,
+    route: str | None = None,
+    hono: HonoProject | None = None,
 ) -> AuthResolutionResult:
     """Combine an ordered list of guards into the route's login status."""
-    ctx = _ResolveContext(resolve_name, framework)
+    files: list[str] = []
     pairs: list[tuple[str, str | None]] = []
     syms: list[str] = []
+    stubs: list[str] = []
+    states: list[dict[str, Val]] = [{}]  # what ``c.set`` holds, for each way to get this far
     for g in guards:
-        outs_l, reads = ["unresolved"], False
-        if target := resolve_name(g.name, g.file_path):
-            if target.file_path:
-                ctx.files_read.append(target.file_path)
-            if target.kind == "library" and g.call_text is None:
-                out = _library_outcome(target.library_name or "", target.options)
-                outs_l, reads = ["continue" if out == "ignored" else out], out != "ignored"
-            elif target.kind in {"function", "library"}:
-                fn_t = replace(target, symbol=target.symbol or g.name)
-                outs_l, reads = (reader or TypeScriptReader()).analyze_function(fn_t, g, ctx, 0)
-        outs = set(outs_l)
+        outs: set[str] = set()
+        reads = False
+        hidden: set[str] | None = None
+        blind = False
+        after: dict[str, dict[str, Val]] = {}
+        for given in states:
+            # A guard learns only the path answers from the route: same answers, same result.
+            old = hono.memo.setdefault((g, route is None, repr(given)), []) if hono else []
+            same = (
+                o for o in old if all(_path_test(route or "", *q) == a for q, a in o[0].items())
+            )
+            if (hit := next(same, None)) is None:
+                ctx = _ResolveContext(resolve_name, framework, route, given=given)
+                hit = (ctx.asked, _run_guard(g, ctx, reader), ctx.left, ctx.files_read)
+                old.append(hit)
+            _, got, left, read = hit
+            outs |= got[0]
+            reads |= got[1]
+            hidden = hidden if got[3] is None else (hidden or set()) | got[3]
+            blind |= got[4]
+            after |= left
+            files += read
+            if got[2]:
+                stubs.append(g.symbol or g.name)
+        if hono and (hidden is not None or len(after) > MAX_STATES):
+            # Unseen stores: keep what is certain; any guest value in the project is possible.
+            pool = [*states, *after.values()]
+            drop = {f"c:{k}" for k in (hidden or set()) | (hono.guests if blind else set())}
+            sure = {
+                k: v
+                for k, v in pool[0].items()
+                if k not in drop and all(o.get(k) == v for o in pool)
+            }
+            maybe = {f"c:{k}" for k in hono.guests | (hidden or set())}.union(*pool)
+            states = [{k: sure.get(k, UNKNOWN) for k in sorted(maybe)}]
+        elif after:
+            states = list(after.values())
         if not reads and "unresolved" not in outs:
             pairs.append((_as.AUTH_STATUS_PUBLIC, None))
         elif outs == {"continue"}:
@@ -1737,4 +1942,6 @@ def resolve_guards(
             pairs.append((_as.AUTH_STATUS_PROTECTED, None))
             syms.append(g.symbol or g.name)
     status, reason = _as.combine_auth_status_pairs(pairs or [(_as.AUTH_STATUS_PUBLIC, None)])
-    return AuthResolutionResult(status, reason, syms, list(dict.fromkeys(ctx.files_read)))
+    return AuthResolutionResult(
+        status, reason, syms, list(dict.fromkeys(files)), stubs, states != [{}]
+    )

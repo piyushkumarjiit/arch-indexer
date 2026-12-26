@@ -23,12 +23,18 @@ from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import RefRole, classify_ast_node
 from arch_indexer.core.auth_resolver import (
+    EXPRESS_SEMANTICS,
+    HONO_SEMANTICS,
     NEXT_API_SEMANTICS,
     NEXT_ROUTE_SEMANTICS,
     NON_LOGIN_LIBRARIES,
+    FrameworkSemantics,
     GuardRef,
+    HonoProject,
     ResolvedTarget,
     _find_decl,
+    _root,
+    _walk,
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
@@ -3883,6 +3889,17 @@ def _express_guard_refs(
         text = _get_node_text(u, source_bytes).strip()
         if u.type == "array":
             refs += _express_guard_refs(u.named_children, rel_path, source_bytes, names)
+        elif u.type == "spread_element":
+            made = names(text[3:], rel_path)
+            held = (
+                _unwrap_ts_value(_find_decl(_root(made.file_path or "", made.source), made.symbol))
+                if made and made.source
+                else None
+            )
+            if held is not None and held.type == "array":
+                refs += _express_guard_refs([held], made.file_path, made.source, names)
+            else:
+                refs.append(GuardRef("?", rel_path))
         elif spec := _require_call_path(u, source_bytes):
             refs.append(GuardRef(f"require:{spec}", rel_path, symbol=spec))
         elif u.type in _INLINE_FN_TYPES:
@@ -3959,12 +3976,17 @@ class _ExpressLayers:
     uses: dict[tuple[str, str], list[tuple[_Spot, list[_Scope], list[GuardRef], bool]]] = field(
         default_factory=dict
     )
-    mounts: dict[tuple[str, str, str, str, str | None], _Spot | None] = field(default_factory=dict)
+    mounts: dict[tuple[str, str, str, str, str | None], Any] = field(default_factory=dict)
     routers: dict[str, set[str]] = field(default_factory=dict)
     apps: set[tuple[str, str]] = field(default_factory=set)
     aliases: dict[tuple[str, str], str] = field(default_factory=dict)
+    semantics: FrameworkSemantics = EXPRESS_SEMANTICS
+    # Apps mounted somewhere, and whether a mount could not be read: then no path is complete.
+    mounted: set[tuple[str, str]] = field(default_factory=set)
+    loose: bool = False
+    hono: HonoProject | None = None
 
-    def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot) -> None:
+    def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot | str) -> None:
         """Record where a router is mounted; two spots for one key leave the order unknown."""
         self.mounts[key] = None if key in self.mounts else spot
 
@@ -3981,15 +4003,17 @@ class _ExpressLayers:
                 continue
             if bare and len(refs) > 1:
                 # ``use(x, guard)``: ``x`` may be a path we could not read.
-                first = resolve_guards(refs[:1], names)
+                first = resolve_guards(refs[:1], names, self.semantics, None, None, self.hono)
                 covers = None if first.reason == AUTH_REASON_UNRESOLVED_GUARD else covers
             refs = [r for r in refs if not self.is_router(r, names)]
             if covers and before:
                 out += refs
-            elif None in scopes or (
-                refs and resolve_guards(refs, names).status != AUTH_STATUS_PUBLIC
-            ):
+            elif None in scopes:
                 out.append(GuardRef("?", key[0]))
+            elif refs:
+                got = resolve_guards(refs, names, self.semantics, None, None, self.hono)
+                if got.status != AUTH_STATUS_PUBLIC or got.writes:
+                    out.append(GuardRef("?", key[0]))
         return out
 
     def is_router(self, ref: GuardRef, names: _GuardNames) -> bool:
@@ -4066,7 +4090,7 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
     if mode != "path":
         if route.startswith(prefix) if mode == "any" else route == prefix:
             return True
-        return None if re.search(r"[:*?(]", route) else False
+        return None if re.search(r"[:*?(]", route) or re.search(r"[:*?(]", prefix) else False
     want = [p for p in prefix.removesuffix("/*").split("/") if p and prefix != "*"]
     have = [p for p in route.split("/") if p]
     for i, w in enumerate(want):
@@ -4075,6 +4099,7 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
         if i >= len(have) or (not w.startswith(":") and w != have[i]):
             return False
     if prefix.endswith("/*") and not (len(have) > len(want) or route.endswith("/")):
+        # Express ``/x/*`` never matches bare ``/x``; Hono scopes never reach here with ``/*``.
         return None if re.search(r"[:*?(]", route) else False
     return True
 
@@ -4089,10 +4114,18 @@ def _apply_express_login(
     refs: list[GuardRef] = []
     for key, spot, path in reversed(chain):
         refs += layers.guards(key, spot, path, names)
-    if chain[-1][0] not in layers.apps:
-        refs.append(GuardRef("?", ep["file_path"]))
-    login = resolve_guards(refs + ep.pop("_express_guards", []), names)
+    top, _, full = chain[-1]
+    if top not in layers.apps or (layers.hono and top in layers.mounted):
+        # Hono: whatever runs first in an app we did not see created or mounted may store a user.
+        at = 0 if layers.hono else len(refs)
+        refs.insert(at, GuardRef("?", ep["file_path"]))
+    unsure = layers.loose or top in layers.mounted or top not in layers.apps
+    route = None if unsure else full
+    refs += ep.pop("_express_guards", [])
+    login = resolve_guards(refs, names, layers.semantics, None, route, layers.hono)
     status, reason = login.status, login.reason
+    if layers.hono:
+        ep["_stubs"] = login.stubs
     if status == AUTH_STATUS_PUBLIC:
         # The handler may still check login itself; this PR does not read it.
         status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
@@ -4170,6 +4203,8 @@ def _apply_express_mount_prefixes(
                 break
             path = _normalize_route_path(prefix, path)
             spot = layers.mounts.get((cur_file, cur_recv, prefix, child, child_binding))
+            if spot == "same":  # ``basePath`` returns the same app: its routes keep their place
+                spot = chain[-1][1]
             chain.append(((cur_file, cur_recv), spot, path))
         if guard_names is not None:
             _apply_express_login(ep, chain, layers, guard_names)
@@ -4178,6 +4213,235 @@ def _apply_express_mount_prefixes(
             if ep["name"] == ep["route_or_trigger"]:
                 ep["name"] = new_route
             ep["route_or_trigger"] = new_route
+
+
+_HONO_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "all", "on"}
+_HONO_NEW = re.compile(r"(new\s+)?(\w*Hono)\b")
+_HONO_MADE = re.compile(r"new\s+\w*Hono\b")
+
+
+def _literal_path(node: Node, src: bytes) -> str | None:
+    """A path given as plain text; None when any part of it is computed."""
+    if any(c.type == "template_substitution" for c in node.named_children):
+        return None
+    return _string_value(node, src)
+
+
+@dataclass
+class _HonoApps:
+    """Every Hono app of the unit: what runs before each route, and where apps are mounted."""
+
+    layers: _ExpressLayers
+    # Each mount: file, parent app, prefix, child app's name in that file, position.
+    mounts: list[tuple[str, str, str, str, _Spot | str]] = field(default_factory=list)
+    routes: list[dict[str, Any]] = field(default_factory=list)
+    bases: dict[tuple[str, str], str] = field(default_factory=dict)
+    # Other names of an app: ``const b = a``, ``export { a as b }``, ``export default a``.
+    alias: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def collect(
+        self, root: Node, rel: str, src: bytes, names: _GuardNames, named: bool = True
+    ) -> None:
+        """Read one file; a file that never names Hono is read only for its ``c.set`` calls."""
+        if (found := _find_decl(root, "default")) is not None and found.type == "identifier":
+            self.alias[rel, "default"] = _get_node_text(found, src)
+        elif found is not None and _HONO_MADE.match(_get_node_text(found, src)):
+            self.layers.apps.add((rel, "default"))
+        stack, calls = [root], []
+        while stack:
+            n = stack.pop()
+            stack.extend(n.named_children)
+            if n.type == "call_expression":
+                calls.append(n)
+            elif n.type == "variable_declarator" and (made := n.child_by_field_name("value")):
+                name = _get_node_text(n.child_by_field_name("name"), src)
+                made = _unwrap_ts_value(made) or made
+                if made.type == "identifier":
+                    self.alias[rel, name] = _get_node_text(made, src)
+                elif _HONO_MADE.match(_get_node_text(made, src)):
+                    self.layers.apps.add((rel, name))
+            elif n.type == "export_specifier" and (alias := n.child_by_field_name("alias")):
+                name = _get_node_text(n.child_by_field_name("name"), src)
+                self.alias.setdefault((rel, _get_node_text(alias, src)), name)
+        # Outer calls of a chain come first, so the full ``basePath`` of an app is kept.
+        for only_base in (True, False):
+            for n in calls:
+                self._call(n, rel, src, names, only_base, named)
+
+    def _receiver(self, call: Node, rel: str, src: bytes) -> tuple[str, str] | None:
+        """The app a call belongs to, and the ``basePath`` added earlier in its chain."""
+        base = ""
+        n = (call.child_by_field_name("function") or call).child_by_field_name("object")
+        while n is not None and n.type == "call_expression":
+            fn = n.child_by_field_name("function")
+            if fn is None or fn.type != "member_expression":
+                break
+            if _get_node_text(fn.child_by_field_name("property"), src) == "basePath":
+                args = _arg_nodes(n.child_by_field_name("arguments"))
+                if args:
+                    base = _normalize_route_path(_literal_path(args[0], src) or "?", base)
+            n = fn.child_by_field_name("object")
+        if n is None:
+            return None
+        if n.type == "identifier":
+            name = _get_node_text(n, src)
+            fn = n.parent
+            while fn is not None:  # an app given to a function: which one is not known
+                params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
+                params = params if fn.type in _FN_SCOPE_TYPES else None
+                if params and any(_get_node_text(i, src) == name for i in _walk(params)):
+                    name = f"{name}@{fn.start_byte}"
+                    break
+                fn = fn.parent
+            own = self.bases.get((rel, name), "")
+            return name, _normalize_route_path(own, base) if own else base
+        if not _HONO_NEW.match(_get_node_text(n, src)):
+            return None
+        top = n
+        while (up := top.parent) and up.type in {"member_expression", "call_expression"}:
+            if up.type == "call_expression" and up.child_by_field_name("function") != top:
+                break
+            top = up
+        holder = top.parent
+        if holder and holder.type == "variable_declarator":
+            return _get_node_text(holder.child_by_field_name("name"), src), base
+        if holder and holder.type == "export_statement":
+            return "default", base
+        return f"<app>@{n.start_byte}", base
+
+    def _call(
+        self, n: Node, rel: str, src: bytes, names: _GuardNames, only_base: bool, named: bool
+    ) -> None:
+        fn = n.child_by_field_name("function")
+        if fn is None or fn.type != "member_expression":
+            return
+        prop = _get_node_text(fn.child_by_field_name("property"), src)
+        if prop not in _HONO_VERBS | {"use", "route", "basePath", "set"}:
+            return
+        if only_base is not (prop == "basePath"):
+            return
+        args = _arg_nodes(n.child_by_field_name("arguments"))
+        if prop == "set" and len(args) == 2 and self.layers.hono:
+            if (key := _string_value(args[0], src)) and self._own_value(args[1], rel, src, names):
+                self.layers.hono.guests.add(key)
+            return
+        if not named or not args or (got := self._receiver(n, rel, src)) is None:
+            return
+        app, base = got
+        first = _literal_path(args[0], src)
+        spot = _Spot.of(n)
+        if prop == "basePath":
+            holder = n.parent
+            if holder and holder.type == "variable_declarator":
+                child = _get_node_text(holder.child_by_field_name("name"), src)
+                if child != app:
+                    prefix = _normalize_route_path(base, first or "?")
+                    self.mounts.append((rel, app, prefix, child, "same"))
+            root = fn.child_by_field_name("object")
+            while root is not None and root.type in {"call_expression", "member_expression"}:
+                root = root.child_by_field_name("function") or root.child_by_field_name("object")
+            if root is None or root.type != "identifier":
+                self.bases.setdefault((rel, app), _normalize_route_path(base, first or "?"))
+                self.layers.loose |= first is None
+        elif prop == "use":
+            path = _normalize_route_path(base, first) if first is not None else f"{base}/*"
+            refs = _express_guard_refs(args[1:] if first is not None else args, rel, src, names)
+            mode = "path" if path.endswith("*") else "exact"
+            slash = first is not None and len(first) > 1 and first.endswith("/")
+            bad = slash or "{" in path or "?" in path or "*" in path[:-1]
+            scope = None if bad else (path.rstrip("*").rstrip("/") or "/", mode, False)
+            self.layers.uses.setdefault((rel, app), []).append((spot, [scope], refs, first is None))
+        elif prop == "route" and len(args) > 1:
+            # An unreadable prefix is ``?``; an unreadable child may be any app it mentions.
+            prefix = _normalize_route_path(base, "?" if first is None else first)
+            sub = _unwrap_ts_value(args[1]) or args[1]
+            if sub.type in {"identifier", "member_expression"}:
+                self.mounts.append((rel, app, prefix, _get_node_text(sub, src), spot))
+                return
+            self.layers.loose = True
+            for name in {_get_node_text(i, src) for i in _walk(sub) if i.type == "identifier"}:
+                self.mounts.append((rel, app, prefix, name, spot))
+        elif prop in _HONO_VERBS:
+            at = 1 if prop == "on" else 0
+            path = _literal_path(args[at], src) if len(args) > at else None
+            if path is None:
+                return
+            if len(path) > 1 and path.endswith("/"):
+                path += "?"  # Hono keeps the slash: an exact ``use`` path may not match
+            self.routes.append(
+                {
+                    "file_path": rel,
+                    "line": n.start_point[0] + 1,
+                    "name": "",
+                    "route_or_trigger": _normalize_route_path(base, path),
+                    "_at": spot.pos,
+                    "_express_receiver": app,
+                    "_express_spot": spot,
+                    "_express_guards": _express_guard_refs(args[at + 1 : -1], rel, src, names),
+                }
+            )
+
+    def _own_value(self, node: Node, rel: str, src: bytes, names: _GuardNames) -> bool:
+        """Whether a stored value may be one the code makes up, not one it looked up."""
+        u = _unwrap_ts_value(node) or node
+        if u.type in {"binary_expression", "ternary_expression"}:
+            kids = [u.child_by_field_name(k) for k in ("left", "right", "consequence")]
+            kids.append(u.child_by_field_name("alternative"))
+            return any(self._own_value(k, rel, src, names) for k in kids if k is not None)
+        if u.type == "identifier":
+            made = names(_get_node_text(u, src), rel)
+            if made and made.kind == "function" and made.source:
+                decl = _find_decl(_root(made.file_path or rel, made.source), made.symbol or "")
+                u = _unwrap_ts_value(decl) or u
+        return u.type in {"object", "string", "template_string", "number", "true", "array"}
+
+    def _app(self, rel: str, name: str, names: _GuardNames) -> tuple[str, str]:
+        """The file and name an app was created under, through aliases and imports."""
+        for _ in range(8):
+            head, _, rest = name.partition(".")
+            if (rel, name) in self.layers.apps:
+                break
+            if (rel, name) in self.alias:
+                name = self.alias[rel, name]
+            elif (entry := names._file_imports(rel).get(head)) is not None:
+                ok, target, _ = names._resolve_import(entry[0], posixpath.dirname(rel))
+                sym = rest if entry[1] == "*" else entry[1]
+                if not ok or (rest and entry[1] != "*"):
+                    break
+                rel, found = names._barrel(target, sym)
+                name = found or "default"
+            else:
+                break
+        return rel, name
+
+    def facts(self, names: _GuardNames) -> list[dict[str, Any]]:
+        """One ``route_login`` fact per route call, read by the Hono route pack."""
+        parents: dict[tuple[str, str], list[tuple[str, str, str, _Spot | str]]] = {}
+        for rel, app, prefix, name, spot in self.mounts:
+            child = self._app(rel, name, names)
+            parents.setdefault(child, []).append((rel, app, prefix, spot))
+            self.layers.mounted.add(child)
+            self.layers.loose |= "?" in prefix or (spot != "same" and child not in self.layers.apps)
+        for uses in self.layers.uses.values():
+            uses.sort(key=lambda use: use[0].pos)  # the order decides what ``c.get`` returns
+        mounts: list[tuple[str, str, str, str, str, str | None]] = []
+        for child, found in parents.items():
+            if len(found) > 1:
+                continue  # mounted twice: only the app's own guards surely run
+            [(rel, app, prefix, spot)] = found
+            mounts.append((rel, app, prefix, "file", *child))
+            self.layers.add_mount((rel, app, prefix, *child), spot)
+        _apply_express_mount_prefixes(self.routes, mounts, {}, self.layers, names)
+        keys = ("_at", "auth_status", "auth_status_reason", "auth_symbols_json", "_stubs")
+        return [
+            {
+                "kind": "route_login",
+                "file_path": r["file_path"],
+                "line": r["line"],
+                "args_json": json.dumps([r[k] for k in keys]),
+            }
+            for r in self.routes
+        ]
 
 
 def _collect_express_export_aliases(
@@ -4407,7 +4671,9 @@ class TypeScriptPlugin(LanguagePlugin):
             return bool(_EXPRESS_MODULE_MARKER.search(data) and _EXPRESS_MOUNT_MARKER.search(data))
 
         def _is_login_route(rel: str) -> bool:
-            return rel.endswith(_NEXT_ROUTE_ENDS) or "pages/api/" in rel
+            data = _read(rel)
+            hono = _HONO_MODULE_MARKER.search(data) or b"@hono/" in data
+            return bool(hono) or rel.endswith(_NEXT_ROUTE_ENDS) or "pages/api/" in rel
 
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
@@ -4431,6 +4697,14 @@ class TypeScriptPlugin(LanguagePlugin):
         widened = set(changed_rels)
         if changed_express or changed_login:
             widened |= importers
+            hono_files = {
+                rel
+                for rel in path_by_rel
+                if _HONO_MODULE_MARKER.search(_read(rel)) or b"@hono/" in _read(rel)
+            }
+            widened |= hono_files
+            if hono_files:
+                widened |= {rel for rel in path_by_rel if b".set(" in _read(rel)}
         for rel in path_by_rel:
             data = _read(rel)
             if (
@@ -5300,9 +5574,20 @@ class TypeScriptPlugin(LanguagePlugin):
                 callable_fqnames=callable_fqnames,
             )
 
+        hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
+        sources = [src for _rel, _mod, src, _tree in parsed_files]
+        uses_hono = any(_HONO_MODULE_MARKER.search(s) or b"@hono/" in s for s in sources)
+        for rel_path, _mod, source_bytes, tree in parsed_files if uses_hono else ():
+            named = _HONO_MODULE_MARKER.search(source_bytes) or b"@hono/" in source_bytes
+            hono.collect(tree.root_node, rel_path, source_bytes, guard_names, bool(named))
+        if uses_hono and not any(map(_EXPRESS_MODULE_MARKER.search, sources)):
+            # ``app.get(...)`` in a file that never names Hono: ``app`` came from elsewhere, so
+            # only the route's own guards count, read by Hono's rules.
+            express_layers = _ExpressLayers(semantics=HONO_SEMANTICS, hono=hono.layers.hono)
         _apply_express_mount_prefixes(
             entrypoints, express_mounts, express_export_aliases, express_layers, guard_names
         )
+        facts.extend(hono.facts(guard_names))
 
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:
