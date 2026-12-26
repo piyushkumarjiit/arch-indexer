@@ -164,6 +164,16 @@ def test_editing_only_the_guard_file_equals_a_full_index(tmp_path: Path) -> None
             "  } catch { return res.status(401).json({}); }\n"
             "}\n",
         ),
+        (
+            "pages/api/x.ts",
+            'import jwt from "jsonwebtoken";\n'
+            "export default async function h(req, res) {\n"
+            "  try {\n"
+            '    jwt.verify(req.cookies[process.env.COOKIE_NAME], "s");\n'
+            "    return res.status(200).json({ ok: 1 });\n"
+            "  } catch { return res.status(401).json({}); }\n"
+            "}\n",
+        ),
     ],
 )
 def test_non_login_token_sources_are_not_protected(
@@ -192,6 +202,22 @@ def test_opaque_helper_after_session_read_is_not_determined(tmp_path: Path) -> N
             "export async function GET() {\n"
             "  const s = await getServerSession({});\n"
             "  if (!s) return Response.json({}, { status: db.code });\n"
+            "  return Response.json(await db.all());\n"
+            "}\n",
+        ),
+        (
+            "app/api/x/route.ts",
+            "export async function GET() {\n"
+            "  const s = await getServerSession({});\n"
+            "  if (!s) return Response.json({}, db.init);\n"
+            "  return Response.json(await db.all());\n"
+            "}\n",
+        ),
+        (
+            "app/api/x/route.ts",
+            "export async function GET() {\n"
+            "  const s = await getServerSession({});\n"
+            "  if (!s) return new Response(null, { ...db.init });\n"
             "  return Response.json(await db.all());\n"
             "}\n",
         ),

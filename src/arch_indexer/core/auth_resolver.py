@@ -560,7 +560,8 @@ class TypeScriptReader:
                 return known
             path = f"{v.data}.{norm}".lstrip(".")
             if _NOT_IDENTITY.match(path) or (
-                v.data in {"cookies", "signedCookies"} and _NOT_LOGIN_HEADER.search(norm)
+                v.data in {"cookies", "signedCookies"}
+                and (norm == "?" or _NOT_LOGIN_HEADER.search(norm))
             ):
                 return UNKNOWN
             if _IDENTITY.match(path):
@@ -1092,7 +1093,12 @@ class TypeScriptReader:
                 return Val("resp", self.goes_to(args))
             if prop == "next" or login or not self.ctx.framework.is_handler:
                 return Val("resp", None if prop == "next" else login)
-            if any(v.kind != "lit" or type(v.data) is not int for v in status_vals):
+            bad_init = (
+                len(args) >= 2
+                and args[1] not in (UNDEF, Val("lit", None))
+                and (args[1].kind != "obj" or ("..." in args[1].data and not status_vals))
+            )
+            if bad_init or any(v.kind != "lit" or type(v.data) is not int for v in status_vals):
                 raise _Exit("unresolved", UNDEF)
             failed = codes and all(type(c) is int and c >= 400 for c in codes)
             return Val("resp", False if failed else "ok")
