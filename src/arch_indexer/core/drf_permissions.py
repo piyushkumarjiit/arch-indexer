@@ -11,6 +11,7 @@ from tree_sitter import Node
 
 from arch_indexer.core import auth_status as _as
 from arch_indexer.core.auth_resolver import (
+    CMP,
     UNDEF,
     UNKNOWN,
     USER,
@@ -104,18 +105,28 @@ class DrfReader(DrfViews):
             return v.data[name]
         hit = self.find(v.data.cls, name)
         changed = any(name in self.assigned[c[0]] for c in self.mro(v.data.cls) or [] if c[0])
-        if hit is None or ((changed or hit[2] is None) and name not in RULES):
+        if hit is None:
             return UNKNOWN  # may be set on the instance somewhere else
         if (node := hit[2]) is None:
+            if name not in RULES:
+                return UNKNOWN
             if not VIEW_BASES.match(hit[1][1]):
                 raise unread()
             default = Items(self.default(f"DEFAULT_{name.upper()}"))
             return v.data.setdefault(name, Val("obj", default))
-        if node.type == "decorated_definition" and re.match(r"@\s*property\b", _txt(node)):
+        if node.type == "decorated_definition" and any(
+            re.sub(r"\s+", "", _txt(d))[1:] == "property" and self.fixed("property", hit[1][0], 0)
+            for d in _kids(node)
+            if d.type == "decorator"
+        ):
             return self.method(v, name, [])
         if node.type in {"function_definition", "decorated_definition"}:
             raise unread()
         got = self.at(hit[1][0], node)
+        if got.kind == "unknown":
+            raise unread()
+        if changed and name not in RULES:
+            return UNKNOWN
         return v.data.setdefault(name, got) if name in RULES else got  # one list for all reads
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
@@ -133,6 +144,8 @@ class DrfReader(DrfViews):
             known = lib.startswith((DRF + "exceptions.", "django.")) or self.builtin(name)
             if mod or name in self.env or not known:
                 raise unread()  # DRF may answer it with 200
+            for c in _kids(n):
+                self.ev(c)
         super().stmt(n)
 
     def builtin(self, name: str) -> bool:
@@ -154,6 +167,12 @@ class DrfReader(DrfViews):
         finally:
             self.env, self.fp = saved
 
+    def _valid_dec(self, d: str, fp: str) -> bool:
+        if d in {"staticmethod", "classmethod", "property"}:
+            return self.fixed(d, fp, 0)
+        mod, lib = self.cls_named(d, fp)
+        return not mod and lib in {"typing.override", "typing_extensions.override"}
+
     def method(self, v: Val, name: str, args: list[Val], start: int = 0) -> Val:
         """Call a method; ``start`` skips the classes that ``super()`` has passed."""
         if not start and name in v.data:
@@ -161,12 +180,13 @@ class DrfReader(DrfViews):
         i, c, node = self.find(v.data.cls, name, start) or (0, ("", ""), None)
         if node is None:
             return self.library_method(v, name, c[1], args)
-        fn, static = _f(node, "definition") or node, False
+        fn, decs = _f(node, "definition") or node, set()
         if fn is not node:
             decs = {re.sub(r"\s+", "", _txt(d))[1:] for d in _kids(node) if d.type == "decorator"}
-            if decs - {"staticmethod", "classmethod", "property", "override"}:
+            if not all(self._valid_dec(d, c[0]) for d in decs):
                 raise unread()
-            static = "staticmethod" in decs
+        static = "staticmethod" in decs
+        first = Val("obj", Obj(v.data.cls)) if "classmethod" in decs else v
         key = (c[0], f"{c[1]}.{name}")
         if fn.type != "function_definition" or key in self.stack:
             raise unread()
@@ -174,7 +194,7 @@ class DrfReader(DrfViews):
         self.where.append((v, i))
         try:
             scope = ChainMap({}, self.env.maps[-1])
-            return self.invoke(Val("fn", (fn, scope, c[0])), args if static else [v, *args])
+            return self.invoke(Val("fn", (fn, scope, c[0])), args if static else [first, *args])
         finally:
             self.stack.pop()
             self.where.pop()
@@ -196,8 +216,16 @@ class DrfReader(DrfViews):
         self.reads_identity = True
         self.seen.add("id")
         if short in {"DjangoModelPermissions", "DjangoObjectPermissions"}:
+            changed = any(
+                "authenticated_users_only" in self.assigned[c[0]]
+                for c in self.mro(v.data.cls) or []
+                if c[0]
+            )
+            if "authenticated_users_only" in v.data:
+                got = v.data["authenticated_users_only"]
+                return Val("lit", False) if got.kind == "lit" and got.data else UNKNOWN
             hit = self.find(v.data.cls, "authenticated_users_only")
-            return Val("lit", False) if hit is None else UNKNOWN
+            return Val("lit", False) if hit is None and not changed else UNKNOWN
         if short == "IsAuthenticatedOrReadOnly":
             safe = self.env["req:.method"]
             return UNKNOWN if safe.kind != "lit" else Val("lit", safe.data in _SAFE)
@@ -240,10 +268,19 @@ class DrfReader(DrfViews):
         holds = t in {"dictionary", "set", "expression_list"} or t[:4] in {"set_", "dict"}
         if n and holds and any(_live(self.env.get(_txt(c), UNKNOWN)) for c in _walk(n)):
             raise unread()  # the request in a container is not followed
-        if t in {"comparison_operator", "binary_operator", "subscript"}:
-            whole = [c for c in _kids(n) if c.type in {"identifier", "attribute"}]
-            if any(_live(self.ev(c)) for c in whole if _txt(c).split(".")[0] in self.env):
-                raise unread()  # an object of the project may define the operator
+        if t == "comparison_operator" and any(_live(self.ev(c)) for c in _kids(n) if c.is_named):
+            raise unread()  # an object of the project may define the operator
+        if t == "subscript":
+            base = self.ev(_f(n, "value"))
+            subs = [
+                x
+                for c in n.children_by_field_name("subscript")
+                for x in ([k for k in _kids(c) if k.is_named] if c.type == "slice" else [c])
+            ]
+            if (_live(base) and not isinstance(base.data, Items)) or any(
+                _live(self.ev(s)) for s in subs
+            ):
+                raise unread()
         if t == "assignment" and (to := _f(n, "left")) and to.type != "identifier":
             base = self.ev(_f(to, "object") or _f(to, "value"))
             self.touched |= base.kind == "req"
@@ -273,14 +310,26 @@ class DrfReader(DrfViews):
                     out.append(self.ev(body))
             finally:
                 self.env = saved
+            if any(v.kind == "req" and _live(v) for v in out):
+                raise unread()
             return Val("obj", out)
-        if t == "binary_operator" and (op := _txt(_f(n, "operator"))) in {"&", "|", "+"}:
+        if t == "binary_operator":
             a, b = self.ev(_f(n, "left")), self.ev(_f(n, "right"))
+            op = _txt(_f(n, "operator"))
             if op == "+" and isinstance(a.data, Items) and isinstance(b.data, Items):
                 return Val("obj", Items([*a.data, *b.data]))
-            return Val("perm", (op, a, b)) if {a.kind, b.kind} & {"cls", "perm"} else UNKNOWN
+            if op in {"&", "|"} and {a.kind, b.kind} & {"cls", "perm"} and not (_live(a) or _live(b)):
+                return Val("perm", (op, a, b))
+            if _live(a) or _live(b):
+                raise unread()
+            return UNKNOWN if op in {"&", "|", "+"} else super().ev(n)
         if t == "unary_operator" and _txt(n).startswith("~"):
-            return Val("perm", ("~", self.ev(_f(n, "argument"))))
+            arg = self.ev(_f(n, "argument"))
+            if _live(arg):
+                raise unread()
+            if arg.kind in {"cls", "perm"}:
+                return Val("perm", ("~", arg))
+            return CMP if arg.kind in {"id", "cmp"} else UNKNOWN
         if t in {"identifier", "attribute"}:
             name = re.sub(r"\s+", "", _txt(n))
             if re.fullmatch(r"[\w.]+", name) and name.split(".")[0] not in self.env:
@@ -346,17 +395,21 @@ class DrfReader(DrfViews):
                 raise unread()  # skips a class
             return self.method(v, prop, self.args(args_n), i + 1)
         if name in {"getattr", "hasattr"}:
-            obj, key, *_ = self.args(args_n)
+            obj, key, *rest = self.args(args_n)
             if key.kind != "lit":
                 raise unread()
             hit = self.find(obj.data.cls, key.data) if isinstance(obj.data, Obj) else True
             known = isinstance(obj.data, Obj) and key.data in obj.data
             got = self.member(obj, key.data) if known or hit else UNKNOWN
+            if name == "getattr" and rest:
+                if _live(rest[0]):
+                    raise unread()
+                return rest[0] if not known and not hit else got
             if name == "getattr" or got is UNKNOWN:
                 return got
             return Val("lit", True) if isinstance(obj.data, Obj) else UNKNOWN
         if name == "isinstance":
-            who = self.ev(_kids(args_n)[0])
+            who, *_ = self.args(args_n) or [UNKNOWN]
             self.seen |= {"id"} & {who.kind}
             return UNKNOWN
         if fn and fn.type == "attribute":

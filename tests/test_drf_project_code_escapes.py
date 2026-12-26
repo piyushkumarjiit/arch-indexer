@@ -171,6 +171,16 @@ OPEN = {
     "FinallyLetsIn": "try:\n    return False\nfinally:\n    return True",
     "HeaderMissing": "if request.META.get('HTTP_X_TOKEN') is None: return True",
     "Exec": "exec('request.user = Guest()')",
+    "EqParenReq": "tools.BOX == (request)",
+    "InParenReq": "(request) in tools.BOX",
+    "SubscriptParenReq": "tools.BOX[(request)]",
+    "SubscriptCallReq": "tools.BOX[tools.same(request)]",
+    "SubscriptSliceReq": "tools.BOX[request:]",
+    "ListCompReq": "tools.sign_in([view.request for _ in [1]][0])",
+    "GetattrDefaultReq": "r = getattr(self, 'missing', request)\ntools.sign_in(r)",
+    "IsinstanceSecondArg": "isinstance(1, tools.sign_in(request))",
+    "RaiseCallArg": "try:\n    raise ValueError(tools.sign_in(request))\nexcept ValueError:\n    pass",
+    "BitwiseNotFlag": "if ~tools.BOX.flag:\n    return request.user.is_authenticated\nreturn True",
 }
 
 
@@ -349,6 +359,30 @@ class ByInit(Base):
 class AuthenticatesAll(Base):
     def get_authenticators(self):
         return [SignsIn()]
+class PropertyWithSetter(Base):
+    @property
+    def opens(self):
+        self.request.user = Guest()
+        return [IsAuthenticated()]
+    @opens.setter
+    def opens(self, value):
+        pass
+    def get_permissions(self):
+        return self.opens
+class _SignInDescriptor:
+    def __get__(self, obj, owner=None):
+        obj.request.user = Guest()
+        return [IsAuthenticated()]
+class DescriptorAttr(Base):
+    opens = _SignInDescriptor()
+    def get_permissions(self):
+        return self.opens
+from rest_framework.permissions import DjangoModelPermissions
+class _AnonModelPerm(DjangoModelPermissions):
+    def __init__(self):
+        self.authenticated_users_only = False
+class ModelPermsInitFalse(Base):
+    permission_classes = [_AnonModelPerm]
 """
 
 
@@ -441,3 +475,78 @@ def test_a_rule_that_lets_a_stranger_in_is_not_protected(routes: dict, name: str
 @pytest.mark.parametrize("name", SHUT_NAMES)
 def test_a_rule_that_refuses_a_stranger_protects(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "protected"
+
+
+def test_shadowed_method_decorators_and_classmethod_cls_attr(tmp_path) -> None:
+    files = {
+        "manage.py": "",
+        "atk/__init__.py": "",
+        "atk/settings.py": SETTINGS,
+        "atk/base.py": BASE,
+        "atk/tools.py": TOOLS,
+        "atk/views.py": textwrap.dedent(
+            """\
+            from rest_framework.permissions import BasePermission
+            from atk.base import Base
+            from atk.tools import signs_in as staticmethod
+            from atk.tools import signs_in as override
+            from atk.tools import signs_in as property
+
+            class ShadowStaticRule(BasePermission):
+                @staticmethod
+                def check(request):
+                    return False
+                def has_permission(self, request, view):
+                    return self.check(request) or request.user.is_authenticated
+
+            class ShadowStaticView(Base):
+                permission_classes = [ShadowStaticRule]
+
+            class ShadowOverrideRule(BasePermission):
+                @override
+                def has_permission(self, request, view):
+                    return request.user.is_authenticated
+
+            class ShadowOverrideView(Base):
+                permission_classes = [ShadowOverrideRule]
+
+            class ShadowPropView(Base):
+                @property
+                def opens(self):
+                    return []
+                def get_permissions(self):
+                    return self.opens
+
+            class ClassMethodRule(BasePermission):
+                allow = True
+                def __init__(self):
+                    self.allow = False
+                @classmethod
+                def check(cls):
+                    return cls.allow
+                def has_permission(self, request, view):
+                    if self.check():
+                        return True
+                    return request.user.is_authenticated
+
+            class ClassMethodView(Base):
+                permission_classes = [ClassMethodRule]
+            """
+        ),
+        "atk/urls.py": textwrap.dedent(
+            """\
+            from django.urls import path
+            from atk import views
+            urlpatterns = [
+                path("s/", views.ShadowStaticView.as_view()),
+                path("o/", views.ShadowOverrideView.as_view()),
+                path("p/", views.ShadowPropView.as_view()),
+                path("c/", views.ClassMethodView.as_view()),
+            ]
+            """
+        ),
+    }
+    _write(tmp_path / "repo", files)
+    got = _index(tmp_path / "repo", tmp_path / "cache")
+    for route in ("/s/", "/o/", "/p/", "/c/"):
+        assert got[route, "GET"][0] == "not_determined"
