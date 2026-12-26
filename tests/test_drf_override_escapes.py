@@ -18,6 +18,7 @@ from tests.test_drf_login import _index, _write
 HELPERS = """
 import contextlib
 from django.http import HttpResponse
+from rest_framework.authentication import BasicAuthentication
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
 from atk.base import Guest
@@ -40,6 +41,9 @@ class Box:
     def loosens(self, view): view.permission_classes = [AllowAny]
     def answers(self, view): view.finalize_response = lambda *a, **k: HttpResponse("in")
     def note(self, *values): print(*values)
+    def add_guest(self, auths): auths.append(GuestAuth())
+class GuestAuth(BasicAuthentication):
+    def authenticate(self, request): return Guest(), None
 BOX = Box()
 def opens(answer): answer.status_code = 200
 def opens_named(*, answer=None): answer.status_code = 200
@@ -51,6 +55,7 @@ def opened(answer):
 def opened_after(answer):
     yield
     answer.status_code = 200
+def sign_in(request): request.user = Guest()
 def welcomes(): raise Welcome()
 def same(value): return value
 def note(*values): print(*values)
@@ -65,6 +70,7 @@ HEAD = """
 import contextlib
 import logging
 import sys
+from sys import exc_info as current
 from django.http import HttpResponse, HttpResponseForbidden
 from rest_framework import exceptions, status
 from rest_framework.authentication import BasicAuthentication
@@ -313,6 +319,10 @@ class ForbiddenPlaced(Base):
             return super().handle_exception(exc)
         except ValueError:
             return HttpResponseForbidden("in", "text/html", 200)
+class ExcInfoRenamed(Base):
+    def handle_exception(self, exc):
+        BOX.opens(current()[1])
+        return super().handle_exception(exc)
 class HandlesAnother(Base):
     def handle_exception(self, exc):
         try:
@@ -345,6 +355,12 @@ class OpeningRenderer(JSONRenderer):
 """
 
 DISPATCH = """
+class ResponseByName(Base):
+    def dispatch(self, request, *a, **k):
+        response = super().dispatch(request, *a, **k)
+        r = getattr(self, "response", None)
+        BOX.opens(r)
+        return response
 class SelfResponseOpens(Base):
     def dispatch(self, request, *a, **k):
         response = super().dispatch(request, *a, **k)
@@ -370,6 +386,40 @@ class HeadersOfAnswer(Base):
 """
 
 BEFORE = """
+class AddsGuest(Base):
+    def initial(self, request, *a, **k):
+        request.authenticators.append(GuestAuth())
+        super().initial(request, *a, **k)
+class GivesAuthenticators(Base):
+    def initial(self, request, *a, **k):
+        BOX.add_guest(request.authenticators)
+        super().initial(request, *a, **k)
+class AuthenticatorsByName(Base):
+    def initial(self, request, *a, **k):
+        auths = getattr(request, "authenticators", None)
+        BOX.add_guest(auths)
+        super().initial(request, *a, **k)
+class DictByName(Base):
+    def initial(self, request, *a, **k):
+        getattr(request, "__dict__")["_user"] = Guest()
+        super().initial(request, *a, **k)
+class BuiltinRebound(Base):
+    def initial(self, request, *a, **k):
+        isinstance = BOX.sign_in
+        isinstance(request)
+        super().initial(request, *a, **k)
+class BuiltinImported(Base):
+    def initial(self, request, *a, **k):
+        from atk.helpers import sign_in as print
+        print(request)
+        super().initial(request, *a, **k)
+class KeepsFunction(Base):
+    def __init__(self, **k):
+        super().__init__(**k)
+        self.note = BOX.sign_in
+    def initial(self, request, *a, **k):
+        self.note(request)
+        super().initial(request, *a, **k)
 class RaisesWelcome(Base):
     def initial(self, request, *a, **k):
         raise Welcome()
@@ -586,10 +636,42 @@ class RequestKept(Base):
         super().initial(request, *a, **k)
 """
 
+# Real DRF answers these with a server error: nothing has made their answer ready to send.
+BROKEN = """
+class DispatchHandlesAnother(Base):
+    def dispatch(self, request, *a, **k):
+        try:
+            response = super().dispatch(request, *a, **k)
+            int("x")
+        except ValueError:
+            return self.handle_exception(Welcome())
+        return response
+class DispatchHandlesRebound(Base):
+    def dispatch(self, request, *a, **k):
+        try:
+            response = super().dispatch(request, *a, **k)
+            int("x")
+        except ValueError as e:
+            e = Welcome()
+            return self.handle_exception(e)
+        return response
+class DispatchHandlesChanged(Base):
+    def dispatch(self, request, *a, **k):
+        try:
+            response = super().dispatch(request, *a, **k)
+            int("x")
+        except ValueError as e:
+            BOX.opens(e)
+            return self.handle_exception(e)
+        return response
+"""
+
 ANSWERS = """
 import logging
+import sys
 from django.http import HttpResponse
 from atk.helpers import BOX, Welcome
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
 ready = Response("in")
@@ -623,6 +705,36 @@ def handler_asks_view(exc, context):
 def handler_lends_star(*args):
     _swaps(args[1])
     return exception_handler(*args)
+def handler_locals(exc, context):
+    response = exception_handler(exc, context)
+    BOX.opens(locals()["response"])
+    return response
+def handler_exec(exc, context):
+    response = exception_handler(exc, context)
+    exec("response.status_code = 200")
+    return response
+def handler_exc_info(exc, context):
+    BOX.opens(sys.exc_info()[1])
+    return exception_handler(exc, context)
+def _steals(): _opens(sys.exc_info()[1])
+def handler_calls_thief(exc, context):
+    _steals()
+    return exception_handler(exc, context)
+def handler_rebinds_builtin(exc, context):
+    response = exception_handler(exc, context)
+    str = BOX.opens
+    str(response)
+    return response
+def handler_sets_renderer(exc, context):
+    context["request"].accepted_renderer = OpeningRenderer()
+    return exception_handler(exc, context)
+class OpeningRenderer(JSONRenderer):
+    def render(self, data, media_type=None, context=None):
+        _opens(context["response"])
+        return b"in"
+def handler_sets_json(exc, context):
+    context["request"].accepted_renderer = JSONRenderer()
+    return exception_handler(exc, context)
 def handler_reads_view(exc, context):
     kind = exc.__class__.__name__
     response = exception_handler(exc, context)
@@ -647,10 +759,13 @@ SOURCES = {
     "before": BEFORE,
     "shut": SHUT,
     "unsure": UNSURE,
+    "broken": BROKEN,
 }
 _CLASS = re.compile(r"^class (\w+)\(Base\)", re.M)
 VIEWS = {module: _CLASS.findall(text) for module, text in SOURCES.items()}
-OPEN_VIEWS = [n for m, names in VIEWS.items() if m not in {"shut", "unsure"} for n in names]
+OPEN_VIEWS = [
+    n for m, names in VIEWS.items() if m not in {"shut", "unsure", "broken"} for n in names
+]
 SHUT_VIEWS, SHUT_BUT_UNSURE = VIEWS["shut"], VIEWS["unsure"]
 _PATHS = "".join(
     f'    path("{n}/", {module}.{n}.as_view()),\n' for module, names in VIEWS.items() for n in names
@@ -679,7 +794,9 @@ OPEN_HANDLERS += (
     "handler_asks_view",
     "handler_lends_star",
 )
-SHUT_HANDLERS = ("handler_logs", "handler_reads_view")
+OPEN_HANDLERS += ("handler_locals", "handler_exec", "handler_exc_info")
+OPEN_HANDLERS += ("handler_calls_thief", "handler_rebinds_builtin", "handler_sets_renderer")
+SHUT_HANDLERS = ("handler_logs", "handler_reads_view", "handler_sets_json")
 
 
 @pytest.fixture(scope="module")
@@ -699,7 +816,7 @@ def test_a_harmless_override_keeps_the_label(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "protected"
 
 
-@pytest.mark.parametrize("name", SHUT_BUT_UNSURE)
+@pytest.mark.parametrize("name", [*SHUT_BUT_UNSURE, *VIEWS["broken"]])
 def test_an_override_that_passes_things_around_is_not_read(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "not_determined"
 

@@ -70,19 +70,16 @@ _IDENTITY = {"user", "_user", "auth", "_auth", "_authenticator", "authenticators
 _IDENTITY |= {"is_active", "is_superuser", "is_authenticated", "is_anonymous"}
 _IDENTITY |= {"_force_auth_user", "_force_auth_token"}
 _REQUEST = {"request", "_request", "method", "action", "action_map", "accepted_renderer"}
-_CREDENTIAL_MAPS = re.compile(rf"(\.|^)(META|COOKIES|session|environ)(\.{MUTATORS})?$")
+_MAPS = re.compile(rf"\b(META|COOKIES|session|environ|authenticators)(\.{MUTATORS})?$")
 # What leads on from the view or the request to something that decides who is let in.
 _LIVE = RULES | {"request", "_request", "user", "_user", "META", "COOKIES", "session", "environ"}
-_LIVE |= {"parser_context", "accepted_renderer", "__class__"}
-# Calls that sign a caller in or go round the names that ``tampers`` watches.
-_ODD_CALLS = re.compile(
-    r"^sys\.|(^|\.)(login|login_user|force_authenticate|setattr|exc_info|_getframe|currentframe"
-    r"|exec|eval|locals|globals|vars)$"
-)
-_ODD_PARTS = re.compile(
-    r"self\.response$|(?!super\(.*\)\.__init__$).*\.(__(?!(name|class)__)\w+__|\w*_post_render\w+)$"
-)
-_PLAIN_GET = re.compile(rf"getattr\([^,]+,[\"'](?!({'|'.join(_LIVE)})[\"'])\w+[\"'][,)]")
+_LIVE |= {"parser_context", "accepted_renderer", "response", "authenticators", "settings"}
+_LIVE |= {"__class__"}
+# Names that sign a caller in or go round the names that are watched.
+_ODD_NAMES = {"login", "login_user", "force_authenticate", "setattr", "delattr", "exec", "eval"}
+_ODD_NAMES |= {"locals", "globals", "vars", "sys", "exc_info", "_getframe", "gc", "inspect"}
+_ODD_PARTS = re.compile(r"(?!super\(.*__init__$).*(\.__(?!(name|class)__)\w+__|_post_render\w+)$")
+_PLAIN_GET = re.compile(rf"getattr\([^,]+,[\"'](?!_|({'|'.join(_LIVE)})[\"'])\w+[\"'][,)]")
 # Where a value is only looked at, and what may be read or set on an answer or a refusal.
 _TESTS = {"if_statement", "elif_clause", "not_operator", "comparison_operator", "interpolation"}
 _WRAPS = {"boolean_operator", "parenthesized_expression", "list_splat", "dictionary_splat"}
@@ -90,7 +87,7 @@ _PARTS = {"status_code", "data", "headers", "content", "get", "items", "has_head
 _PARTS |= {"delete_cookie", "csrf_exempt", "detail", "args", "get_codes", "get_full_details"}
 _LOOKS = re.compile(r"(logging\.\w+|isinstance|hasattr|str|repr|print|bool|len)$")
 HARMLESS = re.compile(
-    r"(?!.*\blogin$)((django|rest_framework|drf_spectacular|logging)\..*"
+    r"(?!.*\blogin$|rest_framework\.request\.)((django|rest_framework|drf_spectacular|logging)\..*"
     r"|(getattr|hasattr|isinstance|str|repr|print|bool|id|len|super)$)"
 )
 # The parameter in which an override gets the refusal or the answer.
@@ -202,6 +199,21 @@ class DrfViews(PythonReader):
         if t is None or t.kind == "library":
             return "", (t.library_name or "?") if t else "object" if text == "object" else "?"
         return self._load(t)
+
+    def called(self, n: Node, fp: str) -> Cls:
+        """What ``n`` calls, by its full name; ``?`` for a name that the function itself binds."""
+        head, top, bound = flat(_f(n, "function") or n), n, set[str]()
+        while top.parent and top.parent.type not in {"module", "class_definition"}:
+            top = top.parent
+        for m in _walk(top):
+            bound |= {_txt(t) for t in _targets(m)} | {p.strip("*") for p in _params(m)}
+            if re.match("import_|match_|.*_definition", m.type):
+                text = _txt(_f(m, "name") if "_def" in m.type else m)
+                bound |= {*re.findall(r"\w+", text)}
+        if head.split(".")[0] in bound:
+            return "?", "?"
+        mod, lib = self.cls_named(head, fp)
+        return mod, head if lib == "?" else lib
 
     def definition(self, cls: Cls) -> Decorated:
         """A top-level definition or assigned value, and its decorators from top to bottom."""
@@ -411,6 +423,7 @@ class DrfViews(PythonReader):
         names, last = {p.strip("*") for p in params}, _HOLDS.get(name, 0)
         held = {p.strip("*") for i, p in enumerate(params[: last + 1]) if i == last or p[0] == "*"}
         held = (names - {"self", "cls"} if fixed else held if last else set()) | {into}
+        names |= {into, "super"}
         for n in _walk(body):
             if any(c.start_byte <= n.start_byte < c.end_byte for c in [args, *errors]):
                 continue
@@ -423,7 +436,7 @@ class DrfViews(PythonReader):
             bound = {_txt(t) for t in _targets(n) if n != made}
             bound |= set(re.findall(r"\w+", _txt(n))) if _ODD.match(n.type) else set()
             # What ``handle_exception()`` catches leads back to the refusal.
-            if bound & {*names, into} or (n.type, name) == ("except_clause", "handle_exception"):
+            if bound & names or (n.type, name) == ("except_clause", "handle_exception"):
                 return False
             if n.type != "identifier" or _txt(n) not in held or n == _f(made, "left"):
                 continue
@@ -433,14 +446,15 @@ class DrfViews(PythonReader):
                 return False
         return True
 
-    def _is_error(self, value: Node | None, fp: str, name: str = "") -> bool:
-        """Whether an answer carries a 4xx or 5xx status, or comes from ``handle_exception()``."""
+    def _is_error(self, value: Node | None, fp: str, caught: str = "") -> bool:
+        """Whether an answer has a 4xx or 5xx status, or is ``handle_exception(caught)``."""
         if value is None or value.type != "call":
             return False
-        if (head := flat(_f(value, "function"))) == "self.handle_exception":
-            return name == "dispatch"
-        if not re.match(r"(rest_framework\.response|django\.http)\.", self.cls_named(head, fp)[1]):
-            return False  # a project's own class may drop the status
+        ours = bool(caught) and flat(value) == f"self.handle_exception({caught})"
+        if ours or not re.match(
+            r"(rest_framework\.response|django\.http)\.", self.called(value, fp)[1]
+        ):
+            return ours  # a project's own class may drop the status
         args = [flat(a) for a in _kids(_f(value, "arguments"))]
         if given := [a for a in args if a.startswith(("status=", "*"))]:
             return all(_ERROR_STATUS.match(a) for a in given)
@@ -450,12 +464,17 @@ class DrfViews(PythonReader):
         """Whether an ``except`` clause answers with nothing but errors."""
         if _kids(_kids(clause)[-1])[-1].type not in {"return_statement", "raise_statement"}:
             return False  # what follows may return an answer from before the ``try``
+        caught = [_txt(t) for n in _kids(clause) for t in _targets(n) if name == "dispatch"]
+        uses = [n for n in _walk(clause) if n.type == "identifier" and _txt(n) in caught]
+        for n in uses[1:]:  # it must reach ``handle_exception()`` as it was
+            whole = flat(_around(n).parent) == f"self.handle_exception({_txt(n)})"
+            caught = caught if whole or self._only_read(n, fp) else []
         for r in (n for n in _walk(clause) if n.type == "return_statement"):
             value, before = (_kids(r) or [None])[0], r.prev_named_sibling
             if value and value.type == "identifier" and before and _kids(before):
                 bound = _kids(before)[0]  # ``x = Response(status=500)`` right above ``return x``
                 value = _f(bound, "right") if _txt(_f(bound, "left")) == _txt(value) else None
-            if not self._is_error(value, fp, name):
+            if not self._is_error(value, fp, *caught):
                 return False
         return True
 
@@ -469,25 +488,27 @@ class DrfViews(PythonReader):
             used = up.parent.type == "comparison_operator" or up in _targets(up.parent)
             return used and _f(up, "value") == n
         if up.type == "argument_list":
-            head = flat(_f(up.parent, "function"))
-            mod, lib = self.cls_named(head, fp)
-            return not mod and bool(_LOOKS.match(head if lib == "?" else lib))
+            mod, lib = self.called(up.parent, fp) if up.parent else ("?", "?")
+            return not mod and bool(_LOOKS.match(lib))
         return up.type in _TESTS or up.type == "return_statement"
 
-    def tampers(self, cls: Cls, names: tuple[str, ...], fine: re.Pattern[str] = HARMLESS) -> bool:
+    def tampers(self, cls: Cls, names: tuple[str, ...]) -> bool:
         """Whether code around the check may change the caller, the view's rules or the answer.
 
         Follows ``self.<method>()`` and the project's own functions. The view, the request and what
-        they lead to may be looked at and given to such code or to ``fine``, but get no other name.
+        they lead to may be looked at and given to such code or ``HARMLESS``, but get no other name.
         """
         order = [c for c in self.mro(cls) or [] if c[0]]
         todo: list[tuple[str, Node, int, bool, int]] = []  # parameters that may be live, and end
+        if not names and (own_fn := self.definition(cls)[0]):  # an exception handler
+            todo.append((cls[0], own_fn, 0, False, own_fn.end_byte))
         for name in names:
             for c in order:
                 if node := self.own(c, name):
                     calls = self._super_calls(c[1], name, node) if name in _CHECKS else []
                     end = calls[0].end_byte if calls else node.end_byte  # later code is too late
                     todo.append((c[0], node, 2, name in _CHOOSERS, end))
+        sets = {flat(t) for c in order for n in _walk(self.definition(c)[0]) for t in _targets(n)}
         seen: set[tuple[str, int, int, bool]] = set()
         while todo:
             fp, fn, live, chooses, end = todo.pop()
@@ -502,7 +523,7 @@ class DrfViews(PythonReader):
             nodes = [n for n in _walk(_f(fn, "body") or fn) if n.start_byte < end]
             lent: set[int] = set()  # calls that get a watched value
             for n in reversed(nodes):  # what is inside a call comes before the call
-                if self._changes_caller(n, chooses):
+                if self._changes_caller(n, fp, chooses):
                     return True
                 if self._is_live(n, watched, chooses):
                     up, part = _around(n), False
@@ -515,28 +536,28 @@ class DrfViews(PythonReader):
                     elif not (part or up.type in {*_TESTS, "attribute"} or n in _targets(up)):
                         return True
                 if n.type == "raise_statement" and _kids(n):
-                    head = flat(_f(_kids(n)[0], "function") or _kids(n)[0])
-                    mod, lib = self.cls_named(head, fp)
-                    if mod or not _LIBRARY_ERROR.match(head if lib == "?" else lib):
+                    mod, lib = self.called(_kids(n)[0], fp)
+                    if mod or not _LIBRARY_ERROR.match(lib):
                         return True  # DRF answers with the status that it carries
                 called = n.type == "call"
                 head = flat(_f(n, "function") if called else n)
                 if own := re.match(r"(?:self|cls|super\(.*\))\.(\w+)$", head):
-                    if own[1] == "__init__" and _txt(_f(fn, "name")) != own[1]:
-                        return True  # sets any attribute of the view
+                    given = called and f"self.{own[1]}" in sets  # not a method of the class
+                    if given or (own[1] == "__init__" and _txt(_f(fn, "name")) != own[1]):
+                        return True  # ``__init__()`` sets any attribute of the view
                     for c in order if own[1] not in names else ():
                         if (node := self.own(c, own[1])) and node.type.endswith("_definition"):
                             todo.append((c[0], node, 99, chooses, node.end_byte))
                         elif node and called:
                             return True
                 elif called:
-                    target = self.cls_named(head, fp)
+                    target = self.called(n, fp)
                     d, decs = self.definition(target) if target[0] else (None, [])
                     if d and (d.type == "function_definition" or n.id not in lent):
                         if not all(self.neutral(x, target[0]) for x in decs):
                             return True
                         todo.append((target[0], d, 99 * (n.id in lent), chooses, d.end_byte))
-                    elif n.id in lent and not fine.match(head if target[1] == "?" else target[1]):
+                    elif n.id in lent and (target[0] or not HARMLESS.match(target[1])):
                         return True  # code that is not read gets the request
         return False
 
@@ -551,25 +572,28 @@ class DrfViews(PythonReader):
         live = _LIVE - RULES if chooses else _LIVE
         return root in watched and set(more) <= live and not named and "param" not in up.type
 
-    @staticmethod
-    def _changes_caller(n: Node, chooses: bool) -> bool:
+    def _changes_caller(self, n: Node, fp: str, chooses: bool = False) -> bool:
+        """What no override, exception handler or function they call may do."""
+        if n.type == "identifier" and n.parent and n != _f(n.parent, "name"):
+            return _txt(n) in _ODD_NAMES
         if n.type == "call":
             head = flat(_f(n, "function"))
-            held = _CREDENTIAL_MAPS.search(head)
-            odd = _ODD_CALLS.search(head) or (head == "getattr" and not _PLAIN_GET.match(flat(n)))
-            return bool(odd or (held and held[3]))
+            held, gets = _MAPS.search(head), head == "getattr"
+            odd = _ODD_NAMES & {*self.called(n, fp)[1].split(".")}  # under another name
+            return bool(odd or (held and held[2]) or (gets and not _PLAIN_GET.match(flat(n))))
         if n.type == "attribute":
             return bool(_ODD_PARTS.match(flat(n)))
         for t in _targets(n):
-            if t.type == "subscript" and _CREDENTIAL_MAPS.search(flat(_f(t, "value"))):
+            if t.type == "subscript" and _MAPS.search(flat(_f(t, "value"))):
                 return True
             obj, name = flat(_f(t, "object")), _txt(_f(t, "attribute"))
             value = _txt(_f(n, "right"))
-            if name in HOOKS or name == "__class__" or (name in RULES and not chooses):
+            if name in HOOKS or name.isupper() or (name in RULES and not chooses):
                 return True
             opens = name == "status_code" and not _ERROR_STATUS.match(flat(n))
             foreign = name in _IDENTITY and obj != "self" and value != "None"
-            if opens or foreign or (name in _REQUEST and value != name):
+            library = self.cls_named(value.split("(")[0], fp)[1].startswith(DRF + "renderers.")
+            if opens or foreign or (name in _REQUEST and value != name and not library):
                 return True
         return False
 
@@ -680,7 +704,7 @@ class DrfViews(PythonReader):
         if node is None or node.type != "function_definition" or decs or lazy(node):
             return False
         nodes = list(_walk(node))
-        if any(_ODD.match(n.type) for n in _walk(_f(node, "body"))):
+        if any(_ODD.match(n.type) for n in _walk(_f(node, "body"))) or self.tampers(cls, ()):
             return False
         exc = re.split("[:=]", flat((_kids(_f(node, "parameters")) or [None])[0]))[0]
         sets: dict[str, list[Node]] = {}
@@ -696,10 +720,9 @@ class DrfViews(PythonReader):
             """Whether ``v`` is an error, DRF's own answer, or nothing, which DRF raises again."""
             if v is None or v.type != "call":
                 return v is None or v.type == "none" or _txt(v) in held
-            fn, first = flat(_f(v, "function")), _kids(_f(v, "arguments"))[:1]
             late = all(n.start_byte >= v.start_byte for n in [*sets.get(exc, []), *lends])
-            asks = late and fn not in sets and [flat(a) for a in first] == [exc]
-            asks = asks and self.cls_named(fn, cls[0])[1] in _EXC_HANDLERS
+            asks = late and flat((_kids(_f(v, "arguments")) or [None])[0]) == exc
+            asks = asks and self.called(v, cls[0])[1] in _EXC_HANDLERS
             return asks or self._is_error(v, cls[0])
 
         def binds_answer(n: Node, name: str) -> bool:
@@ -714,14 +737,11 @@ class DrfViews(PythonReader):
         for n in nodes:
             if n.type == "call" and (live - held) & {*re.findall(r"\w+", _txt(n))}:
                 head = flat(_f(n, "function"))
-                root, lib = head.split(".")[0], self.cls_named(head, cls[0])[1].replace("?", head)
+                root, lib = head.split(".")[0], self.called(n, cls[0])[1]
                 log = _txt(self.definition(self.cls_named(root, cls[0]))[0])
                 known = lib in _EXC_HANDLERS or root in held or log.startswith("logging.getLogger(")
                 if not (known or HARMLESS.match(lib) or re.search(r"\.(get|items)$", head)):
                     return False  # code that is not read gets the view
-            sets_rule = re.compile(rf"\.(status_code|{_RN}|__\w+__)$").search
-            if any(sets_rule(flat(t)) for t in _targets(n)) and not _ERROR_STATUS.match(flat(n)):
-                return False
             up, answer = n.parent, n.type == "identifier" and _txt(n) in held
             used = up if answer and up and not self._only_read(n, cls[0]) else None
             if used and (used.type != "assignment" or flat(_f(used, "left")) not in held):
