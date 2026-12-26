@@ -80,6 +80,10 @@ _EXC_HANDLERS = {
     "rest_framework.views.exception_handler",
     "certego_saas.ext.exceptions.custom_exception_handler",
 }
+# Ways to give a module's names another value that a look at its assignments does not show.
+_REACHES = re.compile(
+    r"\b(globals|locals|vars|setattr|delattr|exec|eval|__dict__|__builtins__|builtins|modules)\b"
+)
 
 # ``X.permission_classes = ...`` and ``X.check_permissions = ...``, in any module.
 _RN = "|".join(sorted(_RULE_NAMES))
@@ -107,6 +111,33 @@ def _key(n: Node | None) -> str | None:
     """A plain string key; ``None`` for an f-string, an escape or anything that is not a string."""
     m = re.fullmatch(r"[rRuU]?([\"'])(\w+)\1", (n.text or b"").decode()) if n else None
     return m[2] if m else None
+
+
+def _reaches(n: Node, name: str) -> bool:
+    """Whether ``n`` may set a name of its module without an assignment that shows it.
+
+    ``locals()`` in a function does not, nor does ``x.__dict__.update(other=1)``, nor does running a
+    plain string that neither has ``name`` nor imports.
+    """
+    if n.type == "string":
+        return bool(_REACHES.search(_txt(n)))
+    if n.type != "identifier" or not _REACHES.fullmatch(_txt(n)) or n.parent is None:
+        return False
+    up, word = n.parent, _txt(n)
+    if word == "exec" and up.type == "call":
+        code = _kids(_f(up, "arguments"))
+        plain = [c.type for c in code] == ["string"]
+        plain = plain and all(c.type != "interpolation" for c in _kids(code[0]))
+        return not plain or bool(re.search(rf"\b(import|{name})\b|\\", _txt(code[0])))
+    if word == "__dict__" and up.type == "attribute":
+        call = up.parent.parent if up.parent else None
+        given = [_txt(_f(a, "name")) for a in _kids(_f(call, "arguments"))]  # "" for ``**other``
+        update = re.fullmatch(r"\w+\.__dict__\.update", flat(_f(call, "function")))
+        return not update or bool({"", name} & {*given})
+    fn: Node | None = up
+    while fn and fn.type != "function_definition":
+        fn = fn.parent
+    return word != "locals" or fn is None
 
 
 def _targets(n: Node) -> list[Node]:
@@ -298,6 +329,44 @@ class DrfViews(PythonReader):
                 return i, c, None
         return None
 
+    def fixed(self, name: str, fp: str, bound: int) -> bool:
+        """Whether module ``fp`` binds ``name`` just ``bound`` times, at its top, and else reads it.
+
+        A builtin has none, an import or a ``def`` one. Any use that is not known to read is a no.
+        """
+        root, tree, found = name.split(".")[0], self.trees[fp], 0
+        for n in _walk(tree):
+            if n.type == "wildcard_import" or _reaches(n, root):
+                return False
+            if any(re.search(rf"\b{root}\b", _txt(t)) for t in _targets(n)):
+                return False
+            up = n.parent
+            if n.type in {"import_statement", "import_from_statement"}:
+                names = [_f(c, "alias") or c for c in n.children_by_field_name("name")]
+                hits = sum(_txt(c).split(".")[0] == root for c in names)
+            elif n.type != "identifier" or _txt(n) != root or up is None:
+                continue
+            elif up.type in {"dotted_name", "aliased_import"}:
+                hits, part = 0, up
+                while part.parent and part.type in {"dotted_name", "aliased_import"}:
+                    part = part.parent
+                if not part.type.startswith("import_"):
+                    return False  # a ``case`` may bind it
+            elif up.type == "function_definition" and _f(up, "name") == n:
+                hits, n = 1, up
+            else:
+                whose = up.parent if up.type == "argument_list" else None
+                reads = up.type in {"call", "attribute", "except_clause", "raise_statement", "type"}
+                if whose and whose.type == "call":
+                    reads = _txt(_f(whose, "function")) == "isinstance"
+                if not (reads or (whose and whose.type == "class_definition")):
+                    return False
+                hits = 0
+            if hits and n.parent != tree:
+                return False
+            found += hits
+        return found == bound
+
     # -- overrides -------------------------------------------------------------------------
 
     def is_usable(self, cls: Cls) -> bool:
@@ -431,7 +500,10 @@ class DrfViews(PythonReader):
                 for v in (v for fp in self.settings for v in self._settings_values(fp, key)):
                     readable = readable and v is not None
                     readable = readable and all(c.kind == "cls" and not c.data[0] for c in v or [])
-            handlers = re.findall(r"EXCEPTION_HANDLER\b\W*([\w.]*)", text)
+            # The name must be a whole string: an expression around it may choose another.
+            whole = r"EXCEPTION_HANDLER\b(?:[\"']\s*:\s*[\"']([\w.]+)[\"']\s*[,}]"
+            whole += r"|[\"']\]\s*=\s*[\"']([\w.]+)[\"'][ \t]*(?:#.*)?(?:\n|$))?"
+            handlers = [a or b for a, b in re.findall(whole, text)]
             self.safe = readable and not strange and all(self._reports(h) for h in handlers)
         return self.safe
 
@@ -439,11 +511,11 @@ class DrfViews(PythonReader):
         """Whether an exception handler never answers a refusal without an error status."""
         cls = self.dotted(handler) if "." in handler else None
         if cls is None or not cls[0]:
-            return cls is not None and cls[1] in _EXC_HANDLERS
+            return cls is not None and handler in _EXC_HANDLERS
         node, decs = self.definition(cls)
         names = [_txt(p) for p in _kids(_f(node, "parameters"))]
         plain = _txt(node).startswith("def ") and all(p.isidentifier() for p in names)
-        if decs or not plain or len(names) != 2:
+        if decs or not plain or len(names) != 2 or not self.fixed(cls[1], cls[0], 1):
             return False
         body = _kids(_f(node, "body"))
         return body[-1].type == "return_statement" and self._keeps(body, cls[0], names, set())
@@ -468,7 +540,7 @@ class DrfViews(PythonReader):
                 m = re.fullmatch(rf"isinstance\({names[0]},([\w.]+)\)", flat(_f(n, "condition")))
                 lib = self.cls_named(m[1], fp)[1] if m else ""
                 fine = lib.startswith(DRF + "exceptions.") and not _f(n, "alternative")
-                fine = fine and self.cls_named("isinstance", fp) == ("", "?")
+                fine = fine and self.fixed(m[1], fp, 1) and self.fixed("isinstance", fp, 0)
                 if lib not in _LATE_ERRORS or re.search(r"\b(global|yield)\b", _txt(n)):
                     fine = fine and self._keeps(_kids(_f(n, "consequence")), fp, names, held)
             else:
@@ -477,6 +549,7 @@ class DrfViews(PythonReader):
                 mod, lib = self.cls_named(flat(_f(call, "function")), fp)
                 fine = flat(_f(call, "arguments")) == f"({names[0]},{names[1]})"
                 fine = fine and not mod and lib in _EXC_HANDLERS and into not in names
+                fine = fine and self.fixed(_txt(_f(call, "function")), fp, 1)
                 held |= {into} if into.isidentifier() else set()
             if not fine:
                 return False
