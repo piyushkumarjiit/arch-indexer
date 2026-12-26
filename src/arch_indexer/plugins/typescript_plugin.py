@@ -103,6 +103,11 @@ EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|optio
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
 _FASTIFY_PLUGIN_TYPE_PREFIXES = ("FastifyPluginAsync", "FastifyPluginCallback")
+# ``app: FastifyInstance`` and the names projects give a typed instance (``FastifyZod``).
+_FASTIFY_INSTANCE_TYPE = re.compile(
+    r"\bFastify(?!Request|Reply|Schema|Error|Plugin|Register|Context|BaseLogger)\w+"
+)
+_FASTIFY_CHAINED = re.compile(r"get|post|put|delete|patch|head|options|all|route|register|after")
 _EXPRESS_MOUNT_MARKER = re.compile(
     rb"""(?<![\w$])(?:express\s*\(|(?:express\.)?Router\s*\()|\.use\s*\(""",
 )
@@ -1576,6 +1581,46 @@ def _param_name(param_node: Node, source_bytes: bytes) -> str | None:
     )
 
 
+def _fastify_chain_root(fn_node: Node | None, source_bytes: bytes) -> str | None:
+    """``app`` in ``app.withTypeProvider().route({...}).get``; None when no chain is there."""
+    obj = fn_node.child_by_field_name("object") if fn_node is not None else None
+    if obj is None or obj.type != "call_expression":
+        return None
+    while obj is not None and obj.type == "call_expression":
+        inner = obj.child_by_field_name("function")
+        prop = inner.child_by_field_name("property") if inner is not None else None
+        name = _get_node_text(prop, source_bytes) if prop is not None else ""
+        if name != "withTypeProvider" and not _FASTIFY_CHAINED.fullmatch(name):
+            return None
+        obj = inner.child_by_field_name("object") if inner is not None else None
+    return _get_node_text(obj, source_bytes) if obj is not None else None
+
+
+def _is_untyped_fastify_plugin(fn_node: Node, param: str, source_bytes: bytes) -> bool:
+    """A plugin without types: the module's export, or registered by name in this file."""
+    if _EXPRESS_MODULE_MARKER.search(source_bytes):
+        return False
+    up = fn_node.parent
+    if up is None:
+        return False
+    if up.type == "assignment_expression":
+        left = up.child_by_field_name("left")
+        return left is not None and _get_node_text(left, source_bytes) == "module.exports"
+    if up.type == "export_statement" and any(c.type == "default" for c in up.children):
+        return True
+    named = fn_node if fn_node.type == "function_declaration" else up
+    name_n = named.child_by_field_name("name")
+    if name_n is None or named.type not in ("function_declaration", "variable_declarator"):
+        return False
+    name = re.escape(_get_node_text(name_n, source_bytes))
+    call = r"(?:[\w$]+\(\s*)?"
+    used = rf"(?:module\.exports\s*=|export\s+default|\.register\()\s*{call}{name}\b(?!\s*\.)"
+    exported = rf"exports\.\w+\s*=\s*{name}\b|module\.exports\s*=\s*{{[^}}]*\b{name}\b"
+    shared = rf"|{exported}|export\s+(?:async\s+)?(?:function|const)\s+{name}\b"
+    pattern = used + (shared if param == "fastify" else "")
+    return re.search(pattern.encode(), source_bytes) is not None
+
+
 def _fastify_inline_register_prefix(
     fn_node: Node,
     file_receivers: set[str],
@@ -1629,6 +1674,12 @@ def _fastify_receiver_prefix(
 ) -> str | None:
     """Return the inline ``register`` prefix if ``receiver`` is a Fastify instance, else None."""
     cur = call_node.parent
+    alias = re.search(  # ``const server = app.withTypeProvider<Z>()``
+        rf"\b(?:const|let)\s+{re.escape(receiver)}\s*=\s*([\w$]+)\s*\.withTypeProvider\b".encode(),
+        source_bytes,
+    )
+    if alias and alias[1].decode() != receiver:
+        receiver = alias[1].decode()
     fn_types = (
         "function_declaration",
         "generator_function_declaration",
@@ -1652,7 +1703,7 @@ def _fastify_receiver_prefix(
             typed = any(
                 _param_name(p, source_bytes) == receiver
                 and (t_ann := p.child_by_field_name("type")) is not None
-                and "FastifyInstance" in _get_node_text(t_ann, source_bytes)
+                and _FASTIFY_INSTANCE_TYPE.search(_get_node_text(t_ann, source_bytes))
                 for p in param_nodes
             )
             first = bool(param_nodes) and _param_name(param_nodes[0], source_bytes) == receiver
@@ -1675,6 +1726,8 @@ def _fastify_receiver_prefix(
                         for pfx in _FASTIFY_PLUGIN_TYPE_PREFIXES
                     ):
                         return ""
+                if _is_untyped_fastify_plugin(cur, receiver, source_bytes):
+                    return ""
         cur = cur.parent
     return "" if receiver in file_receivers else None
 
@@ -1756,6 +1809,8 @@ def _extract_fastify_routes_from_call(
     source_bytes: bytes,
 ) -> list[dict[str, Any]] | None:
     """Extract Fastify HTTP route entrypoints if ``call_node`` targets a Fastify receiver."""
+    root = _fastify_chain_root(call_node.child_by_field_name("function"), source_bytes)
+    fn_text = f"{root}.{fn_text.rsplit('.', 1)[-1]}" if root else fn_text
     is_route_obj = fn_text.endswith(".route") and "." in fn_text
     shorthand = FASTIFY_ROUTE_CALLEE.match(fn_text)
     if not is_route_obj and not shorthand:
