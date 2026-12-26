@@ -23,6 +23,8 @@ from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import RefRole, classify_ast_node
 from arch_indexer.core.auth_resolver import (
+    NEXT_API_SEMANTICS,
+    NEXT_ROUTE_SEMANTICS,
     NON_LOGIN_LIBRARIES,
     GuardRef,
     ResolvedTarget,
@@ -102,6 +104,7 @@ _EXPRESS_MODULE_MARKER = re.compile(rb"""['"]express['"]""")
 _EXPRESS_ROUTE_MARKER = re.compile(
     rb"""\.(?:get|post|put|delete|patch|options|all|use|route)\s*\("""
 )
+_NEXT_ROUTE_ENDS = ("/route.ts", "/route.js", "/route.tsx", "/route.jsx")
 _HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
 _KOA_MODULE_MARKER = re.compile(rb"""['"](?:@koa/router|koa-router|koa)(?:/|['"])""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
@@ -326,6 +329,7 @@ def _nextjs_app_api_routes(
                 "line": line,
                 "symbol_fqname": fqname,
                 "auth_symbols_json": "[]",
+                "_next_handler": handler_name,
             }
         ]
 
@@ -353,6 +357,7 @@ def _nextjs_app_api_routes(
                 "line": line,
                 "symbol_fqname": f"{module_name}.{local_name}",
                 "auth_symbols_json": "[]",
+                "_next_handler": local_name,
             }
         )
 
@@ -3731,6 +3736,7 @@ class _GuardNames:
         self._imports: dict[str, dict[str, tuple[str, str | None]]] = {}
         self._bound: dict[str, Counter[str]] = {}
         self.inline: dict[str, tuple[str, str]] = {}
+        self._known: dict[tuple[str, str], ResolvedTarget | None] = {}
 
     def _file_imports(self, rel: str) -> dict[str, tuple[str, str | None]]:
         """Map each imported local name to ``(module, exported name or None for default)``."""
@@ -3799,6 +3805,15 @@ class _GuardNames:
         if name in self.inline:
             fp, text = self.inline[name]
             return ResolvedTarget("function", file_path=fp, source=text, symbol=name)
+        if _seen is None:
+            if (name, from_file) not in self._known:
+                self._known[name, from_file] = self._find(name, from_file, None)
+            return self._known[name, from_file]
+        return self._find(name, from_file, _seen)
+
+    def _find(
+        self, name: str, from_file: str, _seen: set[tuple[str, str]] | None
+    ) -> ResolvedTarget | None:
         if name.startswith("require:"):
             return self.exported(name[8:], None, "", from_file, _seen)
         head, _, rest = name.partition(".")
@@ -3839,7 +3854,8 @@ class _GuardNames:
                 lib = ""
             else:
                 lib = spec
-            return ResolvedTarget("library", library_name=lib)
+            named = f"{spec}.{rest or sym or 'default'}"
+            return ResolvedTarget("library", library_name=lib, symbol=named)
         target, sym = self._barrel(target, sym)
         if (loaded := self._load(target)) is None:
             return None
@@ -4390,6 +4406,9 @@ class TypeScriptPlugin(LanguagePlugin):
         def _is_express(data: bytes) -> bool:
             return bool(_EXPRESS_MODULE_MARKER.search(data) and _EXPRESS_MOUNT_MARKER.search(data))
 
+        def _is_login_route(rel: str) -> bool:
+            return rel.endswith(_NEXT_ROUTE_ENDS) or "pages/api/" in rel
+
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
@@ -4399,16 +4418,18 @@ class TypeScriptPlugin(LanguagePlugin):
             any(_is_express(_read(rel)) for rel in path_by_rel)
             and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)
         )
+        changed_login = any(_is_login_route(rel) for rel in importers)
         if (
             not changed_bootstrap
             and not changed_controller
             and not changed_autoload
             and not changed_fastify
             and not changed_express
+            and not changed_login
         ):
             return changed_rels
         widened = set(changed_rels)
-        if changed_express:
+        if changed_express or changed_login:
             widened |= importers
         for rel in path_by_rel:
             data = _read(rel)
@@ -5282,6 +5303,18 @@ class TypeScriptPlugin(LanguagePlugin):
         _apply_express_mount_prefixes(
             entrypoints, express_mounts, express_export_aliases, express_layers, guard_names
         )
+
+        for ep in entrypoints:
+            if (handler := ep.pop("_next_handler", None)) is not None:
+                sem = NEXT_ROUTE_SEMANTICS if ep["method"] != "ANY" else NEXT_API_SEMANTICS
+                ref = GuardRef(handler, ep["file_path"], in_handler=True)
+                login = resolve_guards([ref], guard_names, sem)
+                status, reason = login.status, login.reason
+                if status == AUTH_STATUS_PUBLIC:
+                    status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
+                ep["auth_status"], ep["auth_status_reason"] = status, reason
+                if status == AUTH_STATUS_PROTECTED:
+                    ep["auth_symbols_json"] = json.dumps(login.auth_symbols)
 
         entrypoints.extend(
             _extract_package_json_bins(
