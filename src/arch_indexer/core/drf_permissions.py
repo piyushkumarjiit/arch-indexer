@@ -11,15 +11,21 @@ from arch_indexer.core.auth_resolver import ResolvedTarget, Val, _Exit, _f, _kid
 from arch_indexer.core.drf_views import (
     AUTHENTICATORS,
     DRF,
+    HELPERS,
+    HOOKS,
     MUTATORS,
     PERMS,
+    RULES,
     VIEW_BASES,
     Cls,
     DrfViews,
+    Given,
     Items,
     unread,
 )
 
+_API_VIEW = "rest_framework.decorators.api_view"
+_POLICY = {f"rest_framework.decorators.{rule}": rule for rule in RULES}
 # Methods that can swap ``has_permission``, or the whole object.
 _MAKERS = ("__init__", "__new__", "__init_subclass__", "__getattribute__")
 
@@ -57,6 +63,10 @@ class DrfReader(DrfViews):
         if t == "binary_operator" and _txt(_f(n, "operator")) == "+":
             a, b = self.ev(_f(n, "left")), self.ev(_f(n, "right"))
             return Val("obj", Items([*self.items(a), *self.items(b)]))
+        if t == "binary_operator" and (op := _txt(_f(n, "operator"))) in {"&", "|"}:
+            return Val("perm", (op, self.ev(_f(n, "left")), self.ev(_f(n, "right"))))
+        if t == "unary_operator" and _txt(n).startswith("~"):
+            return Val("perm", ("~", self.ev(_f(n, "argument"))))
         if t in {"identifier", "attribute"}:
             return self.named(re.sub(r"\s+", "", _txt(n)), n)
         raise unread()
@@ -82,6 +92,8 @@ class DrfReader(DrfViews):
 
     def rule(self, cls: Cls, name: str) -> Items:
         """The view's ``permission_classes`` or ``authentication_classes``."""
+        if name in self.given:
+            return self.items(self.at(*self.given[name]))
         hit = self.find(cls, name)
         if hit and hit[2]:
             return self.items(self.at(hit[1][0], hit[2]))
@@ -89,16 +101,22 @@ class DrfReader(DrfViews):
             raise unread()
         return self.default(f"DEFAULT_{name.upper()}")
 
-    def combine(self, parts: list[Val], method: str) -> str:
-        """R: a login is needed. C: open. U: not known, and it may even sign the caller in."""
-        got = ""
+    def combine(self, parts: list[Val], method: str, on: str = "C") -> str:
+        """R: a login is needed. C: open. U: not known, and it may even sign the caller in.
+
+        ``on`` is the answer that leaves the decision to the next part: C for ``&``, R for ``|``.
+        """
         for p in parts:
-            got += self.verdict(p, method)
-            if got[-1] != "C":
-                return got[-1]
-        return "C"
+            if (got := self.verdict(p, method)) != on:
+                return got
+        return on
 
     def verdict(self, p: Val, method: str) -> str:
+        if p.kind == "perm":
+            op, *parts = p.data
+            if op == "~":
+                return "C" if self.verdict(parts[0], method) == "R" else "U"
+            return self.combine(parts, method, "R" if op == "|" else "C")
         if p.kind != "cls":
             return "U"
         hit = self.find(p.data, "has_permission")
@@ -114,20 +132,74 @@ class DrfReader(DrfViews):
             return "R"
         return "C" if short in {"AllowAny", "BasePermission"} else "U"
 
-    def login(self, target: ResolvedTarget, method: str) -> tuple[list[str], str | None]:
-        """Permissions that refuse a stranger, and why the answer is not known when it is not."""
-        cls = self._load(target)
+    def api_view(self, cls: Cls, decs: list[Node]) -> list[tuple[str, str, Node]] | None:
+        """The rules given below ``@api_view``; ``None`` for a function without it."""
+        names = [self.cls_named(_txt(_f(d, "function") or d), cls[0])[1] for d in decs]
+        if _API_VIEW not in names:
+            return None
+        at, given = names.index(_API_VIEW), []
+        fine = all(self.neutral(d, cls[0]) for d in decs[:at]) and not {*names[:at]} & {*_POLICY}
+        if not fine or "*" in self.writes(cls[0]) or cls[1] in self.patched:
+            raise unread()
+        for lib, d in zip(names[at + 1 :], decs[at + 1 :], strict=True):
+            if (kind := _POLICY.get(lib)) and all(kind != g[1] for g in given):
+                given.append((cls[0], kind, _kids(_f(d, "arguments"))[0]))
+            elif not self.neutral(d, cls[0]):
+                raise unread()
+            helper = lib.rpartition(".")[2] in HELPERS
+            if helper and not self.library(_kids(_f(d, "arguments"))[0], cls[0]):
+                raise unread()
+        return given
+
+    def gather(
+        self, target: ResolvedTarget, method: str, action: str | None, given: Given
+    ) -> tuple[Cls, list[tuple[str, str, Node]]] | None:
+        """The view, and the rules that its route or decorators add; ``None`` if DRF has no part."""
+        cls, attrs = self._load(target), [(given[0], k, v) for k, v in given[1]]
+        node, decs = self.definition(cls)
+        if node is not None and node.type == "function_definition":
+            if (rules := self.api_view(cls, decs)) is None:
+                return None
+            attrs, cls = attrs + rules, ("", "rest_framework.views.APIView")
+        order = self.mro(cls)
+        if order is not None and not any(c[1].startswith(DRF) for c in order if not c[0]):
+            return None
+        if not self.is_usable(cls) or not self.safe_settings():
+            raise unread()
+        hit = self.find(cls, action) if action else None
+        for d in _kids(hit[2])[:-1] if hit and hit[2] else ():
+            call = _kids(d)[0] if d.type == "decorator" else d
+            if re.match(r"([\w.]+\.)?action$", _txt(_f(call, "function"))):
+                for a in _kids(_f(call, "arguments")):
+                    name = "*" if a.type.endswith("_splat") else _txt(_f(a, "name"))
+                    attrs.append((hit[1][0] if hit else "", name, _f(a, "value") or a))
+        writes = method in {"POST", "PUT", "PATCH", "DELETE"}
+        for at, k, v in attrs:
+            if k in HOOKS or k == "*" or (k == "()" and not self.neutral(v, at, writes)):
+                raise unread()
+            if k in HELPERS and not self.library(v, at):
+                raise unread()
+        return cls, attrs
+
+    def login(
+        self, target: ResolvedTarget, method: str, action: str | None, given: Given
+    ) -> tuple[list[str], str | None]:
+        """Permissions that refuse a stranger, and why the answer is not known when it is not.
+
+        ``action`` is the method that a router's route runs, with the arguments of ``@action``.
+        ``given`` has a wrapper around ``as_view()`` as ``()``.
+        """
+        try:
+            found = self.gather(target, method, action, given)
+        except _Exit:
+            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
+        if found is None:
+            return [], None
+        cls, attrs = found
+        self.given = {kind: (fp, value) for fp, kind, value in attrs}
         self.stack: list[Cls] = []
         self.refusers: list[str] = []
         try:
-            order = self.mro(cls)
-            node = self.definition(cls)[0]
-            if (node is not None and node.type != "class_definition") or (
-                order is not None and not any(c[1].startswith(DRF) for c in order if not c[0])
-            ):
-                return [], None
-            if not self.is_usable(cls) or not self.safe_settings():
-                raise unread()
             for a in self.rule(cls, "authentication_classes"):
                 if a.kind != "cls" or a.data[0] or not AUTHENTICATORS.match(a.data[1]):
                     raise unread()
