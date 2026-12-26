@@ -207,3 +207,64 @@ def test_urlconf_replaced_view_not_protected(
     files["shop/urls.py"] += f"\n{url_line}"
     _write(tmp_path / "repo", files)
     assert _index(tmp_path / "repo", tmp_path / "cache")["/ReplacedClosed/", "GET"][0] != "protected"
+
+
+@pytest.mark.parametrize(
+    "settings_py",
+    [
+        "from shop.drf_conf import DRF_CONF\nREST_FRAMEWORK = DRF_CONF\n",
+        "from shop.drf_conf import DRF_CONF\nREST_FRAMEWORK = {**DRF_CONF}\n",
+        f"{SETTINGS}\nfrom shop.drf_conf import DRF_CONF\nREST_FRAMEWORK.update(DRF_CONF)\n",
+        f"{SETTINGS}\nfrom shop.drf_conf import DRF_CONF\nREST_FRAMEWORK |= DRF_CONF\n",
+    ],
+    ids=["assign_var", "dict_splat", "dict_update", "dict_ior"],
+)
+def test_safe_settings_unreadable_rest_framework(tmp_path: Path, settings_py: str) -> None:
+    files = {
+        **FILES,
+        "shop/drf_conf.py": 'DRF_CONF = {"UNAUTHENTICATED_USER": "shop.perms.Guest"}\n',
+        "shop/settings.py": settings_py,
+        "shop/views.py": (
+            "from rest_framework.authentication import BasicAuthentication\n"
+            "from rest_framework.permissions import IsAuthenticated\n"
+            "from rest_framework.response import Response\n"
+            "from rest_framework.views import APIView\n"
+            "class ExplicitClosed(APIView):\n"
+            "    authentication_classes = [BasicAuthentication]\n"
+            "    permission_classes = [IsAuthenticated]\n"
+            "    def get(self, request):\n"
+            "        return Response({})\n"
+        ),
+        "shop/urls.py": (
+            "from django.urls import path\n"
+            "from shop import views\n"
+            "urlpatterns = [path('ExplicitClosed/', views.ExplicitClosed.as_view())]\n"
+        ),
+    }
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/ExplicitClosed/", "GET"][0] == "not_determined"
+
+
+@pytest.mark.parametrize(
+    "method_body",
+    [
+        "        self.__class__.permission_classes = [AllowAny]\n",
+        "        self.view.permission_classes = [AllowAny]\n",
+        "    @classmethod\n    def reset(cls):\n        cls.permission_classes = [AllowAny]\n",
+    ],
+    ids=["self_dunder_class", "self_view_attr", "classmethod_cls"],
+)
+def test_writes_non_direct_self_mutation(tmp_path: Path, method_body: str) -> None:
+    files = dict(FILES)
+    files["shop/views.py"] += (
+        "\nclass MutatedInMethod(Base):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request):\n"
+        "        return Response({})\n"
+        f"{method_body}"
+    )
+    files["shop/urls.py"] += (
+        "\nurlpatterns.append(path('MutatedInMethod/', views.MutatedInMethod.as_view()))\n"
+    )
+    _write(tmp_path / "repo", files)
+    assert _index(tmp_path / "repo", tmp_path / "cache")["/MutatedInMethod/", "GET"][0] == "not_determined"

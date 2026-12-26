@@ -147,7 +147,7 @@ class DrfViews(PythonReader):
         self.dotted, self.settings = dotted, settings
         self.mros: dict[Cls, list[Cls] | None] = {}
         self.defined: dict[Cls, Decorated] = {}
-        self.written: dict[str, tuple[set[str], set[str]]] = {}
+        self.written: dict[str, set[str]] = {}
         self.patched: set[str] = set()  # classes whose rules any module of the project changes
         self.usable: dict[Cls, bool] = {}
         self.defaults: dict[str, Items | None] = {}
@@ -183,10 +183,9 @@ class DrfViews(PythonReader):
                 self.defined[cls] = self._decl(fp, name, b"") if fp in self.trees else None, []
         return self.defined[cls]
 
-    def writes(self, fp: str) -> tuple[set[str], set[str]]:
-        """Attributes that ``fp`` changes, and classes whose rules it changes (``*``: any)."""
+    def writes(self, fp: str) -> set[str]:
+        """Classes whose rules ``fp`` changes (``*``: any)."""
         if fp not in self.written:
-            names: set[str] = set()
             patched: set[str] = set()
             for n in _walk(self.trees[fp]):
                 hits = [(t, False) for t in _targets(n)]
@@ -198,16 +197,15 @@ class DrfViews(PythonReader):
                     if t is None or t.type != "attribute":
                         continue
                     name, up = _txt(_f(t, "attribute")), n.parent
-                    names.add(name)
                     while up and up.type != "function_definition":
                         up = up.parent
-                    own = re.match(r"(self|cls)\b", _txt(t))
+                    own = _txt(_f(t, "object")) == "self"
                     if name in RULES and (inside or not own) or name in _RULE_NAMES and up is None:
                         whose = _txt(_f(t, "object"))
                         kind = self.definition((fp, whose))[0]
                         one = kind and kind.type == "class_definition" and not inside
                         patched.add(whose if one else "*")
-            self.written[fp] = names, patched
+            self.written[fp] = patched
         return self.written[fp]
 
     def mro(self, cls: Cls) -> list[Cls] | None:
@@ -221,7 +219,7 @@ class DrfViews(PythonReader):
             node, decs = self.definition(cls)
             if node is None or node.type != "class_definition" or decs:
                 return None
-            if self.writes(cls[0])[1] & {"*", cls[1]}:
+            if self.writes(cls[0]) & {"*", cls[1]}:
                 return None
             bases: list[Cls] = []
             for b in _kids(_f(node, "superclasses")):
@@ -277,12 +275,12 @@ class DrfViews(PythonReader):
             raise unread()  # a name of the class body, not of the module
         return value
 
-    def find(self, cls: Cls, name: str, start: int = 0) -> tuple[int, Cls, Node | None] | None:
-        """The first class from ``start`` on that has ``name``; no node means a library has it."""
+    def find(self, cls: Cls, name: str) -> tuple[int, Cls, Node | None] | None:
+        """The first class in MRO that has ``name``; no node means a library has it."""
         order = self.mro(cls)
         if order is None:
             raise unread()
-        for i, c in enumerate(order[start:], start):
+        for i, c in enumerate(order):
             if c[0]:
                 if (node := self.own(c, name)) is not None:
                     return i, c, node
@@ -392,5 +390,10 @@ class DrfViews(PythonReader):
                 r"|UNAUTHENTICATED_TOKEN\b(?!\W+None\b)",
                 text,
             )
-            self.safe = not strange and "EXCEPTION_HANDLER" not in text
+            readable = all(
+                None not in self._settings_values(fp, k)
+                for fp in self.settings
+                for k in ("UNAUTHENTICATED_USER", "UNAUTHENTICATED_TOKEN", "EXCEPTION_HANDLER")
+            )
+            self.safe = readable and not strange and "EXCEPTION_HANDLER" not in text
         return self.safe
