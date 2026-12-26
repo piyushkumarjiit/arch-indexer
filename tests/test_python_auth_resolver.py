@@ -2260,12 +2260,10 @@ def test_pr6a2_import_flask_negative_controls(tmp_path: Path, case_id: str) -> N
         )
     elif case_id == "project_owned":
         files["flask.py"] = "session = {}\ndef abort(c): pass\n"
-        files["app.py"] = (
+        files["proj/__init__.py"] = ""
+        files["proj/views.py"] = (
             "from functools import wraps\n"
             "import flask\n"
-            "class App:\n"
-            "    def route(self, p):\n        return lambda f: f\n"
-            "app = App()\n"
             "def guard(fn):\n"
             "    @wraps(fn)\n"
             "    def inner(*args, **kwargs):\n"
@@ -2273,7 +2271,12 @@ def test_pr6a2_import_flask_negative_controls(tmp_path: Path, case_id: str) -> N
             "            flask.abort(401)\n"
             "        return fn(*args, **kwargs)\n"
             "    return inner\n"
-            '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+            '@guard\ndef target(request):\n    return "ok"\n'
+        )
+        files["proj/urls.py"] = (
+            "from django.urls import path\n"
+            "from proj import views\n"
+            'urlpatterns = [path("x", views.target)]\n'
         )
     else:
         files["app.py"] = (
@@ -2291,5 +2294,4 @@ def test_pr6a2_import_flask_negative_controls(tmp_path: Path, case_id: str) -> N
             '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
         )
     eps = _index_repo(tmp_path, files)
-    if eps:
-        assert resolve_route_auth_status(_ep(eps, "/x")) != AUTH_STATUS_PROTECTED, case_id
+    assert resolve_route_auth_status(_ep(eps, "/x")) != AUTH_STATUS_PROTECTED, case_id
