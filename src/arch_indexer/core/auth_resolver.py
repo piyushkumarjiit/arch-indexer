@@ -6,7 +6,9 @@ import ast
 import re
 from collections import ChainMap, deque
 from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,16 @@ from arch_indexer.core.http_wrappers import _get_ts_parser
 
 MAX_CALL_DEPTH = 4
 MAX_PATHS = 256
+MAX_OPEN_PATHS = 32
 _LOGIN_ERR = re.compile(r"unauthori[sz]ed|unauthenticated|forbidden|\bauth\w*error", re.I)
 _LOGIN_URL = re.compile(r"\b(login|signin|sign-in|auth|sso|oauth)\b", re.I)
+# Request headers that carry a login token, and words that say a header or cookie does not.
+_TOKEN_HEADER = re.compile(r"headers\..*(auth|token|jwt|session|api-?key)")
+_NOT_LOGIN_HEADER = re.compile(
+    r"hook|signature|csrf|xsrf|captcha|turnstile"
+    r"|challenge|bot|attest|integrity|app-?check|callback|event|nonce|idempotency",
+    re.I,
+)
 _ERROR = re.compile(r"(error|exception|unauthori[sz]ed|forbidden)$", re.I)
 _NOT_IDENTITY = re.compile(r"(body|query|params)\b|.*(csrf|xsrf)", re.I)
 _IDENTITY = re.compile(
@@ -28,6 +38,8 @@ _IDENTITY = re.compile(
 )
 _UNREAD_REQ = re.compile(r"^(cookies\.|signedCookies\.|headers\.cookie$|session\.)")
 _UNREAD_ROOTS = {"", "cookies", "signedCookies", "session"}
+_BODY_METHODS = {"json", "text", "formData", "arrayBuffer", "blob", "bytes"}
+_IDENTS = {"identifier", "shorthand_property_identifier"}
 _FN = {"arrow_function", "function_expression", "function_declaration", "method_definition"}
 _WRAPPERS = {"parenthesized_expression", "await_expression", "non_null_expression"}
 _WRAPPERS |= {"as_expression", "satisfies_expression"}
@@ -45,6 +57,9 @@ _JS_HELD = {"Object.keys", "Object.values", "Object.entries", "Object.assign"}
 _JS_HELD |= {"Array.of", "Array.from"} | _JS_STR
 _JS_ROOTS = {"Object", "Array", "JSON", "Number", "Math", "Reflect", "Symbol", "BigInt"}
 _JS_ROOTS |= {"Date", "String", "Buffer"}
+_ASSIGNS = {"assignment_expression", "augmented_assignment_expression", "update_expression"}
+_LOUD = _ASSIGNS | {"throw_statement", "new_expression"}
+_PLAIN = {"lit", "unknown", "id", "cmp", "unread", "req", "truthy", "falsy", "err"}
 _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
 _NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
 _NAMES |= {"reply": "res", "response": "res", "next": "next"}
@@ -61,6 +76,34 @@ _TOKEN_STRATEGIES = {"jwt", "bearer", "basic"}
 # Library middleware that never decides on login.
 NON_LOGIN_LIBRARIES = {"cors", "helmet", "compression", "morgan", "body-parser", "cookie-parser"}
 NON_LOGIN_LIBRARIES |= {"express.json", "express.urlencoded", "express.static", "express.raw"}
+# Library calls that look up the caller's session. An anonymous caller gets null, or an
+# object whose listed fields are null.
+SESSION_CALLS: dict[str, tuple[str, ...]] = {
+    "next-auth.getServerSession": (),
+    "next-auth/next.getServerSession": (),
+    "next-auth/jwt.getToken": (),
+    "@clerk/nextjs/server.currentUser": (),
+    "@clerk/nextjs/server.auth": ("userId", "sessionId", "orgId"),
+}
+# Library factories, and the member of their result that looks up the session.
+SESSION_FACTORIES = {
+    "next-auth.default": "auth",
+    "better-auth.betterAuth": "api.getSession",
+    "better-auth/minimal.betterAuth": "api.getSession",
+}
+# Library calls that throw unless given a token this server signed.
+TOKEN_CHECKS = {"jsonwebtoken.verify", "jose.jwtVerify", "jose.jwtDecrypt", "hono/jwt.verify"}
+TOKEN_CHECKS |= {"hono/utils/jwt.verify"}
+# Next.js calls that end the request by throwing. Is it a login refusal? None: the URL decides.
+NEXT_EXITS = {
+    "next/navigation.redirect": None,
+    "next/navigation.permanentRedirect": None,
+    "next/navigation.notFound": False,
+    "next/navigation.unauthorized": True,
+    "next/navigation.forbidden": True,
+}
+# Library wrappers that return the function they are given.
+SAME_FUNCTION = {"react.cache", "hono/factory.createMiddleware", "express-async-handler.default"}
 
 
 @dataclass(frozen=True)
@@ -68,10 +111,17 @@ class FrameworkSemantics:
     """Whether a guard that ends without calling ``next()`` lets the request through."""
 
     fallthrough_reaches_handler: bool = False
+    params: tuple[str, ...] = ("req", "res", "next")
+    # The function read is the route handler: answering with success is reaching it.
+    is_handler: bool = False
+    # An error in an async function reaches its caller only through ``await``.
+    promises: bool = False
 
 
 EXPRESS_SEMANTICS = FrameworkSemantics()
 FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
+NEXT_ROUTE_SEMANTICS = FrameworkSemantics(True, ("req", "unknown"), True, True)
+NEXT_API_SEMANTICS = FrameworkSemantics(True, ("req", "res"), True, True)
 
 
 @dataclass(frozen=True)
@@ -124,9 +174,14 @@ class Val:
 
 
 UNKNOWN = Val("unknown")
+# What anyone may put in the body, the query or the path. It is never a login.
+SENT = Val("unknown", "sent")
 UNREAD = Val("unread")
+# One cookie or session value whose name is known and may be a login.
+TOKEN = Val("unread", "token")
 ID = Val("id")
 CMP = Val("cmp")
+MIXED = Val("cmp", "sent")  # a login value together with something from the body or the query
 # ``ID`` is an ``undefined`` login value. ``FOUND`` is what a lookup with one returned: null,
 # undefined or empty. ``("lit", x)`` is a login value known to be ``x``. ``("held", n)`` is an
 # object or string that exists, with ``n`` items, although the login value inside it does not.
@@ -144,6 +199,10 @@ def _f(n: Node | None, k: str) -> Node | None:
 
 def _txt(n: Node | None) -> str:
     return (n.text or b"").decode("utf-8", "replace").strip("\"'`").replace("?.", ".") if n else ""
+
+
+def _blend(vals: list[Val]) -> Val:
+    return MIXED if SENT in vals or MIXED in vals else CMP
 
 
 def _held(v: Val) -> bool:
@@ -164,6 +223,11 @@ def _opt_chain(n: Node | None) -> bool:
     return False
 
 
+@lru_cache(maxsize=4096)
+def _ts_decl(fp: str, src: str | bytes, sym: str) -> Node | None:
+    return _find_decl(_root(fp, src), sym)
+
+
 def _kids(n: Node | None) -> list[Node]:
     return [c for c in n.named_children if c.type != "comment"] if n else []
 
@@ -176,8 +240,39 @@ def _walk(root: Node) -> Iterator[Node]:
         todo.extend(n.named_children)
 
 
+@lru_cache(maxsize=128)
+def _root(fp: str, src: str | bytes) -> Node:
+    return _get_ts_parser(fp).parse(src.encode() if isinstance(src, str) else src).root_node
+
+
+@lru_cache(maxsize=4096)
+def _made_by(fp: str, src: str | bytes, sym: str) -> tuple[str, str] | None:
+    """The call that builds ``sym``'s root, and the member of its result ``sym`` names."""
+    head, _, rest = sym.partition(".")
+    for n in _kids(_root(fp, src)):
+        for d in _kids(_f(n, "declaration") or n):
+            pat, value = _f(d, "name"), _f(d, "value")
+            if d.type != "variable_declarator" or not value or value.type != "call_expression":
+                continue
+            maker = _txt(_f(value, "function"))
+            if _txt(pat) == head:
+                return maker, rest
+            for c in _kids(pat) if pat and pat.type == "object_pattern" else ():
+                if _txt(_f(c, "value") or c) == head:
+                    return maker, _txt(_f(c, "key") or c)
+    return None
+
+
 def _find_decl(root: Node, sym: str) -> Node | None:
     obj, _, mem = sym.rpartition(".")
+    if obj == "default" and (made := _find_decl(root, "default")) is not None:
+        made = _find_decl(root, _txt(made)) if made.type == "identifier" else made
+        while made is not None and made.type in _WRAPPERS:
+            made = _kids(made)[0]
+        for c in _kids(made) if made is not None and made.type == "object" else ():
+            if _txt(_f(c, "key") or _f(c, "name") or c) == mem:
+                return _f(c, "value") or c
+        return None
     for n in _kids(root) if sym == "default" else ():
         if n.type == "export_statement" and any(c.type == "default" for c in n.children):
             return _f(n, "value") or _f(n, "declaration")
@@ -207,12 +302,17 @@ class TypeScriptReader:
         self.ctx = ctx
         self.fp = guard.file_path
         self.decls: dict[tuple[str, str], Node | None] = {}
+        self.results: dict[str, list[Any] | None] = {}
+        self.made: dict[tuple[str, str], bool] = {}
         self.reads_identity = False
         self.opaque: set[tuple[str, str]] = set()
         self.plan: list[bool] = []
+        whole = ctx.framework.is_handler
         outs: set[str] = set()
         cmp_outs: dict[tuple[bool, ...], set[str]] = {}
-        for _ in range(MAX_PATHS):
+        for tried in range(MAX_PATHS):
+            if whole and tried >= MAX_OPEN_PATHS and "continue" in outs:
+                break  # it can no longer be protected: stop looking
             self.env: ChainMap[str, Val] = ChainMap()
             self.fn_scope = self.env.maps[0]
             self.stack = [("", "")] * depth
@@ -228,8 +328,11 @@ class TypeScriptReader:
             while self.plan and not self.plan[-1]:
                 self.plan.pop()
             if not self.plan:
-                res = ["unresolved"] if any(len(v) > 1 for v in cmp_outs.values()) else sorted(outs)
-                if self.opaque and not self.reads_identity:
+                mixed = any(
+                    len(v) > 1 and not (whole and "continue" not in v) for v in cmp_outs.values()
+                )
+                res = ["unresolved"] if mixed else sorted(outs)
+                if self.opaque and (not self.reads_identity or "continue" in outs):
                     res = ["unresolved"]
                 return res, self.reads_identity
             self.plan[-1] = False
@@ -257,7 +360,8 @@ class TypeScriptReader:
         return bool(v.data) if v.kind == "lit" else v.kind != "falsy"
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
-        own = [Val(p, "") for p in ("req", "res", "next")]
+        how = self.ctx.framework
+        own = [Val(p, "") if p != "unknown" else SENT for p in how.params]
         text = guard.call_text
         try:
             args = own
@@ -268,21 +372,29 @@ class TypeScriptReader:
             got = self.invoke(Val(target.kind, target), args, bool(guard.in_handler and text))
             if text and not guard.in_handler:
                 got = self.invoke(got, own)
+            got = self.awaited(got)
             if self.sent:
                 return self.sent
             if guard.in_handler and got.kind == "obj":
                 hs = [self.invoke(v, []) if v.kind == "fn" else v for v in got.data.values()]
+                hs = [self.awaited(v) for v in hs]
                 rs = [v for v in hs if v.kind == "resp"]
                 got = next((v for w in (True, False, None) for v in rs if v.data is w), UNDEF)
             if got.kind == "resp":
-                return "continue" if got.data is None else self.refuse(got.data)
+                return "continue" if got.data in (None, "ok") else self.refuse(got.data)
+            if self.ctx.framework is NEXT_ROUTE_SEMANTICS and got != UNDEF:
+                return "unresolved"  # an answer we cannot read may be a refusal
             reaches = guard.in_handler or self.ctx.framework.fallthrough_reaches_handler
             return "continue" if reaches else "stopped_non_auth"
         except _Exit as left:
             how, val = left.args
-            if how == "unresolved":
+            if self.sent and self.ctx.framework.is_handler:
+                return self.sent
+            if how in {"unresolved", "unread"}:
                 return "unresolved"
-            return "continue" if how == "handler" else self.refuse(val.kind == "err" and val.data)
+            if how == "handler":
+                return "continue"
+            return self.refuse(val.kind == "err" and val.data)
 
     def args(self, n: Node | None) -> list[Val]:
         kids = _kids(n)
@@ -295,6 +407,39 @@ class TypeScriptReader:
         if login and "unread" in self.seen and not asked:
             raise _Exit("unresolved", UNDEF)
         return "refused_auth" if login and asked else "stopped_non_auth"
+
+    def answer(self, login: bool) -> str:
+        """What ``res.json()`` and the like mean; a handler's first answer is the one sent."""
+        if not self.ctx.framework.is_handler:
+            return self.refuse(login)
+        if self.sent:
+            return self.sent
+        failed = login or self.failed(200 if self.code is None else self.code)
+        return self.refuse(login) if failed else "continue"
+
+    def failed(self, code: Any) -> bool:
+        """Whether a status is an error; unclear when it is not a number, or sends elsewhere."""
+        if type(code) is not int or (300 <= code < 400 and code != 304):
+            raise _Exit("unresolved", UNDEF)
+        return code >= 400
+
+    def loop(self, n: Node) -> None:
+        """Skip a loop that only computes; whatever it assigns is unknown from here on."""
+        if _f(n, "right"):
+            self.ev(_f(n, "right"))
+        body = Val("fn", (_f(n, "body"), self.env, self.fp))
+        if not self.quiet(body, {"return_statement", "throw_statement", "await_expression"}):
+            raise _Exit("unresolved", UNDEF)
+        for c in [n, *_walk(body.data[0])]:
+            target = _f(c, "left") or _f(c, "argument") if c.type in _ASSIGNS | {n.type} else None
+            for name in _walk(target) if target else ():
+                if "identifier" in name.type:
+                    self.bind_name(_txt(name), UNKNOWN)
+
+    def bind_name(self, name: str, v: Val) -> None:
+        dest = next((m for m in self.env.maps if name in m), None)
+        if dest is not None:
+            dest[name] = v
 
     def _block(self, nodes: list[Node], param: Node | None = None, val: Val = UNDEF) -> None:
         self.env = self.env.new_child()
@@ -324,20 +469,38 @@ class TypeScriptReader:
         elif t in _FN:
             self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
         elif t == "try_statement":
-            if (handler := _f(n, "handler")) is None or _f(n, "finalizer"):
-                raise _Exit("unresolved", UNDEF)
-            self.in_try += 1
-            try:
-                return self.stmt(_f(n, "body"))
-            except _Exit as left:
-                if left.args[0] != "throw":
-                    raise
-                caught = left.args[1]
-            finally:
-                self.in_try -= 1
-            self._block(_kids(_f(handler, "body")), _f(handler, "parameter"), caught)
+            if final := _f(n, "finalizer"):
+                return self.with_finally(n, _f(final, "body"))
+            self.try_catch(n)
+        elif t in {"for_in_statement", "for_statement"}:
+            self.loop(n)
         elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
             raise _Exit("unresolved", UNDEF)
+
+    def with_finally(self, n: Node, final: Node | None) -> None:
+        if not self.quiet(Val("fn", (final, self.env, self.fp)), _LOUD | {"return_statement"}):
+            raise _Exit("unresolved", UNDEF)
+        try:
+            self.try_catch(n) if _f(n, "handler") else self.stmt(_f(n, "body"))
+        except _Exit as left:
+            if left.args[0] == "unresolved":
+                raise
+            self.stmt(final)
+            raise
+        self.stmt(final)
+
+    def try_catch(self, n: Node) -> None:
+        handler = _f(n, "handler")
+        self.in_try += 1
+        try:
+            return self.stmt(_f(n, "body"))
+        except _Exit as left:
+            if left.args[0] != "throw":
+                raise
+            caught = left.args[1]
+        finally:
+            self.in_try -= 1
+        self._block(_kids(_f(handler, "body")), _f(handler, "parameter"), caught)
 
     def _key(self, n: Node | None) -> str | None:
         if n and n.type == "member_expression":
@@ -364,7 +527,7 @@ class TypeScriptReader:
         elif t == "object_pattern":
             for c in _kids(pat):
                 key = _f(c, "key") or _f(c, "left") or c
-                part = v if c.type == "rest_pattern" else self.member(v, _txt(key))
+                part = v if c.type == "rest_pattern" else self.member(v, self._key(key) or "?")
                 self.bind(_f(c, "value") or c, part, dest)
         elif t == "array_pattern":
             elem = (
@@ -384,6 +547,8 @@ class TypeScriptReader:
             base = self.ev(_f(pat, "object"))
             key = self._key(pat) or "?"
             if base.kind == "res" and not base.data and key == "statusCode":
+                if self.ctx.framework.is_handler and (v.kind != "lit" or type(v.data) is not int):
+                    raise _Exit("unresolved", UNDEF)
                 self.code = v.data
             elif base.kind in {"req", "res"}:
                 norm = key.lower() if base.data == "headers" else key
@@ -405,7 +570,9 @@ class TypeScriptReader:
                 return Val("id", ("lit", ""))
             return ID if v == ID or (_held(v) and key.isdigit()) else FOUND
         if v.kind == "unread":
-            return UNKNOWN if _NOT_IDENTITY.match(key) else UNREAD
+            if _NOT_IDENTITY.match(key):
+                return UNKNOWN
+            return UNREAD if key == "?" or _NOT_LOGIN_HEADER.search(key) else v
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
         if v.kind == "obj":
@@ -415,24 +582,25 @@ class TypeScriptReader:
             if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
                 return known
             path = f"{v.data}.{norm}".lstrip(".")
-            if _NOT_IDENTITY.match(path):
+            if _NOT_IDENTITY.match(path) or path.startswith(("url", "nextUrl")):
+                return SENT
+            if v.data in {"cookies", "signedCookies"} and _NOT_LOGIN_HEADER.search(norm):
                 return UNKNOWN
             if _IDENTITY.match(path):
                 self.reads_identity = True
                 return ID
-            return UNREAD if v.kind == "req" and _UNREAD_REQ.match(path) else Val(v.kind, path)
+            if v.kind == "req" and _UNREAD_REQ.match(path):
+                named = v.data != "headers" and norm != "?" and not _NOT_LOGIN_HEADER.search(norm)
+                return TOKEN if named else UNREAD
+            return Val(v.kind, path)
         code = {"UNAUTHORIZED": 401, "FORBIDDEN": 403}.get(key)
-        return Val("lit", code) if code else UNKNOWN
+        return Val("lit", code) if code else SENT if v == SENT else UNKNOWN
 
     def ev(self, n: Node | None) -> Val:
         t = n.type if n else "undefined"
         if t in _WRAPPERS:
             v = self.ev(_kids(n)[0])
-            if t != "await_expression" or v.kind != "promise":
-                return v
-            if v.data[0]:
-                return v.data[1]
-            raise _Exit("throw", v.data[1])
+            return self.awaited(v) if t == "await_expression" else v
         if t in {"identifier", "shorthand_property_identifier"}:
             return self.env.get(k := _txt(n), Val(_NAMES[k], "") if k in _NAMES else UNKNOWN)
         if t in _LITERALS:
@@ -468,6 +636,12 @@ class TypeScriptReader:
         if t == "unary_expression" and _txt(_f(n, "operator")) == "!":
             v = self.ev(_f(n, "argument"))
             return v if v.kind in {"cmp", "unread"} else Val("lit", not self.test(v))
+        if t == "unary_expression" and _txt(_f(n, "operator")) == "typeof":
+            v = self.ev(_f(n, "argument"))
+            if v in (ID, UNDEF):
+                self.seen |= {"id"} & {v.kind}
+                return Val("lit", "undefined")
+            return CMP if v.kind in {"id", "cmp"} else UNKNOWN
         if t == "ternary_expression":
             taken = self.test(self.ev(_f(n, "condition")))
             return self.ev(_f(n, "consequence" if taken else "alternative"))
@@ -492,7 +666,10 @@ class TypeScriptReader:
             return self.unread(_txt(_f(n, "constructor")), "new", self.args(_f(n, "arguments")))
         parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
         has_id = any(p.kind in {"id", "cmp"} for p in parts)
-        return CMP if has_id else Val("truthy") if t == "array" else UNKNOWN
+        text = t == "template_string" and any(c.type == "string_fragment" for c in n.children)
+        if has_id or not (t == "array" or text):
+            return _blend(parts) if has_id else SENT if SENT in parts else UNKNOWN
+        return Val("truthy")
 
     def binary(self, n: Node, op: str) -> Val:
         a = self.ev(_f(n, "left"))
@@ -515,14 +692,21 @@ class TypeScriptReader:
             return Val("id", ("lit", b.data)) if a.kind == "id" and empty else b
         b = self.ev(_f(n, "right"))
         if op not in _COMPARE:
-            return UNKNOWN
+            return _blend([a, b]) if {"id", "cmp"} & {a.kind, b.kind} else UNKNOWN
+        is_resp = op == "instanceof" and _txt(_f(n, "right")) in {"Response", "NextResponse"}
+        if is_resp and a.kind not in _UNKNOWN_TRUTH:
+            return Val("lit", a.kind == "resp")
         self.seen |= {"id"} & {a.kind, b.kind}
         if "cmp" in {a.kind, b.kind}:
             return CMP
         same = op[0] == "="
         if "id" in {a.kind, b.kind}:
             who, other = (a, b) if a.kind == "id" else (b, a)
-            if other.kind != "lit" or other.data not in (None, (), "") or op[0] not in "=!":
+            if op[0] not in "=!":
+                return CMP
+            if other.kind == "truthy" and who.data in (None, ("lit", None), ("lit", ())):
+                return Val("lit", not same)  # a missing value never equals a real string
+            if other.kind != "lit" or other.data not in (None, (), ""):
                 return CMP
             if _held(who):
                 # ``[undefined] == ""`` is true: a loose comparison joins the array.
@@ -544,7 +728,13 @@ class TypeScriptReader:
         name = _txt(fn)
         root, _, prop = name.partition(".")
         obj = target = None
-        if root not in self.env and root not in _NAMES and re.fullmatch(r"[\w$.]+", name):
+        plain = root not in self.env and re.fullmatch(r"[\w$.]+", name)
+        if plain and (found := self.session(name)) is not None:
+            self.reads_identity = True
+            given = self.args(_f(n, "arguments"))
+            # Without ``await`` this is a promise, which is never empty.
+            return next((a for a in given if a.kind == "fn"), Val("promise", (True, found)))
+        if plain and root not in _NAMES:
             target = self.ctx.resolve_name(name, self.fp)
         if target:
             if target.file_path:
@@ -567,24 +757,57 @@ class TypeScriptReader:
                 return CMP
         if obj and obj.kind == "res" and not obj.data:
             if prop in {"status", "code", "sendStatus"}:
-                self.code = args[0].data if args else None
+                arg = args[0] if args else UNDEF
+                if self.ctx.framework.is_handler and (
+                    arg.kind != "lit" or type(arg.data) is not int
+                ):
+                    raise _Exit("unresolved", UNDEF)
+                self.code = arg.data if args else None
             if prop in _SENDS:
-                is_login = any(a.kind == "lit" and _LOGIN_URL.search(str(a.data)) for a in args)
                 login = prop in {"unauthorized", "forbidden"} or self.code in (401, 403)
-                self.sent = self.refuse(is_login if prop == "redirect" else login)
+                self.sent = self.answer(self.goes_to(args) if prop == "redirect" else login)
             elif prop not in _SETTERS:
                 raise _Exit("unresolved", UNDEF)
             return Val("res", "")
-        if obj and obj.kind == "req" and obj.data in {"", "headers"} and prop in {"get", "header"}:
-            hdr = str(args[0].data) if args and args[0].kind == "lit" else "?"
+        holders = {"", "headers", "cookies"}
+        if obj and obj.kind == "req" and obj.data in holders and prop in {"get", "header"}:
+            hdr = self.named(n, args)
+            if obj.data == "cookies":  # reading a cookie never throws
+                return self.member(obj, hdr)
             return self.member(Val("req", "headers"), hdr)
-        if obj and obj.kind == "promise" and prop in {"then", "catch"} and len(args) == 1:
+        if obj and obj.kind == "promise":
+            if prop not in {"then", "catch"} or len(args) != 1:
+                raise _Exit("unresolved", UNDEF)
             hit = obj.data[0] == (prop == "then")
-            return self.settle(args[0], [obj.data[1]]) if hit else obj
+            return self.settle(lambda: self.invoke(args[0], [obj.data[1]])) if hit else obj
+        if obj and obj.kind == "err" and prop.lower().endswith("response"):
+            return Val("resp", obj.data)
+        if target and target.kind == "library":
+            if target.symbol in TOKEN_CHECKS and args and self.from_caller(args[0]):
+                self.seen.add("id")
+                self.reads_identity = True
+                if target.symbol != "jsonwebtoken.verify":
+                    return Val("promise", (False, Val("err", False)))
+                if any(a.kind != "obj" for a in args[2:]):
+                    raise _Exit("unresolved", UNDEF)  # a callback gets the error: no throw
+                raise _Exit("throw", Val("err", False))
+            if (sym := target.symbol or "") in NEXT_EXITS:
+                login = NEXT_EXITS[sym]
+                raise _Exit("throw", Val("err", self.goes_to(args) if login is None else login))
+            if target.symbol in SAME_FUNCTION and args and args[-1].kind == "fn":
+                return args[-1]
+            lib = target.library_name or ""
+            if lib not in CLASS_A_LIBRARIES and lib not in NON_LOGIN_LIBRARIES:
+                callee = UNKNOWN  # an ordinary library function: like any unread call
         if callee.kind == "unknown":
             return self.unread(name, prop, args, obj)
         if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
-            return self.invoke(callee, args)
+            try:
+                return self.summary(callee, args)
+            except _Exit as left:
+                if left.args[0] != "unread":
+                    raise
+                return self.unread(name, prop, args, obj)
         if (self.fp, name) in self.opaque:
             return UNKNOWN
         start = self.pos
@@ -595,19 +818,148 @@ class TypeScriptReader:
             self.stack[:],
             set(self.seen),
             len(self.cmp_prefixes),
+            self.reads_identity,
+            self.code,
+            self.sent,
         )
         try:
             return self.invoke(callee, args)
         except _Exit as left:
+            if left.args[0] == "unread":
+                return self.unread(name, prop, args, obj)
             if left.args[0] != "unresolved":
                 raise
             # A settings lookup we cannot read: its value is unknown, the guard is not.
             self.opaque.add((self.fp, name))
             del self.plan[start:]
             self.pos = start
-            self.env, self.fn_scope, self.fp, self.stack, self.seen, cmp_len = saved
+            (
+                self.env,
+                self.fn_scope,
+                self.fp,
+                self.stack,
+                self.seen,
+                cmp_len,
+                self.reads_identity,
+                self.code,
+                self.sent,
+            ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
+
+    def named(self, n: Node, args: list[Val], at: int = 0) -> str:
+        """The cookie or header name a call is given; ``?`` when it is not plain text."""
+        name = args[at] if at < len(args) else UNKNOWN
+        if name.kind == "unknown" and at < len(args):
+            name = self.constant(_txt(_kids(_f(n, "arguments"))[at]))
+        return str(name.data) if name.kind == "lit" else "?"
+
+    def constant(self, name: str) -> Val:
+        """The text of a project constant such as ``TOKEN_HEADER``; unknown when not plain text."""
+        plain = name.split(".")[0] not in self.env and re.fullmatch(r"[\w$.]+", name)
+        target = self.ctx.resolve_name(name, self.fp) if plain else None
+        if target is None or target.kind != "function":
+            return UNKNOWN
+        node = _ts_decl(target.file_path or self.fp, target.source or b"", target.symbol or name)
+        while node is not None and node.type in _WRAPPERS:
+            node = _kids(node)[0]
+        return self.ev(node) if node is not None and node.type == "string" else UNKNOWN
+
+    def goes_to(self, args: list[Val]) -> bool:
+        """Whether a redirect is a login refusal; in a handler, any other target is unclear."""
+        urls = [str(a.data) for a in args if a.kind == "lit" and isinstance(a.data, str)]
+        if self.ctx.framework.is_handler:  # ``/docs?ref=login`` is not a login page
+            urls = [re.split(r"[?#]", u)[0] for u in urls]
+        if any(map(_LOGIN_URL.search, urls)):
+            return True
+        if self.ctx.framework.is_handler:
+            raise _Exit("unresolved", UNDEF)
+        return False
+
+    def session(self, name: str) -> Val | None:
+        """What a library session lookup such as ``auth.api.getSession`` gives a stranger."""
+        fp, null = self.fp, Val("id", ("lit", None))
+        for _ in range(MAX_CALL_DEPTH):
+            root, _, rest = name.partition(".")
+            target = self.ctx.resolve_name(name, fp) or self.ctx.resolve_name(root, fp)
+            if target is None:
+                return None
+            if target.kind == "library":
+                if (fields := SESSION_CALLS.get(target.symbol or "")) is None:
+                    return None
+                return (
+                    Val("obj", {"...": UNKNOWN, **dict.fromkeys(fields, null)}) if fields else null
+                )
+            if target.file_path is None:
+                return None
+            fp, sym = target.file_path, target.symbol or name
+            sym = f"{sym}.{rest}" if rest and sym == root else sym
+            made = _made_by(fp, target.source or b"", sym)
+            if made is None:
+                return None
+            maker, member = made
+            lib = self.ctx.resolve_name(maker, fp)
+            if lib and lib.kind == "library" and (want := SESSION_FACTORIES.get(lib.symbol or "")):
+                return null if member == want else None
+            return None
+        return None
+
+    def summary(self, fn: Val, args: list[Val]) -> Val:
+        """Call a project helper: read it once, then choose only between its distinct results."""
+        if fn.kind != "function" or any(a.kind not in _PLAIN for a in args):
+            return self.invoke(fn, args)
+        writes = {k: v for k, v in self.env.maps[-1].items() if ":" in k}
+        key = repr(
+            (fn.data.file_path, fn.data.symbol, args, writes, self.in_try > 0, len(self.stack))
+        )
+        if key not in self.results:
+            self.results[key] = self.explore(fn, args)
+        if (found := self.results[key]) is None:
+            return self.invoke(fn, args)
+        for i, (how, val, seen) in enumerate(found):
+            last = i == len(found) - 1
+            if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
+                self.seen |= seen
+                if how == "return":
+                    return val
+                raise _Exit(how, val)
+        raise _Exit("unresolved", UNDEF)
+
+    def explore(self, fn: Val, args: list[Val]) -> list[Any] | None:
+        """Every distinct ``(how, value, kinds seen)`` of a call; None if it changes the request."""
+        outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
+        found: dict[str, tuple[str, Val, set[str]]] = {}
+        shared = self.env.maps[-1]
+        before, sent = dict(shared), (self.code, self.sent)
+        self.plan = []
+        try:
+            for _ in range(MAX_PATHS):
+                self.pos, self.seen, self.cmp_prefixes = 0, set(), []
+                try:
+                    how, val = "return", self.invoke(fn, args)
+                except _Exit as left:
+                    how, val = left.args
+                same = shared.keys() == before.keys()
+                if not same or any(shared[k] is not v for k, v in before.items()):
+                    return None
+                if (self.code, self.sent) != sent:
+                    return None
+                key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
+                old = found.setdefault(key, (how, val, set()))
+                old[2].update(self.seen)
+                if how == "unresolved":
+                    return [old]
+                while self.plan and not self.plan[-1]:
+                    self.plan.pop()
+                if not self.plan:
+                    return list(found.values())
+                self.plan[-1] = False
+            return [("unresolved", UNDEF, set())]
+        finally:
+            shared.clear()
+            shared.update(before)
+            self.code, self.sent = sent
+            self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
         """Configure a library guard: ``jwt({...})``, ``passport.authenticate('jwt', cb)``."""
@@ -633,10 +985,15 @@ class TypeScriptReader:
             raise _Exit("unresolved", UNDEF)
         return Val("guard", out)
 
-    def settle(self, fn: Val, args: list[Val]) -> Val:
-        """Run a promise callback and keep what it settles to."""
+    def awaited(self, v: Val) -> Val:
+        if v.kind == "promise" and not v.data[0]:
+            raise _Exit("throw", v.data[1])
+        return v.data[1] if v.kind == "promise" else v
+
+    def settle(self, work: Callable[[], Val]) -> Val:
+        """Run a promise callback or an async function and keep what it settles to."""
         try:
-            got = self.invoke(fn, args)
+            got = work()
         except _Exit as left:
             if left.args[0] != "throw":
                 raise
@@ -645,7 +1002,8 @@ class TypeScriptReader:
 
     def promise(self, executor: Val) -> Val:
         cell: list[tuple[bool, Val]] = []
-        got = self.settle(executor, [Val("settle", (cell, True)), Val("settle", (cell, False))])
+        ends = [Val("settle", (cell, True)), Val("settle", (cell, False))]
+        got = self.settle(lambda: self.invoke(executor, ends))
         if not got.data[0]:
             cell.append(got.data)
         if not cell:
@@ -653,7 +1011,7 @@ class TypeScriptReader:
         return Val("promise", cell[0])
 
     def _decl(self, fp: str, sym: str, raw: bytes) -> Node | None:
-        return _find_decl(_get_ts_parser(fp).parse(raw).root_node, sym)
+        return _ts_decl(fp, raw, sym)
 
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
         if fn.kind == "settle":
@@ -678,21 +1036,28 @@ class TypeScriptReader:
             self.sent = self.refuse(args[0].kind == "err" and args[0].data)
             return UNDEF
         if fn.kind == "fn":
+            is_async = any(c.type == "async" for c in fn.data[0].children)
+            if is_async and self.ctx.framework.promises:
+                return self.settle(lambda: self.run(fn.data, args, promote))
             return self.run(fn.data, args, promote)
         if fn.kind != "function":
             raise _Exit("unresolved", UNDEF)
         fp = fn.data.file_path or self.fp
         sym = fn.data.symbol or ""
         self.ctx.files_read.append(fp)
-        if (fp, sym) in self.stack or len(self.stack) > MAX_CALL_DEPTH:
+        if (fp, sym) in self.stack or len(
+            self.stack
+        ) > MAX_CALL_DEPTH + 2 * self.ctx.framework.is_handler:
             raise _Exit("unresolved", UNDEF)
         if (fp, sym) not in self.decls:
             src = fn.data.source or (Path(fp).read_bytes() if Path(fp).is_file() else b"")
             raw = src.encode() if isinstance(src, str) else src
             self.decls[fp, sym] = self._decl(fp, sym, raw)
         if (node := self.decls[fp, sym]) is None:
-            raise _Exit("unresolved", UNDEF)
-        if node.type == "identifier" and (target := self.ctx.resolve_name(_txt(node), fp)):
+            raise _Exit("unread" if self.built(fp, sym, fn.data) else "unresolved", UNDEF)
+        if node.type in {"call_expression", "new_expression"} and self.built(fp, sym, fn.data):
+            raise _Exit("unread", UNDEF)
+        if node.type in _IDENTS and (target := self.ctx.resolve_name(_txt(node), fp)):
             self.stack.append((fp, sym))
             try:
                 nxt = replace(target, symbol=target.symbol or _txt(node))
@@ -708,6 +1073,23 @@ class TypeScriptReader:
         finally:
             self.stack.pop()
             self.env, self.fp = saved
+
+    def built(self, fp: str, sym: str, target: ResolvedTarget) -> bool:
+        """Whether ``sym`` belongs to a constant that a library call or constructor built."""
+        if (fp, sym) in self.made:
+            return self.made[fp, sym]
+        self.made[fp, sym] = out = self.is_built(fp, sym.partition(".")[0], target)
+        return out
+
+    def is_built(self, fp: str, sym: str, target: ResolvedTarget) -> bool:
+        node = _ts_decl(fp, target.source or b"", sym)
+        while node is not None and node.type in _WRAPPERS | {"binary_expression"}:
+            node = _f(node, "right") or _kids(node)[0]
+        if node is None or node.type not in {"call_expression", "new_expression"}:
+            return False
+        maker = _txt(_f(node, "function") or _f(node, "constructor"))
+        lib = self.ctx.resolve_name(maker, fp) if re.fullmatch(r"[\w$.]+", maker) else None
+        return bool(lib and lib.kind == "library" and lib.symbol not in SAME_FUNCTION)
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
         fn, scope, fp = fn_data
@@ -742,16 +1124,28 @@ class TypeScriptReader:
             self.env, self.fn_scope, self.fp = saved
 
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
+        if obj is not None and obj == Val("req", "") and prop in _BODY_METHODS | {"clone"}:
+            return obj if prop == "clone" else SENT
         lits = [a.data for a in args if a.kind == "lit"]
         opts = [kv for a in args if a.kind == "obj" for kv in a.data.items()]
         codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
         if name.split(".")[0] in {"Response", "NextResponse"}:
+            if prop == "redirect" and self.ctx.framework.is_handler:
+                return Val("resp", self.goes_to(args))
+            # The status is in the second argument. The first is the body, whatever it says.
+            init = args[1] if len(args) > 1 and args[1] != Val("lit", None) else UNDEF
+            fields = init.data if init.kind == "obj" else {} if init == UNDEF else {"...": UNKNOWN}
+            status = fields.get("status", UNKNOWN if "..." in fields else Val("lit", 200))
+            code = status.data if status.kind == "lit" else None
             is_login = any(_LOGIN_URL.search(str(x)) for x in lits)
-            login = is_login if prop == "redirect" else bool(codes & {401, 403})
-            return Val("resp", None if prop == "next" else login)
+            login = is_login if prop == "redirect" else code in (401, 403)
+            if prop == "next" or login or not self.ctx.framework.is_handler:
+                return Val("resp", None if prop == "next" else login)
+            return Val("resp", False if self.failed(code) else "ok")
         codes.update(x for x in lits if type(x) is int)
         if _ERROR.search(name) and (prop == "new" or codes):
-            text = " ".join([name, *map(str, lits)])
+            words = [v.data for k, v in opts if k in {"code", "name", "type"} and v.kind == "lit"]
+            text = " ".join([name, *map(str, lits + words)])
             return Val("err", bool(codes & {401, 403} or _LOGIN_ERR.search(text)))
         if name == "URL" and args:
             return args[0]
@@ -764,15 +1158,52 @@ class TypeScriptReader:
             vals.append(v)
             if v.kind == "obj":
                 pending.extend(v.data.values())
-        kinds = {v.kind for v in vals}
+        plain = [v for v in vals if v.kind != "fn" or not self.quiet(v)]
+        closes = len(plain) < len(vals) and any(self.uses_id(v) for v in vals if v.kind == "fn")
+        kinds = {v.kind for v in plain}
         if name.startswith("Promise.") or kinds & {"res", "next", "fn"}:
             raise _Exit("unresolved", UNDEF)
         u = "unread" in kinds or any(v.kind == "req" and v.data in _UNREAD_ROOTS for v in vals)
-        out = FOUND if "id" in kinds else UNREAD if u else UNKNOWN
+        closes = closes or "cmp" in kinds
+        # Still one login token only when nothing else went in.
+        sent = TOKEN if all(v.kind == "lit" or v == TOKEN for v in vals) else UNREAD
+        out = FOUND if "id" in kinds else sent if u else _blend(vals) if closes else UNKNOWN
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
             raise _Exit("throw", Val("err", False))
-        return self.built_in(name, prop, args, obj) if out is FOUND else out
+        if out is not FOUND:
+            return SENT if out is UNKNOWN and SENT in vals else out
+        got = self.built_in(name, prop, args, obj)
+        # A lookup that is also given an id from the request may find something for a stranger.
+        if self.ctx.framework.is_handler and _blend(vals) is MIXED:
+            return Val("truthy") if _held(got) else MIXED if got in (FOUND, CMP) else got
+        return got
+
+    def from_caller(self, v: Val) -> bool:
+        """A credential taken from the headers, cookies or session; never the body or query."""
+        if v.kind != "req":
+            return v.kind == "id" or v in (CMP, TOKEN)
+        name = str(v.data)
+        return bool(_TOKEN_HEADER.match(name)) and not _NOT_LOGIN_HEADER.search(name)
+
+    def quiet(self, fn: Val, loud: AbstractSet[str] = _LOUD) -> bool:
+        """A callback that only computes: it cannot answer, continue, throw or assign."""
+        for n in _walk(fn.data[0]):
+            if n.type in loud or (
+                n.type == "identifier" and self.word(n, fn) in {"res", "next", "resp"}
+            ):
+                return False
+        return True
+
+    def word(self, n: Node, fn: Val) -> str:
+        name = _txt(n)
+        if name in {"Response", "NextResponse"}:
+            return "resp"
+        return fn.data[1].get(name, Val(_NAMES.get(name, "unknown"))).kind
+
+    def uses_id(self, fn: Val) -> bool:
+        words = {self.word(n, fn) for n in _walk(fn.data[0]) if n.type == "identifier"}
+        return bool(words & {"id", "cmp", "req", "unread"})
 
     def built_in(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         """What a call given a login value returns; only an unknown lookup finds nothing."""
