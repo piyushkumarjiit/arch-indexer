@@ -119,13 +119,7 @@ _NEXT_ROUTE_ENDS = ("/route.ts", "/route.js", "/route.tsx", "/route.jsx")
 _HONO_MODULE_MARKER = re.compile(rb"""['"]hono(?:/|['"])|\bnew\s+Hono\b""")
 _KOA_MODULE_MARKER = re.compile(rb"""['"](?:@koa/router|koa-router|koa)(?:/|['"])""")
 _FASTIFY_AUTOLOAD_MARKERS = (b"@fastify/autoload", b"fastify-autoload")
-_FASTIFY_ROUTE_MARKERS = (
-    b"fastify",
-    b"FastifyInstance",
-    b"FastifyPluginAsync",
-    b"FastifyPluginCallback",
-    b"fastify-plugin",
-)
+_FASTIFY_ROUTE_MARKERS = (b"astify",)
 
 _REACT_WRAPPER_COMPONENTS = frozenset(
     {"StrictMode", "React.StrictMode", "Fragment", "React.Fragment", "Suspense", "React.Suspense"}
@@ -1548,7 +1542,9 @@ def _collect_fastify_file_context(
         stack.extend(reversed(cur.children))
         if cur.type == "variable_declarator":
             name_n = cur.child_by_field_name("name")
-            val = _unwrap_ts_value(cur.child_by_field_name("value"))
+            val = _unwrap_fastify_chain_call(
+                _unwrap_ts_value(cur.child_by_field_name("value")), source_bytes
+            )
             if name_n and name_n.type == "identifier" and val and val.type == "call_expression":
                 fn_n = val.child_by_field_name("function")
                 fn_text = _get_node_text(fn_n, source_bytes).strip() if fn_n else ""
@@ -1581,19 +1577,28 @@ def _param_name(param_node: Node, source_bytes: bytes) -> str | None:
     )
 
 
+def _unwrap_fastify_chain_call(node: Node | None, source_bytes: bytes) -> Node | None:
+    """Unwrap trailing ``.withTypeProvider()`` and fluent Fastify calls from ``node``."""
+    cur = node
+    while cur is not None and cur.type == "call_expression":
+        inner = cur.child_by_field_name("function")
+        prop = inner.child_by_field_name("property") if inner is not None else None
+        name = _get_node_text(prop, source_bytes) if prop is not None else ""
+        if name != "withTypeProvider" and not _FASTIFY_CHAINED.fullmatch(name):
+            break
+        cur = inner.child_by_field_name("object") if inner is not None else None
+    return cur
+
+
 def _fastify_chain_root(fn_node: Node | None, source_bytes: bytes) -> str | None:
     """``app`` in ``app.withTypeProvider().route({...}).get``; None when no chain is there."""
     obj = fn_node.child_by_field_name("object") if fn_node is not None else None
     if obj is None or obj.type != "call_expression":
         return None
-    while obj is not None and obj.type == "call_expression":
-        inner = obj.child_by_field_name("function")
-        prop = inner.child_by_field_name("property") if inner is not None else None
-        name = _get_node_text(prop, source_bytes) if prop is not None else ""
-        if name != "withTypeProvider" and not _FASTIFY_CHAINED.fullmatch(name):
-            return None
-        obj = inner.child_by_field_name("object") if inner is not None else None
-    return _get_node_text(obj, source_bytes) if obj is not None else None
+    root = _unwrap_fastify_chain_call(obj, source_bytes)
+    if root is None or root.type == "call_expression":
+        return None
+    return _get_node_text(root, source_bytes)
 
 
 def _is_untyped_fastify_plugin(fn_node: Node, param: str, source_bytes: bytes) -> bool:
@@ -1643,9 +1648,12 @@ def _fastify_inline_register_prefix(
     reg_obj = reg_fn.child_by_field_name("object")
     if reg_prop is None or reg_obj is None or _get_node_text(reg_prop, source_bytes) != "register":
         return None
+    reg_receiver = (
+        _fastify_chain_root(reg_fn, source_bytes) or _get_node_text(reg_obj, source_bytes).strip()
+    )
     outer = _fastify_receiver_prefix(
         reg_call,
-        _get_node_text(reg_obj, source_bytes).strip(),
+        reg_receiver,
         file_receivers,
         fp_fn_spans,
         const_values,
@@ -1664,6 +1672,56 @@ def _fastify_inline_register_prefix(
     return _normalize_route_path(outer, own) if own else outer
 
 
+def _resolve_with_type_provider_alias(call_node: Node, receiver: str, source_bytes: bytes) -> str:
+    """Return ``app`` if ``receiver`` is declared as ``app.withTypeProvider(...)`` in scope."""
+    cur = call_node.parent
+    while cur is not None:
+        if cur.type in ("statement_block", "program"):
+            for child in cur.children:
+                if child.start_byte >= call_node.start_byte:
+                    break
+                decl = (
+                    next(
+                        (
+                            c
+                            for c in child.children
+                            if c.type in ("lexical_declaration", "variable_declaration")
+                        ),
+                        None,
+                    )
+                    if child.type == "export_statement"
+                    else child
+                )
+                if decl is None or decl.type not in ("lexical_declaration", "variable_declaration"):
+                    continue
+                for d in decl.children:
+                    if d.type != "variable_declarator":
+                        continue
+                    name_n = d.child_by_field_name("name")
+                    if name_n is None or _get_node_text(name_n, source_bytes) != receiver:
+                        continue
+                    val = _unwrap_ts_value(d.child_by_field_name("value"))
+                    if val is not None and val.type == "call_expression":
+                        fn_n = val.child_by_field_name("function")
+                        if fn_n is not None and fn_n.type == "member_expression":
+                            prop = fn_n.child_by_field_name("property")
+                            if (
+                                prop is not None
+                                and _get_node_text(prop, source_bytes) == "withTypeProvider"
+                            ):
+                                obj = fn_n.child_by_field_name("object")
+                                base = _fastify_chain_root(fn_n, source_bytes) or (
+                                    _get_node_text(obj, source_bytes).strip()
+                                    if obj is not None and obj.type != "call_expression"
+                                    else None
+                                )
+                                if base and base != receiver:
+                                    return base
+                    return receiver
+        cur = cur.parent
+    return receiver
+
+
 def _fastify_receiver_prefix(
     call_node: Node,
     receiver: str,
@@ -1674,12 +1732,7 @@ def _fastify_receiver_prefix(
 ) -> str | None:
     """Return the inline ``register`` prefix if ``receiver`` is a Fastify instance, else None."""
     cur = call_node.parent
-    alias = re.search(  # ``const server = app.withTypeProvider<Z>()``
-        rf"\b(?:const|let)\s+{re.escape(receiver)}\s*=\s*([\w$]+)\s*\.withTypeProvider\b".encode(),
-        source_bytes,
-    )
-    if alias and alias[1].decode() != receiver:
-        receiver = alias[1].decode()
+    receiver = _resolve_with_type_provider_alias(call_node, receiver, source_bytes)
     fn_types = (
         "function_declaration",
         "generator_function_declaration",
