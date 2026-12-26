@@ -2152,3 +2152,146 @@ def test_python_user_flags_are_protected(
     ep = _ep(eps, "/x")
     assert resolve_route_auth_status(ep) == AUTH_STATUS_PROTECTED, case_id
     assert json.loads(ep["auth_symbols_json"]) == ["guard"], case_id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "imp", "prefix"),
+    [
+        ("flask_session", "import flask", "flask"),
+        ("alias_session", "import flask as f", "f"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("guard_kind", "guard_body"),
+    [
+        ("session_abort", 'if "user_id" not in {p}.session:\n            {p}.abort(401)'),
+        (
+            "g_abort",
+            "{p}.g.user = current_user\n"
+            "        if not {p}.g.user.is_authenticated:\n            {p}.abort(401)",
+        ),
+        (
+            "request_abort",
+            'if not {p}.request.headers.get("Authorization"):\n            {p}.abort(401)',
+        ),
+        (
+            "redirect_url_for",
+            'if "user_id" not in {p}.session:\n'
+            '            return {p}.redirect({p}.url_for("login"))',
+        ),
+    ],
+)
+def test_pr6a2_import_flask_form_protected(
+    tmp_path: Path, case_id: str, imp: str, prefix: str, guard_kind: str, guard_body: str
+) -> None:
+    """PR 6a2 + C4: import flask / import flask as x for session, g, request, abort, url_for."""
+    body = guard_body.format(p=prefix)
+    header = (
+        f"{imp}\napp = flask.Flask(__name__)\n"
+        if prefix == "flask"
+        else f"from flask import Flask\n{imp}\napp = Flask(__name__)\n"
+    )
+    eps = _index_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+            "app.py": (
+                "from functools import wraps\n"
+                "from flask_login import current_user\n" + header + "def guard(fn):\n"
+                "    @wraps(fn)\n"
+                "    def inner(*args, **kwargs):\n"
+                f"        {body}\n"
+                "        return fn(*args, **kwargs)\n"
+                "    return inner\n"
+                '@app.route("/x")\n'
+                "@guard\n"
+                "def view():\n"
+                '    return "ok"\n'
+            ),
+        },
+    )
+    assert resolve_route_auth_status(_ep(eps, "/x")) == AUTH_STATUS_PROTECTED, (
+        f"{case_id}:{guard_kind}"
+    )
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["shadowed_param", "rebound_global", "project_owned", "session_write_before_check"],
+)
+def test_pr6a2_import_flask_negative_controls(tmp_path: Path, case_id: str) -> None:
+    """PR 6a2: shadowed/rebound/project-owned flask or session write before check."""
+    files: dict[str, str] = {
+        "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+    }
+    if case_id == "shadowed_param":
+        files["app.py"] = (
+            "from functools import wraps\n"
+            "from flask import Flask\n"
+            "import flask\n"
+            "app = Flask(__name__)\n"
+            "def guard(fn):\n"
+            "    @wraps(fn)\n"
+            "    def inner(flask, *args, **kwargs):\n"
+            '        if "user_id" not in flask.session:\n'
+            "            flask.abort(401)\n"
+            "        return fn(flask, *args, **kwargs)\n"
+            "    return inner\n"
+            '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+        )
+    elif case_id == "rebound_global":
+        files["app.py"] = (
+            "from functools import wraps\n"
+            "from flask import Flask\n"
+            "import flask\n"
+            "class Fake:\n"
+            "    session = {}\n"
+            "    def abort(self, c): pass\n"
+            "flask = Fake()\n"
+            "app = Flask(__name__)\n"
+            "def guard(fn):\n"
+            "    @wraps(fn)\n"
+            "    def inner(*args, **kwargs):\n"
+            '        if "user_id" not in flask.session:\n'
+            "            flask.abort(401)\n"
+            "        return fn(*args, **kwargs)\n"
+            "    return inner\n"
+            '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+        )
+    elif case_id == "project_owned":
+        files["flask.py"] = "session = {}\ndef abort(c): pass\n"
+        files["proj/__init__.py"] = ""
+        files["proj/views.py"] = (
+            "from functools import wraps\n"
+            "import flask\n"
+            "def guard(fn):\n"
+            "    @wraps(fn)\n"
+            "    def inner(*args, **kwargs):\n"
+            '        if "user_id" not in flask.session:\n'
+            "            flask.abort(401)\n"
+            "        return fn(*args, **kwargs)\n"
+            "    return inner\n"
+            '@guard\ndef target(request):\n    return "ok"\n'
+        )
+        files["proj/urls.py"] = (
+            "from django.urls import path\n"
+            "from proj import views\n"
+            'urlpatterns = [path("x", views.target)]\n'
+        )
+    else:
+        files["app.py"] = (
+            "from functools import wraps\n"
+            "import flask\n"
+            "app = flask.Flask(__name__)\n"
+            "def guard(fn):\n"
+            "    @wraps(fn)\n"
+            "    def inner(*args, **kwargs):\n"
+            '        flask.session["user_id"] = "anon"\n'
+            '        if "user_id" not in flask.session:\n'
+            "            flask.abort(401)\n"
+            "        return fn(*args, **kwargs)\n"
+            "    return inner\n"
+            '@app.route("/x")\n@guard\ndef view():\n    return "ok"\n'
+        )
+    eps = _index_repo(tmp_path, files)
+    assert resolve_route_auth_status(_ep(eps, "/x")) != AUTH_STATUS_PROTECTED, case_id
