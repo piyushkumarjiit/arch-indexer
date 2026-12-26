@@ -64,7 +64,8 @@ _RN = "|".join(sorted(_RULE_NAMES))
 PATCHES = re.compile(
     rf"(?:\bdel\b[^\n]*\b(\w+)\s*\.\s*(?:{_RN})\b"
     rf"|\b(\w+)\s*\.\s*(?:{_RN})\s*"
-    rf"(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)|\.\s*{MUTATORS.replace('(', '(?:', 1)}\b))".encode()
+    rf"(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+    rf"|\.\s*{MUTATORS.replace('(', '(?:', 1)}\b))".encode()
 )
 
 # Arguments of ``as_view()`` that change the rules of one route.

@@ -206,7 +206,9 @@ def test_urlconf_replaced_view_not_protected(
     files = {**FILES, **extra_files}
     files["shop/urls.py"] += f"\n{url_line}"
     _write(tmp_path / "repo", files)
-    assert _index(tmp_path / "repo", tmp_path / "cache")["/ReplacedClosed/", "GET"][0] != "protected"
+    assert (
+        _index(tmp_path / "repo", tmp_path / "cache")["/ReplacedClosed/", "GET"][0] != "protected"
+    )
 
 
 @pytest.mark.parametrize(
@@ -242,7 +244,10 @@ def test_safe_settings_unreadable_rest_framework(tmp_path: Path, settings_py: st
         ),
     }
     _write(tmp_path / "repo", files)
-    assert _index(tmp_path / "repo", tmp_path / "cache")["/ExplicitClosed/", "GET"][0] == "not_determined"
+    assert (
+        _index(tmp_path / "repo", tmp_path / "cache")["/ExplicitClosed/", "GET"][0]
+        == "not_determined"
+    )
 
 
 @pytest.mark.parametrize(
@@ -267,7 +272,10 @@ def test_writes_non_direct_self_mutation(tmp_path: Path, method_body: str) -> No
         "\nurlpatterns.append(path('MutatedInMethod/', views.MutatedInMethod.as_view()))\n"
     )
     _write(tmp_path / "repo", files)
-    assert _index(tmp_path / "repo", tmp_path / "cache")["/MutatedInMethod/", "GET"][0] == "not_determined"
+    assert (
+        _index(tmp_path / "repo", tmp_path / "cache")["/MutatedInMethod/", "GET"][0]
+        == "not_determined"
+    )
 
 
 @pytest.mark.parametrize(
@@ -300,7 +308,9 @@ def test_writes_hook_mutation_in_method(tmp_path: Path) -> None:
         "\nurlpatterns.append(path('HookMutated/', views.HookMutatedInMethod.as_view()))\n"
     )
     _write(tmp_path / "repo", files)
-    assert _index(tmp_path / "repo", tmp_path / "cache")["/HookMutated/", "GET"][0] == "not_determined"
+    assert (
+        _index(tmp_path / "repo", tmp_path / "cache")["/HookMutated/", "GET"][0] == "not_determined"
+    )
 
 
 def test_safe_settings_explicit_unauthenticated_token_none(tmp_path: Path) -> None:
