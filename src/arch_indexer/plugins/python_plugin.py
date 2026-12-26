@@ -44,7 +44,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.drf_permissions import DrfReader
-from arch_indexer.core.drf_views import GIVEN, PATCHES, Cls
+from arch_indexer.core.drf_views import PATCHES, Cls
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -969,6 +969,8 @@ _DRF_VIEWSET_METHOD_VERBS: dict[str, str] = {
     "partial_update": "PATCH",
     "destroy": "DELETE",
 }
+_DRF_LIST = {"GET": "list", "POST": "create"}
+_DRF_DETAIL = {"GET": "retrieve", "PUT": "update", "PATCH": "partial_update", "DELETE": "destroy"}
 _AIOHTTP_ADD_ATTRS = frozenset(
     {
         "add_get",
@@ -2317,7 +2319,7 @@ class _Resolver:
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
         self._drf: DrfReader | None = None
-        self._drf_cache: dict[tuple[str, str, str], tuple[list[str], str | None]] = {}
+        self._drf_cache: dict[tuple[str | bool | None, ...], tuple[list[str], str | None]] = {}
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
         """Whether any module ``name`` is imported through may have replaced it."""
@@ -2411,15 +2413,23 @@ class _Resolver:
                 return target[1], cls
         return "", name
 
-    def drf_login(self, view: tuple[str, str], method: str) -> tuple[list[str], str | None]:
+    def drf_login(
+        self,
+        view: tuple[str, str],
+        method: str,
+        action: str | None = None,
+        *,
+        routed: bool = False,
+        given: tuple[str, list[tuple[str, Node]]] = ("", []),
+    ) -> tuple[list[str], str | None]:
         """Permissions of a Django REST view that always refuse an anonymous caller."""
-        key = (*view, method)
+        key = (*view, method, action, routed, given[0], *(f"{k}={v.text!r}" for k, v in given[1]))
         if key not in self._drf_cache:
             facts = self.facts(view[0])
             if facts is None or facts.replaced(view[1]):
                 return [], None
             target = ResolvedTarget("function", None, view[0], facts.source_bytes, view[1])
-            self._drf_cache[key] = self.drf_reader().login(target, method)
+            self._drf_cache[key] = self.drf_reader().login(target, method, action, routed, given)
         return self._drf_cache[key]
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
@@ -3780,6 +3790,33 @@ def _drf_status(symbols: list[str], reason: str | None) -> dict[str, str | None]
         "auth_status": AUTH_STATUS_NOT_DETERMINED if reason else None,
         "auth_status_reason": reason,
     }
+
+
+def _as_view_call(node: Node, source_bytes: bytes) -> tuple[dict[str, str], list[tuple[str, Node]]]:
+    """The method-to-action map and the keyword arguments of the ``as_view()`` call in ``node``."""
+    while node.type == "call" and _django_as_view_target(node, source_bytes) is None:
+        inner = _nth_positional_arg(node, 0)
+        if inner is None:
+            return {}, []
+        node = inner
+    if node.type != "call":
+        return {}, []
+    actions: dict[str, str] = {}
+    mapping = _nth_positional_arg(node, 0)
+    for pair in mapping.named_children if mapping is not None else ():
+        k = _extract_string_literal(pair.child_by_field_name("key"), source_bytes)
+        v = _extract_string_literal(pair.child_by_field_name("value"), source_bytes)
+        if k and v:
+            actions[k.strip().upper()] = v
+    args = node.child_by_field_name("arguments")
+    given = []
+    for a in args.named_children if args is not None else ():
+        name, value = a.child_by_field_name("name"), a.child_by_field_name("value")
+        if a.type == "keyword_argument" and name is not None and value is not None:
+            given.append((_get_node_text(name, source_bytes), value))
+        elif a.type in {"dictionary_splat", "list_splat"}:
+            given.append(("*", a))
+    return actions, given
 
 
 def _scan_django_includes(module_name: str, resolver: _Resolver) -> None:
@@ -6208,9 +6245,12 @@ class PythonPlugin(LanguagePlugin):
                         if resolved_view is None:
                             continue
                         handler_name, handler_fqname, auth_symbols, methods = resolved_view
+                        actions_by_verb, given = _as_view_call(view_node, source_bytes)
                         view_key = tuple(handler_fqname.rsplit(".", 1))
-                        given = _get_node_text(view_node, source_bytes)
-                        names = re.findall(r"[^\W\d][\w.]*", given.replace(".as_view", ""))
+                        names = re.findall(
+                            r"[^\W\d][\w.]*",
+                            _get_node_text(view_node, source_bytes).replace(".as_view", ""),
+                        )
                         swapped = any(resolver.replaced(module_name, x) for x in names)
                         seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
@@ -6220,8 +6260,13 @@ class PythonPlugin(LanguagePlugin):
                                     continue
                                 seen_paths.add((m, full_route))
                                 symbols, reason = auth_symbols, None
-                                if not (symbols or swapped or GIVEN.search(given)):
-                                    symbols, reason = resolver.drf_login(view_key, m)
+                                if not (symbols or swapped):
+                                    symbols, reason = resolver.drf_login(
+                                        view_key,
+                                        m,
+                                        actions_by_verb.get(m),
+                                        given=(module_name, given),
+                                    )
                                 add_entrypoint(
                                     {
                                         "kind": "http",
@@ -6296,21 +6341,27 @@ class PythonPlugin(LanguagePlugin):
                     base_p = f"/{clean_reg}/" if clean_reg else "/"
                     det_p = f"/{clean_reg}/{{pk}}/" if clean_reg else "/{pk}/"
                     specs = (
-                        [(base_p, v, vs_short, vs_fq) for v in list_verbs]
-                        + [(det_p, v, vs_short, vs_fq) for v in detail_verbs]
+                        [(base_p, v, vs_short, vs_fq, _DRF_LIST[v]) for v in list_verbs]
+                        + [(det_p, v, vs_short, vs_fq, _DRF_DETAIL[v]) for v in detail_verbs]
                         + [
                             (
                                 _join_route_paths(det_p if is_det else base_p, f"{up.strip('/')}/"),
                                 v,
                                 act_n,
                                 f"{vs_fq}.{act_n}",
+                                act_n,
                             )
                             for act_n, act_vs, is_det, up in actions
                             for v in act_vs
                         ]
                     )
                     for prefixes, _ in r_prefixes:
-                        for sub_p, v, nm, fq in specs:
+                        for sub_p, v, nm, fq, act in specs:
+                            symbols, reason = [], None
+                            if not resolver.replaced(module_name, vs_txt):
+                                symbols, reason = resolver.drf_login(
+                                    (vs_mod, vs_name), v, act, routed=True
+                                )
                             add_entrypoint(
                                 {
                                     "kind": "http",
@@ -6320,7 +6371,8 @@ class PythonPlugin(LanguagePlugin):
                                     "file_path": rel_path,
                                     "line": reg_line,
                                     "symbol_fqname": fq,
-                                    "auth_symbols_json": "[]",
+                                    "auth_symbols_json": json.dumps(symbols),
+                                    **_drf_status(symbols, reason),
                                 }
                             )
 
