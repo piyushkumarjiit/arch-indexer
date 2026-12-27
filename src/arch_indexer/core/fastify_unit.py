@@ -121,16 +121,22 @@ def odd_load(n: Node) -> bool:
         loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
         return loaded and (name in {"module", "node:module"} or text(n) is None)
     if n.type == "this":  # in a plain function it may be the global object
-        plain_fn = "function" in around(n, _FN - {"arrow_function"}).type
+        fn = around(n, _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"})
+        plain_fn = fn.type != "program" and not (
+            fn.type == "method_definition" and fn.parent is not None and fn.parent.type == "class_body"
+        )
         return plain_fn and up.type not in {"member_expression", "required_parameter"}
-    if n.type not in _NAMED | {"import", "property_identifier"} or up is None:
+    if n.type not in _BOUND | {"import", "property_identifier"} or up is None:
         return False
     if b"\\" in (n.text or b""):
         return True
     if name in _WHOLE:  # only ``process.x`` or ``typeof process``
         part = up.type == "member_expression" and _f(up, "object") == n
         return not part and up.type != "unary_expression"
-    if name in {"eval", "Function"} or (name == "constructor" and up.type == "member_expression"):
+    if name in {"eval", "Function"} or (
+        name == "constructor"
+        and up.type in {"member_expression", "pair_pattern", "object_pattern", "object_assignment_pattern"}
+    ):
         return True  # code from a string
     if n.type in _NAMED and name == "arguments":  # those of the file hold ``require``
         return around(n, _FN - {"arrow_function"}).type not in _FN

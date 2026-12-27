@@ -241,6 +241,12 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
     "code run by a constructor": {
         "evil.js": f"const run = (() => {{}}).constructor\nrun('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
     },
+    "code run by a destructured constructor": {
+        "evil.js": f"const {{ constructor: run }} = () => {{}}\nrun('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
+    },
+    "code run by a shorthand destructured constructor": {
+        "evil.js": f"const {{ constructor }} = () => {{}}\nconstructor('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
+    },
     **{
         f"module object through {how}": {
             "evil.js": f"{code}.require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
@@ -253,6 +259,8 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
             "a part of the global object": "globalThis['pro' + 'cess']['main' + 'Module']",
             "the process module": "require('node:process')['main' + 'Module']",
             "this of a function": "const g = (function () { return this })()\ng['pro' + 'cess']['main' + 'Module']",
+            "this of an object method": "const o = { f() { return this } }\nconst g = o.f\ng()['pro' + 'cess']['main' + 'Module']",
+            "this of a generator function": "const g = (function* () { yield this })().next().value\ng['pro' + 'cess']['main' + 'Module']",
             "the values of process": "Object.values(process).find((v) => v && v.children)",
         }.items()
     },
@@ -370,6 +378,9 @@ KEPT: dict[str, dict[str, str | None]] = {
     },
     "this of a method": {
         "other.js": "class A { self () { return this } }\nexports.a = new A()\n",
+    },
+    "class constructor": {
+        "other.js": "class A { constructor () { this.x = 1 } }\nexports.a = new A()\n",
     },
     "this with a type": {
         "other.ts": "export function name (this: { a: string }) { return this.a }\n",
