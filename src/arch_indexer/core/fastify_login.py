@@ -6,6 +6,9 @@ decorator it depends on, matches a shape read here. Everything else stays ``not_
 
 from __future__ import annotations
 
+import re
+from typing import NamedTuple
+
 from tree_sitter import Node
 
 from arch_indexer.core.auth_resolver import _FN, _f, _kids, _txt, _walk
@@ -27,12 +30,21 @@ from arch_indexer.core.fastify_unit import (
     plain_keys,
     plain_params,
     real_console,
+    text,
 )
 
 _DOES = {"expression_statement", "return_statement"}
+_LEAVES = ([], ["true"])
+_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH"}
 GUARD, HARMLESS = "guard", "harmless"
 # What a route may say about itself; none of it runs before the hooks or changes an answer.
 _ROUTE = "schema config handler url method path logLevel bodyLimit " + " ".join(KINDS)
+
+
+class Route(NamedTuple):
+    path: str
+    method: str
+    sure: bool  # no prefix is missing from the path
 
 
 def _statement(n: Node) -> Node | None:
@@ -76,7 +88,79 @@ def _refuses(n: Node, reply: str, error: str) -> bool:
     return on in codes and all(map(literal, sent))
 
 
-def shape(fn: Node | None) -> str:
+def _needs_header(n: Node, request: str) -> bool:
+    """``const x = request.headers.authorization.split(...)``: throws without the header."""
+    values = _kids(n) if n.type == "lexical_declaration" else []
+    at = bare(_f(values[0], "value")) if len(values) == 1 else None
+    while at is not None and all(c.type != "optional_chain" for c in at.children):
+        on = bare(_f(at, "object"))
+        if _txt(_f(at, "property")) == "split":
+            same = _txt(on) == f"{request}.headers.authorization"
+            return same and on is not None and on.type == "member_expression"
+        at = on or bare(_f(at, "function"))
+    return False
+
+
+def _needs_session(n: Node, request: str, reply: str) -> bool:
+    """``if (!request.session.user) { reply.unauthorized(...) }``."""
+    inner = _kids(_f(n, "consequence"))
+    if n.type != "if_statement" or _f(n, "alternative") or not inner or not reply:
+        return False
+    call = _statement(inner[0]) if inner[0].type in _DOES else None
+    refuses = _txt(_f(call, "function")) == f"{reply}.unauthorized"
+    refuses = refuses and len(inner) == 1 and literal(_f(call, "arguments"))
+    return refuses and _txt(bare(_f(n, "condition"))) == f"!{request}.session.user"
+
+
+def _lets_by(n: Node, request: str) -> list[tuple[str, str]] | None:
+    """The tests of ``if (request.url === "/login" && ...) return``; they all have to hold."""
+    then = _f(n, "consequence")
+    inner = _kids(then) if then and then.type == "statement_block" else [then]
+    if n.type != "if_statement" or _f(n, "alternative") or len(inner) != 1:
+        return None
+    if inner[0].type != "return_statement" or [_txt(c) for c in _kids(inner[0])] not in _LEAVES:
+        return None
+    todo, tests = [bare(_f(n, "condition"))], []
+    while todo:
+        t = todo.pop()
+        left, right, op = bare(_f(t, "left")), bare(_f(t, "right")), _txt(_f(t, "operator"))
+        fn, given = _f(t, "function"), args(t) if t and t.type == "call_expression" else []
+        if op == "&&":
+            todo += [left, right]
+        elif op == "===" and _txt(left) in {f"{request}.url", f"{request}.method"} and text(right):
+            tests.append(("is" if _txt(left).endswith("url") else "method", _txt(right)))
+        elif _txt(fn) == f"{request}.url.startsWith" and len(given) == 1 and text(given[0]):
+            tests.append(("startsWith", _txt(given[0])))
+        else:
+            return None
+    return tests
+
+
+def _surely_not(route: str, method: str, how: str, wanted: str) -> bool:
+    """Whether no request for this route passes the test; the caller writes the URL."""
+    if how == "method":
+        return wanted not in {method, "HEAD", "OPTIONS"} and method in _METHODS
+    route, wanted = route.lower(), wanted.lower()
+    if "%" in wanted or not wanted.startswith("/") or wanted.startswith("//"):
+        return False
+    fixed = re.split(r"[:*{?(\[]", route)[0]
+    base = fixed.rstrip("/")
+    if wanted.startswith(base):
+        return fixed == route and re.match(r"/?[^/?#;]", wanted[len(base) :]) is not None
+    return how == "is" or not base.startswith(wanted)
+
+
+def _checks_all(steps: list[Node], request: str, route: Route | None) -> bool:
+    """Drops the exemptions at the start of ``steps``; false when one may let the route by."""
+    while steps and (tests := _lets_by(steps[0], request)) is not None:
+        surely = route and any(_surely_not(route.path, route.method, *t) for t in tests)
+        if route and not (route.sure and surely):
+            return False
+        steps.pop(0)
+    return True
+
+
+def shape(fn: Node | None, route: Route | None = None) -> str:
     """What a hook function does for a caller without a login, when its shape is known."""
     body = _f(fn, "body")
     if (
@@ -87,23 +171,31 @@ def shape(fn: Node | None) -> str:
         or len(params(fn)) > 2
     ):
         return ""
+    if route and not shape(fn):  # the rest of the hook runs too, when an exemption is not taken
+        return ""
     request, reply = (params(fn) + ["", ""])[:2]
     if body.type != "statement_block":
         return GUARD if _checks(bare(body), request) else ""
     steps = [n for n in _kids(body) if not _logs(n, params(fn))]
-    if not steps:
+    if not _checks_all(steps, request, route) or not steps:
         return HARMLESS
     if _verifies(steps[0], request):
+        return GUARD
+    if len(steps) == 1 and _needs_session(steps[0], request, reply):
         return GUARD
     if steps[0].type != "try_statement" or len(steps) > 1 or _f(steps[0], "finalizer"):
         return ""
     tried, handler = _kids(_f(steps[0], "body")), _f(steps[0], "handler")
-    if not tried or handler is None or not _verifies(tried[0], request):
+    if not _checks_all(tried, request, route):
+        return HARMLESS
+    if not tried or handler is None:
+        return ""
+    if not (verifies := _verifies(tried[0], request)) and not _needs_header(tried[0], request):
         return ""
     after = [n for n in _kids(_f(handler, "body")) if not _logs(n, params(fn))]
     ends = after[-1:] and after[-1].type == "return_statement" and not _kids(after[-1])
     after = after[:-1] if ends else after
-    if not after and len(tried) == 1:
+    if not after and len(tried) == 1 and verifies:
         return HARMLESS
     error = _txt(_f(handler, "parameter"))
     return GUARD if len(after) == 1 and _refuses(after[0], reply, error) else ""
@@ -122,14 +214,14 @@ class FastifyLogin:
         except (Unrecognised, RecursionError) as stop:
             self.unread = str(stop) or "unread"
 
-    def hook(self, n: Node, rel: str, listed: bool) -> str:
+    def hook(self, n: Node, rel: str, listed: bool, route: Route | None = None) -> str:
         """The shape of a hook value. ``listed``: Fastify does not start if it is missing."""
         if n.type != "member_expression":
-            return shape(local(n) if n.type in _NAMED else n)
+            return shape(local(n) if n.type in _NAMED else n, route)
         made = self.unit.decorated.get(_txt(_f(n, "property")), [])
         if not listed or (rel, n.start_byte) not in self.unit.reads or len(made) != 1:
             return ""
-        return self.hook(*made[0], False)
+        return self.hook(*made[0], False, route)
 
     def covers(self, hook: Hook) -> bool:
         """Whether ``addHook`` surely runs: a plain statement where the instance is set up."""
@@ -146,16 +238,22 @@ class FastifyLogin:
         )
         return not left and self.unit.started.get(hook.scope, at.start_byte) >= at.start_byte
 
-    def refusal(self, scope: Scope) -> tuple[int, str]:
+    def refusal(self, scope: Scope, route: Route, seen: tuple[Scope, ...] = ()) -> tuple[int, str]:
         """The first kind of hook that refuses the caller for all routes of a scope."""
         found = [(len(KINDS), "")]
         for hook in self.unit.hooks:
             ours = hook.kind in KINDS and hook.scope == scope and self.covers(hook)
-            if ours and self.hook(hook.code, hook.rel, True) == GUARD:
+            if ours and self.hook(hook.code, hook.rel, True, route) == GUARD:
                 found.append((KINDS.index(hook.kind), _label(hook.code)))
+        mounts = self.unit.mounts.get(scope, [])
+        if mounts and scope not in seen:
+            above = [
+                min(self.refusal(s, route, (*seen, scope)) for s in any_of) for any_of in mounts
+            ]
+            found.append(max(above))
         return min(found)
 
-    def login(self, rel: str, at: int) -> list[str]:
+    def login(self, rel: str, at: int, path: str, method: str) -> list[str]:
         """The hooks that refuse a caller without a login on the route set up at ``at``."""
         known = self.unit.routes.get((rel, at)) if not self.unread else None
         if known is None or not self.unit.known(known[1]):
@@ -174,7 +272,10 @@ class FastifyLogin:
             return []
         if (config := own.get("config")) and any(n.type in _FN | _NAMED for n in _walk(config)):
             return []  # the rate limit plugin may call it with the request
-        refused, by = self.refusal(scope)
+        once = all(len(m) == 1 for m in self.unit.mounts.values())
+        sure = once and self.unit.apps > 0 and not self.unit.prefixed
+        route = Route(path, method, sure)
+        refused, by = self.refusal(scope, route)
         for i, kind in enumerate(KINDS):
             if kind == "preHandler" and not _keeps_headers(own.get("schema")):
                 return []
@@ -183,7 +284,7 @@ class FastifyLogin:
             value = own.get(kind)
             listed = value is not None and value.type == "array"
             for n in _kids(value) if listed else [value] if value else []:
-                found = self.hook(bare(n) or n, rel, listed)
+                found = self.hook(bare(n) or n, rel, listed, route)
                 if found == GUARD:
                     return [_label(n)]
                 if not found:

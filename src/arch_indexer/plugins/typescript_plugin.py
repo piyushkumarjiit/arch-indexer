@@ -5779,7 +5779,9 @@ class TypeScriptPlugin(LanguagePlugin):
             )
             for ep in entrypoints:
                 if (at := ep.pop("_fastify_at", None)) is not None and (
-                    hooks := fastify.login(ep["file_path"], at)
+                    hooks := fastify.login(
+                        ep["file_path"], at, ep["route_or_trigger"], ep["method"]
+                    )
                 ):
                     ep["auth_status"] = AUTH_STATUS_PROTECTED
                     ep["auth_symbols_json"] = json.dumps(hooks)
