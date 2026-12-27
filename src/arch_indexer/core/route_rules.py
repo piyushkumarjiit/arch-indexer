@@ -1036,9 +1036,7 @@ def _shadowed_library_roots(
         cur = cur.parent
     shadowed: set[str] = set()
     for root in _LIBRARY_ROOTS:
-        prefixes = tuple(
-            ".".join([*pkg_parts[:k], root]) for k in range(len(pkg_parts) + 1)
-        )
+        prefixes = tuple(".".join([*pkg_parts[:k], root]) for k in range(len(pkg_parts) + 1))
         if any(
             p in py_modules or any(m.startswith(f"{p}.") for m in py_modules) for p in prefixes
         ) or any(
@@ -1049,9 +1047,7 @@ def _shadowed_library_roots(
 
 
 @lru_cache(maxsize=256)
-def _library_login(
-    dec: str, source: bytes, shadowed_roots: frozenset[str] = frozenset()
-) -> bool:
+def _library_login(dec: str, source: bytes, shadowed_roots: frozenset[str] = frozenset()) -> bool:
     """Whether ``dec`` is a ``login_required`` that the file surely imports from a library."""
     name = re.sub(r"\s+", "", dec.lstrip("@ ")).split("(", 1)[0]
     if name != "login_required" and not name.endswith(".login_required"):
