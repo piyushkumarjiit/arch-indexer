@@ -33,12 +33,6 @@ from arch_indexer.core.drf_views import (
 _API_VIEW = "rest_framework.decorators.api_view"
 _POLICY = {f"rest_framework.decorators.{rule}": rule for rule in RULES}
 _TRANSLATE = re.compile(r"django\.utils\.translation\.gettext(_lazy)?$")
-# Set on any object of the project, these may change how a permission is made or what it answers.
-_MAKERS = {"__init__", "__new__", "__class__", "__bases__", "__dict__"}
-_CODE = {"__code__", "__defaults__", "__kwdefaults__"}
-_PARTS = {"op1_class", "op2_class", "operator_class"}
-# The same for what a test of ``request.user`` gives.
-_USER = {"is_authenticated", "is_anonymous", "__bool__", "__len__", "Request.user"}
 _WRAPPERS = {"@staticmethod", "@classmethod"}
 # Errors that answer 403.
 _REFUSALS = re.compile(r"(rest_framework|django\.core)\.exceptions\.PermissionDenied$")
@@ -91,8 +85,8 @@ class DrfReader(DrfViews):
         """A module-level name: a class, or the value assigned to it."""
         cls = self.cls_named(name, self.fp)
         node, _ = self.definition(cls)
-        if {name.rpartition(".")[2], cls[1].rpartition(".")[2]} & self.assigned:
-            raise unread()  # ``module.name = ...`` in some module
+        if {name.rpartition(".")[2], cls[1].rpartition(".")[2]} & self.patched:
+            raise unread()  # changed or handed on in some module
         if not cls[0] or (node is not None and node.type == "class_definition"):
             return Val("cls", cls)
         # A list that the module changes later, or a value that is defined by itself.
@@ -102,12 +96,9 @@ class DrfReader(DrfViews):
             raise unread()
         self.stack.append(cls)
         try:
-            got = self.at(cls[0], node)
+            return self.at(cls[0], node)
         finally:
             self.stack.pop()
-        if not self.sole(cls, apart=True):
-            raise unread()  # another module or another name could change it
-        return got
 
     # -- verdicts --------------------------------------------------------------------------
 
@@ -142,12 +133,9 @@ class DrfReader(DrfViews):
             return self.combine(parts, method, "R" if op == "|" else "C")
         if p.kind != "cls":
             return "U"
-        if self.assigned & (_CODE | _USER):
-            return "U"
         hit = self.find(p.data, "has_permission")
         own = [c for c in self.mro(p.data) or [] if c[0]]
-        fine = "has_permission" not in self.assigned and all(map(self.sole, own))
-        if hit and hit[2] and fine and self.refuses(hit[1][0], hit[2]):
+        if hit and hit[2] and all(map(self.sole, own)) and self.refuses(hit[1][0], hit[2]):
             self.refusers.append(p.data[1])
             return "R"
         if hit is None or hit[2]:
@@ -166,18 +154,16 @@ class DrfReader(DrfViews):
 
     def made(self, p: Val) -> bool:
         """Whether DRF can make an instance of ``p`` without running code of the project."""
-        if p.kind == "perm" and not self.assigned & (_PARTS | _MAKERS):
+        if p.kind == "perm":
             return all(self.made(part) for part in p.data[1:])
         order = self.mro(p.data) if p.kind == "cls" else None
         if order is None or ("", "?") in order:
             return False
         own = [c for c in order if c[0]]
-        if own and self.assigned & _MAKERS:
-            return False
         for c in own:
             node, decs = self.definition(c)
             body = _kids(_f(node, "body"))
-            if decs or not self.sole(c, apart=True) or not all(self.still(s, c[0]) for s in body):
+            if decs or not all(self.still(s, c[0]) for s in body):
                 return False
         return True
 
@@ -358,6 +344,8 @@ class DrfReader(DrfViews):
             return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if found is None:
             return [], None
+        if self.changed():
+            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         cls, attrs = found
         self.given = {kind: (fp, value) for fp, kind, value in attrs}
         self.stack: list[Cls] = []
@@ -366,7 +354,7 @@ class DrfReader(DrfViews):
             for a in self.rule(cls, "authentication_classes"):
                 if a.kind != "cls" or a.data[0] or not AUTHENTICATORS.match(a.data[1]):
                     raise unread()
-                if self.mro(a.data) is None or self.assigned & _CODE:
+                if self.mro(a.data) is None:
                     raise unread()  # changed at run time
             for c in self.mro(cls) or []:
                 node = self.own(c, "get_permissions") if c[0] else None

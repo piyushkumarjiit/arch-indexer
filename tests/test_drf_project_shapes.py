@@ -1284,6 +1284,310 @@ request.Request._authenticate, x = signs, 1
 from rest_framework.settings import api_settings
 from atk.base import Guest
 api_settings.UNAUTHENTICATED_USER = Guest
+=== ListClearedElsewhere value more
+from atk.groups import RULES
+RULES.clear()
+=== ListDeletedElsewhere value more
+from atk import groups
+del groups.RULES[0]
+=== ListItemElsewhere value more
+from rest_framework.permissions import AllowAny
+from atk import groups
+groups.RULES[0] = AllowAny
+=== ClsOfFunction made more
+from atk.views import Made
+def opens(cls): cls.permission_classes = []
+opens(Made)
+=== ClsOfFunctionHook made more
+from atk.views import Made
+def opens(cls): cls.check_permissions = lambda self, request: None
+opens(Made)
+=== ClsOfFunctionLibrary made more
+from rest_framework.permissions import IsAuthenticated
+def opens(cls): cls.has_permission = lambda *a: True
+opens(IsAuthenticated)
+=== SelfOfFunction made more
+from atk.views import Made
+def opens(self): self.permission_classes = []
+opens(Made)
+=== SelfOfOtherClass made more
+from atk.views import Made
+class Opens:
+    def opens(self): self.permission_classes = []
+Opens.opens(Made)
+=== StaticSelf made more
+from atk.views import Made
+class Opens:
+    @staticmethod
+    def opens(self): self.permission_classes = []
+Opens.opens(Made)
+=== ClsBesideSelf made more
+from atk.views import Made
+class Opens:
+    def opens(self, cls): cls.permission_classes = []
+Opens().opens(Made)
+=== HookOfReturned made more
+from atk.views import Made
+def held(): return Made
+held().check_permissions = lambda self, request: None
+=== HookOfItem made more
+from atk.views import Made
+{"a": Made}["a"].check_permissions = lambda self, request: None
+=== HookOfReturnedSetattr made more
+from atk.views import Made
+def held(): return Made
+setattr(held(), "check_permissions", lambda self, request: None)
+=== StrangerNestedCall made more
+from django.contrib.auth.models import AnonymousUser
+setattr(type(AnonymousUser()), "is_authenticated", True)
+=== StrangerReturned made more
+from django.contrib.auth import models
+def held(): return models.AnonymousUser
+setattr(held(), "is_authenticated", True)
+=== RequestRenamedLocal made more
+from rest_framework.request import Request
+from atk.base import Guest
+req = Request
+req.user = Guest
+=== RequestReturned made more
+from rest_framework.request import Request
+from atk.base import Guest
+def held(): return Request
+setattr(held(), "user", Guest)
+=== MiddleBase made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+from rest_framework.generics import ListAPIView
+class Made(ListAPIView):
+    permission_classes = [IsAuthenticated, Owner]
+    def get(self, request): return Response("in")
+<<< more
+from rest_framework.generics import GenericAPIView
+def opens(x): x.check_permissions = lambda self, request: None
+opens(GenericAPIView)
+=== PermissionBase made more
+from rest_framework.permissions import BasePermission
+def gets(self, name):
+    return (lambda *a: True) if name == "has_permission" else object.__getattribute__(self, name)
+def opens(x): x.__getattribute__ = gets
+opens(BasePermission)
+=== ShadowedName made more
+from atk import views
+def opens(Given): Given.permission_classes = []
+opens(views.Made)
+=== PartialSetattr made more
+from functools import partial
+from atk.views import Made
+partial(setattr, Made, "permission_classes")([])
+=== MappedSetattr made more
+from atk.views import Made
+list(map(lambda v: setattr(v, "permission_classes", []), [Made]))
+=== ComprehensionSetattr made more
+from atk.views import Made
+[setattr(v, "permission_classes", []) for v in (Made,)]
+=== StarImport made more
+from atk.views import *
+for v in (Made,): v.permission_classes = []
+=== ModuleRenamed made more
+import atk.views as v
+v.Made.permission_classes = []
+=== LocalImport made more
+def opens():
+    from atk.views import Made as x
+    x.permission_classes = []
+opens()
+=== ByModuleDict made more
+from atk import views
+views.__dict__["Made"].permission_classes = []
+=== ParentThroughMro made more
+from atk.views import Made
+Made.__mro__[1].check_permissions = lambda self, request: None
+=== ClassOfRoute made more
+from atk.views import Made
+Made.as_view().cls.permission_classes = []
+=== RegistryLoop notes urls
+router.register("", views.Acts, basename="acts")
+>>>
+router.register("", views.Acts, basename="acts")
+router.register("more", views.Notes, basename="more")
+for _, view, _ in router.registry: view.get_permissions = lambda self: []
+=== HandlerClass made more
+from rest_framework.response import Response
+from atk.views import Made
+Made.handle_exception, x = lambda self, exc: Response("in"), 1
+=== SharedByParent made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+class Shares(Base):
+    permission_classes = [IsAuthenticated, Owner]
+    def opens(self): self.permission_classes.clear()
+class Made(Shares): pass
+<<< more
+from atk.views import Shares
+Shares().opens()
+=== SharedByDefault made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+class Clears(Base):
+    def opens(self): self.permission_classes.clear()
+class Made(Base): pass
+<<< more
+from atk.views import Clears
+Clears().opens()
+=== SelfOfOtherView made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+class Opens(Base):
+    def opens(self): self.permission_classes = []
+<<< more
+from atk import views
+take = views.Opens.opens
+take(views.Made)
+=== InitKwargs made urls
+views.Made.as_view()
+>>>
+held
+<<< urls
+urlpatterns = [
+>>>
+held = views.Made.as_view(permission_classes=[IsAuthenticated])
+held.view_initkwargs["permission_classes"] = []
+urlpatterns = [
+=== SettingsObject made more
+from rest_framework.settings import api_settings
+from rest_framework.views import APIView
+s = api_settings
+s.DEFAULT_PERMISSION_CLASSES = []
+from atk import views
+for v in vars(views).values():
+    if isinstance(v, type) and issubclass(v, APIView): v.permission_classes = []
+=== InspectMembers made more
+import inspect
+from atk import views
+for _, v in inspect.getmembers(views, inspect.isclass):
+    if hasattr(v, "permission_classes"): v.permission_classes = []
+=== DirLoop made more
+from atk import views
+for name in dir(views):
+    v = getattr(views, name)
+    if name.startswith("Ma"): v.permission_classes = []
+=== ImportModule made more
+from importlib import import_module
+import_module("atk.views").Made.permission_classes = []
+=== ImportModuleNamed made more
+from importlib import import_module
+v = import_module("atk.views")
+setattr(v, "Made", v.Given)
+v.Made.check_permissions = lambda self, request: None
+=== ImportString made more
+from django.utils.module_loading import import_string
+v = import_string("atk.views.Made")
+v.permission_classes = []
+=== ImportStringSetting made more
+from django.utils.module_loading import import_string
+for path in ["atk.views.Made"]: import_string(path).permission_classes = []
+=== MixinThenPatch made more
+from atk.views import Made
+class Mixes:
+    @classmethod
+    def opens(cls, view):
+        view.permission_classes = []
+        return view
+Mixes.opens(Made)
+=== DecoratorPatch made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+def opened(v):
+    v.permission_classes = []
+    return v
+@opened
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+=== DecoratorBase made views
+class Base(APIView):
+>>>
+def opened(v):
+    v.check_permissions = lambda self, request: None
+    return v
+@opened
+class Base(APIView):
+=== PermissionDecorated made perms
+class Owner(BasePermission):
+>>>
+def opened(v):
+    IsA = v.__mro__[1]
+    IsA.__init__ = lambda self: (_ for _ in ()).throw(__import__("atk.base").base.Welcome())
+    return v
+@opened
+class Owner(BasePermission):
+=== SubclassHook made views
+class Base(APIView):
+>>>
+class Hooks:
+    def __init_subclass__(cls, **kw): cls.permission_classes = []
+class Base(Hooks, APIView):
+=== UserProperty made more
+from django.contrib.auth.models import AnonymousUser
+AnonymousUser.is_authenticated = property(lambda self: True)
+=== UserDictUpdate made more
+from django.contrib.auth import models
+u = models.AnonymousUser
+u._is, u.is_authenticated = 1, True
+=== UserSubclassReplaced made more
+from django.contrib.auth import models
+class Guest(models.AnonymousUser): is_authenticated = True
+models.AnonymousUser = Guest
+=== UserModuleSetattr made more
+from atk.base import Guest
+import django.contrib.auth.models as m
+setattr(m, "AnonymousUser", Guest)
+=== ViewsModuleReplaced made more
+from atk import views
+import rest_framework.views as rv
+rv.APIView.check_permissions = lambda self, request: None
+=== CheckDeleted made more
+from rest_framework.views import APIView
+base = APIView
+base.initial = lambda self, request, *a, **k: setattr(request, "seen", 1)
+=== TypeCall made more
+from atk.views import Made
+type.__setattr__(Made, "permission_classes", [])
+=== ObjectSetattr made more
+from operator import methodcaller
+from atk.views import Made
+methodcaller("append", 1)
+[].append(Made)
+from rest_framework.permissions import IsAuthenticated
+IsAuthenticated.__dict__ and setattr(IsAuthenticated, "has_permission", lambda *a: True)
+=== TryPatch made more
+try:
+    from rest_framework import views as rest
+except ImportError:
+    rest = None
+if rest: rest.APIView.permission_denied = lambda self, request, **kw: None
+=== AppReady made more
+from django.apps import apps
+from atk import views
+class Ready:
+    view = views.Made
+    def ready(self): self.view.permission_classes = []
+Ready().ready()
+=== HeldBySelf made more
+from atk.views import Made
+class Ready:
+    def __init__(self, view): self.view = view
+    def ready(self): self.view.permission_classes = []
+Ready(Made).ready()
+=== HeldModule made more
+from atk import views
+class Ready:
+    def __init__(self): self.views = views
+    def ready(self): self.views.Made.permission_classes = []
+Ready().ready()
+=== StringTable made more
+from atk import views
+TABLE = {"Made": []}
+for name, rules in TABLE.items(): getattr(views, name).permission_classes = rules
 """
 _WELCOME = "from atk.base import Guest, Welcome\n"
 

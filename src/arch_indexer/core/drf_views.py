@@ -86,31 +86,6 @@ _REACHES = re.compile(
     r"|__globals__|f_globals|f_locals|f_builtins|__setattr__|__delattr__|__import__)\b"
 )
 
-# ``x.name = ...``: ``name`` may then be something else. ``f"{x.name=}"`` only prints.
-ASSIGNED = re.compile(rb"(?<!\bself)\s*\.\s*(\w+)\s*(?:[-+*|&^]?=(?!=|\s*\}))")
-
-# Names of Django and DRF that decide the answer to a stranger; ``CHANGED``: a module may set one.
-_USER = {"is_authenticated", "is_anonymous", "__bool__", "__len__"}
-_DECIDES = _RULE_NAMES - {"settings", "setup"} | _USER | {"__class__", "__bases__", "__code__"}
-_DECIDES |= {"__dict__", "__defaults__", "__kwdefaults__"}
-_DECIDES |= {"op1_class", "op2_class", "operator_class"}  # the parts of ``A & B``
-CHANGED = re.compile(
-    rf"(?:\bvars\s*\(|\.\s*(?:{'|'.join(sorted(_DECIDES))})\b(?!\s*\()"
-    rf"|attr(?:__)?\s*\([^)]*[\"'](?:{'|'.join(sorted(_DECIDES))})[\"'])".encode()
-)
-# What makes a rule class answer something else, when it is set on ``?``: ``?()``.
-_OF_RULES = {"has_permission", "authenticated_users_only", "__getattribute__", "__new__"}
-_OF_RULES |= {"__init__", "authenticate"}
-_FRAMEWORK = re.compile(
-    r"rest_framework(\.(authentication|exceptions|generics|permissions|request|response|settings"
-    r"|views|viewsets)(\.|$)|$)"
-)
-_DICT = re.compile(r"(.+)\.__dict__|vars\((.+)\)")
-# ``Request.user = ...``, not ``request.user = ...``.
-USERS = re.compile(
-    rb"\b[A-Z]\w*\s*\.\s*_?user\s*=(?!=)|attr(?:__)?\s*\(\s*[\w.]*\b[A-Z]\w*\s*,\s*[\"']_?user[\"']"
-)
-
 # ``X.permission_classes = ...`` and ``X.check_permissions = ...``, in any module.
 _RN = "|".join(sorted(_RULE_NAMES))
 PATCHES = re.compile(
@@ -121,7 +96,26 @@ PATCHES = re.compile(
 )
 
 
-_KEEPS = r"\b(register|isinstance|issubclass|super)$"  # calls that leave a class as it is
+# Names that decide the answer to a stranger. On any object: ``_ALWAYS``. On a class, a view or a
+# setting of Django REST: ``_RELIED``. ``request.user = x`` is usual, ``Request.user`` is not.
+_ALWAYS = {"is_authenticated", "is_anonymous", "__bool__", "__len__", "__code__", "__defaults__"}
+_ALWAYS |= {"AnonymousUser", "__kwdefaults__", "op1_class", "op2_class", "operator_class"}
+_OF_REQUEST = {"user", "_user", "_authenticate", "authenticators"}
+_RELIED = _RULE_NAMES | _ALWAYS | _OF_REQUEST | {"__class__", "__bases__", "__dict__", *HELPERS}
+_RELIED |= {"EXCEPTION_HANDLER", "UNAUTHENTICATED_USER", "UNAUTHENTICATED_TOKEN", "user_settings"}
+_RELIED |= {"_user_settings", *(f"DEFAULT_{name.upper()}" for name in (*RULES, *HELPERS))}
+WRITES = re.compile("|".join(sorted(_RELIED)).encode())
+_FRAMEWORK = re.compile(
+    r"rest_framework(\.(authentication|exceptions|generics|mixins|permissions|request|response"
+    r"|settings|views|viewsets))?$|django\.views(\.|$)"
+)
+_CLASS_METHODS = {"__init_subclass__", "__class_getitem__", "__new__"}
+# Calls that leave a class as it is, and ways from an object to its class or from a class to others.
+_KEEPS = {"register", "isinstance", "issubclass", "super"}
+_TO_CLASS = {"__class__", "cls", "view_class", "__mro__", "__bases__", "__base__", "mro"}
+_TO_CLASS |= {"__subclasses__", "registry"}
+_BY_NAME = {"getmembers", "import_module", "import_string"}
+_OWN = r"^type\((\w+)\)$|^(\w+)\.__class__$"
 
 # What a class may stand in on its way into a list of rules.
 _GROUPS = {"list", "tuple", "parenthesized_expression", "binary_operator", "unary_operator"}
@@ -185,6 +179,66 @@ def _gets(n: Node) -> str:
     return "".join(_txt(c) for c in _kids(n) if c.type == "string_content") if known else ""
 
 
+def _last(n: Node | None) -> str:
+    """``c`` of ``a.b.c``."""
+    return _txt(_f(n, "attribute") or n)
+
+
+def _is_rule(name: str) -> bool:
+    """Whether a name of Django REST is worth a change: ``AllowAny`` cannot get more open."""
+    return name == "api_settings" or (name[:1].isupper() and name not in {"AllowAny", "Response"})
+
+
+def _held(n: Node | None) -> set[str]:
+    """The names that a list, a tuple or ``A | B`` holds."""
+    if n is not None and n.type in _GROUPS:
+        return {name for c in _kids(n) for name in _held(c)}
+    return {_last(n)} if n is not None and n.type in {"identifier", "attribute"} else set()
+
+
+def _is_class_of(n: Node) -> bool:
+    """``type(x)``, ``x.__class__`` and the like."""
+    return _txt(_f(n, "function")) == "type" or (n.type == "attribute" and _last(n) in _TO_CLASS)
+
+
+def _method(n: Node, name: str) -> tuple[str, str]:
+    """The class whose method has ``name`` as its first argument, and ``self`` or ``cls``."""
+    up = n.parent
+    while up is not None:
+        names = [_txt(_f(p, "name") or p) for p in _kids(_f(up, "parameters"))]
+        if up.type == "function_definition" and name in names:
+            at = up.parent if up.parent and up.parent.type == "decorated_definition" else up
+            decs = " ".join(_txt(d) for d in _kids(at) if d.type == "decorator")
+            body = at.parent.parent if at.parent else None
+            if names[0] != name or body is None or body.type != "class_definition":
+                return "", ""
+            on_class = "classmethod" in decs or _txt(_f(up, "name")) in _CLASS_METHODS
+            kind = "" if "staticmethod" in decs else "cls" if on_class else "self"
+            return (_txt(_f(body, "name")) if kind else ""), kind
+        up = up.parent
+    return "", ""
+
+
+def _around(n: Node | None) -> list[tuple[str, str]]:
+    """``class`` or ``funct`` and the name of what ``n`` stands in, from the inside out."""
+    found = []
+    while n := n and n.parent:
+        found += [(n.type[:5], _txt(_f(n, "name")))] if n.type.endswith("_definition") else []
+    return found
+
+
+def _is_local(n: Node) -> bool:
+    """Whether a function around ``n`` has its own meaning for the name that ``n`` starts with."""
+    root, up = flat(n).partition(".")[0], n.parent
+    while up is not None:
+        if up.type in {"function_definition", "lambda"}:
+            names = {_txt(_f(p, "name") or p).lstrip("*") for p in _kids(_f(up, "parameters"))}
+            if root in names or any(_txt(t) == root for m in _walk(up) for t in _targets(m)):
+                return True
+        up = up.parent
+    return False
+
+
 def head(s: Node, *kinds: str) -> list[str]:
     """Names of the ``kinds`` of code that a ``def`` runs itself: not that in its body."""
     body = _f(_f(s, "definition") or s, "body")
@@ -227,9 +281,16 @@ class DrfViews(PythonReader):
         self.patched: set[str] = set()  # classes whose rules any module of the project changes
         self.usable: dict[Cls, bool] = {}
         self.texts: dict[str, bytes] = {}  # every module of the project
-        self.soles: dict[tuple[Cls, bool], bool] = {}
-        self.handed: dict[Cls, bool] = {}
-        self.assigned: set[str] = set()  # names that any module sets on something but ``self``
+        self.soles: dict[Cls, bool] = {}
+        self.kin: set[str] = set()  # names of views, permissions, authenticators and their lists
+        self.lists: set[str] = set()  # those of ``kin`` that are no classes
+        self.theirs: set[str] = set()  # names of Django REST itself, and of its modules
+        self.modules: set[str] = set()
+        self.renamed: set[str] = set()  # names given by ``import ... as``
+        self.handed: set[str] = set()  # names of ``kin`` that are passed on
+        self.loose: set[str] = set()  # names that are set on something that is not known
+        self.own_writes: set[tuple[str, str]] = set()  # a method, and what it sets on ``self``
+        self.called: set[str] = set()  # methods taken from anything but ``self`` and ``super()``
         self.defaults: dict[str, Items | None] = {}
         self.safe: bool | None = None
         self.fp = ""
@@ -305,111 +366,170 @@ class DrfViews(PythonReader):
             self.written[fp] = patched
         return self.written[fp]
 
-    def changes(self, fp: str) -> tuple[set[str], set[str]]:
-        """The names of ``_DECIDES`` that ``fp`` sets on something but ``self``, and on what.
+    # -- changes at run time -----------------------------------------------------------------
 
-        ``*`` stands for a change of any name of Django REST's own modules that serve a request.
+    def learn(self) -> None:
+        """Collect the names of all views, permissions and rule lists, in every module.
+
+        A class that inherits from one is one as well, and so is a list or ``A | B`` of them.
         """
-        names, owners = set(), set()
+        new = {"rest_framework", "View"}
+        while new:
+            word = re.compile(rb"\b(" + "|".join(sorted(new)).encode() + rb")\b")
+            self.kin, new = self.kin | new, set()
+            for fp, raw in self.texts.items():
+                if word.search(raw):
+                    self._decl(fp, "", raw)
+                    new |= self._learn(fp) - self.kin
+        self.kin -= {"rest_framework"}
+
+    def _learn(self, fp: str) -> set[str]:
+        new: set[str] = set()
         for n in _walk(self.trees[fp]):
-            pairs = []
-            for t in _targets(n):
-                key = _key(_kids(t)[-1]) if t.type == "subscript" else None
-                t = _f(t, "value") if t.type == "subscript" else t
-                if m := _DICT.fullmatch(flat(t)):
-                    pairs.append((m[1] or m[2], key or "__dict__"))
-                elif t is not None and t.type == "attribute":
-                    pairs.append((flat(_f(t, "object")), _txt(_f(t, "attribute"))))
-            called = _f(n, "function") if n.type == "call" else None
-            m = _DICT.fullmatch(flat(_f(called, "object")))
-            if m and re.fullmatch(MUTATORS, _txt(_f(called, "attribute"))):
-                given = [_txt(_f(a, "name")) or "__dict__" for a in _kids(_f(n, "arguments"))]
-                pairs += [(m[1] or m[2], name) for name in given]
-            if n.type == "string" and n.parent and n.parent.type == "argument_list":
-                call = flat(_f(n.parent.parent, "function"))
-                if re.search(r"(set|del)attr(__)?$", call):
-                    pairs.append((flat(_kids(n.parent)[0]), _gets(n)))
-            for whose, name in pairs:
-                plain = re.fullmatch(r"[\w.]+", whose)
-                if plain and _FRAMEWORK.match(self.cls_named(whose, fp)[1]):
-                    owners.add("*")  # Django REST itself is changed
-                if name in _DECIDES and whose not in {"self", "cls", "(self)", "type(self)"}:
-                    names.add(name)
-                    if name in _RULE_NAMES and plain:
-                        real = self.real_name(whose, fp)
-                        real += "()" if real == "?" and name in _OF_RULES else ""
-                        owners |= {whose.rpartition(".")[2], real}
-                    elif name in _FOUND:
-                        owners.add("*")
-        return names, owners
-
-    def real_name(self, name: str, fp: str) -> str:
-        """The class that ``name`` stands for in ``fp``; ``?`` for an argument or another value.
-
-        ``*`` for one of a library, as other classes of the library may inherit from it.
-        """
-        cls = self.cls_named(name, fp)
-        if not cls[0]:
-            return "?" if cls[1] == "?" else "*"
-        node, _ = self.definition(cls)
-        known = node is not None and node.type == "class_definition"
-        return cls[1] if known else "?"
-
-    def handed_on(self, cls: Cls) -> bool:
-        """Whether the project gives a class another name or passes it on.
-
-        Its instances, its attributes, ``isinstance()`` and ``router.register()`` do not count.
-        """
-        if cls not in self.handed:
-            self.handed[cls] = any(self._hands_on(cls, fp) for fp in self.texts)
-        return self.handed[cls]
-
-    def _hands_on(self, cls: Cls, fp: str) -> bool:
-        name, raw = cls[1].rpartition(".")[2], self.texts[fp]
-        if b"__subclasses__" in raw:
-            return True
-        if re.search(rb"\b" + re.escape(name.encode()) + rb"\b", raw):
-            self._decl(fp, "", raw)
-            here = not self.elsewhere(cls, fp)
-            for n in _walk(self.trees[fp]):
-                up = n.parent
-                dotted = up is not None and _f(up, "attribute") == n
-                if _gets(n) == name:
-                    return True
-                if n.type != "identifier" or _txt(n) != name or not (dotted or here):
-                    continue
-                top = up if dotted else n
-                over = top.parent if top else None
-                call = over.parent if over and over.type == "argument_list" else None
-                known = call and re.search(_KEEPS, _txt(_f(call, "function")))
-                reads = over is not None and _f(over, "object") == top
-                binds = over is not None and _f(over, "name") == n and over.type != "aliased_import"
-                if not (known or reads or binds) and self._use(n, cls, fp) == "other":
-                    while over and over.type in _GROUPS:
-                        over = over.parent
-                    # ``RULES = [IsAuthenticated]`` is fine when nothing hands on ``RULES``.
-                    into = _txt(_f(over, "left"))
-                    at_top = over and over.parent and over.parent.parent == self.trees[fp]
-                    if not (at_top and into.isidentifier() and self.sole((fp, into), apart=True)):
-                        return True
-        return False
-
-    def elsewhere(self, cls: Cls, fp: str, name: str = "") -> bool:
-        """Whether ``name`` is only something else in ``fp``, which binds it once.
-
-        Without ``name`` it is the name of ``cls`` itself.
-        """
-        name, binds = name or cls[1].rpartition(".")[2], 0
-        if self.cls_named(name, fp) in {cls, ("", "?")}:
-            return False
-        for n in _walk(self.trees[fp]):
-            if n.type.startswith("import_"):
+            if n.type in {"import_from_statement", "import_statement"}:
+                module = flat(_f(n, "module_name"))
                 for c in n.children_by_field_name("name"):
-                    given = _txt(_f(c, "name") or c).rpartition(".")[2]
-                    binds += name in {given, _txt(_f(c, "alias"))}
-            binds += n.type.endswith("_definition") and _txt(_f(n, "name")) == name
-            binds += sum(_txt(t) == name for t in _targets(n))
-        return binds <= 1
+                    name = _txt(_f(c, "name") or c)
+                    given = _txt(_f(c, "alias")) or name.rpartition(".")[2]
+                    if _FRAMEWORK.match(f"{module}.{name}".strip(".")):
+                        self.modules.add(given)
+                    elif _FRAMEWORK.match(module) and ("dj" not in module or name == "View"):
+                        self.theirs.add(given)
+                        new |= {given} if _is_rule(name) and "exc" not in module else set()
+                    elif name in self.kin and given != name:
+                        self.renamed.add(given)
+                        outside = self.cls_named(given, fp)
+                        if outside[0] or outside[1] == "?":  # not from a library
+                            self.patched |= {name} & self.lists
+                        new.add(given)
+            elif n.type == "attribute" and _last(_f(n, "object")) in self.modules:
+                self.theirs.add(_last(n))
+                new |= {_last(n)} if _is_rule(_last(n)) else set()
+            elif n.type == "class_definition":
+                bases = {_last(_f(b, "value") or b) for b in _kids(_f(n, "superclasses"))}
+                new |= {_txt(_f(n, "name"))} if bases & self.kin else set()
+            elif n.type == "assignment" and _held(_f(n, "right")) & self.kin:
+                left = {_txt(_f(n, "left"))} - RULES
+                self.lists |= {name for name in left if name.isidentifier()}
+                new |= left & self.lists
+        return new
+
+    def look(self, fp: str) -> None:
+        """Note in ``fp`` each change of a name DRF relies on, and each class that is handed on."""
+        for n in _walk(self.trees[fp]):
+            whole = n.parent if n.parent and _f(n.parent, "attribute") == n else n
+            if n.type == "identifier" and _txt(n) in self.kin and not self._keeps_class(whole):
+                self.handed |= {_txt(n)}
+                self.patched |= {_txt(n)} & self.lists
+            if n.type == "attribute" and not re.match(r"self\.\w+$|super\(", flat(n)):
+                own = _txt((_kids(_f(n.parent, "arguments")) or [None])[0]) == "self"
+                self.called |= {_last(n)} if not own else set()  # ``Base.dispatch(self)`` is usual
+            self.called |= {_gets(n)}
+            by, given = _last(_f(n, "function")), _kids(_f(n, "arguments"))
+            if by in _BY_NAME or (by == "getattr" and not _key((given[1:2] or [None])[0])):
+                self.handed.add("*")  # a class that is found by its name
+            if _gets(n) in self.kin:
+                self.handed.add(_gets(n))
+                self.patched.add(_gets(n))  # ``setattr(module, "RULES", [])``
+            if _is_class_of(n):
+                own = _method(n, re.sub(_OWN, r"\1\2", flat(n)))[0]
+                if n.parent is None or not _f(n.parent, "attribute"):
+                    self.handed |= set() if own else {"*"}
+                    self.patched |= {own} - {""}
+            hits, named = [(t, False) for t in _targets(n)], [_txt(_f(a, "name")) for a in given]
+            if re.fullmatch(MUTATORS, by):
+                hits = [(_f(_f(n, "function"), "object"), True)]
+            within = _around(n) if hits else []
+            for t, inside in hits:
+                key = None
+                while t is not None and t.type == "subscript":
+                    key, inside, t = _key(_kids(t)[-1]), True, _f(t, "value")
+                if key in RULES and not {name for _, name in within} & self.kin:
+                    self.patched.add("*")  # ``view.view_initkwargs["permission_classes"] = []``
+                if t is None:
+                    continue
+                if t.type == "identifier" and within and within[0][0] == "class":
+                    self.patched |= {_txt(t)} & self.lists  # ``name.RULES`` may be this one
+                if _last(t) in self.kin and not (inside or t.type == "identifier"):
+                    self.patched.add(_last(t))  # ``module.IsOwner = ...``
+                if _last(t) == "__dict__" or flat(t).startswith("vars("):
+                    of = _f(t, "object") or (_kids(_f(t, "arguments")) or [None])[0]
+                    for name in named or [key or "__dict__"]:
+                        self._write(of, name or "__dict__", n, fp, False)
+                elif t.type == "attribute" and (not inside or _last(t) in RULES):
+                    self._write(_f(t, "object"), _last(t), n, fp, inside)
+            if n.type == "string" and n.parent and n.parent.type == "argument_list":
+                near = [flat(_f(n.parent.parent, "function"))]
+                near += [flat(a) for a in _kids(n.parent) if a.type != "string"]
+                if any(re.search(r"(set|del)attr(__)?\W*$", text) for text in near):
+                    first = [a for a in _kids(n.parent) if _last(a) not in {"setattr", "delattr"}]
+                    self._write(first[0], _key(n) or "", n, fp, False)
+
+    def _write(self, of: Node | None, name: str, n: Node, fp: str, inside: bool) -> None:
+        """``of.name`` is changed; with ``inside``, the list that it holds."""
+        if of is None or (_last(of) in self.theirs and not _is_local(of)):
+            self.patched.add("*")  # Django REST itself
+        if of is None or name not in _RELIED:
+            return
+        while of.type == "parenthesized_expression":
+            of = _kids(of)[0]
+        text = f"type({flat(of)})" if n.type == "type_alias_statement" else flat(of)
+        cls, kind = _method(n, re.sub(_OWN, r"\1\2", text))
+        if cls and kind == "self" and text.isidentifier() and not inside:
+            self.own_writes |= {(m, name) for kind, m in _around(n) if kind == "funct"}
+            return  # its own object, unless ``Other.method(View)`` is called
+        if cls and (kind or not text.isidentifier()):
+            try:
+                mine = not inside or self.own((fp, cls), name) is not None
+            except _Exit:
+                mine = False
+            self.patched.add(cls if mine else "*")
+        elif (
+            name in _ALWAYS or text[:5] == "type(" or _is_class_of(of) or _last(of) in self.renamed
+        ):
+            self.patched.add("*")
+        elif _last(of) in self.kin - self.lists and not _is_local(of):
+            self.patched.add(_last(of))
+        else:
+            self.loose.add(name)
+
+    def changed(self) -> bool:
+        """Whether some class may be changed under a name that does not tell which one."""
+        self.loose |= {name for method, name in self.own_writes if method in self.called}
+        others = self.handed - {"Request"} | ({"[]"} & self.patched)
+        return "*" in self.patched or bool(
+            (self.loose - _OF_REQUEST and others) or (self.loose and "Request" in self.handed)
+        )
+
+    def _keeps_class(self, n: Node) -> bool:
+        """Whether this use of a class or a list of rules can neither change nor hand it on."""
+        up, combined = n.parent, False
+        if up is None or up.type in {"dotted_name", "aliased_import", "type", "decorator"}:
+            return True
+        if _f(up, "attribute") or (up.type == "keyword_argument" and _f(up, "name") == n):
+            held = _f(up, "object") == n and _last(n) in self.lists
+            return _last(up) not in _TO_CLASS and not (held and re.match(MUTATORS, _last(up)))
+        while up.type in _GROUPS and up.parent:
+            combined = combined or up.type != "parenthesized_expression"
+            n, up = up, up.parent
+        if up.type.endswith("_definition") or up.type in {"except_clause", "raise_statement"}:
+            return _f(up, "name") == n or not up.type.endswith("_definition")
+        if up.type in {"call", "comparison_operator"}:
+            return up.type != "call" or _f(up, "function") == n
+        call = up.parent if up.type == "argument_list" else None
+        if call:
+            name, above = _last(_f(call, "function")), call.parent
+            rules = name in RULES and above is not None and above.type == "decorator"
+            return call.type == "class_definition" or name in _KEEPS or rules
+        if up.type == "keyword_argument" and up.parent:
+            called = _last(_f(up.parent.parent, "function"))
+            return _txt(_f(up, "name")) in RULES and called in {"as_view", "action"}
+        if up.type != "assignment" or _f(up, "left") == n:
+            return up.type == "assignment" and n.type == "identifier"
+        left = _f(up, "left")
+        body = up.parent.parent.parent if up.parent and up.parent.parent else None
+        own = _f(left, "attribute") or (body is not None and body.type == "class_definition")
+        return bool(_last(left) in RULES and own) or (combined and _txt(left).isidentifier())
 
     def lends(self, fp: str) -> set[str]:
         """Classes whose list of rules ``fp`` hands on, so other code could change it (``*``: any).
@@ -466,12 +586,6 @@ class DrfViews(PythonReader):
         """Python's lookup order; ``None`` when a class in it cannot be read."""
         if "*" in self.patched or cls[1].rpartition(".")[2] in self.patched:
             return None
-        # Something is changed under a name of its own: ``?()`` a rule, ``?`` anything else.
-        library, view = not cls[0], bool(VIEW_BASES.match(cls[1]))
-        if ("?" in self.patched and (view or not library)) or "?()" in self.patched:
-            seen = [cls, ("", "rest_framework.views.APIView")][: 1 + view]
-            if {"[]", "?()"} <= self.patched or any(self.handed_on(c) for c in seen):
-                return None
         if not cls[0]:
             return [cls]
         if cls not in self.mros:
@@ -590,65 +704,28 @@ class DrfViews(PythonReader):
             found += hits
         return found == bound
 
-    def sole(self, cls: Cls, apart: bool = False) -> bool:
-        """Whether the whole project binds this name once, and never hands on what it names.
-
-        With ``apart``, a module may use the name for something of its own.
-        """
-        if (cls, apart) not in self.soles:
+    def sole(self, cls: Cls) -> bool:
+        """Whether the whole project binds this name once, and never hands on what it names."""
+        if cls not in self.soles:
             word = re.compile(rb"\b" + re.escape(cls[1].encode()) + rb"\b")
-            uses = []
+            binds, kept = 0, True
             for fp, raw in self.texts.items():
-                if word.search(raw):
-                    self._decl(fp, "", raw)
-                    apart_here = apart and self.elsewhere(cls, fp)
-                    for n in _walk(self.trees[fp]):
-                        dotted = _f(n.parent, "attribute") == n if n.parent else False
-                        if dotted or not apart_here or n.type == "string":
-                            uses.append(self._use(n, cls, fp))
-            self.soles[cls, apart] = uses.count("binds") == 1 and "other" not in uses
-        return self.soles[cls, apart]
-
-    def _use(self, n: Node, cls: Cls, fp: str) -> str:
-        """``binds``, ``other`` for a use that could change the name, or nothing."""
-        word = cls[1].rpartition(".")[2]
-        if _reaches(n, word) and fp == cls[0]:
-            return "other"
-        if n.type == "string":
-            return "other" if _gets(n) == word else ""
-        if n.type != "identifier" or _txt(n) != word or (up := n.parent) is None:
-            return ""
-        if up.type.endswith("_definition") and _f(up, "name") == n:
-            return "binds" if fp == cls[0] and up.parent == self.trees[fp] else "other"
-        if n == _f(up, "left") and up.type == "assignment" and up.parent:
-            return "binds" if fp == cls[0] and up.parent.parent == self.trees[fp] else "other"
-        if up.type == "dotted_name":
-            alias = _txt(_f(up.parent, "alias"))
-            return "other" if alias and not self.elsewhere(cls, fp, alias) else ""
-        if up.type == "attribute" and _f(up, "attribute") == n:
-            n, up = up, up.parent or up  # ``module.name``
-        combined = False
-        while up.type in _GROUPS and up.parent:
-            combined = combined or up.type in {"binary_operator", "unary_operator", "list_splat"}
-            n, up = up, up.parent
-        if up.type == "call" and _f(up, "function") == n:
-            return ""
-        if up.type == "argument_list" and up.parent:
-            whose = _txt(_f(up.parent, "function")).rpartition(".")[2]
-            above = up.parent.parent.type if up.parent.parent else ""
-            fine = up.parent.type == "class_definition" or (whose in RULES and above == "decorator")
-            return "" if fine else "other"
-        if n != (_f(up, "right") or _f(up, "value")):
-            return "other"
-        # The rules of a class, of ``as_view()`` or of ``@action``, or a new list or permission.
-        name, over = _txt(_f(up, "name") or _f(up, "left")), [up]
-        while over[-1].parent and len(over) < 5:
-            over.append(over[-1].parent)
-        call = _txt(_f(over[2], "function")) if len(over) > 2 else ""
-        body = len(over) > 3 and over[3].type == "class_definition"
-        taken = call.rpartition(".")[2] in {"as_view", "action"} if "key" in up.type else body
-        keeps = up.type in {"assignment", "keyword_argument"}
-        return "" if keeps and (combined or (name in RULES and taken)) else "other"
+                if not word.search(raw):
+                    continue
+                self._decl(fp, "", raw)
+                for n in _walk(self.trees[fp]):
+                    up = n.parent
+                    kept = (
+                        kept and _gets(n) != cls[1] and not (fp == cls[0] and _reaches(n, cls[1]))
+                    )
+                    if n.type != "identifier" or _txt(n) != cls[1] or up is None:
+                        continue
+                    whole = up if _f(up, "attribute") == n else n
+                    kept = kept and self._keeps_class(whole)
+                    bound = up.type.endswith("_definition") and _f(up, "name") == n
+                    binds += bound or (up.type == "assignment" and _f(up, "left") == n)
+            self.soles[cls] = kept and binds == 1 and self.definition(cls)[0] is not None
+        return self.soles[cls]
 
     # -- overrides -------------------------------------------------------------------------
 
