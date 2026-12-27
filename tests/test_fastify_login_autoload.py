@@ -1148,7 +1148,7 @@ module.exports = app
     "autoload escaped default import": {
         "app.mjs": FOLDER,
         "routes/a.mjs": SIDE,
-        "evil.mjs": f'import {{ "\\u0064efault" as side }} from \'./routes/a.mjs\'\nside{ADDS}',
+        "evil.mjs": f"import {{ \"\\u0064efault\" as side }} from './routes/a.mjs'\nside{ADDS}",
     },
 }
 

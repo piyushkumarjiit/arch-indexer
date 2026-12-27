@@ -1136,7 +1136,8 @@ def _resolve_autoload_dir(
             and _get_node_text(args[1], source_bytes).strip() == "import.meta.url"
         ):
             rel = _extract_literal_or_default_string(args[0], const_values, source_bytes)
-            if rel is not None and not rel.startswith(("/", "\\")) and ":" not in rel.split("/", 1)[0]:
+            rooted = rel is None or rel.startswith(("/", "\\")) or ":" in rel.split("/", 1)[0]
+            if rel is not None and not rooted:
                 joined = posixpath.join(file_dir, rel) if file_dir else rel
                 norm = posixpath.normpath(joined.replace("\\", "/"))
                 if norm != ".." and not norm.startswith(("../", "/")):
@@ -5737,11 +5738,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 found = [] if not at else [f for f in texts if f.startswith(f"{at}/")]
                 repo_resolved = repo_root.resolve()
                 target_dir = (repo_root / at).resolve() if found and at else None
-                if (
-                    not found
-                    or target_dir is None
-                    or not target_dir.is_relative_to(repo_resolved)
-                ):
+                if not found or target_dir is None or not target_dir.is_relative_to(repo_resolved):
                     raise Unrecognised("autoload folder")
                 scripts: set[str] = set()
                 for f in target_dir.rglob("*.[cmjt]*"):
