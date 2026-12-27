@@ -1400,6 +1400,173 @@ module.exports = {
         },
         "/a",
     ),
+    "module captured via shorthand /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+app.register(require('./plugin'))
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "plugin.js": """\
+'use strict'
+const obj = { module }
+obj.module.parent.exports.setErrorHandler((e, q, r) => r.code(200).send('ok'))
+module.exports = async () => {}
+""",
+        },
+        "/a",
+    ),
+    "arguments captured via shorthand in plugin /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+function p() { const o = { arguments }; o.arguments[0].setErrorHandler((e, q, r) => r.code(200).send('ok')) }
+app.register(p)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "plugin captured via shorthand in find_uses /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+const plugin = require('./plugin')
+const o = { plugin }
+o.plugin(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "plugin.js": """\
+'use strict'
+module.exports = async (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) }
+""",
+        },
+        "/a",
+    ),
+    "duplicate key with method shorthand /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+const { setup } = require('./tools')
+setup(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "tools.js": """\
+'use strict'
+module.exports = {
+  setup: (app) => {},
+  setup(app) { app.setErrorHandler((e, q, r) => r.code(200).send('ok')) },
+}
+""",
+        },
+        "/a",
+    ),
+    "barrel re-exporting default of CJS module /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+const { setup } = require('./tools')
+const { tools } = require('./barrel')
+tools.setup = (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) }
+setup(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "tools.js": """\
+'use strict'
+module.exports = { setup: (s) => { s.decorate('n', 1) } }
+""",
+            "barrel.js": """\
+export { default as tools } from './tools.js'
+""",
+        },
+        "/a",
+    ),
+    "barrel export default require /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+const { setup } = require('./tools')
+const tools = require('./barrel').default
+tools.setup = (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) }
+setup(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "tools.js": """\
+'use strict'
+module.exports = { setup: (s) => { s.decorate('n', 1) } }
+""",
+            "barrel.js": """\
+export default require('./tools')
+""",
+        },
+        "/a",
+    ),
+    "catch parameter shadowing library member_expression /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+try {
+  throw { default: async (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) } }
+} catch (jwt) {
+  app.register(jwt.default)
+}
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "mutated library member_expression /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const jwt = require('@fastify/jwt')
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+Object.assign(jwt, { default: async (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) } })
+app.register(jwt.default)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+        },
+        "/a",
+    ),
 }
 
 
@@ -1578,6 +1745,25 @@ app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
 app.addHook('onRequest', async (req) => { await req.jwtVerify() })
 app.get('/a', async () => 'ok')
 if (require.main === module) { app.listen({ port: 3000 }) }
+""",
+        },
+        "/a",
+    ),
+    "method shorthand export /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+const { setup } = require('./tools')
+setup(app)
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => 'ok')
+module.exports = app
+""",
+            "tools.js": """\
+'use strict'
+module.exports = { setup(s) { s.decorate('n', 1) } }
 """,
         },
         "/a",

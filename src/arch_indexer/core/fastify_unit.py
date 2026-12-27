@@ -61,8 +61,8 @@ _PARTS = {"config", "httpErrors"}  # only a part of these may be read, never the
 # What the hook shapes read from a request or reply: the unit may not put its own there.
 _SHAPED = {"jwtVerify", "log", "code", "status", "send"}
 _CHANGES = {"update_expression", "unary_expression", "pair_pattern", "array_pattern"}
-_NAMING = {"identifier", "string", "call_expression"}
 _NAMED = {"identifier", "shorthand_property_identifier"}
+_NAMING = _NAMED | {"string", "call_expression"}
 _BOUND = _NAMED | {"shorthand_property_identifier_pattern"}
 # Where a name is read, or declared as an import or a parameter.
 _READS = _FN | _IMPORTS | _WRAPPERS | _ACTS - {"update_expression"}
@@ -129,7 +129,7 @@ def odd_load(n: Node) -> bool:
         by = up.parent if up and up.type == "arguments" else up
         loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
         return loaded and name in {"module", "node:module"}
-    if n.type not in {"identifier", "import", "property_identifier"} or up is None:
+    if n.type not in _NAMED | {"import", "property_identifier"} or up is None:
         return False
     if up.type == "call_expression" and _f(up, "function") == n and name in _LOADS:
         return text((args(up) or [n])[0]) is None
@@ -279,7 +279,10 @@ def export(root: Node, name: str) -> Node | None:
             if name == (sets[2] or "default"):
                 found.append(value)
             elif not sets[2] and value and value.type == "object" and plain_keys(value):
-                fields = {_txt(_f(c, "key") or c): _f(c, "value") or c for c in _kids(value)}
+                fields = {
+                    _txt(_f(c, "key") or _f(c, "name") or c): _f(c, "value") or c
+                    for c in _kids(value)
+                }
                 found += [fields[name]] if name in fields else []
         elif n.type == "export_statement" and any(c.type == "default" for c in n.children):
             found += [_f(n, "value") or decl] if name == "default" else []
@@ -301,12 +304,15 @@ def literal(n: Node | None) -> bool:
 
 def plain_keys(obj: Node) -> bool:
     """Whether an object literal names all its keys, and Fastify reads none of them as a getter."""
+    seen: set[str] = set()
     for c in _kids(obj):
         key = _f(c, "key") or _f(c, "name") or c
+        name = _txt(key)
         odd = key.type not in _KEYS or b"\\" in (key.text or b"")
-        odd = odd or _txt(key) in {"getter", "setter", "__proto__"}
-        if odd or any(x.type in {"get", "set"} for x in c.children):
+        odd = odd or name in {"getter", "setter", "__proto__"} or name in seen
+        if odd or any(x.type in {"get", "set", "*"} for x in c.children):
             return False
+        seen.add(name)
     return True
 
 
@@ -479,7 +485,7 @@ class FastifyUnit:
             named = n.type in _BOUND and _txt(n) == name
             if n.type == "variable_declarator" and _txt(_f(n, "name")) == name and n != own:
                 raise Unrecognised(f"{name} has two values")
-            if n.type == "identifier" and _txt(n) == "arguments":
+            if n.type in _NAMED and _txt(n) == "arguments":
                 raise Unrecognised("arguments")
             if n.type == "this" and n.parent.type != "required_parameter":
                 named = around(n, _FN - {"arrow_function"}).type != "method_definition"
@@ -596,6 +602,8 @@ class FastifyUnit:
             return self.stands_for((args(n) or [None])[0], rel, depth + 1)
         made = self.names(name, rel) if n.type != "identifier" or stable(n) else None
         if made is not None and made.kind == "library":
+            if not (n.type == "identifier" or loads(n)):
+                raise Unrecognised(f"library {name[:60]}")
             short = re.sub(r"^(@fastify/|fastify-)", "", made.symbol or "")
             if short == made.symbol and short[0] != "@":
                 raise Unrecognised(f"library {short}")  # a package of the project, or no plugin
@@ -628,7 +636,18 @@ class FastifyUnit:
                     while by.type in _WRAPPERS:
                         by = by.parent
                 named = {c.type for c in _kids(_kids(by)[0])} if by.type in _LOADERS else set()
-                kept = named == {"named_imports"} or by.type == "export_statement"
+                reexport = (
+                    by.type == "export_statement"
+                    and _f(by, "source") == s
+                    and any(c.type == "export_clause" for c in _kids(by))
+                    and all(
+                        _txt(_f(spec, "name")) != "default"
+                        for clause in _kids(by)
+                        if clause.type == "export_clause"
+                        for spec in _kids(clause)
+                    )
+                )
+                kept = named == {"named_imports"} or reexport
                 if named == {"identifier"}:  # a default import that only types use
                     kept = all(
                         x.parent.type in {"import_clause", "type_query"}
@@ -674,7 +693,7 @@ class FastifyUnit:
                 elif n.type == "call_expression" and _txt(_f(n, "function")) in _LOADS and args(n):
                     name = "" if _f(up, "name") else f"require:{_txt(args(n)[0])}"
                 elif (
-                    n.type != "identifier"
+                    n.type not in _NAMED
                     or name not in near
                     or up.type == "export_statement"
                     or _f(up, "name") == n
@@ -684,7 +703,7 @@ class FastifyUnit:
                 made = self.names(name, f) if name else None
                 if made is None or made.file_path != rel:
                     continue
-                if f == rel and name != own and n.type == "identifier":
+                if f == rel and name != own and n.type in _NAMED:
                     continue
                 sym = made.symbol or "default"
                 if sym not in apart:
@@ -729,7 +748,7 @@ class FastifyUnit:
                 or not plain_params(cb)
                 or (kind != "onClose" and bool(params(cb)))
                 or any(
-                    x.type == "this" or (x.type == "identifier" and _txt(x) == "arguments")
+                    x.type == "this" or (x.type in _NAMED and _txt(x) == "arguments")
                     for x in _walk(cb)
                 )
             ):
