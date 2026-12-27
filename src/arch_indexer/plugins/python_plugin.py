@@ -2397,8 +2397,12 @@ class _Resolver:
                 if any(re.search(rb"(?m)^" + name + rb"\s*=(?!=)", raw) for name in patched):
                     drf.patched.add("*")  # a second name, of who knows which class
                 drf.patched |= {name.decode() for name in patched}
+                if patched:
+                    drf._decl(module, "", raw)
+                    others = {name.decode() for name in patched} - {"self", "cls"}
+                    drf.patched |= {drf.real_name(name, module) for name in others}
                 drf.assigned |= {name.decode() for name in ASSIGNED.findall(raw)}
-                if CHANGED.search(raw):
+                if b"rest_framework" in raw or CHANGED.search(raw):
                     drf._decl(module, "", raw)
                     names, owners = drf.changes(module)
                     drf.assigned |= names

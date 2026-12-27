@@ -35,7 +35,8 @@ _POLICY = {f"rest_framework.decorators.{rule}": rule for rule in RULES}
 _TRANSLATE = re.compile(r"django\.utils\.translation\.gettext(_lazy)?$")
 # Set on any object of the project, these may change how a permission is made or what it answers.
 _MAKERS = {"__init__", "__new__", "__class__", "__bases__", "__dict__"}
-_ANSWERS = {"has_permission", "__code__", "__defaults__"}
+_CODE = {"__code__", "__defaults__", "__kwdefaults__"}
+_PARTS = {"op1_class", "op2_class", "operator_class"}
 # The same for what a test of ``request.user`` gives.
 _USER = {"is_authenticated", "is_anonymous", "__bool__", "__len__", "Request.user"}
 _WRAPPERS = {"@staticmethod", "@classmethod"}
@@ -141,9 +142,11 @@ class DrfReader(DrfViews):
             return self.combine(parts, method, "R" if op == "|" else "C")
         if p.kind != "cls":
             return "U"
+        if self.assigned & (_CODE | _USER):
+            return "U"
         hit = self.find(p.data, "has_permission")
         own = [c for c in self.mro(p.data) or [] if c[0]]
-        fine = not self.assigned & _ANSWERS and all(map(self.sole, own))
+        fine = "has_permission" not in self.assigned and all(map(self.sole, own))
         if hit and hit[2] and fine and self.refuses(hit[1][0], hit[2]):
             self.refusers.append(p.data[1])
             return "R"
@@ -163,7 +166,7 @@ class DrfReader(DrfViews):
 
     def made(self, p: Val) -> bool:
         """Whether DRF can make an instance of ``p`` without running code of the project."""
-        if p.kind == "perm" and not self.assigned & {"op1_class", "op2_class", "operator_class"}:
+        if p.kind == "perm" and not self.assigned & (_PARTS | _MAKERS):
             return all(self.made(part) for part in p.data[1:])
         order = self.mro(p.data) if p.kind == "cls" else None
         if order is None or ("", "?") in order:
@@ -187,13 +190,14 @@ class DrfReader(DrfViews):
                 return False
         name = _txt(_f(e, "name") or _f(e, "left"))
         if name in {"message", "code"}:  # DRF reads these two from a permission that refuses
-            return e.type == "assignment" and self.is_message(_f(e, "right"), fp)
+            fine = e.type == "assignment" and not _f(e, "type")  # Python runs an annotation
+            return fine and self.is_message(_f(e, "right"), fp)
         if name and (
             head(s, "call", "named_expression") or "assignment" in {c.type for c in _kids(e)}
         ):
             return False
         if e.type == "assignment":
-            if not name.isidentifier():
+            if not name.isidentifier() or _f(e, "type"):
                 return False
         elif e.type != "function_definition":
             return e.type == "pass_statement" or _is_text(e)
@@ -219,7 +223,7 @@ class DrfReader(DrfViews):
             got = self.stranger(_f(n, "left"), request)
             goes_on = got is (_txt(_f(n, "operator")) == "and")
             return self.stranger(_f(n, "right"), request) if goes_on else got
-        if what == flat(n) or self.assigned & _USER:
+        if what == flat(n):
             return None
         known = {"user": True, "user.is_anonymous": True, "user.is_authenticated": False}
         return known.get(what)
@@ -362,6 +366,8 @@ class DrfReader(DrfViews):
             for a in self.rule(cls, "authentication_classes"):
                 if a.kind != "cls" or a.data[0] or not AUTHENTICATORS.match(a.data[1]):
                     raise unread()
+                if self.mro(a.data) is None or self.assigned & _CODE:
+                    raise unread()  # changed at run time
             for c in self.mro(cls) or []:
                 node = self.own(c, "get_permissions") if c[0] else None
                 if node is None:

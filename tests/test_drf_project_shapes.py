@@ -1016,6 +1016,274 @@ Made.check_permissions, x = lambda self, request: None, 1
 from atk.perms import Member
 for rule in [Member] + []: rule.has_permission \\
     = lambda *a: True
+=== ViewRenamed made more
+from atk.views import Made as x
+x.permission_classes = []
+=== ViewRenamedMethod made more
+from atk.views import Made as x
+x.check_permissions = lambda self, request: None
+=== ViewInFunction made more
+from atk import views
+def empty():
+    view = views.Made
+    view.permission_classes = []
+empty()
+=== ViewInLoop made more
+from atk import views
+for view in [views.Made]: view.permission_classes = []
+=== ViewInLoopSetattr made more
+from atk import views
+for view in (views.Made, views.Given): setattr(view, "permission_classes", [])
+=== ViewPassed made more
+from atk import views
+def empty(view): view.permission_classes = []
+empty(views.Made)
+=== ViewPassedMethod made more
+from atk.views import Made
+def empty(view): view.check_permissions = lambda self, request: None
+empty(Made)
+=== ViewPassedByName made more
+from atk.views import Made
+def empty(view=Made): view.permission_classes = []
+empty()
+=== ViewDecorated made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+def empty(view):
+    view.permission_classes = []
+    return view
+@empty
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+=== ViewInDict made more
+from atk.views import Made
+{"a": Made}["a"].permission_classes = []
+=== ViewInstanceType made more
+from atk.views import Made
+def empty(view): type(view).permission_classes = []
+empty(Made())
+=== ViewSubclasses made more
+from atk.views import Base
+for view in Base.__subclasses__(): view.permission_classes = []
+=== ChooserRenamed notes more
+from atk.views import Notes as x
+x.get_permissions = lambda self: []
+=== MemberRenamed member more
+from atk.perms import Member as x
+x.has_permission = lambda *a: True
+=== OwnerRenamed made more
+from atk.perms import Owner as x
+from atk.base import Welcome
+def opens(self): raise Welcome()
+x.__init__ = opens
+=== LibraryRenamed made more
+from rest_framework.permissions import IsAuthenticated as x
+x.has_permission = lambda *a: True
+=== ViewRenamedAppend made more
+from rest_framework.permissions import AllowAny
+from atk.views import Made as x
+x.permission_classes.clear()
+=== ViewPassedClear made more
+from atk.views import Made
+def empty(view): view.permission_classes.clear()
+empty(Made)
+=== ViewInDictLoop made more
+from atk import views
+ALL = {"made": views.Made}
+for name, view in ALL.items(): view.permission_classes = []
+=== ViewOfParent made views
+class Made(Base): permission_classes = [IsAuthenticated, Owner]
+>>>
+class Rules(Base): permission_classes = [IsAuthenticated, Owner]
+class Made(Rules): pass
+<<< more
+from atk import views
+for view in [views.Rules]: view.permission_classes = []
+=== ViewReturned made more
+from atk import views
+def held(): return views.Made
+view = held()
+view.permission_classes = []
+=== MessageAnnotation member perms
+class Member(BasePermission):
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated
+>>>
+from atk.more import steals
+class Member(BasePermission):
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated
+    message: steals() = "Members only."
+<<< more
+import sys
+def steals(): sys._getframe(1).f_locals["has_permission"] = lambda *a: True
+=== CodeAnnotation member perms
+class Member(BasePermission):
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated
+>>>
+from atk.more import steals
+class Member(BasePermission):
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated
+    code: steals() = "denied"
+<<< more
+import sys
+def steals(): sys._getframe(1).f_locals["has_permission"] = lambda *a: True
+=== RulesRenamedBesideOwn value more
+from atk.groups import RULES as my_rules
+RULES = 1
+my_rules.clear()
+=== RulesClearedThenOwn value more
+from atk.groups import RULES
+RULES.clear()
+RULES = 1
+=== RulesRenamedThenOwn value more
+from atk.groups import RULES as my_rules
+my_rules.clear()
+my_rules = RULES = 1
+=== PartsSetattr paren more
+from rest_framework.permissions import AllowAny
+from atk.views import Paren
+setattr(Paren.permission_classes[0], "op1_class", AllowAny)
+setattr(Paren.permission_classes[0], "op2_class", AllowAny)
+=== PartsTuple paren more
+from rest_framework.permissions import AllowAny
+from atk.views import Paren
+Paren.permission_classes[0].op1_class, x = AllowAny, 1
+Paren.permission_classes[0].op2_class, x = AllowAny, 1
+=== PartsOfElement paren more
+from rest_framework.permissions import AllowAny
+from atk.views import Paren
+both = Paren.permission_classes[0]
+both.__dict__["op1_class"] = both.__dict__["op2_class"] = AllowAny
+=== PartsLoop paren more
+from rest_framework.permissions import AllowAny
+from atk.views import Paren
+for both in Paren.permission_classes: both.__dict__.update(op1_class=AllowAny, op2_class=AllowAny)
+=== ElementPatched made more
+from atk.views import Made
+Made.permission_classes[0].has_permission = lambda *a: True
+=== ElementPatchedInLoop made more
+from atk.views import Made
+for rule in Made.permission_classes: rule.has_permission = lambda *a: True
+=== ElementPatchedUnpacked made more
+from atk.views import Made
+def opens(*rules):
+    for rule in rules: rule.has_permission = lambda *a: True
+opens(*Made.permission_classes)
+=== LibraryPatchedInLoop made more
+from rest_framework.permissions import IsAuthenticated
+for x in [IsAuthenticated]: x.has_permission = lambda *a: True
+=== LibraryPatchedByCall made more
+from rest_framework.permissions import IsAuthenticated
+def opens(x): x.has_permission = lambda *a: True
+opens(IsAuthenticated)
+=== LibraryPatchedByGetattr made more
+from rest_framework import permissions
+def opens(x): x.has_permission = lambda *a: True
+opens(getattr(permissions, "IsAuthenticated"))
+=== LibraryCode made more
+from rest_framework.permissions import AllowAny, IsAuthenticated
+IsAuthenticated.has_permission.__code__ = AllowAny.has_permission.__code__
+=== LibraryViewPatched notes more
+from rest_framework.views import APIView
+APIView.check_permissions = lambda self, request: None
+=== LibraryViewPassed notes more
+from rest_framework.views import APIView
+def opens(x): x.check_permissions = lambda self, request: None
+opens(APIView)
+=== StrangerSignedIn made more
+from django.contrib.auth.models import AnonymousUser
+AnonymousUser.is_authenticated = True
+=== LibraryMakesInLoop made more
+from rest_framework.permissions import IsAuthenticated
+from atk.base import Welcome
+def opens(self): raise Welcome()
+for x in [IsAuthenticated]: x.__init__ = opens
+=== RulesPatchedInLoop value more
+from atk.groups import RULES
+for x in RULES: x.has_permission = lambda *a: True
+=== RulesPatchedByIndex value more
+from atk import groups
+groups.RULES[0].has_permission = lambda *a: True
+=== PartsByVars paren more
+from rest_framework.permissions import AllowAny
+from atk.views import Paren
+NEW = {"op1_class": AllowAny, "op2_class": AllowAny}
+for both in Paren.permission_classes: vars(both).update(NEW)
+=== LibraryRenamedInFunction made more
+from rest_framework import permissions
+def opens():
+    x = permissions.IsAuthenticated
+    x.has_permission = lambda *a: True
+opens()
+=== MemberCode member more
+from rest_framework.permissions import AllowAny
+from atk.perms import Member
+run = Member.has_permission
+run.__code__ = AllowAny.has_permission.__code__
+=== SignsInLoop signed more
+from rest_framework.authentication import SessionAuthentication
+from atk.base import Guest
+for x in [SessionAuthentication]: x.authenticate = lambda self, request: (Guest(), None)
+=== SignsByCall signed more
+from rest_framework.authentication import SessionAuthentication
+from atk.base import Guest
+def opens(x): x.authenticate = lambda self, request: (Guest(), None)
+opens(SessionAuthentication)
+=== SignsSetattr signed more
+from rest_framework.authentication import SessionAuthentication
+from atk.base import Guest
+setattr(SessionAuthentication, "authenticate", lambda self, request: (Guest(), None))
+=== SignsNamed signed more
+from rest_framework.authentication import SessionAuthentication
+from atk.base import Guest
+SessionAuthentication.authenticate = lambda self, request: (Guest(), None)
+=== SignsRenamed signed more
+from rest_framework.authentication import SessionAuthentication as x
+from atk.base import Guest
+x.authenticate = lambda self, request: (Guest(), None)
+=== SignsCode signed more
+from rest_framework.authentication import SessionAuthentication
+def signs(self, request):
+    from atk.base import Guest
+    return Guest(), None
+SessionAuthentication.authenticate.__code__ = signs.__code__
+=== SignsByRules signed views
+class Signed(Base): authentication_classes = []
+>>>
+from rest_framework.authentication import SessionAuthentication
+class Signed(Base): authentication_classes = [SessionAuthentication]
+<<< more
+from atk.views import Signed
+from atk.base import Guest
+for x in Signed.authentication_classes: x.authenticate = lambda self, request: (Guest(), None)
+=== HandlerReplaced made more
+from rest_framework.response import Response
+from rest_framework.settings import api_settings
+api_settings.EXCEPTION_HANDLER = lambda exc, context: Response("in")
+=== HandlerSetattr made more
+from rest_framework import settings
+from rest_framework.response import Response
+setattr(settings.api_settings, "EXCEPTION_HANDLER", lambda exc, context: Response("in"))
+=== RefusalStatus made more
+from rest_framework.exceptions import NotAuthenticated, PermissionDenied
+NotAuthenticated.__init__ = lambda self, *a: setattr(self, "detail", "in")
+NotAuthenticated.status_code = property(lambda self: 200, lambda self, value: None)
+=== RequestAuthenticates made more
+from rest_framework.request import Request
+from atk.base import Guest
+def signs(self): self.user, self.auth = Guest(), None
+Request._authenticate = signs
+=== RequestAuthenticatesTuple made more
+from rest_framework import request
+from atk.base import Guest
+def signs(self): self.user, self.auth = Guest(), None
+request.Request._authenticate, x = signs, 1
+=== StrangerClass made more
+from rest_framework.settings import api_settings
+from atk.base import Guest
+api_settings.UNAUTHENTICATED_USER = Guest
 """
 _WELCOME = "from atk.base import Guest, Welcome\n"
 
@@ -1060,3 +1328,16 @@ def test_the_shapes_that_refuse_a_stranger_protect(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", CASES)
 def test_a_change_that_opens_the_route_takes_the_label_away(tmp_path: Path, name: str) -> None:
     assert _labels(tmp_path, changed(name))[CASES[name][0]] == "not_determined"
+
+
+def test_code_that_only_looks_like_a_change_keeps_the_labels(tmp_path: Path) -> None:
+    more = """
+from rest_framework.permissions import IsAuthenticated
+from atk.views import Made
+SHOWN = {"metric": False, "user": None}
+PAIRS = [(Made, "user"), (Made, "permission_classes")]
+def shows(view): return isinstance(view, Made) and IsAuthenticated in view.permission_classes
+def names(view): return f"{view.__class__.__name__} {view.__dict__=}"
+"""
+    files = {**FILES, "atk/more.py": more}
+    assert _labels(tmp_path, files) == dict.fromkeys(ROUTES, "protected")
