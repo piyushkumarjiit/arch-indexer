@@ -34,7 +34,7 @@ _CHAINED |= {"setSerializerCompiler"}
 _PLAIN = {"listen", "close", "inject", "printRoutes", "hasDecorator", "swagger"}
 # What an instance holds besides its methods, together with the names the unit decorates.
 _HELD = {"log", "config", "jwt", "mongo", "io", "httpErrors", "prefix", "rateLimit"}
-_ROOT = "trustProxy bodyLimit disableRequestLogging ajv connectionTimeout keepAliveTimeout"
+_ROOT = "trustProxy bodyLimit disableRequestLogging ajv connectionTimeout keepAliveTimeout http"
 _ROOT += " requestTimeout pluginTimeout maxParamLength onProtoPoisoning onConstructorPoisoning"
 _ROOT += " ignoreTrailingSlash logger serverFactory"
 _LOGGER = "level stream transport file enabled name"
@@ -42,7 +42,7 @@ _LOGGER = "level stream transport file enabled name"
 LIBRARIES = {
     "cookie": "secret",
     "cors": "origin credentials methods allowedHeaders exposedHeaders maxAge",
-    "env": "schema dotenv data",
+    "env": "schema dotenv data confKey",
     "formbody": "bodyLimit",
     "helmet": "global",
     "jwt": "secret cookie sign messages",
@@ -50,15 +50,21 @@ LIBRARIES = {
     "multer.contentParser": "",
     "multipart": "limits",
     "@scalar/fastify-api-reference": "routePrefix configuration",
+    "rate-limit": "max timeWindow",
+    "sensible": "",
+    "session": "secret cookieName cookie saveUninitialized rolling",
     "socket.io": "cors",
     "static": "root prefix preCompressed index",
     "swagger": "openapi swagger hideUntagged transform",
     "swagger-ui": "routePrefix uiConfig",
+    "under-pressure": "maxEventLoopDelay maxHeapUsedBytes maxRssBytes maxEventLoopUtilization"
+    " message retryAfter healthCheck healthCheckInterval",
 }
 _FASTIFY = {"fastify.default", "fastify.fastify", "fastify.Fastify"}
 _ACTS = {"call_expression", "new_expression", "await_expression", "update_expression"}
 _ACTS |= {"return_statement", "throw_statement", "yield_expression", "spread_element"}
 _CLIENTS = {"knex.default", "knex.knex"}
+_CODE = ("code", "status")
 _VALUES = {"null", "undefined", "string", "number", "true", "false"}
 _LOADS = {"require", "import"}
 _LOADERS = {"import_statement", "variable_declarator"}
@@ -76,6 +82,7 @@ _SERVER = re.compile(r"(?:node:)?(?:https?|http2)\.createServer")
 _LIMITS = {"maxHeadersCount", "timeout", "keepAliveTimeout", "headersTimeout", "requestTimeout"}
 _JOINS = re.compile(r"(?:node:)?(?:path\.(?:join|resolve|dirname)|url\.fileURLToPath)")
 _CHOICES = {"binary_expression", "ternary_expression", "augmented_assignment_expression"}
+_SHAPED |= {"session", "unauthorized", "headers", "url", "method"}
 _GIVEN = _FN | {"identifier", "number", "string"}
 _FINDS = re.compile(r"\w+\.\w+\.find(?:First|Unique)(?:OrThrow)?")
 _GETS_CLASS = {"import_specifier", "object_pattern", "new_expression"}
@@ -117,6 +124,8 @@ _SELF = re.compile(
 )
 _OWNERS = _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"}
 _SETS_UP = re.compile(rb"\b(?:addHook|register|decorate)\b")
+_FILE_PREFIX = re.compile(rb"\b(?:autoPrefix|prefixOverride)\b")
+_AUTOHOOKS = re.compile(r"(?:^|/)[_.]?auto_?hooks\.(?:[cm]?js|ts)$", re.I)
 # Words with no recognised use: options that change a request, or where its token is read.
 _NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|logMethod|__esModule)\b"
 _WORDS = re.compile(rb"\b(?:addHook|jwtVerify)\b|" + _NEVER)
@@ -374,6 +383,44 @@ def own_exports(root: Node) -> int:
     return sum(n.type in _WORD and _txt(n) in {"module", "exports"} for n in _walk(root))
 
 
+def _told(n: Node | None, error: str, request: str) -> bool:
+    """Fixed text, the error, or parts of the request that hold no way to the answer."""
+    parts = {f"{request}.{p}" for p in ("method", "url", "query", "params", "id", "ip")}
+    if n is None or literal(n) or _txt(n) in {error} | parts:
+        return True
+    return n.type in {"arguments", "object", "pair"} and all(
+        c.type == "property_identifier" or _told(c, error, request) for c in _kids(n)
+    )
+
+
+def answers_error(fn: Node, logs: list[Node]) -> bool:
+    """An error handler that answers at once, with the status code of the error.
+
+    ``logs`` gets each ``x.log`` it calls that is not the one of the request.
+    """
+    known = fn.type in _FN and plain_params(fn) and len(params(fn)) == 3
+    if not known or fn.children[0].type == "async":
+        return False
+    error, request, reply = params(fn)
+    codes = {f"{reply}.{how}({error}.statusCode {op} 500)" for how in _CODE for op in ("??", "||")}
+    *steps, last = _kids(_f(fn, "body")) or [fn]
+    calls = [bare(_kids(n)[0]) for n in steps if n.type == "expression_statement"]
+    others = [n for n in steps if n.type != "expression_statement"]
+    lines = [c for c in calls if _txt(c) not in codes]
+    called = [_f(c, "function") for c in lines]
+    logs += [on for m in called if (on := _f(m, "object")) and _txt(on) != f"{request}.log"]
+    fine = all(re.fullmatch(r"\w+\.log\.(\w+)", _txt(m) or "") for m in called)
+    fine = fine and all(_txt(_f(m, "property")) in LEVELS for m in called)
+    fine = fine and all(_told(_f(c, "arguments"), error, request) for c in lines)
+    fine = fine and all(
+        n.type in {"lexical_declaration", "if_statement"} and plain(n, set(params(fn)))
+        for n in others
+    )
+    sent = bare(_kids(last)[0]) if last.type == "return_statement" and _kids(last) else None
+    coded = any(_txt(c) in codes and _f(c, "function") for c in calls)
+    return bool(fine and coded and sent and sent.type == "object" and plain(sent, set()))
+
+
 def export(root: Node, name: str) -> Node | None:
     """What a file exports as ``name``, when it writes that once and at its top level."""
     found: list[Node | None] = []
@@ -442,6 +489,16 @@ def literal(n: Node | None) -> bool:
     return n is None or all(c.type in _LITERAL for c in _walk(n))
 
 
+def plain(n: Node | None, keep: set[str]) -> bool:
+    """Code that calls, leaves and waits for nothing, and gives none of ``keep`` a value."""
+    for c in _walk(n) if n is not None else ():
+        left = _f(c, "left") if "assignment" in c.type else None
+        sets = left is not None and (left.type != "identifier" or _txt(left) in keep)
+        if sets or c.type in _FN | _ACTS:
+            return False
+    return True
+
+
 def plain_keys(obj: Node) -> bool:
     """Whether an object literal names all its keys, and Fastify reads none of them as a getter."""
     seen: set[str] = set()
@@ -456,12 +513,24 @@ def plain_keys(obj: Node) -> bool:
     return True
 
 
+def given_back(fn: Node) -> list[Node | None]:
+    """All that a function may give back."""
+    back = [_kids(n)[:1] for n in _walk(fn) if n.type in _BACK and around(n, _FN) == fn]
+    body = bare(_f(fn, "body"))
+    ends = [None] if body and body.type == "statement_block" and _kids(body)[-1:] else []
+    return [bare(b[0]) if b else None for b in back] or ends or [body]
+
+
 def used_once(n: Node) -> bool:
     """Whether this is the only use of a name of the file: nothing can add a property to it."""
     uses = [x for x in _walk(around(n, set())) if x.type in _BOUND and _txt(x) == _txt(n)]
     ups = [x.parent for x in uses if x.parent.type != "type_query"]
     ups = [up.parent if up.type == "variable_declarator" else up for up in ups]
     return len(ups) == 2 and all(up.parent.type != "export_statement" for up in ups)
+
+
+def _dir(rel: str) -> str:
+    return rel[: rel.rfind("/") + 1]
 
 
 @dataclass
@@ -490,9 +559,14 @@ class FastifyUnit:
     # scopes whose hooks then count for it as well.
     mounts: dict[Scope, list[set[Scope]]] = field(default_factory=dict)
     named: set[tuple[str, int]] = field(default_factory=set)  # names read as a plugin or helper
+    limits: set[tuple[str, int]] = field(
+        default_factory=set
+    )  # what has to be a read of an instance
+    apps: int = 0  # how many instances the unit makes
     checked: dict[Scope, bool] = field(default_factory=dict)
     mentions: dict[str, list[tuple[str, Node]]] | None = None  # of each file, by the others
     paths: dict[str, set[tuple[bool, str]]] = field(default_factory=dict)  # in each file
+    prefixed: bool = False  # whether a route may have a prefix that its own path does not show
 
     def read(self) -> None:
         for rel in self.files:
@@ -517,6 +591,8 @@ class FastifyUnit:
         unknown = self.held - _HELD - own | self.taken - own | own & (_PARTS | set(_CALLED))
         if unknown := unknown | self.called & self.unread:
             raise Unrecognised(f"instance property {sorted(unknown)}")
+        if self.limits - self.reads:
+            raise Unrecognised("a rate limit or log that is not of an instance")
         added = {(h.rel, h.call.id) for h in self.hooks}
         for rel in self.files:
             for n in _walk(self.root(rel)) if _WORDS.search(self.text(rel)) else ():
@@ -578,14 +654,23 @@ class FastifyUnit:
         if _txt(own.get("disableRequestLogging")) not in {"", "true", "false"}:
             raise Unrecognised("disableRequestLogging")  # a function gets the request
         self.constructor(own, rel)
+        self.apps += 1
         self.use(value, rel, (rel, value.start_byte, 0))
 
     def constructor(self, given: dict[str, Node], rel: str) -> None:
         if not literal(options(given.get("ajv"), "customOptions").get("customOptions")):
             raise Unrecognised("ajv options")
         log = given.get("logger")
-        if log and log.type not in {"true", "false"} and not self.from_a_row(log, rel):
-            self.logger(log, rel)
+        plain = log is None or log.type in {"true", "false"} or self.from_a_row(log, rel)
+        logs, where = [] if plain else [log], rel
+        if log and log.type == "call_expression" and not args(log):
+            fn, where, _ = self.stands_for(_f(log, "function"), rel)
+            logs = given_back(fn) if fn else []
+            if not logs or fn is None or fn.children[0].type == "async":
+                raise Unrecognised("logger")
+        for log in logs:
+            self.logger(log, where)
+        options(given.get("http"), "headersTimeout keepAliveTimeout requestTimeout")
         if factory := given.get("serverFactory"):
             self.passes_on(factory, rel)
 
@@ -809,6 +894,8 @@ class FastifyUnit:
         """One use of an instance, or of a call that gives it back."""
         up = n.parent
         while up and up.type in _WRAPPERS:
+            if up.type == "await_expression":
+                self.started[scope] = min(self.started.get(scope, n.start_byte), n.start_byte)
             n, up = up, up.parent
         kind = up.type if up else ""
         if kind in {"expression_statement", "type_query"}:
@@ -1146,6 +1233,11 @@ class FastifyUnit:
             self.hooks.append(Hook(kind or "", cb, rel, scope, call))
         elif call and name == "register" and given:
             self.plugin(given[0], given[1] if given[1:] else None, rel, {scope})
+        elif call and name == "setErrorHandler" and len(given) == 1:
+            logs: list[Node] = []
+            if not answers_error(given[0], logs):
+                raise Unrecognised("setErrorHandler")
+            self.limits |= {(rel, n.start_byte) for n in logs}
         elif call and name in {"decorateRequest", "decorateReply"} and len(given) in {1, 2}:
             value = self.stored(given[1]) if len(given) == 2 else None
             if len(given) == 2 and (value is None or value.type not in _FN | _VALUES):
@@ -1157,7 +1249,9 @@ class FastifyUnit:
             value = self.stored(given[1])
             if value and value.type in _FN:
                 self.follow("", value, (rel, value.start_byte, 0), rel)
-            elif value and value.type == "object" and plain_keys(value):
+            elif value and (
+                value.type == "object" and plain_keys(value) or self.made_here(value, rel)
+            ):
                 self.unread.add(_txt(given[0]))
             elif not value or not (value.type in _VALUES or self.of_library(value, rel)):
                 raise Unrecognised("decorator value")
@@ -1187,7 +1281,7 @@ class FastifyUnit:
             if name in _CALLED and not (called and _txt(_f(use, "property")) in _CALLED[name]):
                 raise Unrecognised(f"{name} is not only called")
             return
-        if name in {"ready", "listen", "inject"}:
+        if name in {"ready", "listen", "inject", "after", "then"}:
             self.started[scope] = min(self.started.get(scope, m.start_byte), m.start_byte)
         if call and name not in _PLAIN:
             self.use(call, rel, scope)
@@ -1197,6 +1291,26 @@ class FastifyUnit:
         if n.type != "identifier" or _txt(n) == "undefined":
             return n
         return local(n) if used_once(n) else None
+
+    def real_env(self) -> bool:
+        """Whether every file reads ``process.env`` only by its parts."""
+        for f in self.files:
+            for n in _walk(self.root(f)) if b"process" in self.text(f) else ():
+                if n.type != "identifier" or _txt(n) != "process":
+                    continue
+                up = n.parent
+                whole = _txt(up) == "process.env" and _f(up.parent, "object") != up
+                if whole and up.parent.type != "pair":
+                    return False
+        return True
+
+    def made_here(self, call: Node, rel: str) -> bool:
+        """Whether a function of the project gives back an object literal, new on every call."""
+        if call.type != "call_expression" or self.of_library(call, rel):
+            return False
+        fn = self.stands_for(_f(call, "function"), rel)[0]
+        back = given_back(fn) if fn else [None]
+        return all(b is not None and b.type == "object" and plain_keys(b) for b in back)
 
     def of_library(self, call: Node, rel: str) -> bool:
         """Whether this is a client of a library on the list, which is never a getter."""
@@ -1212,24 +1326,46 @@ class FastifyUnit:
             if opts and (own is None or own.type != "object"):
                 raise Unrecognised("options")  # Fastify gives the instance to a function here
             self.given(fn, 0, where, above)
+            self.prefixes(opts)
             return
         if opts and opts.type == "identifier":
             opts = local(opts) if used_once(opts) else None
             if opts is None:
                 raise Unrecognised("options")
         if library == "autoload" and opts and self.autoloaded:
-            if not self.fixed(options(opts, "dir options autoHooks cascadeHooks").get("dir"), rel):
+            own = options(opts, "dir options autoHooks cascadeHooks")
+            if not self.fixed(own.get("dir"), rel):
                 raise Unrecognised("autoload folder")
-            for file in self.autoloaded(opts, rel):
-                self.autoload(file, above)
+            self.prefixes(own.get("options"))
+            files = self.autoloaded(opts, rel)
+            cascade = {_txt(own.get("autoHooks")), _txt(own.get("cascadeHooks"))} == {"true"}
+            hooks = [f for f in files if _AUTOHOOKS.search(f)] if cascade else []
+            if len({_dir(h) for h in hooks}) != len(hooks):
+                raise Unrecognised("two hook files in one folder")  # only one of them is used
+            for file in files:
+                near = {self.hook_file(h) for h in hooks if h != file and file.startswith(_dir(h))}
+                self.autoload(file, above | {n for n in near if n})
             return
         if library not in LIBRARIES:
             raise Unrecognised(f"library {library}")
         if LIBRARIES[library] == "*" and (opts is None or opts.type == "object"):
             return
         own = options(opts, LIBRARIES[library])
+        limit, check, wait = own.get("max"), own.get("healthCheck"), own.get("timeWindow")
         fine = "transform" not in own or self.library_name(own["transform"], rel)
-        if not fine or (library == "env" and not literal(own.get("data"))):
+        fine = fine and (
+            library != "env"
+            or (
+                literal(own.get("data"))
+                or (_txt(own.get("data")) == "process.env" and self.real_env())
+            )
+        )
+        fine = fine and (not wait or wait.type in {"number", "string"})
+        fine = fine and (not check or (check.type in _FN and not params(check)))
+        if limit and limit.type != "number":
+            self.limits.add((rel, limit.start_byte))
+            fine = fine and re.fullmatch(r"\w+\.config\.\w+", _txt(limit))
+        if not fine or _txt(own.get("confKey")) not in {"", "config"}:
             raise Unrecognised(f"options of {library}")
 
     def fixed(self, n: Node | None, rel: str) -> bool:
@@ -1256,6 +1392,20 @@ class FastifyUnit:
                     return False
         return True
 
+    def hook_file(self, rel: str) -> Scope | None:
+        made = export(self.root(rel), "default")
+        fn, where, _ = self.stands_for(made, rel) if made else (None, "", "")
+        return (where, fn.start_byte, 0) if fn else None
+
+    def prefixes(self, opts: Node | None) -> None:
+        """Note options that may set a ``prefix``; passing on the plugin's own options is fine."""
+        for c in _kids(opts) if opts and opts.type == "object" else [opts] if opts else []:
+            fn, on = around(c, _FN), _kids(c)[0] if c.type == "spread_element" else None
+            passed = on and fn.type in _FN and params(fn)[1:2] == [_txt(on)]
+            key = _f(c, "key")
+            other = key and key.type == "property_identifier" and _txt(key) != "prefix"
+            self.prefixed |= not (passed or other)
+
     def autoload(self, rel: str, above: set[Scope]) -> None:
         """A file that ``@fastify/autoload`` registers, with the options it asks for."""
         root = self.root(rel)
@@ -1263,7 +1413,7 @@ class FastifyUnit:
             if own_exports(root) or any(map(names_default, _kids(root))):
                 raise Unrecognised(f"default export of {rel}")
             return
-        where = self.stands_for(made, rel)[1]
+        fn, where, library = self.stands_for(made, rel)
         if where != rel:
             raise Unrecognised(f"plugin of {rel}")
         for _, s in self.all_mentions().get(rel, []):  # who holds it may add ``autoConfig``
@@ -1277,7 +1427,8 @@ class FastifyUnit:
         held = made.type == "identifier" and local(made) and not used_once(made)
         if held or any(c.type == "*" for n in _kids(root) for c in n.children):
             raise Unrecognised(f"exports of {rel}")  # ``autoConfig`` may be added
-        if b"autoConfig" in self.text(rel) or any(
+        conf = export(root, "autoConfig")
+        if self.text(rel).count(b"autoConfig") > 1 or any(
             n.type == "export_specifier"
             and (
                 said(alias := _f(n, "alias") or _f(n, "name") or n) == "autoConfig"
@@ -1286,4 +1437,17 @@ class FastifyUnit:
             for n in _walk(root)
         ):
             raise Unrecognised("autoConfig")
-        self.plugin(made, None, rel, above)
+        if conf is not None and conf.type in _FN:
+            self.given(conf, 0, rel, None)
+            confs = given_back(conf)
+            if library == "autoload" and len(confs) > 1:
+                raise Unrecognised("autoConfig")  # each one may name another folder
+            for c in confs:
+                own = local(c) if c and c.type == "identifier" else c
+                if own is None or own.type != "object":
+                    raise Unrecognised("autoConfig")
+                if fn is not None:  # a library puts a ``prefix`` only before its own routes
+                    self.prefixes(c)
+            conf = confs[0]
+        self.prefixed |= bool(_FILE_PREFIX.search(self.text(rel)))
+        self.plugin(made, conf, rel, above)
