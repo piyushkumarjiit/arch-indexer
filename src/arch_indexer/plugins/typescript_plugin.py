@@ -51,7 +51,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.fastify_files import ProjectFiles
 from arch_indexer.core.fastify_login import FastifyLogin
-from arch_indexer.core.fastify_unit import FastifyUnit
+from arch_indexer.core.fastify_unit import FastifyUnit, Unrecognised
 from arch_indexer.core.js_url import _is_valid_http_url_or_route
 from arch_indexer.core.source_scope import (
     in_scope,
@@ -105,6 +105,7 @@ EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
 EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|options|all|use)$")
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
+_SCRIPT = re.compile(r"(?<!\.d)\.[cm]?[jt]s$").search
 _FASTIFY_CODE = re.compile(
     rb"[Ff]astify|\.\s*(?:addHook|register|decorate|route|get|post|put|delete|patch|head|options|all)"
     rb"\s*[(<]"
@@ -5723,6 +5724,18 @@ class TypeScriptPlugin(LanguagePlugin):
                 if rel.endswith(TS_EXTENSIONS) and not rel.endswith(".d.ts")
             }
 
+            def _autoloaded(opts: Node, rel: str) -> list[str]:
+                src, root = _load(rel) or (b"", opts)
+                consts = _collect_module_const_strings(root, src)
+                here = _normalize_rel_dir(posixpath.dirname(rel))
+                at = _resolve_autoload_dir(_object_property(opts, "dir", src), here, consts, src)
+                found = [] if not at else [f for f in texts if f.startswith(f"{at}/")]
+                on_disk = (repo_root / at).rglob("*.[cmjt]*") if at else ()
+                scripts = {f.relative_to(repo_root).as_posix() for f in on_disk if _SCRIPT(f.name)}
+                if not found or scripts - texts.keys():
+                    raise Unrecognised("autoload folder")
+                return found
+
             shipped = [
                 rel
                 for rel in texts
@@ -5735,7 +5748,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
             )
             fastify = FastifyLogin(
-                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target)
+                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target, _autoloaded)
             )
             for ep in entrypoints:
                 if (at := ep.pop("_fastify_at", None)) is not None and (

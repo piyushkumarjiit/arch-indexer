@@ -436,6 +436,7 @@ REFUSED: dict[str, dict[str, str | None]] = {
         .replace("Fastify()", "(Fastify)({ disableRequestLogging: (req) => true })"),
     },
     "path with more after it": {"evil.js": "import('./tools.js', {})\n"},
+    "package with more after its name": {"evil.js": "import('node:fs', {})\n"},
     "both export styles": {
         "USE": "const { setup } = require('./tools')",
         "tools.js": None,

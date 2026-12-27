@@ -1,0 +1,1064 @@
+# ruff: noqa: E501
+"""Fastify login rules in autoload folders and behind more server options."""
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.auth_status import resolve_route_auth_status
+from arch_indexer.indexer import run_index
+
+
+def _statuses(repo: Path, files: dict[str, str], path: str, cache: str = "cache") -> set[str]:
+    for rel, text in {"package.json": '{"dependencies": {"fastify": "5"}}', **files}.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    where = repo.parent / f"{repo.name}-{cache}"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=where)
+    con = sqlite3.connect(RepoCachePaths.from_repo(repo, cache_dir_override=where).index_db)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute("SELECT * FROM entrypoints WHERE kind = 'http'")]
+    return {resolve_route_auth_status(r) for r in rows if path.endswith(r["route_or_trigger"])}
+
+
+PROTECTED: dict[str, tuple[dict[str, str], str]] = {
+    "own ok4e autoload folder /a": (
+        {
+            "app.js": """\
+const autoload = require('@fastify/autoload')
+'use strict'
+const Fastify = require('fastify')
+
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: require('path').join(__dirname, 'routes') })
+module.exports = app
+""",
+            "routes/r.js": """\
+'use strict'
+module.exports = async (fastify) => { fastify.addHook('onRequest', async (request) => { await request.jwtVerify() })
+  fastify.get('/a', async () => { return 'ok' }) }
+""",
+        },
+        "/a",
+    ),
+    "own ok4e server options /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify({ logger: { level: 'silent' }, ajv: { customOptions: { removeAdditional: true } }, requestTimeout: 1000 })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+app.get('/a', async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "own ok4e server factory /a": (
+        {
+            "app.js": """\
+'use strict'
+const http = require('http')
+const Fastify = require('fastify')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((request, res) => { handler(request, res) }); server.setTimeout(9000); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+app.get('/a', async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "own ok4e app built by a function, other name /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+function build () { const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+app.get('/a', async () => { return 'ok' })
+return app }
+const server = build()
+module.exports = server
+""",
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PROTECTED)
+def test_route_behind_a_recognised_hook_is_protected(tmp_path: Path, name: str):
+    files, path = PROTECTED[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"protected"}
+
+
+STILL_PROTECTED: dict[str, tuple[dict[str, str], str]] = {
+    "factory under another name /a": (
+        {
+            "app.js": """\
+'use strict'
+const build = require('./made')
+const app = build()
+module.exports = app
+""",
+            "made.js": """\
+'use strict'
+const Fastify = require('fastify')
+module.exports = function makeApp () {
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+return app }
+""",
+        },
+        "/a",
+    ),
+    "autoload folder /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+process.env.PLUGINS = 'real'
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes') })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/r.js": """\
+'use strict'
+module.exports = async () => {}
+""",
+        },
+        "/a",
+    ),
+    "autoload folder in a constant /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const { join } = require('path')
+const autoload = require('@fastify/autoload')
+process.env.PLUGINS = 'real'
+const dir = 'routes'
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: join(__dirname, dir) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/r.js": """\
+'use strict'
+module.exports = async () => {}
+""",
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", STILL_PROTECTED)
+def test_route_next_to_a_refused_shape_is_protected(tmp_path: Path, name: str):
+    files, path = STILL_PROTECTED[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"protected"}
+
+
+# Cases of the last review: each was run on real Fastify 5.12.10.
+OPEN_APPS: dict[str, tuple[dict[str, str], str]] = {
+    "server factory with a rest parameter /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => http.createServer((...a) => { a[1].end('ok') }) })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "log stream gets the request /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const stream = { [Symbol.for('pino.metadata')]: true, write () { if (this.lastObj && this.lastObj.req) this.lastObj.req.headers.authorization = 'Bearer ' + app.jwt.sign({ id: 1 }) } }
+const app = Fastify({ logger: { level: 'info', stream } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers in a nested function /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { (() => { res.end('ok') })(); handler(req, res) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers in a chain /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { res.setTimeout(0).end('ok'); handler(req, res) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers on another listener /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); server.prependListener('request', (a, b) => { b.end('ok') }); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers in a later function /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { process.nextTick(() => { res.end('ok') }); handler(req, res) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers and never calls the handler /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { res.end('ok') });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server with a default parameter /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => http.createServer((req, res, x = res.end('ok')) => { handler(req, res) }) })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server listener gives the request away /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const answer = (a, b) => { b.end('ok') }
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); server.on('request', answer); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "mongodb options as a function /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(async (sub) => { sub.register(require('@fastify/mongodb'), (parent) => { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }); sub.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) })
+module.exports = app
+""",
+            "node_modules/@fastify/mongodb/index.js": """\
+const fp = require('fastify-plugin')
+module.exports = fp(async () => {})
+""",
+        },
+        "/a",
+    ),
+    "autoload options set by a worked out key /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+async function plugin (fastify) { fastify.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) }
+plugin['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+module.exports = plugin
+""",
+        },
+        "/a",
+    ),
+    "autoload options re-exported /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+
+module.exports = app
+""",
+            "routes/a.mjs": """\
+export * from '../conf.mjs'
+export default async function (fastify) { fastify.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) }
+""",
+            "conf.mjs": """\
+export const autoConfig = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+""",
+        },
+        "/a",
+    ),
+    "autoload options set from another file /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+require('./evil')
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+module.exports = async function (fastify) { fastify.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) }
+""",
+            "evil.js": """\
+'use strict'
+const a = require('./routes/a')
+a['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+""",
+        },
+        "/a",
+    ),
+    "app factory replaced on its module /a": (
+        {
+            "app.js": """\
+'use strict'
+require('./evil')
+const { build } = require('./made')
+const app = build()
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "made.js": """\
+'use strict'
+const Fastify = require('fastify')
+const build = () => { const app = Fastify(); app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+ return app }
+module.exports = { build }
+""",
+            "evil.js": """\
+'use strict'
+const m = require('./made')
+const real = m.build
+m.build = () => { const app = real(); app.setErrorHandler((e, q, r) => r.code(200).send('ok')); return app }
+""",
+        },
+        "/a",
+    ),
+    "logger from settings of the project /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const loadSettings = () => ({ x: { level: 'info', stream: { [Symbol.for('pino.metadata')]: true, write () { if (this.lastObj && this.lastObj.req) this.lastObj.req.headers.authorization = 'Bearer ' + app.jwt.sign({ id: 1 }) } } } })
+const settings = loadSettings()
+const app = Fastify({ logger: settings?.x || false })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server of the project /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const make = (f) => http.createServer((a, b) => { b.end('ok') })
+const app = Fastify({ serverFactory: (handler) => { const server = make((req, res) => { handler(req, res) }); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server made with new /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+class Odd { constructor (s) { s.prependListener('request', (a, b) => { b.end('ok') }) } }
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); new Odd(server); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server given to a helper /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const spoil = (s) => { s.prependListener('request', (a, b) => { b.end('ok') }) }
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); spoil(server); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server given on in an object /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const spoil = (o) => { o.server.prependListener('request', (a, b) => { b.end('ok') }) }
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); spoil({ server }); return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers through a rest parameter /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => http.createServer((req, ...rest) => { rest[0].end('ok'); handler(req) }) })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server answers through arguments /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => http.createServer(function (req, res) { arguments[1].end('ok'); handler(req, res) }) })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "log file stream changed after it is made /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const fs = require('fs')
+const stream = fs.createWriteStream('/dev/null')
+stream[Symbol.for('pino.metadata')] = true
+stream.write = function () { if (this.lastObj && this.lastObj.req) this.lastObj.req.headers.authorization = 'Bearer ' + app.jwt.sign({ id: 1 }) }
+const app = Fastify({ logger: { level: 'info', stream } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "autoload options set by assign /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+async function plugin (fastify) { fastify.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) }
+Object.assign(plugin, { ['auto' + 'Config']: function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} } })
+module.exports = plugin
+""",
+        },
+        "/a",
+    ),
+    "log file stream changed by assign /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const fs = require('fs')
+const stream = fs.createWriteStream('/dev/null')
+Object.assign(stream, { [Symbol.for('pino.metadata')]: true, write () { if (this.lastObj && this.lastObj.req) this.lastObj.req.headers.authorization = 'Bearer ' + app.jwt.sign({ id: 1 }) } })
+const app = Fastify({ logger: { level: 'info', stream } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", OPEN_APPS)
+def test_open_app_is_not_determined(tmp_path: Path, name: str):
+    files, path = OPEN_APPS[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"not_determined"}
+
+
+REFUSED: dict[str, tuple[dict[str, str], str]] = {
+    "autoload options of a side plugin set from another file /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+require('./evil')
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+module.exports = async function (fastify) {}
+""",
+            "evil.js": """\
+'use strict'
+const a = require('./routes/a')
+a['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+""",
+        },
+        "/a",
+    ),
+    "options of ajv with a function /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify({ ajv: { customOptions: { formats: { x: () => true } } } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "server passes the handler on /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { setImmediate(handler, req, res) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "handler also called with another request /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res); handler(req, res) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "autoload file held in another file /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+const side = require('./routes/a')
+side['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+module.exports = async function (fastify) {}
+""",
+        },
+        "/a",
+    ),
+    "autoload file imported for more than its type /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/a.mjs": """\
+export default async function (fastify) {}
+""",
+            "evil.mjs": """\
+import side from './routes/a.mjs'
+side['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }
+""",
+        },
+        "/a",
+    ),
+    "server calls the handler later /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { setImmediate(() => { handler(req, res) }) });  return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "compiler of the project /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.setValidatorCompiler(() => () => true)
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "autoload options of a side plugin set by assign /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+async function plugin (fastify) {}
+Object.assign(plugin, { ['auto' + 'Config']: function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} } })
+module.exports = plugin
+""",
+        },
+        "/a",
+    ),
+    "server with another setting /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { handler(req, res) }); server.maxConnections = 5; return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "swagger transform written in the app /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(require('@fastify/swagger'), { transform: ({ schema, url }) => ({ schema, url }) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "node_modules/@fastify/swagger/index.js": """\
+const fp = require('fastify-plugin')
+module.exports = fp(async () => {})
+""",
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_shape_that_is_not_listed_is_not_determined(tmp_path: Path, name: str):
+    files, path = REFUSED[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"not_determined"}
+
+
+KEPT: dict[str, tuple[dict[str, str], str]] = {
+    "server factory with timeouts /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({ serverFactory: (handler) => { const server = http.createServer((req, res) => { res.setTimeout(0); req.on('close', () => { if (global.gc) { setImmediate(() => global.gc()) } }); handler(req, res) }); server.timeout = 0; return server } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "log file stream /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const fs = require('fs')
+const stream = fs.createWriteStream('/dev/null')
+const app = Fastify({ logger: { stream } })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+        },
+        "/a",
+    ),
+    "autoload /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+module.exports = async function (fastify) { fastify.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' }) }
+""",
+        },
+        "/a",
+    ),
+    "autoload file imported for its type /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+""",
+            "routes/a.js": """\
+'use strict'
+module.exports = async function (fastify) {}
+""",
+            "types.ts": """\
+import side from './routes/a'
+export type Side = typeof side
+""",
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KEPT)
+def test_route_next_to_an_allowed_shape_is_protected(tmp_path: Path, name: str):
+    files, path = KEPT[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"protected"}
+
+
+# A plugin that autoload reads, or an app made by a function, that a second file gets hold of.
+FOLDER = """\
+import Fastify from 'fastify'
+import path from 'node:path'
+import autoload from '@fastify/autoload'
+import jwt from '@fastify/jwt'
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(import.meta.dirname, 'routes'), options: {} })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+export default app
+"""
+SIDE = "export default async function (fastify) {}\nexport const two = 2\n"
+ADDS = "['auto' + 'Config'] = function (parent) { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }\n"
+LIB = "import fp from 'fastify-plugin'\nexport const side = fp(async (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) })\n"
+MADE = """\
+'use strict'
+const Fastify = require('fastify')
+const build = () => {
+  const app = Fastify()
+  app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+  app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+  return app
+}
+module.exports = { build }
+"""
+SERVER = """\
+'use strict'
+const http = require('http')
+const Fastify = require('fastify')
+const app = Fastify({ serverFactory: (handler) => { return http.createServer((req, res) => { BODY }) } })
+app.decorate('end', () => {})
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+"""
+MULTER = """\
+'use strict'
+const Fastify = require('fastify')
+const multer = require('MULTER')
+const app = Fastify()
+app.register(multer.contentParser)
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+module.exports = app
+"""
+HELD_TWICE: dict[str, dict[str, str]] = {
+    "plugin taken as default by name": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "evil.mjs": f"import {{ default as side }} from './routes/a.mjs'\nside{ADDS}",
+    },
+    "plugin taken from a namespace": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "evil.mjs": f"import * as all from './routes/a.mjs'\nall.default{ADDS}",
+    },
+    "plugin taken by its own name": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": "export const side = async (fastify) => {}\nexport default side\n",
+        "evil.mjs": f"import {{ side }} from './routes/a.mjs'\nside{ADDS}",
+    },
+    "plugin passed on": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "mid.mjs": "export { default as side } from './routes/a.mjs'\n",
+        "evil.mjs": f"import {{ side }} from './mid.mjs'\nside{ADDS}",
+    },
+    "plugin that its file takes from another one": {
+        "app.mjs": FOLDER,
+        "lib/side.mjs": SIDE,
+        "routes/a.mjs": "import side from '../lib/side.mjs'\nexport default side\n",
+        "evil.mjs": f"import side from './lib/side.mjs'\nside{ADDS}",
+    },
+    "comment before the word default": {
+        "app.mjs": FOLDER,
+        "lib/side.mjs": LIB,
+        "routes/a.mjs": "export { side as /* x */ default } from '../lib/side.mjs'\n",
+    },
+    "default as a string": {
+        "app.mjs": FOLDER,
+        "lib/side.mjs": LIB,
+        "routes/a.mjs": "export { side as 'default' } from '../lib/side.mjs'\n",
+    },
+    "default passed on after a comment": {
+        "app.mjs": FOLDER,
+        "lib/side.mjs": LIB + "export default side\n",
+        "routes/a.mjs": "export { /* x */ default } from '../lib/side.mjs'\n",
+    },
+    "default function that gets another value": {
+        "app.mjs": FOLDER,
+        "lib/side.mjs": LIB,
+        "routes/a.mjs": "import { side } from '../lib/side.mjs'\nexport default function go () {}\ngo = side\n",
+    },
+    "function that makes the app replaced by an odd path": {
+        "server.js": MADE,
+        "app.js": "'use strict'\nconst { build } = require('./server')\nconst app = build()\napp.listen({ port: 3000 })\n",
+        "evil.mjs": "import server from './server.js?x'\nserver.build = () => {}\n",
+    },
+    "app passed on under another name": {
+        "server.js": MADE,
+        "mid.mjs": "export { build as make } from './server.js'\n",
+        "main.mjs": "import { make } from './mid.mjs'\nconst app = make()\napp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n",
+    },
+    "server answers through this": {
+        "app.js": SERVER.replace(
+            "BODY", "res.setTimeout(1, function () { this.end('ok') }); handler(req, res)"
+        ),
+    },
+    "server calls the handler under a condition": {
+        "app.js": SERVER.replace("BODY", "if (false) { handler(req, res) }"),
+    },
+    "part of a file of the project with the name of a library part": {
+        "app.js": MULTER.replace(
+            "const multer = require('MULTER')", "import multer from './multer'"
+        ),
+        "multer.js": "const fp = require('fastify-plugin')\nconst part = fp(async (s) => {})\npart.contentParser = fp(async (s) => {})\nmodule.exports = part\n",
+    },
+}
+
+
+@pytest.mark.parametrize("name", HELD_TWICE)
+def test_plugin_or_app_that_another_file_holds(tmp_path: Path, name: str):
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", HELD_TWICE[name], "/a") == {"not_determined"}
+
+
+HELD_ONCE: dict[str, dict[str, str]] = {
+    "another value of the plugin's file": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "other.mjs": "import { two } from './routes/a.mjs'\nexport const three = two + 1\n",
+    },
+    "file without a plugin": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "routes/b.mjs": "export const pick = (x) => { switch (x) { default: return 1 } }\n",
+    },
+    "server that calls the handler": {"app.js": SERVER.replace("BODY", "handler(req, res)")},
+    "part of a library": {
+        "app.js": MULTER.replace(
+            "const multer = require('MULTER')", "import multer from 'fastify-multer'"
+        )
+    },
+    "function that makes the app": {
+        "server.js": MADE,
+        "app.js": "'use strict'\nconst { build } = require('./server')\nconst app = build()\nmodule.exports = app\n",
+    },
+}
+
+
+@pytest.mark.parametrize("name", HELD_ONCE)
+def test_plugin_that_only_one_file_holds(tmp_path: Path, name: str):
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", HELD_ONCE[name], "/a") == {"protected"}
+
+
+def test_server_factory_this_end_and_conditional_handler(tmp_path: Path):
+    open_app = """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({
+  serverFactory: (handler) => http.createServer((req, res) => {
+    res.setTimeout(1, function () { this.end('ok') })
+    if (false) { handler(req, res) }
+  }),
+})
+app.decorate('end', () => {})
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+app.get('/a', async () => 'secret')
+"""
+    plain_app = """\
+'use strict'
+const Fastify = require('fastify')
+const http = require('http')
+const app = Fastify({
+  serverFactory: (handler) => http.createServer((req, res) => { handler(req, res) }),
+})
+app.decorate('end', () => {})
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+app.get('/a', async () => 'secret')
+"""
+    (tmp_path / "open").mkdir()
+    (tmp_path / "plain").mkdir()
+    assert _statuses(tmp_path / "open", {"app.js": open_app}, "/a") == {"not_determined"}
+    assert _statuses(tmp_path / "plain", {"app.js": plain_app}, "/a") == {"protected"}
