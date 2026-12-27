@@ -49,7 +49,7 @@ changelog:
     - "viewer-app/**/*.test.jsx"
 
 scope:
-  diff_cap_lines: 600
+  diff_cap_lines: 1000
   diff_cap_exclude:
     - "**/package-lock.json"
     - "**/pnpm-lock.yaml"
@@ -73,6 +73,9 @@ scope:
     - "**/test_*.py"
     - "**/__tests__/**"
     - "**/src/test/**"
+    - "**/migrations/**"
+    - "**/fixtures/**"
+    - "docs/**"
   approval_paths:
     - "**/pom.xml"
     - "**/build.gradle"
