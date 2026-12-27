@@ -219,9 +219,10 @@ class DrfReader(DrfViews):
         args = _kids(_f(kids[0], "arguments"))
         if kids[0].type != "call" or helper or [flat(a) for a in args[:1]] != names[:1]:
             return self.stranger(kids[0], names[0]) is False
-        cls = self.cls_named(flat(_f(kids[0], "function")), fp)
+        cls = self.cls_named(callee := flat(_f(kids[0], "function")), fp)
         node, decs = self.definition(cls)
-        fine = bool(cls[0]) and not decs and all(_is_words(a) for a in args[1:])
+        fine = bool(cls[0]) and not decs and self.fixed(callee, fp, 1)
+        fine = fine and all(_is_words(a) for a in args[1:])
         return fine and node is not None and self.sole(cls) and self.refuses(cls[0], node, True)
 
     def appends(self, fp: str, fn: Node) -> bool:

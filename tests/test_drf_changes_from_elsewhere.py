@@ -739,6 +739,44 @@ from rest_framework.routers import SimpleRouter
 v = [p for p in urls.urlpatterns if str(p.pattern) == 'made/'][0].callback
 route = SimpleRouter.routes[0]._replace(initkwargs={'permission_classes': []})
 v.view_initkwargs.update(route.initkwargs)
+=== HelperIsTheView group
+<<< perms
+from atk.groups import in_group
+>>>
+from atk.groups import in_group as check
+<<< perms
+    def has_permission(self, request, view):
+        return in_group(request, ["admin"])
+>>>
+    def has_permission(self, request, check):
+        return check(request, ["admin"])
+<<< views
+class Base(APIView):
+>>>
+class Base(APIView):
+    def __call__(self, request, names): return True
+=== SharedListCleared value
+<<< more
+from atk import groups
+class Other:
+    permission_classes = groups.RULES
+    def __init__(self): self.permission_classes.clear()
+Other()
+=== ChildClears made
+<<< more
+from atk.views import Made
+def opens(x): x.permission_classes.clear()
+class Child(Made):
+    def __init__(self): opens(self)
+Child()
+=== ChildClearsLater made
+<<< more
+from atk.views import Made
+def opens(x): x.permission_classes.clear()
+class Child(Made):
+    def __init__(self): self.go()
+    def go(self): opens(self)
+Child()
 """
 
 

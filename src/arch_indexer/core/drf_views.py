@@ -510,7 +510,7 @@ class DrfViews(PythonReader):
             self.quiet.add(f"type:{_owner(of) or name}")  # not to be given a class
         elif named and name not in _ALWAYS and _last(of) not in self.renamed:
             self.patched.add(_last(of))
-        elif name in _ALWAYS or a_class or not _owner(of):
+        elif inside or name in _ALWAYS or a_class or not _owner(of):
             self.patched.add("*")
         else:
             self.writers.add(_owner(of))
@@ -614,7 +614,7 @@ class DrfViews(PythonReader):
 
     def _holds(self, cls: Cls, name: str) -> bool:
         try:
-            return self.own(cls, name) is not None
+            return (node := self.own(cls, name)) is not None and node.type in {"list", "tuple"}
         except _Exit:
             return False
 
