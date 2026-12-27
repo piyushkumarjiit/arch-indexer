@@ -214,14 +214,6 @@ def local(at: Node) -> Node | None:
     return None
 
 
-def plain(n: Node | None) -> bool:
-    """Code that calls, leaves and waits for nothing."""
-    for c in _walk(n) if n is not None else ():
-        if "assignment" in c.type or c.type in _FN | _ACTS:
-            return False
-    return True
-
-
 @dataclass
 class FastifyUnit:
     names: NameResolver
@@ -334,6 +326,8 @@ class FastifyUnit:
         todo = [where]
         while todo:
             n = todo.pop()
+            if n.type in _BOUND | {"property_identifier"} and b"\\" in (n.text or b""):
+                raise Unrecognised("a name written with an escape")
             if (
                 n.type == "method_definition"
                 and (method_name := _f(n, "name")) is not None
@@ -418,7 +412,11 @@ class FastifyUnit:
     def loading(self, f: str, rel: str) -> set[str]:
         """The strings in file ``f`` that may be a path to ``rel``."""
         name = re.escape(re.sub(r"(/index)?\.\w+$", "", rel).rpartition("/")[2])
-        folder = r"|^[./]+$|^(?:\.\.?/)*index(?:\.\w+)?$" if re.search(r"(?:^|/)index\.\w+$", rel) else ""
+        folder = (
+            r"|^[./]+$|^(?:\.\.?/)*index(?:\.\w+)?$"
+            if re.search(r"(?:^|/)index\.\w+$", rel)
+            else ""
+        )
         path = re.compile(rf"(?:^|/){name}(?:/index)?(?:\.\w+)?/?$" + folder)
         found = set()
         for loads, raw in _SPEC.findall(self.text(f)):

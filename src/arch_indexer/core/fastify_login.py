@@ -23,11 +23,14 @@ from arch_indexer.core.fastify_unit import (
     local,
     options,
     params,
-    plain,
     plain_params,
 )
 
 _DOES = {"expression_statement", "return_statement"}
+# All that a log line in a hook may hold: no name, no ``this``, nothing worked out.
+_LITERAL = {"arguments", "object", "pair", "array", "property_identifier", "comment"}
+_LITERAL |= {"string", "string_fragment", "escape_sequence", "template_string"}
+_LITERAL |= {"number", "true", "false", "null"}
 GUARD, HARMLESS = "guard", "harmless"
 # What a route may say about itself; none of it runs before the hooks or changes an answer.
 _ROUTE = "schema config handler url method path logLevel bodyLimit " + " ".join(KINDS)
@@ -39,7 +42,7 @@ def _statement(n: Node) -> Node | None:
 
 
 def _logs(n: Node, given: list[str]) -> bool:
-    """A log line of values. The request or reply itself could be changed by a logger."""
+    """A log line of fixed text: a logger someone replaced gets nothing it could answer with."""
     call = _statement(n) if n.type == "expression_statement" else None
     fn = _f(call, "function")
     known = {f"{name}.log.{level}" for name in given[:1] for level in LEVELS}
@@ -47,8 +50,7 @@ def _logs(n: Node, given: list[str]) -> bool:
     return (
         _txt(fn) in known
         and args_node is not None
-        and plain(args_node)
-        and not any(c.type in _NAMED and _txt(c) in given for c in _walk(args_node))
+        and all(c.type in _LITERAL for c in _walk(args_node))
     )
 
 
@@ -67,7 +69,13 @@ def _verifies(n: Node | None, request: str) -> bool:
 def shape(fn: Node | None) -> str:
     """What a hook function does for a caller without a login, when its shape is known."""
     body = _f(fn, "body")
-    if fn is None or fn.type not in _FN or body is None or not plain_params(fn) or len(params(fn)) > 2:
+    if (
+        fn is None
+        or fn.type not in _FN
+        or body is None
+        or not plain_params(fn)
+        or len(params(fn)) > 2
+    ):
         return ""
     request, reply = (params(fn) + ["", ""])[:2]
     if body.type != "statement_block":

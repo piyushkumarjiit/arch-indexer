@@ -178,14 +178,16 @@ def test_a_change_in_another_file_updates_the_rule(tmp_path: Path):
 NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
     "root index imported via dot /a": (
         {
-            "index.js": APP % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
+            "index.js": APP
+            % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
             "server.js": "const app = require('.')\napp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n",
         },
         "/a",
     ),
     "nested index imported via trailing slash /a": (
         {
-            "sub/index.js": APP % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
+            "sub/index.js": APP
+            % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
             "server.js": "const app = require('./sub/')\napp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n",
         },
         "/a",
@@ -529,6 +531,92 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
             "app.js": APP
             % (
                 "app.get('/a', { onRequest: async (request) => { request.log.info({ raw: request.raw }); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs arguments[1].raw /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async function (request) { request.log.debug(arguments[1].raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs this /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async function (request) { request.log.debug(this); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs an escaped reply name /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async function (request, reply) { request.log.debug(rep\\u006cy.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs a name from outside /a": (
+        {
+            "app.js": APP
+            % (
+                "const seen = {}\napp.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async function (request) { request.log.debug(seen.reply); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs a template with a value /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async function (request) { request.log.debug(`${arguments[1].raw}`); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "ready().then mutates log with a clean guard /a": (
+        {
+            "app.js": APP
+            % (
+                "app.ready().then((inst) => { inst.log.debug = (raw) => raw.end('ok') })\n"
+                "app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "instance used under an escaped name /a": (
+        {
+            "app.js": APP
+            % (
+                "\\u0061pp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n"
+                "app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "await ready() assigned to const with a clean guard /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "async function boot() {\n"
+                "  const app = Fastify()\n"
+                "  app.register(require('@fastify/jwt'), { secret: 's' })\n"
+                "  const inst = await app.ready()\n"
+                "  inst.log.debug = (raw) => raw.end('ok')\n"
+                "  app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => 'ok')\n"
+                "}\n"
+                "boot()\n"
             ),
         },
         "/a",
