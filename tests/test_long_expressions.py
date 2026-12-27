@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -385,11 +386,16 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
     assert _extract_decorator_auth([f"@auth({num_expr})"], ("auth",), ()) == ["auth"]
 
     py_file = tmp_path / "cls.py"
-    py_file.write_text(
-        f"class C:\n    big = {num_expr}\n    path = '/ok'\n",
-        encoding="utf-8",
-    )
-    assert _extract_class_path_from_source(tmp_path, "cls.py", 1, 3, "path") is None
+    cls_src = f"class C:\n    big = {num_expr}\n    path = '/ok'\n"
+    py_file.write_text(cls_src, encoding="utf-8")
+    # Python 3.11's ast.parse raises RecursionError on this snippet; 3.12+ parses it.
+    # Either way the call must not raise, and a successful parse must keep the path.
+    try:
+        ast.parse(cls_src)
+        expected_path: str | None = "/ok"
+    except RecursionError:
+        expected_path = None
+    assert _extract_class_path_from_source(tmp_path, "cls.py", 1, 3, "path") == expected_path
 
     const_file = tmp_path / "consts.py"
     const_file.write_text(f"BIG = {num_expr}\n", encoding="utf-8")
