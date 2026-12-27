@@ -187,7 +187,9 @@ UNSURE = {
     "FinalizeStatus": (FINALIZE.replace('["X-Left"] = "1"', ".status_code = 403"), ""),
     "FinalizeFromRequest": (FINALIZE.replace('"1"', "request.path"), ""),
     "FinalizeFirst": (
-        FINALIZE.replace("    response = super", '    response["X-Left"] = "1"\n    response = super'),
+        FINALIZE.replace(
+            "    response = super", '    response["X-Left"] = "1"\n    response = super'
+        ),
         "",
     ),
     "FirstOfClass": (FIRST.replace("super()", "super(FirstOfClass, self)"), ""),
