@@ -1,6 +1,5 @@
 """Which file of a project a load gives, for the Fastify login rules."""
 
-import os
 from pathlib import Path
 
 import pytest
@@ -218,20 +217,22 @@ def test_external_package_still_gives_no_file_with_tsconfig(tmp_path: Path):
     assert _target(tmp_path, {"tsconfig.json": cfg}, "fastify") == ""
 
 
-def test_unreadable_data_file_is_unsure(tmp_path: Path):
-    if os.geteuid() == 0:
-        pytest.skip("root can read mode 000 files")
+def test_unreadable_data_file_is_unsure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "src/app.ts").write_text("")
     secret = repo / "src/secret.txt"
     secret.write_text("plain")
-    secret.chmod(0)
-    try:
-        files_of = ProjectFiles(repo, {"src/app.ts"}, lambda s, cur: (False, "", ""))
-        assert files_of("./secret.txt", "src/app.ts") is None
-    finally:
-        secret.chmod(0o644)
+    original = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self.resolve() == secret.resolve():
+            raise PermissionError(self)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    files_of = ProjectFiles(repo, {"src/app.ts"}, lambda s, cur: (False, "", ""))
+    assert files_of("./secret.txt", "src/app.ts") is None
 
 
 @pytest.mark.parametrize("name", ["a.json", "a.d.ts", "a.css", "a.sql"])
