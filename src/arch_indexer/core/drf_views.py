@@ -74,8 +74,8 @@ _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
 MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
 # The one thing a ``dispatch()`` may do between DRF's answer and returning it.
-_DEBUG = r"ifsettings\.DEBUG:fromdjango\.dbimportconnectionprint\(f\"[^\"{]*(?:{(?:request\.method"
-_DEBUG += r"|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"
+_DEBUG = r"if settings\.DEBUG:from django\.db import connection print\(f\"[^\"{]*(?:{(?:"
+_DEBUG += r"request\.method|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"
 _TRY = "try_statement"
 # What a line that logs an error, or the data of an error answer, may be made of.
 _LOGS = {"call", "argument_list", "keyword_argument", "attribute", "identifier", "dictionary"}
@@ -140,7 +140,22 @@ def unread() -> _Exit:
 
 
 def flat(n: Node | None) -> str:
-    return re.sub(r"\s+", "", _txt(n))
+    """The code without spaces, but for one between two words: ``notis_on()`` is one name.
+
+    A string keeps its quotes, so that it is never taken for the code it spells.
+    """
+    text = (n.text or b"").decode("utf-8", "replace") if n else ""
+    return re.sub(r" (?!\w)|(?<!\w) ", "", re.sub(r"\s+", " ", text))
+
+
+def only_text(n: Node) -> bool:
+    """Whether a statement is one string and no more, so that it runs nothing.
+
+    ``if "x": ...`` and ``"x", open_up()`` only begin with one.
+    """
+    kids = _kids(n)
+    plain = n.type == "expression_statement" and [c.type for c in kids] == ["string"]
+    return plain and all(c.type != "interpolation" for c in _kids(kids[0]))
 
 
 def _key(n: Node | None) -> str | None:
@@ -206,8 +221,8 @@ def _logs(line: Node, names: list[str]) -> bool:
 def _returns(block: list[Node], call: str) -> bool:
     """Whether the statements are just ``return call``, or ``x = call`` and ``return x``."""
     lines, x = [flat(n) for n in block], _txt(block[-1])[6:].strip()
-    known = lines == ["return" + call] or (
-        x.isidentifier() and lines == [f"{x}={call}", "return" + x]
+    known = lines == ["return " + call] or (
+        x.isidentifier() and lines == [f"{x}={call}", "return " + x]
     )
     return known and block[-1].type == "return_statement"
 
@@ -771,7 +786,7 @@ class DrfViews(PythonReader):
             nodes = (n for m in near for n in _walk(self.trees[m]))
             self.objects[fp] = any(_names_module(n, last) for n in nodes)
         direct = any(
-            re.match(rf"from{re.escape(module)}import\(?(\w+,)*{name}\b(?!as)", t) for t in tops
+            re.match(rf"from {re.escape(module)} import[ (](\w+,)*{name}\b(?! as)", t) for t in tops
         )
         return direct and not self.objects.get(fp) and self.fixed(name, fp, 1, True)
 
@@ -878,8 +893,7 @@ class DrfViews(PythonReader):
         if lazy or not plain or not _txt(node).startswith("def "):
             return False
         body = _kids(_f(node, "body"))
-        words = (_kids(body[0]) or [node])[0]
-        if words.type == "string" and all(c.type != "interpolation" for c in _kids(words)):
+        if only_text(body[0]):
             body = body[1:] or body
         call = f"super().{name}({','.join(names[1:])})"
         if name in {"initial", "check_permissions"}:
@@ -1068,10 +1082,12 @@ class DrfViews(PythonReader):
         """
         for n in body:
             text, first = flat(n), (_kids(n) or [n])[0]
-            words = n.type == "expression_statement" and first.type == "string"
-            if words or n.type in {"comment", "pass_statement"}:
-                fine = not any(m.type == "interpolation" for m in _walk(n))
-            elif n.type == "return_statement" and text.removeprefix("return") in held:
+            if (
+                only_text(n)
+                or n.type in {"comment", "pass_statement"}
+                or n.type == "return_statement"
+                and text.removeprefix("return ") in held
+            ):
                 fine = True
             elif m := re.fullmatch(r"(\w+)\.status_code=[45]\d\d", text):
                 fine = m[1] in held

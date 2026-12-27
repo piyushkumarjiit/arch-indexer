@@ -23,6 +23,7 @@ from arch_indexer.core.drf_views import (
     Items,
     flat,
     head,
+    only_text,
     unread,
 )
 
@@ -33,7 +34,7 @@ _WRAPPERS = {"@staticmethod", "@classmethod"}
 _KEPT = {"authenticate", "authenticate_credentials", "enforce_csrf"}  # the last two run later
 # ``return bool(settings.A or getattr(settings, "B", None))``, whatever it answers.
 _ON = r"(settings\.\w+|getattr\(settings,([\"'])\w+\2,None\))"
-_SETTING = re.compile(rf"returnbool\({_ON}(or{_ON.replace('2', '5')})?\)")
+_SETTING = re.compile(rf"return bool\({_ON}( ?or {_ON.replace('2', '5')})?\)")
 _EXCEPT = re.compile(r"except(?:\s+[\w.]+(?:\s+as\s+\w+)?)?\s*:")
 # Errors that answer 403.
 _REFUSALS = re.compile(r"(rest_framework|django\.core)\.exceptions\.PermissionDenied$")
@@ -169,7 +170,7 @@ class DrfReader(DrfViews):
 
     def still(self, s: Node, fp: str) -> bool:
         """Whether a line in the body of a permission is a text, a plain value or a method."""
-        e = _kids(s)[0] if s.type == "expression_statement" else s
+        e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
         if s.type == "decorated_definition" and {flat(d) for d in _kids(s)[:-1]} <= _WRAPPERS:
             e = _f(s, "definition") or s
             if not (self.fixed("staticmethod", fp, 0) and self.fixed("classmethod", fp, 0)):
@@ -211,7 +212,7 @@ class DrfReader(DrfViews):
     def refuses(self, fp: str, fn: Node, helper: bool = False) -> bool:
         """Whether ``fn`` begins with ``if <stranger>: return False``, or returns such a test."""
         names = [_txt(_f(p, "name") or p) for p in _kids(_f(fn, "parameters"))][not helper :]
-        body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s)]
         if not plain(fn) or not names or not names[0].isidentifier() or not body:
             return False
         first, kids = body[0], _kids(body[0])
@@ -250,7 +251,7 @@ class DrfReader(DrfViews):
                 if name == "authenticate" and not self.gives_none(c[0], s):
                     return False
                 known = name in _KEPT and not head(s, "call", "named_expression")
-                if not known and s.type != "pass_statement" and not _is_text((_kids(s) or [s])[0]):
+                if not known and s.type != "pass_statement" and not only_text(s):
                     return False
             if decs:
                 return False
@@ -262,12 +263,12 @@ class DrfReader(DrfViews):
         ``x = super().authenticate(request)``, also in a ``try``, then
         ``if x is None: return None``, or ``if x is not None: ...`` and ``return x``.
         """
-        body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s)]
         names = [_txt(p) for p in _kids(_f(fn, "parameters"))]
         if not plain(fn) or len(names) != 2 or not all(map(str.isidentifier, names)):
             return False
         while body and body[0].type == "if_statement" and _quits(body[0]):
-            ask = re.fullmatch(r"not(\w+)\(\)", flat(_f(body[0], "condition")))
+            ask = re.fullmatch(r"not (\w+)\(\)", flat(_f(body[0], "condition")))
             if (
                 not ask
                 or not self.fixed(ask[1], fp, 1)
@@ -285,21 +286,21 @@ class DrfReader(DrfViews):
                 c.type != "except_clause"
                 or not _EXCEPT.fullmatch(_txt(c).partition(":")[0].strip() + ":")
                 or [(s.type, flat(s)) for s in _kids(_kids(c)[-1])]
-                != [("return_statement", "returnNone")]
+                != [("return_statement", "return None")]
                 for c in clauses
             ):
                 return False
             first = _kids(block)[0]
         x = flat(first).partition("=")[0]
-        if first.type == "return_statement" and flat(first) == f"return{call}":
+        if first.type == "return_statement" and flat(first) == f"return {call}":
             return True
         if flat(first) != f"{x}={call}" or not x.isidentifier() or x in names:
             return False
         for s in rest:
-            asks = _txt(_f(s, "condition")) if s.type == "if_statement" else ""
+            asks = flat(_f(s, "condition")) if s.type == "if_statement" else ""
             if asks == f"{x} is not None" and not _f(s, "alternative"):
                 continue  # not for a stranger
-            return (s.type == "return_statement" and flat(s) == f"return{x}") or (
+            return (s.type == "return_statement" and flat(s) == f"return {x}") or (
                 asks == f"{x} is None" and _quits(s)
             )
         return False
@@ -310,7 +311,7 @@ class DrfReader(DrfViews):
         ok = cls[0] and node is not None and plain(node) and not decs
         ok = ok and not _kids(_f(node, "parameters"))
         lines = _kids(_f(node, "body")) if ok else []
-        texts = [_is_text((_kids(n) or [n])[0]) for n in lines[:-1]]
+        texts = [only_text(n) for n in lines[:-1]]
         if (
             not lines
             or not all(texts)
@@ -324,14 +325,14 @@ class DrfReader(DrfViews):
 
     def appends(self, fp: str, fn: Node) -> bool:
         """Whether ``get_permissions()`` only appends to what ``super()`` gives."""
-        body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s)]
         if not plain(fn) or len(body) < 2 or not self.fixed("super", fp, 0):
             return False
         first, *ifs, last = body
         name = flat(first).partition("=")[0]
         fits = name.isidentifier() and name != "self" and _txt(_f(fn, "parameters")) == "(self)"
         fits = fits and flat(first) == f"{name}=super().get_permissions()"
-        fits = fits and last.type == "return_statement" and flat(last) == f"return{name}"
+        fits = fits and last.type == "return_statement" and flat(last) == f"return {name}"
         return fits and all(s.type == "if_statement" and self.adds(s, name, fp) for s in ifs)
 
     def adds(self, s: Node, rules: str, fp: str) -> bool:
@@ -457,7 +458,7 @@ def _quits(s: Node) -> bool:
     return (
         len(lines) == 1
         and lines[0].type == "return_statement"
-        and flat(lines[0]) in {"return", "returnNone"}
+        and flat(lines[0]) in {"return", "return None"}
         and not _f(s, "alternative")
     )
 

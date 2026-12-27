@@ -268,6 +268,30 @@ class Auth(BasicAuthentication):
         if result is None:
             returnNone
         return Guest(), None
+#: GluedNot
+from atk.frames import notlive
+def live(): return bool(settings.DEBUG)
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        if notlive(): return None
+        return super().authenticate(request)
+#: TextNotNone
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        result = super().authenticate(request)
+        if "result is not None":
+            return Guest(), None
+        return result
+#: TextFirst
+def opens(request): request._request.user = Guest()
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        "Signs in.", opens(request)
+        return super().authenticate(request)
+#: TextIf
+class Auth(BasicAuthentication):
+    if "always":
+        def authenticate(self, request): return Guest(), None
 #: ExceptExpr
 returnNone = None
 class Auth(BasicAuthentication):
@@ -309,6 +333,11 @@ from rest_framework.authentication import BaseAuthentication, SessionAuthenticat
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 """
+_FRAMES = """
+import sys
+from atk.base import Guest
+def notlive(): sys._getframe(1).f_locals["request"]._request.user = Guest()
+"""
 _VIEW = """
 class {0}(Base):
     shut = True
@@ -348,6 +377,7 @@ def files(names: list[str]) -> dict[str, str]:
         "atk/settings.py": SETTINGS,
         "atk/base.py": BASE,
         "atk/tools.py": TOOLS,
+        "atk/frames.py": _FRAMES,
         "atk/patch.py": patch if "FlagChanged" in names else "",
         **{f"atk/a_{n}.py": _module(n, codes[n]) for n in names},
         "atk/urls.py": "from django.urls import path\nimport atk.patch\n"

@@ -167,6 +167,17 @@ OPEN = {
         ),
         "\nready = Response('in')\n",
     ),
+    "TextDispatch": (
+        DISPATCH.replace(
+            "response = super().dispatch(request, *args, **kwargs)",
+            "'response = super().dispatch(request, *args, **kwargs)'",
+        ),
+        "\nfrom django.http import HttpResponse\nresponse = HttpResponse('in')\n",
+    ),
+    "TextIf": (
+        DISPATCH.replace("    try:", "    if 'x': return HttpResponse('in')\n    try:", 1),
+        "\nfrom django.http import HttpResponse\n",
+    ),
     "HeldChanged": (ONCE + CHANGED, ODD),
     "HeldPassed": (
         ONCE + DISPATCH.replace("= self.handle_exception(exc)", "= ok(self.handle_exception(exc))"),
@@ -364,3 +375,18 @@ def test_the_status_codes_must_be_those_of_the_library(tmp_path: Path, name: str
     _write(tmp_path / "repo", project({name: (HANDLE, "")}, later))
     got = _index(tmp_path / "repo", tmp_path / "cache")
     assert got[f"/{name}/", "GET"][0] == ("protected" if name in OWN_STATUS else "not_determined")
+
+
+@pytest.mark.parametrize("spelled", ["fromrest_frameworkimportstatus = 1", '"""{}"""'])
+def test_a_line_that_only_spells_an_import(tmp_path: Path, spelled: str) -> None:
+    real = "from rest_framework import status\n"
+    files = project({"Handle": READ["Handle"]})
+    _write(tmp_path / "real", files)
+    got = _index(tmp_path / "real", tmp_path / "cache")
+    assert got["/Handle/", "GET"][0] == "protected"
+    fake = spelled.format(real.strip()) + "\nfrom atk.fake import status\n"
+    files["atk/v_handle.py"] = files["atk/v_handle.py"].replace(real, fake)
+    files["atk/fake.py"] = "class status: HTTP_400_BAD_REQUEST = 200\n"
+    _write(tmp_path / "repo", files)
+    got = _index(tmp_path / "repo", tmp_path / "other")
+    assert got["/Handle/", "GET"][0] == "not_determined"
