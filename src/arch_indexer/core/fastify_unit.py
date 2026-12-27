@@ -130,7 +130,12 @@ class FastifyUnit:
             nodes = list(_walk(self.root(rel))) if _IMPORT.search(src) else []
             loaded = [n for n in nodes if n.type == "string" and _txt(n) == "fastify"]
             names = {_txt(x) for n in loaded for x in _walk(around(n, _LOADERS))}
-            for n in (n for n in nodes if n.type in {"string", "identifier"} and _txt(n) in names):
+            for n in (
+                n
+                for n in nodes
+                if n.type in {"string", "identifier", "shorthand_property_identifier"}
+                and _txt(n) in names
+            ):
                 self.created(n, rel)
         if unknown := self.held - _HELD:
             raise Unrecognised(f"instance property {sorted(unknown)}")
@@ -159,10 +164,28 @@ class FastifyUnit:
             value = call.parent if call else None
             if call is None or value is None or _txt(_f(call, "function")) not in _LOADS:
                 return
-            if value.type == "variable_declarator" and _f(value, "name").type == "identifier":
+            if (
+                value.type == "variable_declarator"
+                and _f(value, "name").type == "identifier"
+                and (not value.parent.parent or value.parent.parent.type != "export_statement")
+            ):
+                if self.names(_txt(_f(value, "name")), rel) is None:
+                    raise Unrecognised("the fastify import")
                 return
-        elif n.type == "identifier" and up and _txt(n) not in {"require", "undefined"}:
-            made = self.names(_txt(n), rel) if up.type not in _IMPORTS | _TYPES else None
+        elif (
+            n.type in {"identifier", "shorthand_property_identifier"}
+            and up
+            and _txt(n) not in {"require", "undefined"}
+        ):
+            if up.type in _TYPES:
+                return
+            if up.type in _IMPORTS - {"export_specifier"}:
+                if up.type == "import_specifier" and (_f(up, "alias") or n) != n:
+                    return
+                if self.names(_txt(n), rel) is None:
+                    raise Unrecognised("the fastify import")
+                return
+            made = self.names(_txt(n), rel)
             if made is None or made.kind != "library" or made.symbol not in _FASTIFY:
                 return
             if up.type == "variable_declarator" and _f(up, "name") == n:
@@ -191,13 +214,13 @@ class FastifyUnit:
     def follow(
         self, name: str, where: Node, scope: Scope, rel: str, own: Node | None = None
     ) -> None:
-        self.blocks[scope] = where.start_byte
+        self.blocks.setdefault(scope, where.start_byte)
         todo = [where]
         while todo:
             n = todo.pop()
             if n.type in _FN and (name in params(n) or self.at_request(n, name)):
                 continue
-            todo.extend(n.named_children)
+            todo.extend(reversed(n.named_children))
             named = n.type in {"identifier", "shorthand_property_identifier"} and _txt(n) == name
             if n.type == "variable_declarator" and _txt(_f(n, "name")) == name and n != own:
                 raise Unrecognised(f"{name} has two values")
@@ -235,9 +258,10 @@ class FastifyUnit:
             kind == "variable_declarator"
             and _txt(up.parent).startswith("const")
             and _f(up, "name").type == "identifier"
+            and (not up.parent.parent or up.parent.parent.type != "export_statement")
         ):
             block = around(up, {"statement_block", "program"})
-            self.follow(_txt(_f(up, "name")), block, (rel, up.start_byte, 0), rel, own=up)
+            self.follow(_txt(_f(up, "name")), block, scope, rel, own=up)
         else:
             raise Unrecognised(f"instance in a {kind}")
 
@@ -249,7 +273,10 @@ class FastifyUnit:
         made = self.names(name, rel)
         if made is None or made.kind != "library":
             raise Unrecognised(f"{name[:60]} in {rel}")
-        return re.sub(r"^(@fastify/|fastify-)", "", made.symbol or "").rpartition(".")[0]
+        pkg = (made.symbol or "").rpartition(".")[0]
+        if not (m := re.match(r"^(?:@fastify/|fastify-)(.+)$", pkg)):
+            raise Unrecognised(f"library {pkg}")
+        return m.group(1)
 
     def member(self, m: Node, rel: str, scope: Scope) -> None:
         """``app.name``: a method on the lists, or a value that is only read."""
@@ -281,7 +308,7 @@ class FastifyUnit:
                 raise Unrecognised("the jwt object")
             return
         if name in {"ready", "listen", "inject"}:
-            self.started.setdefault(scope, m.start_byte)
+            self.started[scope] = min(self.started.get(scope, m.start_byte), m.start_byte)
         elif call and name not in _PLAIN:
             self.use(call, rel, scope)
 

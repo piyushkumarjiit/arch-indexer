@@ -42,6 +42,33 @@ def test_routes_and_hooks_are_found_with_their_scope():
     assert by_path[b"/a"] == scopes["onRequest"] != scopes["preHandler"] == by_path[b"/b"]
 
 
+def test_const_alias_shares_scope_and_outer_block():
+    unit = _read(
+        "app.addHook('onRequest', check)\n"
+        "if (ok) {\n"
+        "  const server = app.withTypeProvider()\n"
+        "  server.get('/secret', handler)\n"
+        "}\n"
+    )
+    hook_scope = unit.hooks[0].scope
+    route_call, route_scope = next(iter(filter(None, unit.routes.values())))
+    assert b"/secret" in route_call.text
+    assert route_scope == hook_scope
+    assert unit.blocks[hook_scope] == 0
+
+
+def test_hooks_and_started_follow_source_order():
+    unit = _read(
+        "app.addHook('onRequest', first)\n"
+        "await app.ready()\n"
+        "app.addHook('onRequest', late)\n"
+        "await app.listen({ port: 1 })\n"
+    )
+    assert [h.code.text for h in unit.hooks] == [b"first", b"late"]
+    scope = unit.hooks[0].scope
+    assert unit.started[scope] < unit.hooks[1].call.start_byte
+
+
 ACCEPTED = {
     "imports": (IMPORTED + "const app = Fastify({ trustProxy: true })\n", "app.register(cors)"),
     "listed options": (START, "app.register(require('@fastify/cors'), { origin: true })"),
@@ -88,6 +115,9 @@ STOPPED = {
     "plugin from a variable": "app.register(routes)",
     "computed name": "app['get']('/a', handler)",
     "factory given away": "const make = [Fastify]",
+    "factory in an object": "const box = { Fastify }",
+    "exported alias": "export const server = app",
+    "non-fastify jwt": "app.register(require('jwt'), { secret: 's' })",
 }
 
 
@@ -95,6 +125,20 @@ STOPPED = {
 def test_anything_else_stops_the_reader(name: str):
     with pytest.raises(Unrecognised):
         _read(STOPPED[name])
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "import Fastify from 'fastify'\nexport const app = Fastify()\n",
+        "import Fastify from 'fastify'\nfunction helper(Fastify) {}\nconst app = Fastify()\n",
+        "let Fastify = require('fastify')\nFastify = wrap(Fastify)\nconst app = Fastify()\n",
+        "export const Fastify = require('fastify')\nconst app = Fastify()\n",
+    ],
+)
+def test_escaped_or_shadowed_factory_stops_the_reader(src: str):
+    with pytest.raises(Unrecognised):
+        _read("", src)
 
 
 @pytest.mark.parametrize("option", ["serverFactory: make", "rewriteUrl: f", "...options", "logger"])
