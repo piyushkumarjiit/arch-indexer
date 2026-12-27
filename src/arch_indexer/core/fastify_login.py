@@ -23,6 +23,7 @@ from arch_indexer.core.fastify_unit import (
     local,
     options,
     params,
+    plain_params,
     values,
 )
 
@@ -60,7 +61,7 @@ def _verifies(n: Node | None, request: str) -> bool:
 def shape(fn: Node | None) -> str:
     """What a hook function does for a caller without a login, when its shape is known."""
     body = _f(fn, "body")
-    if fn is None or fn.type not in _FN or body is None or len(params(fn)) > 2:
+    if fn is None or fn.type not in _FN or body is None or not plain_params(fn) or len(params(fn)) > 2:
         return ""
     request, reply = (params(fn) + ["", ""])[:2]
     if body.type != "statement_block":

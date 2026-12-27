@@ -101,6 +101,20 @@ def text(n: Node | None) -> str | None:
     return _txt(n) if n and n.type == "string" and b"\\" not in (n.text or b"") else None
 
 
+def plain_params(fn: Node) -> bool:
+    """Whether every parameter of ``fn`` is a plain identifier with no default or pattern."""
+    ps = _kids(_f(fn, "parameters")) or [p for p in [_f(fn, "parameter")] if p]
+    for i, p in enumerate(ps):
+        if p.type == "identifier":
+            continue
+        if p.type == "required_parameter" and _f(p, "value") is None:
+            pat = _f(p, "pattern")
+            if pat is not None and (pat.type == "identifier" or (i == 0 and pat.type == "this")):
+                continue
+        return False
+    return True
+
+
 def params(fn: Node) -> list[str]:
     ps = _kids(_f(fn, "parameters")) or [p for p in [_f(fn, "parameter")] if p]
     names = [_txt(_f(p, "pattern") or _f(p, "left") or p) for p in ps]
@@ -130,7 +144,7 @@ def options(obj: Node | None, allowed: str) -> dict[str, Node]:
 
 def stable(at: Node) -> bool:
     """Whether the file only declares and reads this name: nothing else may give it a value."""
-    functions = 0
+    declarations = 0
     for n in _walk(around(at, set())):
         if n.type not in _BOUND or (_txt(n) != _txt(at) and b"\\" not in (n.text or b"")):
             continue
@@ -143,17 +157,30 @@ def stable(at: Node) -> bool:
             and (_f(up, "left") != n or up.type == "binary_expression")
             and _f(up, "parameter") != n
         )
-        if up.type == "object_pattern" and up.parent.type == "variable_declarator":
+        if up.type in _IMPORTS - {"export_specifier"} and (
+            up.type != "import_specifier" or (_f(up, "alias") or _f(up, "name")) == n
+        ):
+            declarations += 1
+        elif up.type == "object_pattern" and up.parent.type == "variable_declarator":
             held = up.parent.parent  # ``const { name } = require(...)``
-            fine = held.type == "lexical_declaration" and held.parent.type == "program"
+            fine = (
+                held.type == "lexical_declaration"
+                and held.parent.type == "program"
+                and _txt(held).startswith("const")
+            )
+            declarations += 1
         elif _f(up, "name") == n and up.type in _FN | {"variable_declarator"}:
             fine = block.type in {"program", "statement_block", "export_statement"}
             if up.type == "variable_declarator":
-                fine = fine and up.parent.type == "lexical_declaration"
+                fine = (
+                    fine
+                    and up.parent.type == "lexical_declaration"
+                    and _txt(up.parent).startswith("const")
+                )
             else:
                 fine = fine and up.type == "function_declaration" and not nested
-                functions += 1
-        if not fine or functions > 1 or b"\\" in (n.text or b""):
+            declarations += 1
+        if not fine or declarations > 1 or b"\\" in (n.text or b""):
             return False
     return True
 
@@ -296,6 +323,8 @@ class FastifyUnit:
         if (rel, fn.id, i) in self.seen:
             return
         self.seen.add((rel, fn.id, i))
+        if not plain_params(fn):
+            raise Unrecognised("parameters")
         if i == 0 and len(params(fn)) > 2 and fn.children[0].type == "async":
             raise Unrecognised("async plugin with a callback")
         name = (params(fn) + [""] * (i + 1))[i]

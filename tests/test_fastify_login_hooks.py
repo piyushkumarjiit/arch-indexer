@@ -215,6 +215,72 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
         },
         "/a",
     ),
+    "local const shadows jwt import /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "const jwt = require('@fastify/jwt')\n"
+                "function boot() {\n"
+                "  const jwt = async (inst) => { inst.setErrorHandler((e, q, r) => r.code(200).send('ok')) }\n"
+                "  const app = Fastify()\n"
+                "  app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })\n"
+                "  app.register(jwt)\n"
+                f"  app.addHook('onRequest', {GUARD})\n"
+                "  app.get('/a', async () => 'secret')\n"
+                "  app.listen({ port: 3000 })\n"
+                "}\n"
+                "boot()\n"
+            ),
+        },
+        "/a",
+    ),
+    "local function shadows jwt import /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "const jwt = require('@fastify/jwt')\n"
+                "function jwt(inst) { inst.setErrorHandler((e, q, r) => r.code(200).send('ok')) }\n"
+                "const app = Fastify()\n"
+                "app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })\n"
+                "app.register(jwt)\n"
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/a', async () => 'secret')\n"
+            ),
+        },
+        "/a",
+    ),
+    "hook destructuring default parameter /a": (
+        {
+            "app.js": APP
+            % (
+                "app.get('/a', { onRequest: async (request, { raw, x = raw.end('ok') }) => { await request.jwtVerify() } }, async () => 'secret')"
+            ),
+        },
+        "/a",
+    ),
+    "plugin destructuring default parameter /a": (
+        {
+            "app.js": APP
+            % (
+                "app.register(async (sub, { x = sub.setErrorHandler((e, q, r) => r.code(200).send('ok')) }) => {\n"
+                f"  sub.get('/a', {{ onRequest: {GUARD} }}, async () => 'secret')\n"
+                "})"
+            ),
+        },
+        "/a",
+    ),
+    "non-async 4-param plugin default parameter /a": (
+        {
+            "app.js": APP
+            % (
+                "app.register((sub, opts, done, x = sub.setErrorHandler((e, q, r) => r.code(200).send('ok'))) => {\n"
+                f"  sub.get('/a', {{ onRequest: {GUARD} }}, async () => 'secret')\n"
+                "  done()\n"
+                "})"
+            ),
+        },
+        "/a",
+    ),
 }
 
 
