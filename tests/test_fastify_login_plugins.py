@@ -1567,6 +1567,78 @@ module.exports = app
         },
         "/a",
     ),
+    "catch parameter shadowing project member_expression /a": (
+        {
+            "app.js": """\
+import Fastify from 'fastify'
+import * as safe from './safe.js'
+const app = Fastify()
+app.register(import('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+try {
+  throw { default: async (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) } }
+} catch (safe) {
+  app.register(safe.default)
+}
+app.get('/a', async () => 'ok')
+export default app
+""",
+            "safe.js": """\
+export default async function (s) { s.decorate('n', 1) }
+""",
+        },
+        "/a",
+    ),
+    "for-of reassigning shorthand_property_identifier export /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+const { setup } = require('./tools')
+setup(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "safe.js": """\
+'use strict'
+module.exports = { setup: (s) => { s.decorate('n', 1) } }
+""",
+            "tools.js": """\
+'use strict'
+let { setup } = require('./safe')
+for (setup of [(s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) }]) {}
+module.exports = { setup }
+""",
+        },
+        "/a",
+    ),
+    "method call on require mutating module.exports /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+require('./tools').init()
+const { setup } = require('./tools')
+setup(app)
+app.get('/a', async () => 'ok')
+module.exports = app
+""",
+            "tools.js": """\
+'use strict'
+module.exports = {
+  setup: (s) => { s.decorate('n', 1) },
+  init() { this.setup = (s) => { s.setErrorHandler((e, q, r) => r.code(200).send('ok')) } },
+}
+""",
+        },
+        "/a",
+    ),
 }
 
 

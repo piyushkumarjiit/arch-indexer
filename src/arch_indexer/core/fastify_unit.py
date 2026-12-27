@@ -600,7 +600,16 @@ class FastifyUnit:
             if self.stands_for(_f(n, "function"), rel, depth + 1)[2] != "plugin":
                 raise Unrecognised(f"{name[:60]}")
             return self.stands_for((args(n) or [None])[0], rel, depth + 1)
-        made = self.names(name, rel) if n.type != "identifier" or stable(n) else None
+        sure = (
+            loads(n)
+            or (n.type in _NAMED and stable(n))
+            or (
+                n.type == "member_expression"
+                and (obj := _f(n, "object")) is not None
+                and ((obj.type == "identifier" and stable(obj)) or loads(obj))
+            )
+        )
+        made = self.names(name, rel) if sure else None
         if made is not None and made.kind == "library":
             if not (n.type == "identifier" or loads(n)):
                 raise Unrecognised(f"library {name[:60]}")
@@ -654,9 +663,15 @@ class FastifyUnit:
                         for x in _walk(self.root(f))
                         if x.type in _BOUND and _txt(x) == _txt(_kids(_kids(by)[0])[0])
                     )
-                kept |= by.type == "variable_declarator" and _f(by, "name").type == "object_pattern"
+                kept |= (
+                    by.type == "variable_declarator"
+                    and _f(by, "name").type == "object_pattern"
+                    and by.parent is not None
+                    and by.parent.type == "lexical_declaration"
+                    and _txt(by.parent).startswith("const")
+                )
                 if by.type == "member_expression":
-                    kept = by.parent.type in {"variable_declarator", "arguments", "call_expression"}
+                    kept = by.parent.type in {"variable_declarator", "arguments"}
                 if not kept:
                     raise Unrecognised(f"{rel} is held in {f}")
 
