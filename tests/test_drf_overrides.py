@@ -30,7 +30,6 @@ NOT_PROVEN = {
     ("/Careful/", "GET"),
     ("/HeaderFirst/", "GET"),
     ("/OldSuper/", "GET"),
-    ("/SafeInitial/", "GET"),
 }
 
 
