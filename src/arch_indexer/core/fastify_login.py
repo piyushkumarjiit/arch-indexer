@@ -23,8 +23,8 @@ from arch_indexer.core.fastify_unit import (
     local,
     options,
     params,
+    plain,
     plain_params,
-    values,
 )
 
 _DOES = {"expression_statement", "return_statement"}
@@ -43,7 +43,13 @@ def _logs(n: Node, given: list[str]) -> bool:
     call = _statement(n) if n.type == "expression_statement" else None
     fn = _f(call, "function")
     known = {f"{name}.log.{level}" for name in given[:1] for level in LEVELS}
-    return _txt(fn) in known and values(_f(call, "arguments"), given)
+    args_node = _f(call, "arguments")
+    return (
+        _txt(fn) in known
+        and args_node is not None
+        and plain(args_node)
+        and not any(c.type in _NAMED and _txt(c) in given for c in _walk(args_node))
+    )
 
 
 def _checks(n: Node | None, request: str) -> bool:

@@ -30,7 +30,7 @@ _VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "all", "ro
 _LATE = {"onClose", "onReady", "onListen", "onResponse", "onTimeout", "onRequestAbort", "preClose"}
 _REQUEST_KEYS = {"handler", "onSend", "preSerialization", "onError"} | set(KINDS) | _LATE
 _CHAINED = {"addSchema", "withTypeProvider", "setNotFoundHandler"}
-_PLAIN = {"listen", "close", "inject", "printRoutes", "hasDecorator", "ready"}
+_PLAIN = {"listen", "close", "inject", "printRoutes", "hasDecorator"}
 # What an instance holds besides its methods.
 _HELD = {"log", "jwt", "prefix"}
 _ROOT = "trustProxy bodyLimit disableRequestLogging connectionTimeout keepAliveTimeout"
@@ -220,12 +220,6 @@ def plain(n: Node | None) -> bool:
         if "assignment" in c.type or c.type in _FN | _ACTS:
             return False
     return True
-
-
-def values(n: Node | None, names: list[str]) -> bool:
-    """Plain code that hands on none of ``names`` itself, only what they hold."""
-    whole = (c for c in _walk(n) if c.type in _NAMED and _txt(c) in names) if n else ()
-    return plain(n) and all(_f(c.parent, "object") == c for c in whole)
 
 
 @dataclass
@@ -498,7 +492,7 @@ class FastifyUnit:
             return
         if name in {"ready", "listen", "inject"}:
             self.started[scope] = min(self.started.get(scope, m.start_byte), m.start_byte)
-        elif call and name not in _PLAIN:
+        if call and name not in _PLAIN:
             self.use(call, rel, scope)
 
     def plugin(self, t: Node, opts: Node | None, rel: str) -> None:

@@ -114,6 +114,23 @@ module.exports = app
         },
         "/a",
     ),
+    "hook logs string before jwtVerify /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => {
+  request.log.info('checking')
+  await request.jwtVerify()
+})
+app.get('/a', async () => 'secret')
+module.exports = app
+""",
+        },
+        "/a",
+    ),
 }
 
 
@@ -437,6 +454,81 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
                 f"  sub.addHook('onRequest', {GUARD})\n"
                 "  sub.get('/a', async () => 'secret')\n"
                 "})"
+            ),
+        },
+        "/a",
+    ),
+    "setNotFoundHandler via require with reply.raw log /a": (
+        {
+            "nf.js": "module.exports = (req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') }\n",
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler(require('./nf'))\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "setNotFoundHandler arrow mutates req.server.log with reply.raw log /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler((req, reply) => { req.server.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "setNotFoundHandler function mutates this.log with reply.raw log /a": (
+        {
+            "app.js": APP
+            % (
+                "app.setNotFoundHandler(function (app, reply) { this.log.debug = (raw) => raw.end('ok'); reply.code(404).send('no') })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "ready().then mutates log /a": (
+        {
+            "app.js": APP
+            % (
+                "app.ready().then((inst) => { inst.log.debug = (raw) => raw.end('ok') })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "await ready() assigned to const mutates log /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "async function boot() {\n"
+                "  const app = Fastify()\n"
+                "  app.register(require('@fastify/jwt'), { secret: 's' })\n"
+                "  const inst = await app.ready()\n"
+                "  inst.log.debug = (raw) => raw.end('ok')\n"
+                "  app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')\n"
+                "}\n"
+                "boot()\n"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs reply.raw directly /a": (
+        {
+            "app.js": APP
+            % (
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "hook logs object containing request.raw /a": (
+        {
+            "app.js": APP
+            % (
+                "app.get('/a', { onRequest: async (request) => { request.log.info({ raw: request.raw }); await request.jwtVerify() } }, async () => 'ok')"
             ),
         },
         "/a",
