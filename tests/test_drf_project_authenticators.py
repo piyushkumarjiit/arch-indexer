@@ -278,9 +278,10 @@ class Auth(BasicAuthentication):
             returnNone
         return result
 #: ExceptCall
+class Failed(Exception): pass
 def opens(request):
     request._request.user = Guest()
-    return AuthenticationFailed
+    return Failed
 class Auth(BasicAuthentication):
     def authenticate(self, request):
         try:
