@@ -51,7 +51,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.fastify_files import ProjectFiles
 from arch_indexer.core.fastify_login import FastifyLogin
-from arch_indexer.core.fastify_unit import FastifyUnit
+from arch_indexer.core.fastify_unit import FastifyUnit, Unrecognised
 from arch_indexer.core.js_url import _is_valid_http_url_or_route
 from arch_indexer.core.source_scope import (
     in_scope,
@@ -105,6 +105,7 @@ EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
 EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|options|all|use)$")
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
+_SCRIPT = re.compile(r"(?<!\.d)\.[cm]?[jt]s$").search
 _FASTIFY_CODE = re.compile(
     rb"[Ff]astify|\.\s*(?:addHook|register|decorate|route|get|post|put|delete|patch|head|options|all)"
     rb"\s*[(<]"
@@ -1092,9 +1093,16 @@ def _normalize_rel_dir(path_str: str) -> str:
 
 
 def _resolve_autoload_dir(
-    dir_node: Node | None, file_dir: str, const_values: dict[str, str], source_bytes: bytes
+    dir_node: Node | None,
+    file_dir: str,
+    const_values: dict[str, str],
+    source_bytes: bytes,
+    sure: bool = False,
 ) -> str | None:
-    """Resolve an ``@fastify/autoload`` ``dir`` option relative to ``file_dir``."""
+    """Resolve an ``@fastify/autoload`` ``dir`` option relative to ``file_dir``.
+
+    A plain ``"routes"`` is read from where the program starts: with ``sure``, that is no answer.
+    """
     dir_node = _unwrap_ts_value(dir_node)
     if dir_node is None:
         return None
@@ -1103,7 +1111,7 @@ def _resolve_autoload_dir(
         fn_text = _get_node_text(fn_node, source_bytes).strip() if fn_node else ""
         args = _arg_nodes(dir_node.child_by_field_name("arguments"))
         if fn_text.endswith("fileURLToPath") and len(args) == 1:
-            return _resolve_autoload_dir(args[0], file_dir, const_values, source_bytes)
+            return _resolve_autoload_dir(args[0], file_dir, const_values, source_bytes, sure)
         if (
             fn_text.rsplit(".", 1)[-1] in ("join", "resolve")
             and args
@@ -1116,10 +1124,15 @@ def _resolve_autoload_dir(
             segs = [file_dir] if file_dir else []
             for arg in args[1:]:
                 val = _extract_literal_or_default_string(arg, const_values, source_bytes)
-                if val is None:
+                if val is None or (val[:1] in {"/", "\\"} and not fn_text.endswith("join")):
                     return None
-                segs.append(val)
-            return _normalize_rel_dir(posixpath.join(*segs)) if segs else ""
+                segs.append(val.lstrip("/"))  # ``join`` keeps the folder before a ``/routes``
+            if not segs:
+                return ""
+            norm = posixpath.normpath(posixpath.join(*segs).replace("\\", "/"))
+            if norm == ".." or norm.startswith(("../", "/")):
+                return None
+            return "" if norm == "." else norm.rstrip("/")
     if dir_node.type == "new_expression":
         ctor = dir_node.child_by_field_name("constructor")
         args = _arg_nodes(dir_node.child_by_field_name("arguments"))
@@ -1130,10 +1143,14 @@ def _resolve_autoload_dir(
             and _get_node_text(args[1], source_bytes).strip() == "import.meta.url"
         ):
             rel = _extract_literal_or_default_string(args[0], const_values, source_bytes)
-            if rel is not None:
-                return _normalize_rel_dir(posixpath.join(file_dir, rel) if file_dir else rel)
+            rooted = rel is None or rel.startswith(("/", "\\")) or ":" in rel.split("/", 1)[0]
+            if rel is not None and not rooted:
+                joined = posixpath.join(file_dir, rel) if file_dir else rel
+                norm = posixpath.normpath(joined.replace("\\", "/"))
+                if norm != ".." and not norm.startswith(("../", "/")):
+                    return "" if norm == "." else norm.rstrip("/")
     literal = _extract_literal_or_default_string(dir_node, const_values, source_bytes)
-    if literal is not None:
+    if literal is not None and not sure:
         return _normalize_rel_dir(posixpath.join(file_dir, literal) if file_dir else literal)
     return None
 
@@ -5723,6 +5740,29 @@ class TypeScriptPlugin(LanguagePlugin):
                 if rel.endswith(TS_EXTENSIONS) and not rel.endswith(".d.ts")
             }
 
+            def _autoloaded(opts: Node, rel: str) -> list[str]:
+                src, root = _load(rel) or (b"", opts)
+                consts = _collect_module_const_strings(root, src)
+                here = _normalize_rel_dir(posixpath.dirname(rel))
+                at = _resolve_autoload_dir(
+                    _object_property(opts, "dir", src), here, consts, src, True
+                )
+                found = [] if not at else [f for f in texts if f.startswith(f"{at}/")]
+                repo_resolved = repo_root.resolve()
+                target_dir = (repo_root / at).resolve() if found and at else None
+                if not found or target_dir is None or not target_dir.is_relative_to(repo_resolved):
+                    raise Unrecognised("autoload folder")
+                scripts: set[str] = set()
+                for f in target_dir.rglob("*.[cmjt]*"):
+                    if _SCRIPT(f.name):
+                        resolved = f.resolve()
+                        if not resolved.is_relative_to(repo_resolved):
+                            raise Unrecognised("autoload folder")
+                        scripts.add(resolved.relative_to(repo_resolved).as_posix())
+                if scripts - texts.keys():
+                    raise Unrecognised("autoload folder")
+                return found
+
             shipped = [
                 rel
                 for rel in texts
@@ -5735,7 +5775,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
             )
             fastify = FastifyLogin(
-                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target)
+                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target, _autoloaded)
             )
             for ep in entrypoints:
                 if (at := ep.pop("_fastify_at", None)) is not None and (
