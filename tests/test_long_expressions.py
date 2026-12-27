@@ -278,3 +278,124 @@ def test_run_index_git_repo_with_long_expression_python_file(tmp_path: Path) -> 
         rows = store.conn.execute("SELECT fqname FROM symbols").fetchall()
     fqnames = {row[0] for row in rows}
     assert "app.ordinary.ordinary_helper" in fqnames
+
+
+def test_go_long_const_and_func_body_expression_does_not_crash(tmp_path: Path) -> None:
+    repo = tmp_path / "go_func_repo"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/bigfn\n\ngo 1.22\n", encoding="utf-8")
+    str_expr = _long_add_expr('"a"')
+    num_expr = _long_add_expr("1")
+    (repo / "main.go").write_text(
+        f'package main\n\nconst bigConst = {str_expr}\n\n'
+        f"func bigFunc() int {{\n\tx := {num_expr}\n\treturn x\n}}\n\n"
+        "func after_long_expr() int {\n\treturn 1\n}\n",
+        encoding="utf-8",
+    )
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    fqnames = {s["fqname"] for s in res.symbols}
+    assert "main.bigFunc" in fqnames
+    assert "main.after_long_expr" in fqnames
+
+
+def test_csharp_minimal_api_long_expression_does_not_crash(tmp_path: Path) -> None:
+    from arch_indexer.plugins.csharp_plugin import CSharpPlugin
+
+    repo = tmp_path / "cs_repo"
+    repo.mkdir()
+    (repo / "App.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup>'
+        "<TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        encoding="utf-8",
+    )
+    num_expr = _long_add_expr("1")
+    (repo / "Program.cs").write_text(
+        f"var builder = WebApplication.CreateBuilder(args);\n"
+        f"var app = builder.Build();\n"
+        f"var x = {num_expr};\n"
+        'app.MapGet("/health", () => "ok");\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+    plugin = CSharpPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    assert any(ep.get("route_or_trigger") == "/health" for ep in res.entrypoints)
+
+
+def test_http_wrappers_long_expression_does_not_crash() -> None:
+    from arch_indexer.core.http_wrappers import _extract_object_literal_methods
+
+    str_expr = _long_add_expr('"a"')
+    src = (
+        f"const big = {str_expr};\n"
+        "const api = { get: (url: string) => fetch(url) };\n"
+    ).encode("utf-8")
+    methods = _extract_object_literal_methods("api.ts", src)
+    assert [m.wrapper_name for m in methods] == ["api.get"]
+
+
+def test_java_vertx_long_expression_does_not_crash(tmp_path: Path) -> None:
+    from arch_indexer.plugins.java_plugin import JavaPlugin
+
+    repo = tmp_path / "java_repo"
+    repo.mkdir()
+    (repo / "pom.xml").write_text(
+        "<project><modelVersion>4.0.0</modelVersion>"
+        "<groupId>com.example</groupId><artifactId>app</artifactId>"
+        "<version>1.0.0</version></project>\n",
+        encoding="utf-8",
+    )
+    src_dir = repo / "src" / "main" / "java" / "com" / "example"
+    src_dir.mkdir(parents=True)
+    num_expr = _long_add_expr("1")
+    (src_dir / "Routes.java").write_text(
+        "package com.example;\n"
+        "import io.vertx.ext.web.Router;\n"
+        "public class Routes {\n"
+        "  public void register(Router router) {\n"
+        f"    int x = {num_expr};\n"
+        '    router.get("/ping").handler(ctx -> ctx.end("pong"));\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    plugin = JavaPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    assert any(ep.get("route_or_trigger") == "/ping" for ep in res.entrypoints)
+
+
+def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
+    from arch_indexer.core.route_rules import (
+        _extract_class_path_from_source,
+        _extract_decorator_auth,
+        _parse_decorator_routes,
+    )
+    from arch_indexer.plugins.scip_routes import _read_static_string_constant
+
+    num_expr = _long_add_expr("1")
+    assert _parse_decorator_routes(f"@get({num_expr})", {"get"}, ()) == []
+    assert _extract_decorator_auth([f"@auth({num_expr})"], ("auth",)) == []
+
+    py_file = tmp_path / "cls.py"
+    py_file.write_text(
+        f"class C:\n    big = {num_expr}\n    path = '/ok'\n",
+        encoding="utf-8",
+    )
+    assert _extract_class_path_from_source(tmp_path, "cls.py", 1, 3, "path") is None
+
+    const_file = tmp_path / "consts.py"
+    const_file.write_text(f"BIG = {num_expr}\n", encoding="utf-8")
+    assert (
+        _read_static_string_constant(
+            tmp_path,
+            {"file_path": "consts.py", "name": "BIG", "start_line": 1, "end_line": 1},
+        )
+        is None
+    )

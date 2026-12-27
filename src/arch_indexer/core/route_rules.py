@@ -586,7 +586,7 @@ def _parse_decorator_routes(
         return []
     try:
         tree = ast.parse(expr_src, mode="eval")
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return _parse_nonpy_decorator_routes(
             stripped, method_decorators, import_prefixes, allow_bare=allow_bare
         )
@@ -717,7 +717,7 @@ def _extract_class_path_from_source(
     snippet = textwrap.dedent("\n".join(lines[max(0, start_line - 1) : end_line]))
     try:
         mod = ast.parse(snippet)
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return None
     cls_node = next((n for n in mod.body if isinstance(n, ast.ClassDef)), None)
     if cls_node is None:
@@ -996,7 +996,7 @@ def _extract_decorator_auth(
             continue
         try:
             tree = ast.parse(expr_src, mode="eval")
-        except SyntaxError:
+        except (SyntaxError, RecursionError):
             parsed_attr = _parse_nonpy_attr(stripped)
             if parsed_attr is not None and parsed_attr[2] in dec_set:
                 found.append(parsed_attr[1])
@@ -1155,41 +1155,45 @@ def _collect_rust_mount_prefixes(
     mounts: dict[str, list[str]] = {}
     mount_names = set(pack.mount_methods)
 
-    def _walk_mounts(node: Node, src: bytes) -> None:
-        if _is_rust_cfg_test_node(node, src):
-            return
-        if node.type == "call_expression":
-            fn = node.child_by_field_name("function")
-            if fn is not None and fn.type in _MEMBER_NODE_TYPES:
-                _recv, prop = _member_parts(fn, src)
-                if prop in mount_names:
-                    args = _ts_args(node)
-                    if len(args) >= 2:
-                        pref = _ts_str(args[0], src)
-                        if pref is not None and args[1].type == "macro_invocation":
-                            m_node = args[1].child_by_field_name("macro")
-                            if (
-                                m_node is not None
-                                and _ts_text(m_node, src).strip().rsplit("::", 1)[-1] == "routes"
-                            ):
-                                for ch in args[1].named_children:
-                                    if ch.type == "token_tree":
-                                        inner = _ts_text(ch, src)[1:-1]
-                                        inner = re.sub(r"//[^\n]*|/\*.*?\*/", "", inner, flags=re.S)
-                                        for item in inner.split(","):
-                                            raw = re.sub(r"\s*::\s*", "::", item.strip()).lstrip(
-                                                ":"
+    def _walk_mounts(root: Node, src: bytes) -> None:
+        pending: list[Node] = [root]
+        while pending:
+            node = pending.pop()
+            if _is_rust_cfg_test_node(node, src):
+                continue
+            if node.type == "call_expression":
+                fn = node.child_by_field_name("function")
+                if fn is not None and fn.type in _MEMBER_NODE_TYPES:
+                    _recv, prop = _member_parts(fn, src)
+                    if prop in mount_names:
+                        args = _ts_args(node)
+                        if len(args) >= 2:
+                            pref = _ts_str(args[0], src)
+                            if pref is not None and args[1].type == "macro_invocation":
+                                m_node = args[1].child_by_field_name("macro")
+                                if (
+                                    m_node is not None
+                                    and _ts_text(m_node, src).strip().rsplit("::", 1)[-1] == "routes"
+                                ):
+                                    for ch in args[1].named_children:
+                                        if ch.type == "token_tree":
+                                            inner = _ts_text(ch, src)[1:-1]
+                                            inner = re.sub(
+                                                r"//[^\n]*|/\*.*?\*/", "", inner, flags=re.S
                                             )
-                                            raw = raw.replace("::", ".")
-                                            while raw.startswith(("crate.", "self.", "super.")):
-                                                raw = raw.split(".", 1)[1]
-                                            if raw and re.fullmatch(
-                                                r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
-                                                raw,
-                                            ):
-                                                mounts.setdefault(raw, []).append(pref)
-        for ch in node.named_children:
-            _walk_mounts(ch, src)
+                                            for item in inner.split(","):
+                                                raw = re.sub(r"\s*::\s*", "::", item.strip()).lstrip(
+                                                    ":"
+                                                )
+                                                raw = raw.replace("::", ".")
+                                                while raw.startswith(("crate.", "self.", "super.")):
+                                                    raw = raw.split(".", 1)[1]
+                                                if raw and re.fullmatch(
+                                                    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+                                                    raw,
+                                                ):
+                                                    mounts.setdefault(raw, []).append(pref)
+            pending.extend(reversed(node.named_children))
 
     for fp in sorted(imported_files):
         if is_test_path(fp) or is_vendor_path(fp):
@@ -2063,12 +2067,14 @@ def _extract_fluent_routes_from_bytes(
                     )
                 )
 
-    def _walk(node: Node) -> None:
+    pending: list[Node] = [tree.root_node]
+    while pending:
+        node = pending.pop()
         if pack.language == "rust" and _is_rust_cfg_test_node(node, source_bytes):
-            return
+            continue
         if node.type == "decorated_definition" and pack.language == "python":
             _walk_py_decorated(node)
-            return
+            continue
         if node.type in ("variable_declarator", "let_declaration", "var_spec"):
             name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
             val_n = node.child_by_field_name("value")
@@ -2079,7 +2085,7 @@ def _extract_fluent_routes_from_bytes(
                 matched, pref = _eval_expr(val_n, target_var=vname)
                 if matched:
                     builder_vars[vname] = pref
-                    return
+                    continue
         if node.type in (
             "assignment_expression",
             "assignment_statement",
@@ -2097,15 +2103,12 @@ def _extract_fluent_routes_from_bytes(
                 matched, pref = _eval_expr(right_n, target_var=vname)
                 if matched:
                     builder_vars[vname] = pref
-                    return
+                    continue
         if node.type in ("call_expression", "call", "method_invocation"):
             matched, _ = _eval_expr(node)
             if matched:
-                return
-        for child in node.named_children:
-            _walk(child)
-
-    _walk(tree.root_node)
+                continue
+        pending.extend(reversed(node.named_children))
     out = list(top_routes)
     for vname, rlist in var_routes.items():
         if vname not in mounted_vars:
@@ -2188,7 +2191,9 @@ def _extract_object_router_routes(
                     )
                     break
 
-    def _walk(node: Node) -> None:
+    pending: list[Node] = [root_node]
+    while pending:
+        node = pending.pop()
         if node.type == "call_expression":
             fn_node = node.child_by_field_name("function")
             fn_txt = _ts_text(fn_node, source_bytes) if fn_node is not None else ""
@@ -2199,11 +2204,8 @@ def _extract_object_router_routes(
                 and args[0].type == "object"
             ):
                 _walk_router_obj(args[0], "")
-                return
-        for ch in node.named_children:
-            _walk(ch)
-
-    _walk(root_node)
+                continue
+        pending.extend(reversed(node.named_children))
     return routes
 
 

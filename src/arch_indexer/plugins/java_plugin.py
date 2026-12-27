@@ -553,7 +553,12 @@ def _extract_vertx_routes(
                             return f"ret:{current_class}.{callee}"
                 return None
 
-            def scan_node(n: Node) -> None:
+            m_body = member.child_by_field_name("body")
+            if m_body is None:
+                return
+            pending: list[Node] = [m_body]
+            while pending:
+                n = pending.pop()
                 if n.type == "local_variable_declaration":
                     t_node = n.child_by_field_name("type")
                     rt = resolve_type_node(t_node)
@@ -704,12 +709,7 @@ def _extract_vertx_routes(
                             if pkey is not None and ckey is not None and raw_prefix is not None:
                                 add_mount(pkey, _strip_vertx_mount_prefix(raw_prefix), ckey)
 
-                for ch in n.children:
-                    scan_node(ch)
-
-            m_body = member.child_by_field_name("body")
-            if m_body is not None:
-                scan_node(m_body)
+                pending.extend(reversed(n.children))
 
         for member in body.named_children:
             if member.type in DECLARATION_KINDS:

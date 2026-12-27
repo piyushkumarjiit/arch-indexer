@@ -2395,18 +2395,19 @@ def _extract_minimal_api_entrypoints(
             groups[_text(base_recv, src).strip()] = (prefix, final_auth, allow_anon)
         return (prefix, final_auth, allow_anon), pending_routes, base_recv, chain
 
-    def _visit_non_chain(base_recv: Node | None, chain: list[tuple[Node, str, list[Node]]]) -> None:
+    pending: list[Node] = list(reversed(roots))
+
+    def _push_non_chain(base_recv: Node | None, chain: list[tuple[Node, str, list[Node]]]) -> None:
+        for _, _, args in reversed(chain):
+            pending.extend(reversed(args))
         if base_recv is not None:
             if base_recv.type == "invocation_expression":
-                for ch in base_recv.named_children:
-                    _visit(ch)
+                pending.extend(reversed(base_recv.named_children))
             else:
-                _visit(base_recv)
-        for _, _, args in chain:
-            for arg in args:
-                _visit(arg)
+                pending.append(base_recv)
 
-    def _visit(node: Node) -> None:
+    while pending:
+        node = pending.pop()
         if node.type == "variable_declarator":
             vname = _text(node.child_by_field_name("name"), src).strip()
             init = next((c for c in node.named_children if c.type == "invocation_expression"), None)
@@ -2422,22 +2423,17 @@ def _extract_minimal_api_entrypoints(
                     groups[vname] = group_state
                 entrypoints.extend(routes)
                 if chain:
-                    _visit_non_chain(base_recv, chain)
+                    _push_non_chain(base_recv, chain)
                 else:
-                    for ch in init.named_children:
-                        _visit(ch)
-                return
+                    pending.extend(reversed(init.named_children))
+                continue
         elif node.type == "invocation_expression":
             _group_state, routes, base_recv, chain = _eval_chain(node)
             entrypoints.extend(routes)
             if chain:
-                _visit_non_chain(base_recv, chain)
-                return
-        for ch in node.named_children:
-            _visit(ch)
-
-    for r in roots:
-        _visit(r)
+                _push_non_chain(base_recv, chain)
+                continue
+        pending.extend(reversed(node.named_children))
 
 
 def _unwrap_fluent_chain(
