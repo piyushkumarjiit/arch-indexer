@@ -626,7 +626,9 @@ class FastifyUnit:
             or row_name is None
             or row_name.type != "identifier"
             or _txt(row_name) != _txt(_f(left, "object"))
-            or not used_once(row_name)
+            # Only its own block can see the row: one more mention there may change it.
+            or sum(x.type in _BOUND and said(x) == _txt(row_name) for x in _walk(before.parent))
+            != 2
         ):
             return False
         path, taken = self.taken_from(client)

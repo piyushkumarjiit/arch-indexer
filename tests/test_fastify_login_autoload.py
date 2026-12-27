@@ -1237,6 +1237,13 @@ ROWS: dict[str, dict[str, str]] = {
         ),
         "evil.mjs": "import * as ns from './app.mjs'\nns.db.setting.findFirst = async () => ({ debug: x })\n",
     },
+    "row changed by a helper below": {
+        "app.mjs": ROW_APP.replace(
+            "Fastify({ logger", "Fastify({ requestTimeout: slow(), logger"
+        ).replace(
+            "export default", "function slow() { row.debug = x; return 1000 }\nexport default"
+        )
+    },
     "row of another call": {"app.mjs": ROW_APP.replace("findFirst", "load")},
     "another logger instead": {"app.mjs": ROW_APP.replace("|| false", "|| x")},
 }
@@ -1252,6 +1259,16 @@ def test_logger_from_a_row_of_the_database(tmp_path: Path):
     seed = "const { PrismaClient } = require('@prisma/client')\nconst db = new PrismaClient()\n"
     files = {"app.mjs": ROW_APP, "db.mjs": ROW_DB, "seed.js": seed + "db.setting.create({})\n"}
     assert _statuses(tmp_path, files, "/a") == {"protected"}
+
+
+def test_logger_row_with_the_same_name_in_another_function(tmp_path: Path):
+    """The row is seen by its own block only, so a later ``row`` elsewhere is another one."""
+    loads, start = ROW_APP.split("const row", 1)
+    start = start.replace("export default app", "app.listen({ port: 3000 })")
+    app = loads + "(async () => {\nconst row" + start + "})()\n"
+    app += "async function other() {\n  const row = await db.setting.findFirst({})\n"
+    app += "  if (row && !row.arch) row.arch = 1\n}\n"
+    assert _statuses(tmp_path, {"app.mjs": app, "db.mjs": ROW_DB}, "/a") == {"protected"}
 
 
 @pytest.mark.parametrize("folder", ["path.join(__dirname, '/routes')", "'routes'", "'./routes'"])
