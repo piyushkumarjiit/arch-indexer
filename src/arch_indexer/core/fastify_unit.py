@@ -58,7 +58,7 @@ _BOUND = _NAMED | {"shorthand_property_identifier_pattern"}
 # Where a name is read, or declared as an import or a parameter.
 _READS = _FN | _IMPORTS | _WRAPPERS | _ACTS - {"update_expression"}
 _READS |= {"arguments", "array", "pair", "object", "member_expression", "variable_declarator"}
-_READS |= {"formal_parameters", "required_parameter", "export_statement", "expression_statement"}
+_READS |= {"export_statement", "expression_statement"}
 _READS |= {"assignment_expression", "type_query", "binary_expression", "if_statement"}
 _IMPORT = re.compile(rb"['\"]fastify['\"]")
 # A path written with an escape or as a template: which file it loads is not read.
@@ -138,7 +138,11 @@ def stable(at: Node) -> bool:
         # ``var``, and a function in a nested block, count for the whole function around them.
         block = up.parent.parent if up.type == "variable_declarator" else up.parent
         nested = block and block.type == "statement_block" and block.parent.type not in _FN
-        fine = up.type in _READS and (_f(up, "left") != n or up.type == "binary_expression")
+        fine = (
+            up.type in _READS
+            and (_f(up, "left") != n or up.type == "binary_expression")
+            and _f(up, "parameter") != n
+        )
         if up.type == "object_pattern" and up.parent.type == "variable_declarator":
             held = up.parent.parent  # ``const { name } = require(...)``
             fine = held.type == "lexical_declaration" and held.parent.type == "program"
@@ -321,6 +325,8 @@ class FastifyUnit:
 
     def at_request(self, fn: Node, name: str) -> bool:
         """Whether ``fn`` is a handler or hook of a route: it runs when all is set up."""
+        if fn.type == "method_definition" and any(c.type in {"get", "set"} for c in fn.children):
+            return False
         n = fn
         while n.parent and n.parent.type in {"pair", "object", "array"}:
             n = n.parent
@@ -362,8 +368,8 @@ class FastifyUnit:
     def loading(self, f: str, rel: str) -> set[str]:
         """The strings in file ``f`` that may be a path to ``rel``."""
         name = re.escape(re.sub(r"(/index)?\.\w+$", "", rel).rpartition("/")[2])
-        folder = r"|^[./]+$|^\./index(?:\.\w+)?$" if re.search(r"/index\.\w+$", rel) else ""
-        path = re.compile(rf"(?:^|/){name}(?:/index)?(?:\.\w+)?$" + folder)
+        folder = r"|^[./]+$|^(?:\.\.?/)*index(?:\.\w+)?$" if re.search(r"(?:^|/)index\.\w+$", rel) else ""
+        path = re.compile(rf"(?:^|/){name}(?:/index)?(?:\.\w+)?/?$" + folder)
         found = set()
         for loads, raw in _SPEC.findall(self.text(f)):
             spec = raw.decode(errors="replace")

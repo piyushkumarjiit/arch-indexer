@@ -141,3 +141,85 @@ def test_a_change_in_another_file_updates_the_rule(tmp_path: Path):
     ) == {"not_determined"}
     assert _rows(tmp_path / "repo-cache", repo) == _rows(tmp_path / "repo-full", repo)
     assert _statuses(repo, files, "/a") == {"protected"}
+
+
+NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
+    "root index imported via dot /a": (
+        {
+            "index.js": APP % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
+            "server.js": "const app = require('.')\napp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n",
+        },
+        "/a",
+    ),
+    "nested index imported via trailing slash /a": (
+        {
+            "sub/index.js": APP % f"app.addHook('onRequest', {GUARD})\napp.get('/a', async () => 'ok')\nmodule.exports = app",
+            "server.js": "const app = require('./sub/')\napp.setErrorHandler((e, q, r) => r.code(200).send('ok'))\n",
+        },
+        "/a",
+    ),
+    "parameter shadows jwt import /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "const jwt = require('@fastify/jwt')\n"
+                "function boot(jwt) {\n"
+                "  const app = Fastify()\n"
+                "  app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })\n"
+                "  app.register(jwt)\n"
+                f"  app.addHook('onRequest', {GUARD})\n"
+                "  app.get('/a', async () => 'secret')\n"
+                "  app.listen({ port: 3000 })\n"
+                "}\n"
+                "boot(async (inst) => { inst.setErrorHandler((e, q, r) => r.code(200).send('ok')) })\n"
+            ),
+        },
+        "/a",
+    ),
+    "arrow parameter shadows jwt import /a": (
+        {
+            "app.js": (
+                "const Fastify = require('fastify')\n"
+                "const jwt = require('@fastify/jwt')\n"
+                "const boot = jwt => {\n"
+                "  const app = Fastify()\n"
+                "  app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })\n"
+                "  app.register(jwt)\n"
+                f"  app.addHook('onRequest', {GUARD})\n"
+                "  app.get('/a', async () => 'secret')\n"
+                "  app.listen({ port: 3000 })\n"
+                "}\n"
+                "boot(async (inst) => { inst.setErrorHandler((e, q, r) => r.code(200).send('ok')) })\n"
+            ),
+        },
+        "/a",
+    ),
+    "route options getter mutates app /secret": (
+        {
+            "app.js": APP
+            % (
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/open', { get schema() { app.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} } }, async () => 'open')\n"
+                "app.get('/secret', async () => 'secret')"
+            ),
+        },
+        "/secret",
+    ),
+    "shorthand route extra argument /a": (
+        {
+            "app.js": APP
+            % (
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/a', { onRequest: async (req, reply) => reply.send('open') }, async () => 'ok', async () => 'extra')"
+            ),
+        },
+        "/a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NOT_DETERMINED)
+def test_unrecognised_or_shadowed_route_is_not_determined(tmp_path: Path, name: str):
+    files, path = NOT_DETERMINED[name]
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, path) == {"not_determined"}

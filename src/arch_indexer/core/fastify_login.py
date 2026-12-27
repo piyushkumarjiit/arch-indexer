@@ -121,6 +121,8 @@ class FastifyLogin:
             return []
         call, scope = known
         given, is_route = args(call), _txt(_f(_f(call, "function"), "property")) == "route"
+        if len(given) != 1 if is_route else len(given) not in {2, 3}:
+            return []
         last = given[-1]
         opts = given[1] if len(given) == 3 else last if is_route or last.type == "object" else None
         if opts is None and last.type not in _FN:
