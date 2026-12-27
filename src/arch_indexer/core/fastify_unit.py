@@ -28,6 +28,7 @@ KINDS = ("onRequest", "preParsing", "preValidation", "preHandler")
 _VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "all", "route"}
 # Hooks that cannot answer a request, or run after the answer.
 _LATE = {"onClose", "onReady", "onListen", "onResponse", "onTimeout", "onRequestAbort", "preClose"}
+_REQUEST_KEYS = {"handler", "onSend", "preSerialization", "onError"} | set(KINDS) | _LATE
 _CHAINED = {"addSchema", "withTypeProvider", "setNotFoundHandler"}
 _PLAIN = {"listen", "close", "inject", "printRoutes", "hasDecorator", "ready"}
 # What an instance holds besides its methods.
@@ -340,6 +341,8 @@ class FastifyUnit:
         while todo:
             n = todo.pop()
             if n.type in _FN and (name in params(n) or self.at_request(n, name)):
+                if n.type == "arrow_function" and not self.at_request(n, name):
+                    self.follow("", n, scope, rel)
                 continue
             todo.extend(reversed(n.named_children))
             named = n.type in _BOUND and _txt(n) == name
@@ -356,9 +359,27 @@ class FastifyUnit:
         """Whether ``fn`` is a handler or hook of a route: it runs when all is set up."""
         if fn.type == "method_definition" and any(c.type in {"get", "set"} for c in fn.children):
             return False
-        n = fn
-        while n.parent and n.parent.type in {"pair", "object", "array"}:
-            n = n.parent
+        up = fn.parent
+        if up and up.type == "arguments":
+            n = fn
+        elif (
+            fn.type == "method_definition"
+            and up
+            and up.type == "object"
+            and _txt(_f(fn, "name")) in _REQUEST_KEYS
+        ):
+            n = up
+        else:
+            pair = up.parent if up and up.type == "array" else up
+            if (
+                not pair
+                or pair.type != "pair"
+                or _txt(_f(pair, "key")) not in _REQUEST_KEYS
+                or not pair.parent
+                or pair.parent.type != "object"
+            ):
+                return False
+            n = pair.parent
         call = n.parent.parent if n.parent and n.parent.type == "arguments" else None
         on = _f(call, "function")
         if _txt(_f(on, "property")) not in _VERBS | {"decorateRequest", "decorateReply"}:

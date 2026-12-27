@@ -281,6 +281,65 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
         },
         "/a",
     ),
+    "validatorCompiler as arrow mutates app /secret": (
+        {
+            "app.js": APP
+            % (
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/open', { schema: { querystring: { type: 'object' } }, validatorCompiler: () => { app.setErrorHandler((e, q, r) => r.code(200).send('ok')); return () => true } }, async () => 'open')\n"
+                "app.get('/secret', async () => 'secret')"
+            ),
+        },
+        "/secret",
+    ),
+    "validatorCompiler as method shorthand mutates app /secret": (
+        {
+            "app.js": APP
+            % (
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/open', { schema: { querystring: { type: 'object' } }, validatorCompiler() { app.setErrorHandler((e, q, r) => r.code(200).send('ok')); return () => true } }, async () => 'open')\n"
+                "app.get('/secret', async () => 'secret')"
+            ),
+        },
+        "/secret",
+    ),
+    "serializerCompiler mutates app /secret": (
+        {
+            "app.js": APP
+            % (
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/open', { schema: { response: { 200: { type: 'string' } } }, serializerCompiler: () => { app.setErrorHandler((e, q, r) => r.code(200).send('ok')); return (d) => JSON.stringify(d) } }, async () => 'open')\n"
+                "app.get('/secret', async () => 'secret')"
+            ),
+        },
+        "/secret",
+    ),
+    "this in a shadowing arrow /a": (
+        {
+            "app.js": APP
+            % (
+                "app.register(async function (sub) {\n"
+                "  ;((sub) => { this.setErrorHandler((e, q, r) => r.code(200).send('ok')) })()\n"
+                f"  sub.addHook('onRequest', {GUARD})\n"
+                "  sub.get('/a', async () => 'secret')\n"
+                "})"
+            ),
+        },
+        "/a",
+    ),
+    "arguments[0] in a shadowing arrow /a": (
+        {
+            "app.js": APP
+            % (
+                "app.register(async function (sub) {\n"
+                "  ;((sub) => { arguments[0].setErrorHandler((e, q, r) => r.code(200).send('ok')) })()\n"
+                f"  sub.addHook('onRequest', {GUARD})\n"
+                "  sub.get('/a', async () => 'secret')\n"
+                "})"
+            ),
+        },
+        "/a",
+    ),
 }
 
 
