@@ -12,7 +12,7 @@ import_prefixes = ["litestar", "litestar_security"]
 controller_bases = ["Controller", "SecureController", "PublicController"]
 class_path_attr = "path"
 function_decorators = true
-auth_decorators = ["login_required", "protected", "authorized", "requires_auth"]
+auth_decorators = ["protected", "authorized", "requires_auth"]
 auth_kwargs = ["guards", "opt"]
 
 [pack.method_decorators]

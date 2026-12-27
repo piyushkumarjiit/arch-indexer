@@ -9,6 +9,7 @@ from typing import Any
 
 from arch_indexer.checks.ai_audit import run_ai_audit
 from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.auth_status import resolve_route_auth_status
 from arch_indexer.core.route_rules import evaluate_route_example, load_builtin_route_packs
 from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import run_index
@@ -132,9 +133,7 @@ func main() {
     assert json.loads(by_route[("GET", "/users/public")]["auth_symbols_json"]) == []
     assert json.loads(by_route[("POST", "/users/guarded")]["auth_symbols_json"]) == ["auth_guard"]
     assert json.loads(by_route[("POST", "/users/opt")]["auth_symbols_json"]) == ["opt:auth"]
-    assert json.loads(by_route[("POST", "/users/decorated")]["auth_symbols_json"]) == [
-        "login_required"
-    ]
+    assert json.loads(by_route[("POST", "/users/decorated")]["auth_symbols_json"]) == []
     assert json.loads(by_route[("POST", "/users/open")]["auth_symbols_json"]) == []
 
     assert json.loads(by_route[("GET", "/hono/open")]["auth_symbols_json"]) == []
@@ -513,3 +512,59 @@ fn routes() -> Routes {
     unprotected = {(r["method"], r["route"]) for r in audit["unprotected_mutating_routes"]}
     assert ("POST", "/items") not in unprotected
     assert ("POST", "/api/notes") not in unprotected
+
+
+def test_litestar_login_required_name_alone_never_counts(tmp_path: Path) -> None:
+    _write(tmp_path / "pyproject.toml", '[project]\nname = "svc"\ndependencies = ["litestar"]\n')
+    _write(
+        tmp_path / "app.py",
+        """from litestar import Controller, post
+
+def auth_guard():
+    pass
+
+def login_required(fn):
+    return fn
+
+class UserController(Controller):
+    path = "/users"
+
+    @post("/below")
+    @login_required
+    def create_below(self):
+        return {}
+
+    @post("/guarded", guards=[auth_guard])
+    def create_guarded(self):
+        return {}
+
+@login_required
+class GuardedController(Controller):
+    path = "/ctrl"
+
+    @post("/action")
+    def do_action(self):
+        return {}
+""",
+    )
+    _write(
+        tmp_path / "imported_app.py",
+        """from litestar import post
+from flask_login import login_required
+
+@post("/flask-login")
+@login_required
+def from_flask_login():
+    return {}
+""",
+    )
+
+    eps, _audit = _index_entrypoints(tmp_path, tmp_path / ".cache")
+    by_route = {(e["method"], e["route_or_trigger"]): e for e in eps if e["kind"] == "http"}
+
+    for route in [("POST", "/users/below"), ("POST", "/ctrl/action"), ("POST", "/flask-login")]:
+        assert resolve_route_auth_status(by_route[route]) != "protected"
+        assert json.loads(by_route[route]["auth_symbols_json"]) == []
+
+    assert json.loads(by_route[("POST", "/users/guarded")]["auth_symbols_json"]) == ["auth_guard"]
+    assert resolve_route_auth_status(by_route[("POST", "/users/guarded")]) == "protected"
