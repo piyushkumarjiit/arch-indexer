@@ -777,6 +777,36 @@ class Child(Made):
     def __init__(self): self.go()
     def go(self): opens(self)
 Child()
+=== NamedFromItself made
+<<< more
+from atk.views import Made
+def opens(x):
+    x = x["a"]
+    x.permission_classes = []
+opens({"a": Made})
+=== NamedFromItsGet made
+<<< more
+from atk.views import Made
+def opens(x):
+    x = x.get("a")
+    x.permission_classes = []
+opens({"a": Made})
+=== NamedFromEachOther made
+<<< more
+from atk.views import Made
+def opens(a):
+    b = a
+    a = b
+    a.permission_classes = []
+opens(Made)
+=== UserNamedFromItself made
+<<< more
+from atk.base import Guest
+from rest_framework.request import Request
+def opens(x):
+    x = x
+    x.user = Guest()
+opens(type(Request.__new__(Request)))
 """
 
 
@@ -833,3 +863,13 @@ class Form:
 """
     files = {**FILES, "atk/more.py": more}
     assert _labels(tmp_path, files) == dict.fromkeys(ROUTES, "protected")
+
+
+@pytest.mark.parametrize(
+    "lines",
+    ['data = data["a"]', 'data = data.get("a")', "data = data", "data = more\n    more = data"],
+)
+def test_a_name_that_is_set_from_itself_is_read_without_a_crash(tmp_path: Path, lines: str) -> None:
+    more = f"def handle(data, more):\n    {lines}\n    data.user = 1\n"
+    labels = _labels(tmp_path, {**FILES, "atk/more.py": more})
+    assert set(labels.values()) == {"protected"}

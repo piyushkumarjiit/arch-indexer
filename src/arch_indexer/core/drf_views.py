@@ -208,8 +208,8 @@ def _method(n: Node, name: str) -> tuple[str, str]:
     return "", ""
 
 
-def _owner(n: Node | None) -> str:
-    """The function that ``n`` is an argument of, or an item of one; "" for anything else."""
+def _owner(n: Node | None, seen: tuple[Node | None, ...] = ()) -> str:
+    """The function that ``n`` is an argument of, or an item of one; ``?f`` in a cycle, else ""."""
     while n is not None and n.type in {"subscript", "list_splat", "dictionary_splat"}:
         n = _kids(n)[0]
     if n is not None and re.fullmatch(r"(\w+)\.get\([\"']\w+[\"']\)", flat(n)):
@@ -221,7 +221,8 @@ def _owner(n: Node | None) -> str:
                 if _txt(n) in map(_txt, _targets(m)):
                     right = _f(m, "right") if m.type == "assignment" else None
                     if not re.match(rf"super\(\)\.\w+\(.*\b{_txt(n)}\b", flat(right)):
-                        return _owner(right)
+                        again = f"?{_txt(_f(up, 'name'))}"  # set from itself
+                        return again if right in seen else _owner(right, (*seen, right))
             plain = [p for p in _kids(_f(up, "parameters")) if not _f(p, "value")]
             if _txt(n) in {_txt(_kids(p)[0] if _kids(p) else p) for p in plain}:
                 return re.sub("^__.*", "", _txt(_f(up, "name")))
@@ -507,10 +508,10 @@ class DrfViews(PythonReader):
                 self.patched.add(cls if mine else "*")
         elif name in _OF_REQUEST and (own or not a_class):
             self.own_writes.add(("", name))
-            self.quiet.add(f"type:{_owner(of) or name}")  # not to be given a class
+            self.quiet.add(f"type:{_owner(of).strip('?') or name}")  # not to be given a class
         elif named and name not in _ALWAYS and _last(of) not in self.renamed:
             self.patched.add(_last(of))
-        elif inside or name in _ALWAYS or a_class or not _owner(of):
+        elif inside or name in _ALWAYS or a_class or not _owner(of).isidentifier():
             self.patched.add("*")
         else:
             self.writers.add(_owner(of))
@@ -547,7 +548,7 @@ class DrfViews(PythonReader):
         for a in _kids(_f(up, "arguments")):
             a = (_f(a, "value") or a) if a.type == "keyword_argument" else a
             cls, kind = _method(a, re.sub(_OWN, r"\1\2", flat(a)))
-            if not kind and not _owner(a):
+            if not kind and not _owner(a).isidentifier():
                 return False
             self.patched |= {cls} - {""} if flat(a) != "self" else set()
             self.own_writes |= {(m, "") for k, m in _around(a) if k == "funct" and kind == "self"}
