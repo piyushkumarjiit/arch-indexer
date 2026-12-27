@@ -373,6 +373,11 @@ def test_adversarial_rebinds_and_shadowing_are_not_determined(
             "web/app.py": QUART.format("from quart_auth import login_required"),
             "web/quart_auth.py": OPEN,
         },
+        {
+            "pyproject.toml": "[project]\nname = 'x'\nversion = '1'\n",
+            "web/sub/app.py": QUART.format("from quart_auth import login_required"),
+            "web/quart_auth.py": OPEN,
+        },
     ],
     ids=[
         "call_attr",
@@ -381,6 +386,7 @@ def test_adversarial_rebinds_and_shadowing_are_not_determined(
         "spaced_attr",
         "local_quart_auth",
         "quart_auth_beside_script",
+        "quart_auth_in_parent",
     ],
 )
 def test_quart_regex_bypass_and_local_shadowing_are_not_determined(

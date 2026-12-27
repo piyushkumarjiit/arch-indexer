@@ -1026,20 +1026,23 @@ _LIBRARY_ROOTS = frozenset(lib.split(".", 1)[0] for lib in LIBRARY_LOGINS)
 def _shadowed_library_roots(
     repo_root: Path, fp_s: str, mod_name: str | None, py_modules: frozenset[str]
 ) -> frozenset[str]:
-    """Library root packages shadowed by a repo module at the root or beside ``fp_s``."""
+    """Library root packages shadowed at the repo root, beside ``fp_s``, or in a parent."""
     pkg_parts = mod_name.split(".")[:-1] if mod_name else list(Path(fp_s).parent.parts)
     file_dir = repo_root / Path(fp_s).parent
+    dirs = [repo_root]
+    cur = file_dir
+    while cur != repo_root and repo_root in cur.parents:
+        dirs.append(cur)
+        cur = cur.parent
     shadowed: set[str] = set()
     for root in _LIBRARY_ROOTS:
-        beside = ".".join([*pkg_parts, root]) if pkg_parts else root
-        if (
-            root in py_modules
-            or beside in py_modules
-            or any(m.startswith((f"{root}.", f"{beside}.")) for m in py_modules)
-            or (repo_root / f"{root}.py").is_file()
-            or (repo_root / root / "__init__.py").is_file()
-            or (file_dir / f"{root}.py").is_file()
-            or (file_dir / root / "__init__.py").is_file()
+        prefixes = tuple(
+            ".".join([*pkg_parts[:k], root]) for k in range(len(pkg_parts) + 1)
+        )
+        if any(
+            p in py_modules or any(m.startswith(f"{p}.") for m in py_modules) for p in prefixes
+        ) or any(
+            (d / f"{root}.py").is_file() or (d / root / "__init__.py").is_file() for d in dirs
         ):
             shadowed.add(root)
     return frozenset(shadowed)
