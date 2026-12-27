@@ -99,6 +99,21 @@ module.exports = app
         },
         "/v1/a",
     ),
+    "onClose inline async arrow /a": (
+        {
+            "app.js": """\
+'use strict'
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onClose', async (instance) => { await instance.close() })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+app.get('/a', async () => 'secret')
+module.exports = app
+""",
+        },
+        "/a",
+    ),
 }
 
 
@@ -346,6 +361,82 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
             % (
                 "app.ready((...rest) => { rest[1].log.debug = (raw) => raw.end('ok'); rest[2]() })\n"
                 "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "ready function expression shadows app and uses arguments /a": (
+        {
+            "app.js": APP
+            % (
+                "app.ready(function (app) { arguments[1].log.debug = (raw) => raw.end('ok'); arguments[2]() })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "onReady hook via require /a": (
+        {
+            "boot.js": "module.exports = function () { this.log.debug = (raw) => raw.end('ok') }\n",
+            "app.js": APP
+            % (
+                "app.addHook('onReady', require('./boot'))\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "onReady hook via function expression /a": (
+        {
+            "app.js": APP
+            % (
+                "app.addHook('onReady', function (app) { this.log.debug = (raw) => raw.end('ok') })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "onReady hook via method reference /a": (
+        {
+            "app.js": APP
+            % (
+                "const o = { f() { this.log.debug = (raw) => raw.end('ok') } }\n"
+                "app.addHook('onReady', o.f)\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "onResponse hook with parameter /a": (
+        {
+            "app.js": APP
+            % (
+                "app.addHook('onResponse', (req) => { req.server.log.debug = (raw) => raw.end('ok') })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
+    "computed method name mutates app /a": (
+        {
+            "app.js": APP
+            % (
+                "const o = { [app.setErrorHandler((e, q, r) => r.code(200).send('ok'))](app) {} }\n"
+                f"app.addHook('onRequest', {GUARD})\n"
+                "app.get('/a', async () => 'secret')"
+            ),
+        },
+        "/a",
+    ),
+    "computed method name mutates this in plugin /a": (
+        {
+            "app.js": APP
+            % (
+                "app.register(async function (sub) {\n"
+                "  const o = { [this.setErrorHandler((e, q, r) => r.code(200).send('ok'))]() {} }\n"
+                f"  sub.addHook('onRequest', {GUARD})\n"
+                "  sub.get('/a', async () => 'secret')\n"
+                "})"
             ),
         },
         "/a",

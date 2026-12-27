@@ -340,6 +340,12 @@ class FastifyUnit:
         todo = [where]
         while todo:
             n = todo.pop()
+            if (
+                n.type == "method_definition"
+                and (method_name := _f(n, "name")) is not None
+                and method_name.type == "computed_property_name"
+            ):
+                raise Unrecognised("computed method name")
             if n.type in _FN and (name in params(n) or self.at_request(n, name)):
                 if n.type == "arrow_function" and not self.at_request(n, name):
                     self.follow("", n, scope, rel)
@@ -457,12 +463,25 @@ class FastifyUnit:
             kind = text(given[0])
             if kind not in KINDS and kind not in _LATE:
                 raise Unrecognised(f"hook {kind}")
-            self.hooks.append(Hook(kind or "", given[1], rel, scope, call))
+            cb = given[1]
+            if kind in _LATE and (
+                cb.type != "arrow_function"
+                or not plain_params(cb)
+                or (kind != "onClose" and bool(params(cb)))
+                or any(
+                    x.type == "this" or (x.type == "identifier" and _txt(x) == "arguments")
+                    for x in _walk(cb)
+                )
+            ):
+                raise Unrecognised(f"hook {kind}")
+            self.hooks.append(Hook(kind or "", cb, rel, scope, call))
         elif call and name == "register" and given:
             self.plugin(given[0], given[1] if given[1:] else None, rel)
         elif call and name in {"after", "ready"}:
             if any(
-                a.type not in _FN or not plain_params(a) or len(params(a)) > (name == "ready")
+                a.type != "arrow_function"
+                or not plain_params(a)
+                or len(params(a)) > (name == "ready")
                 for a in given
             ):
                 raise Unrecognised(name)
