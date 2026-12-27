@@ -726,3 +726,83 @@ def test_project_decorator_on_a_class(tmp_path: Path, view: str, expected: str) 
     urls = "from django.urls import path\nimport views\n"
     urls += "urlpatterns = [path('p', views.P.as_view())]\n"
     assert _route(tmp_path, {"views.py": _OWN_GUARD + view, "urls.py": urls})[0] == expected
+
+
+@pytest.mark.parametrize(
+    ("view", "expected"),
+    [
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            "def method_decorator(d): return lambda fn: fn\n"
+            "class P(View):\n    @method_decorator(staff_member_required)\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "not_determined",
+        ),
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            + _SIGN_IN
+            + "class P(View):\n    @method_decorator(sign_in)\n"
+            "    @method_decorator(staff_member_required)\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "not_determined",
+        ),
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            "class P(View):\n    @staff_member_required\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "not_determined",
+        ),
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            + _SIGN_IN
+            + _ON.format("[sign_in, staff_member_required]")
+            + "class P(View):\n"
+            + _GET,
+            "not_determined",
+        ),
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            + _SIGN_IN
+            + _ON.format("(sign_in, staff_member_required)")
+            + "class P(View):\n"
+            + _GET,
+            "not_determined",
+        ),
+        (
+            "from django.contrib.admin.views.decorators import staff_member_required\n"
+            "class P(View):\n    @method_decorator(staff_member_required)\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "protected",
+        ),
+    ],
+    ids=[
+        "fake_method_decorator_on_dispatch",
+        "sign_in_over_staff_on_dispatch",
+        "raw_decorator_on_dispatch",
+        "list_method_decorator_on_class",
+        "tuple_method_decorator_on_class",
+        "real_method_decorator_on_dispatch",
+    ],
+)
+def test_dispatch_and_list_method_decorator_soundness(
+    tmp_path: Path, view: str, expected: str
+) -> None:
+    urls = "from django.urls import path\nimport views\n"
+    urls += "urlpatterns = [path('p', views.P.as_view())]\n"
+    assert _route(tmp_path, {"views.py": _OWN_GUARD + view, "urls.py": urls})[0] == expected
+
+
+def test_user_passes_test_async_predicate_is_unresolved(tmp_path: Path) -> None:
+    views = (
+        "from django.contrib.auth.decorators import user_passes_test\n"
+        "from django.http import HttpResponse\n"
+        "async def ok(u): return u.is_staff\n"
+        "@user_passes_test(ok)\n"
+        "def p(request): return HttpResponse('OPEN')\n"
+    )
+    urls = "from django.urls import path\nimport views\nurlpatterns = [path('p', views.p)]\n"
+    assert _route(tmp_path, {"views.py": views, "urls.py": urls})[0] == "not_determined"

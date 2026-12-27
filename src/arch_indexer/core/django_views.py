@@ -88,14 +88,15 @@ def class_logins(
                 elif not _NO_DISPATCH.match(c[1]):
                     break
                 continue
-            out += guards(c)
             node = drf.own(c, "dispatch")
             if node is None:
+                out += guards(c)
                 continue
-            if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
-                out.append(short)
             if not _keeps(drf, c, "dispatch", node):
                 break
+            out += guards(c)
+            if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
+                out.append(short)
     except _Exit:
         pass  # what was found so far is asked first
     return list(dict.fromkeys(out))
@@ -112,7 +113,21 @@ def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
         return None
     lib = drf.cls_named(flat(_f(last, "function")), cls[0])[1]
     named = re.search(r"""\bname=(["'])dispatch\1""", flat(_f(last, "arguments")))
-    if lib != "django.utils.decorators.method_decorator" or not named:
+    arg_nodes = _kids(_f(last, "arguments"))
+    dec_arg = next(
+        (
+            _f(a, "value")
+            for a in arg_nodes
+            if a.type == "keyword_argument" and _txt(_f(a, "name")) == "decorator"
+        ),
+        arg_nodes[0] if arg_nodes and arg_nodes[0].type != "keyword_argument" else None,
+    )
+    if (
+        lib != "django.utils.decorators.method_decorator"
+        or not named
+        or dec_arg is None
+        or dec_arg.type in {"list", "tuple"}
+    ):
         return None
     drf.defined[cls] = node, decs[:-1]
     drf.mros.pop(cls, None)
@@ -239,7 +254,15 @@ def _keeps(drf: DrfViews, cls: Cls, name: str, node: Node) -> bool:
     """Whether an override only refuses, or hands on to ``super()`` the caller it was given."""
     if node.type == "decorated_definition":
         *decs, fn = _kids(node)
-        if not all(drf.neutral(_kids(d)[0], cls[0], True) for d in decs):
-            return False
+        for d in decs:
+            dec = _kids(d)[0]
+            if name == "dispatch" and (
+                dec.type != "call"
+                or drf.cls_named(flat(_f(dec, "function")), cls[0])[1]
+                != "django.utils.decorators.method_decorator"
+            ):
+                return False
+            if not drf.neutral(dec, cls[0], True):
+                return False
         node = _f(node, "definition") or fn
     return _runs(drf, cls, name, node, True) == ["continue"]

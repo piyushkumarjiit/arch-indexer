@@ -1476,6 +1476,7 @@ class PythonReader(TypeScriptReader):
 
     def __init__(self) -> None:
         self.trees: dict[str, Node] = {}
+        self._no_async: bool = False
 
     def _decl(self, fp: str, sym: str, raw: bytes) -> Node | None:
         if fp not in self.trees:
@@ -1541,7 +1542,12 @@ class PythonReader(TypeScriptReader):
             fn = Val("function", target) if target and target.kind == "function" else UNKNOWN
         if fn.kind not in {"fn", "function"}:
             return "unresolved"
-        return "continue" if self.test(self.invoke(fn, [USER])) else self.refuse(True)
+        saved = self._no_async
+        self._no_async = True
+        try:
+            return "continue" if self.test(self.invoke(fn, [USER])) else self.refuse(True)
+        finally:
+            self._no_async = saved
 
     def method(self, target: ResolvedTarget) -> str:
         """Run a method of a Django view for a stranger; ``super()`` is what it guards.
@@ -1553,6 +1559,8 @@ class PythonReader(TypeScriptReader):
         for sup in ("super()", f"super({cls},self)"):
             self.env[f"{sup}.{name}"] = Val("next")
         view = Val("obj", {"request": Val("req", ""), "...": UNKNOWN})
+        saved = self._no_async
+        self._no_async = True
         try:
             got = self.run((node, self.env, target.file_path), [view, Val("req", "")])
             if name == "test_func":
@@ -1567,6 +1575,8 @@ class PythonReader(TypeScriptReader):
                 return "unresolved"
             out = "continue" if how == "handler" else self.refuse(bool(val.data))
             out = "refused_auth" if keeps and how == "throw" else out  # an error serves nobody
+        finally:
+            self._no_async = saved
         return "continue" if keeps and out == "refused_auth" else out
 
     def args(self, n: Node | None) -> list[Val]:
@@ -1587,7 +1597,9 @@ class PythonReader(TypeScriptReader):
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
         fn, scope, fp = fn_data
-        if any(n.type == "yield" for n in _walk(_f(fn, "body"))):
+        if (
+            self._no_async and any(c.type == "async" for c in fn.children)
+        ) or any(n.type == "yield" for n in _walk(_f(fn, "body"))):
             raise _Exit("unresolved", UNDEF)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
         saved = (self.env, self.fn_scope, self.fp)
