@@ -30,7 +30,13 @@ _NO_DISPATCH = re.compile(
 )
 # What an argument of ``as_view()`` could replace.
 _REPLACES = {"*", "dispatch", "handle_no_permission", "has_permission", "permission_required"}
-_REPLACES |= {"get_permission_required", "test_func", "get_test_func", "raise_exception"}
+_REPLACES |= {
+    "get_permission_required",
+    "test_func",
+    "get_test_func",
+    "raise_exception",
+    "no_permissions_fail",
+}
 # Methods that could swap a class, a view or its ``dispatch`` behind the reader's back.
 _SWAPS = (
     "as_view",
@@ -46,7 +52,7 @@ _SWAPS = (
 _EARLY = ("__init__", "setup", "dispatch", "test_func", "get_test_func", "has_permission")
 _EARLY += ("get_permission_required", "handle_no_permission", "get_login_url")
 _EARLY += ("get_redirect_field_name", "no_permissions_fail")
-_GUARDED = ("setup", "dispatch", "handle_no_permission")  # what a class may hand on to ``super()``
+_GUARDED = ("setup", "dispatch", "handle_no_permission", "no_permissions_fail")
 # Code that signs a stranger in, or changes a rule, before the guard is asked.
 _TAMPERS = re.compile(
     r"\b(setattr|__dict__|__class__|vars)\b"
@@ -121,7 +127,7 @@ def _neutral_on_dispatch(drf: DrfViews, dec: Node, fp: str) -> bool:
     """Whether a decorator on ``dispatch`` is Django's own and wrapped for use on a method."""
     call = _kids(dec)[0]
     lib = drf.cls_named(flat(_f(call, "function")), fp)[1] if call.type == "call" else ""
-    return lib == _METHOD_DECORATOR and drf.neutral(call, fp, True)
+    return lib == _METHOD_DECORATOR and drf.neutral(call, fp)
 
 
 def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
@@ -255,7 +261,11 @@ def _reached(method: Node, request: str) -> list[Node]:
             and then
             and then[-1].type in {"return_statement", "raise_statement"}
         ):
-            return found + [n for t in then for n in _walk(t)]
+            inside = [n for t in then for n in _walk(t)]
+            uses_alias = bool(held) and any(
+                n.type == "identifier" and _txt(n) in asked for n in inside
+            )
+            return found + (held if uses_alias else []) + inside
         found, held = found + held, []
         left = _f(e, "left")
         if left and left.type == "identifier" and flat(_f(e, "right")) in users:
@@ -276,7 +286,9 @@ def _answers(n: Node, request: str, method: Node) -> bool:
         return False
     while up and up.type not in {"function_definition", "try_statement", "with_statement"}:
         up = up.parent
-    return up == method and (args[:1] == [request] or flat(n).endswith(".handle_no_permission"))
+    return up == method and (
+        args[:1] == [request] or flat(n).endswith((".handle_no_permission", ".no_permissions_fail"))
+    )
 
 
 def _harmless(drf: DrfViews, fp: str, n: Node, request: str) -> bool:
@@ -307,7 +319,7 @@ def _keeps(drf: DrfViews, cls: Cls, name: str, node: Node) -> bool:
         *decs, fn = _kids(node)
         for d in decs:
             on_dispatch = name != "dispatch" or _neutral_on_dispatch(drf, d, cls[0])
-            if not on_dispatch or not drf.neutral(_kids(d)[0], cls[0], True):
+            if not on_dispatch or not drf.neutral(_kids(d)[0], cls[0]):
                 return False
         node = _f(node, "definition") or fn
     return _runs(drf, cls, name, node, True) == ["continue"]

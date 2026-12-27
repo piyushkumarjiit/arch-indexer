@@ -265,6 +265,51 @@ def test_django_guard_that_refuses_a_stranger_is_protected(
             + GET,
             "",
         ),
+        (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    u._wrapped = SimpleNamespace(is_authenticated=True)\n"
+            "    return u.is_authenticated\n"
+            "@user_passes_test(ok)\n" + FUNC,
+            "",
+        ),
+        (
+            "from django.views.decorators.cache import cache_page\n"
+            + LOGIN
+            + "    @method_decorator(cache_page(60))\n"
+            + DISPATCH
+            + SUPER
+            + GET,
+            "",
+        ),
+        (
+            "from django.views.decorators.cache import cache_page\n"
+            "class P(View):\n"
+            "    @method_decorator([cache_page(60), staff_member_required])\n"
+            + DISPATCH
+            + SUPER
+            + GET,
+            "",
+        ),
+        (
+            "from braces.views import LoginRequiredMixin\nclass P(LoginRequiredMixin, View):\n"
+            + GET,
+            "views.P.as_view(no_permissions_fail=lambda r: views.HttpResponse('OPEN'))",
+        ),
+        (
+            "from braces.views import LoginRequiredMixin\nclass P(LoginRequiredMixin, View):\n"
+            + SETUP
+            + "self.no_permissions_fail = lambda r: HttpResponse('OPEN')\n"
+            + GET,
+            "",
+        ),
+        (
+            "from braces.views import LoginRequiredMixin\nclass P(LoginRequiredMixin, View):\n"
+            "    def no_permissions_fail(self, request=None):\n"
+            "        super().no_permissions_fail(request)\n"
+            "        return HttpResponse('OPEN')\n" + GET,
+            "",
+        ),
     ],
 )
 def test_django_guard_that_may_let_a_stranger_in_is_not_determined(
@@ -857,6 +902,13 @@ _REFUSES_FIRST = "        if not {}.is_authenticated: return HttpResponseForbidd
             "not_determined",
         ),
         (
+            "        user = request.user\n"
+            "        if not user.is_authenticated:\n"
+            "            touch(user)\n"
+            "            return super().dispatch(request, *a, **k)\n",
+            "not_determined",
+        ),
+        (
             "        if not request.user.is_authenticated: return HttpResponse('OPEN')\n",
             "not_determined",
         ),
@@ -877,6 +929,7 @@ _REFUSES_FIRST = "        if not {}.is_authenticated: return HttpResponseForbidd
         "helper_between",
         "no_return",
         "helper_inside",
+        "helper_inside_name",
         "open_answer",
         "other_condition",
         "kept_on_the_view",

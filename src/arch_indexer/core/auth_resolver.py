@@ -1779,6 +1779,8 @@ class PythonReader(TypeScriptReader):
                     if (key := self._key(left)) is None:
                         raise _Exit("unresolved", UNDEF)
                     base.data[key] = rhs
+                elif base.kind == "id":
+                    raise _Exit("unresolved", UNDEF)
             else:
                 raise _Exit("unresolved", UNDEF)
             return rhs
