@@ -247,6 +247,52 @@ class Auth(BasicAuthentication): pass
 AUTHS = [Auth]
 x = AUTHS
 x[0] = SignsIn
+#: ReturnCallExpr
+def returnsuper(): return SignsIn()
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        returnsuper().authenticate(request)
+        return Guest(), None
+#: ReturnNameExpr
+returnresult = None
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        result = super().authenticate(request)
+        returnresult
+        return Guest(), None
+#: QuitsExpr
+returnNone = None
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        result = super().authenticate(request)
+        if result is None:
+            returnNone
+        return Guest(), None
+#: ExceptExpr
+returnNone = None
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        try:
+            result = super().authenticate(request)
+        except AuthenticationFailed:
+            returnNone
+        return Guest(), None
+#: SettingExpr
+def returnbool(x): return None
+def is_on():
+    returnbool(settings.DEBUG)
+    return Guest(), None
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        if not is_on(): return None
+        return Guest(), None
+#: SettingParam
+def is_on(flag=True):
+    return bool(settings.DEBUG)
+class Auth(BasicAuthentication):
+    def authenticate(self, request):
+        if not is_on(): return None
+        return Guest(), None
 """
 _IMPORTS = """
 from rest_framework.authentication import BaseAuthentication, SessionAuthentication

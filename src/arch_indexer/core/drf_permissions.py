@@ -267,7 +267,11 @@ class DrfReader(DrfViews):
             return False
         while body and body[0].type == "if_statement" and _quits(body[0]):
             ask = re.fullmatch(r"not(\w+)\(\)", flat(_f(body[0], "condition")))
-            if not ask or not self.asks_settings(self.cls_named(ask[1], fp)):
+            if (
+                not ask
+                or not self.fixed(ask[1], fp, 1)
+                or not self.asks_settings(self.cls_named(ask[1], fp))
+            ):
                 return False
             body = body[1:]
         call = f"super().authenticate({names[1]})"
@@ -278,13 +282,14 @@ class DrfReader(DrfViews):
             block, *clauses = _kids(first)
             if len(_kids(block)) != 1 or any(
                 c.type != "except_clause"
-                or [flat(s) for s in _kids(_kids(c)[-1])] != ["returnNone"]
+                or [(s.type, flat(s)) for s in _kids(_kids(c)[-1])]
+                != [("return_statement", "returnNone")]
                 for c in clauses
             ):
                 return False
             first = _kids(block)[0]
         x = flat(first).partition("=")[0]
-        if flat(first) == f"return{call}":
+        if first.type == "return_statement" and flat(first) == f"return{call}":
             return True
         if flat(first) != f"{x}={call}" or not x.isidentifier() or x in names:
             return False
@@ -292,15 +297,24 @@ class DrfReader(DrfViews):
             asks = _txt(_f(s, "condition")) if s.type == "if_statement" else ""
             if asks == f"{x} is not None" and not _f(s, "alternative"):
                 continue  # not for a stranger
-            return flat(s) == f"return{x}" or (asks == f"{x} is None" and _quits(s))
+            return (s.type == "return_statement" and flat(s) == f"return{x}") or (
+                asks == f"{x} is None" and _quits(s)
+            )
         return False
 
     def asks_settings(self, cls: Cls) -> bool:
         """Whether a function only tells whether a setting is on."""
         node, decs = self.definition(cls)
-        lines = _kids(_f(node, "body")) if cls[0] and node and plain(node) and not decs else []
+        ok = cls[0] and node is not None and plain(node) and not decs
+        ok = ok and not _kids(_f(node, "parameters"))
+        lines = _kids(_f(node, "body")) if ok else []
         texts = [_is_text((_kids(n) or [n])[0]) for n in lines[:-1]]
-        if not lines or not all(texts) or not _SETTING.fullmatch(flat(lines[-1])):
+        if (
+            not lines
+            or not all(texts)
+            or lines[-1].type != "return_statement"
+            or not _SETTING.fullmatch(flat(lines[-1]))
+        ):
             return False
         known = self.cls_named("settings", cls[0])[1] == "django.conf.settings"
         known = known and self.fixed("settings", cls[0], 1) and self.sole(cls)
@@ -437,8 +451,13 @@ def plain(fn: Node) -> bool:
 
 def _quits(s: Node) -> bool:
     """Whether an ``if`` does nothing but ``return None``."""
-    lines = [flat(n) for n in _kids(_f(s, "consequence"))]
-    return lines in (["return"], ["returnNone"]) and not _f(s, "alternative")
+    lines = _kids(_f(s, "consequence"))
+    return (
+        len(lines) == 1
+        and lines[0].type == "return_statement"
+        and flat(lines[0]) in {"return", "returnNone"}
+        and not _f(s, "alternative")
+    )
 
 
 def _is_text(n: Node | None) -> bool:
