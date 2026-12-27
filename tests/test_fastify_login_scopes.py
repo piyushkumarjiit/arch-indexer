@@ -567,3 +567,132 @@ export default app
     (tmp_path / "repo").mkdir()
     found = _statuses(tmp_path / "repo", files, "/a")
     assert found == ({"not_determined"} if evil else {"protected"})
+
+
+@pytest.mark.parametrize(
+    "files, route",
+    [
+        (
+            {
+                "app.js": """\
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(async (sub) => {
+  await sub.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+  await sub.register(async (child) => { child.get('/a', async () => 'ok') })
+  sub.addHook('onRequest', async (request) => { await request.jwtVerify() })
+})
+module.exports = app
+""",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.js": """\
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(async (child) => { child.get('/a', async () => 'ok') })
+async function start () {
+  await app.after()
+  app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+}
+start()
+module.exports = app
+""",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.js": """\
+const Fastify = require('fastify')
+const path = require('node:path')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { if (request.url === '/sub/a') return; await request.jwtVerify() })
+app.register(require('@fastify/autoload'), { dir: path.join(__dirname, 'routes') })
+module.exports = app
+""",
+                "routes/sub/index.js": "module.exports = async (fastify) => { fastify.get('/a', async () => 'ok') }\n",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.js": """\
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { if (request.url === '/login') return; await request.jwtVerify() })
+app.get(process.env.ROUTE || '/a', async () => 'ok')
+module.exports = app
+""",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.js": """\
+const Fastify = require('fastify')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { if (request.method === 'POST') return; await request.jwtVerify() })
+app.route({ url: '/a', method: process.env.M || 'GET', handler: async () => 'ok' })
+module.exports = app
+""",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.mjs": """\
+import Fastify from 'fastify'
+import path from 'node:path'
+import autoload from '@fastify/autoload'
+import jwt from '@fastify/jwt'
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { if (request.url === '/api/a') return; await request.jwtVerify() })
+app.register(autoload, { dir: path.join(import.meta.dirname, 'routes') })
+export default app
+""",
+                "routes/b.mjs": """\
+export const autoConfig = (app) => {
+  if (process.env.NO_PREFIX) return { foo: 1 }
+  return { prefix: '/api' }
+}
+export default async function (fastify) { fastify.get('/a', async () => 'ok') }
+""",
+            },
+            "/a",
+        ),
+        (
+            {
+                "app.mjs": """\
+import Fastify from 'fastify'
+import path from 'node:path'
+import autoload from '@fastify/autoload'
+import jwt from '@fastify/jwt'
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+app.register(autoload, { dir: path.join(import.meta.dirname, 'routes') })
+export default app
+""",
+                "routes/b.mjs": """\
+export const autoConfig = (app) => {
+  if (process.env.NO_PREFIX) return { foo: 1 }
+  return () => {}
+}
+export default async function (fastify) { fastify.get('/a', async () => 'ok') }
+""",
+            },
+            "/a",
+        ),
+    ],
+)
+def test_open_routes_stay_not_determined(tmp_path: Path, files: dict[str, str], route: str):
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", files, route) == {"not_determined"}

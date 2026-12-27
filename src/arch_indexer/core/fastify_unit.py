@@ -894,6 +894,8 @@ class FastifyUnit:
         """One use of an instance, or of a call that gives it back."""
         up = n.parent
         while up and up.type in _WRAPPERS:
+            if up.type == "await_expression":
+                self.started[scope] = min(self.started.get(scope, n.start_byte), n.start_byte)
             n, up = up, up.parent
         kind = up.type if up else ""
         if kind in {"expression_statement", "type_query"}:
@@ -1279,7 +1281,7 @@ class FastifyUnit:
             if name in _CALLED and not (called and _txt(_f(use, "property")) in _CALLED[name]):
                 raise Unrecognised(f"{name} is not only called")
             return
-        if name in {"ready", "listen", "inject"}:
+        if name in {"ready", "listen", "inject", "after", "then"}:
             self.started[scope] = min(self.started.get(scope, m.start_byte), m.start_byte)
         if call and name not in _PLAIN:
             self.use(call, rel, scope)
@@ -1335,6 +1337,7 @@ class FastifyUnit:
             if not self.fixed(own.get("dir"), rel):
                 raise Unrecognised("autoload folder")
             self.prefixes(own.get("options"))
+            self.prefixed = True
             files = self.autoloaded(opts, rel)
             cascade = {_txt(own.get("autoHooks")), _txt(own.get("cascadeHooks"))} == {"true"}
             hooks = [f for f in files if _AUTOHOOKS.search(f)] if cascade else []
@@ -1437,6 +1440,12 @@ class FastifyUnit:
             raise Unrecognised("autoConfig")
         if conf is not None and conf.type in _FN:
             self.given(conf, 0, rel, None)
-            conf = next(iter(given_back(conf)), conf)
+            confs = given_back(conf)
+            for c in confs:
+                own = local(c) if c and c.type == "identifier" else c
+                if own is None or own.type != "object":
+                    raise Unrecognised("autoConfig")
+                self.prefixes(c)
+            conf = confs[0]
         self.prefixed |= bool(_FILE_PREFIX.search(self.text(rel)))
         self.plugin(made, conf, rel, above)

@@ -272,8 +272,23 @@ class FastifyLogin:
             return []
         if (config := own.get("config")) and any(n.type in _FN | _NAMED for n in _walk(config)):
             return []  # the rate limit plugin may call it with the request
+        if is_route:
+            fixed_path = ("url" in own or "path" in own) and all(
+                text(own[k]) is not None for k in ("url", "path") if k in own
+            )
+            method_node = own.get("method")
+            fixed_method = method_node is not None and (
+                text(method_node) is not None
+                or (
+                    method_node.type == "array"
+                    and all(text(c) is not None for c in _kids(method_node))
+                )
+            )
+            fixed = fixed_path and fixed_method
+        else:
+            fixed = text(given[0]) is not None
         once = all(len(m) == 1 for m in self.unit.mounts.values())
-        sure = once and self.unit.apps > 0 and not self.unit.prefixed
+        sure = once and self.unit.apps > 0 and not self.unit.prefixed and fixed
         route = Route(path, method, sure)
         refused, by = self.refusal(scope, route)
         for i, kind in enumerate(KINDS):
