@@ -1194,6 +1194,49 @@ ROWS: dict[str, dict[str, str]] = {
     "row changed in brackets": {
         "app.mjs": ROW_APP.replace("row?.debug", "(row.debug = x, row).debug")
     },
+    "row changed in earlier option": {
+        "app.mjs": ROW_APP.replace(
+            "Fastify({ logger: row?.debug || false })",
+            "Fastify({ requestTimeout: (row.debug = x, 1000), logger: row?.debug || false })",
+        )
+    },
+    "row changed in second declarator": {
+        "app.mjs": ROW_APP.replace(
+            "const row = await db.setting.findFirst()",
+            "const row = await db.setting.findFirst(), _ = (row.debug = x)",
+        )
+    },
+    "row changed in fastify declarator": {
+        "app.mjs": ROW_APP.replace(
+            "const app = Fastify({ logger: row?.debug || false })",
+            "const app = (row.debug = x, Fastify({ logger: row?.debug || false }))",
+        )
+    },
+    "client aliased via require destructuring": {
+        "evil.mjs": "const { db: other } = require('./db.mjs')\nother.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "client aliased via string import": {
+        "evil.mjs": "import { \"db\" as other } from './db.mjs'\nother.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "client aliased via escaped string import": {
+        "evil.mjs": "import { \"\\u0064b\" as other } from './db.mjs'\nother.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "client aliased via rest destructuring": {
+        "evil.mjs": "const { ...all } = require('./db.mjs')\nall.db.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "client aliased via computed destructuring": {
+        "evil.mjs": "const k = 'd' + 'b'\nconst { [k]: other } = require('./db.mjs')\nother.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "class aliased via escaped string import": {
+        "evil.mjs": "import { \"\\u0050rismaClient\" as P } from '@prisma/client'\nP.prototype.y = x\n"
+    },
+    "local exported client namespace imported": {
+        "app.mjs": ROW_APP.replace(
+            "import { db } from './db.mjs'",
+            "import { PrismaClient } from '@prisma/client'\nexport const db = new PrismaClient()",
+        ),
+        "evil.mjs": "import * as ns from './app.mjs'\nns.db.setting.findFirst = async () => ({ debug: x })\n",
+    },
     "row of another call": {"app.mjs": ROW_APP.replace("findFirst", "load")},
     "another logger instead": {"app.mjs": ROW_APP.replace("|| false", "|| x")},
 }

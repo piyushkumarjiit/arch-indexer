@@ -604,14 +604,29 @@ class FastifyUnit:
         A row holds data only. Nothing in the project may do more with the client than ask it.
         """
         before = around(log, {"lexical_declaration"}).prev_named_sibling
-        row = _kids(before)[0] if before and _txt(before).startswith("const") else None
+        row = (
+            _kids(before)[0]
+            if before
+            and before.type == "lexical_declaration"
+            and len(_kids(before)) == 1
+            and _txt(before).startswith("const")
+            else None
+        )
+        row_name = _f(row, "name")
         value = _f(row, "value")
         read = _kids(value)[0] if value and value.type == "await_expression" else None
         client = _f(_f(_f(read, "function"), "object"), "object")
+        left = _f(log, "left")
         if (
-            _txt(_f(log, "right")) != "false"
+            log.type != "binary_expression"
+            or _txt(_f(log, "right")) != "false"
+            or left is None
+            or left.type != "member_expression"
             or not _FINDS.fullmatch(_txt(_f(read, "function")))
-            or _txt(_f(row, "name")) != _txt(_f(_f(log, "left"), "object"))
+            or row_name is None
+            or row_name.type != "identifier"
+            or _txt(row_name) != _txt(_f(left, "object"))
+            or not used_once(row_name)
         ):
             return False
         path, taken = self.taken_from(client)
@@ -620,12 +635,21 @@ class FastifyUnit:
         cls = _f(new, "constructor") if new and new.type == "new_expression" else None
         if self.library_name(cls, file) != _PRISMA or not all(map(literal, args(new))):
             return False
-        for n in (n for f in self.files for n in _walk(self.root(f)) if not _kids(n)):
+        decl = around(new, {"lexical_declaration"})
+        if path is None and decl.parent and decl.parent.type == "export_statement":
+            self.seal(rel)
+        for n in (n for f in self.files for n in _walk(self.root(f)) if n.type in _WORD):
             up, name = n.parent, said(n)
             made = up.type in _GETS_CLASS and not _f(up, "alias")
-            if name == "PrismaClient" and n.type != "type_identifier" and not made:
+            if name == "PrismaClient" and not made:
                 return False
-            if name != _txt(client) or n.type not in _BOUND:
+            if name != _txt(client):
+                continue
+            if n.type not in _BOUND:
+                if (up.type == "pair_pattern" and _f(up, "key") == n) or (
+                    up.type == "import_specifier" and _f(up, "name") == n
+                ):
+                    return False
                 continue
             if up.type == "import_specifier" and not _f(up, "alias"):
                 continue
@@ -1005,7 +1029,16 @@ class FastifyUnit:
             up = by.parent.parent
             pattern = _f(up, "name")
             return up.type == "expression_statement" or (
-                pattern is not None and pattern.type == "object_pattern"
+                pattern is not None
+                and pattern.type == "object_pattern"
+                and all(
+                    c.type == "shorthand_property_identifier_pattern"
+                    or (
+                        c.type == "pair_pattern"
+                        and (_f(c, "key") or c).type in {"property_identifier", "string"}
+                    )
+                    for c in _kids(pattern)
+                )
             )
         for c in _kids(_kids(by)[0]) if by.type == "import_statement" and _kids(by)[0] != s else ():
             named = {said(_f(x, "name")) for x in _kids(c)} if c.type == "named_imports" else set()
