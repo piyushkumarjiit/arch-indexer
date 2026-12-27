@@ -221,7 +221,15 @@ class FastifyUnit:
             if n.type in _FN and (name in params(n) or self.at_request(n, name)):
                 continue
             todo.extend(reversed(n.named_children))
-            named = n.type in {"identifier", "shorthand_property_identifier"} and _txt(n) == name
+            named = (
+                n.type
+                in {
+                    "identifier",
+                    "shorthand_property_identifier",
+                    "shorthand_property_identifier_pattern",
+                }
+                and _txt(n) == name
+            )
             if n.type == "variable_declarator" and _txt(_f(n, "name")) == name and n != own:
                 raise Unrecognised(f"{name} has two values")
             if n.type == "identifier" and _txt(n) == "arguments":

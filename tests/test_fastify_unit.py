@@ -118,6 +118,8 @@ STOPPED = {
     "factory in an object": "const box = { Fastify }",
     "exported alias": "export const server = app",
     "non-fastify jwt": "app.register(require('jwt'), { secret: 's' })",
+    "shorthand destructured local": "{ const { app } = other; app.addHook('onRequest', fake) }",
+    "shorthand destructured param": "function helper({ app }) { app.get('/x', handler) }",
 }
 
 
