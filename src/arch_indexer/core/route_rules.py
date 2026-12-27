@@ -25,6 +25,7 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import _get_language
+from arch_indexer.core.auth_resolver import LIBRARY_LOGINS
 from arch_indexer.core.auth_status import (
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
@@ -1019,6 +1020,80 @@ def _extract_decorator_auth(
     return list(dict.fromkeys(found))
 
 
+_LIBRARY_ROOTS = frozenset(lib.split(".", 1)[0] for lib in LIBRARY_LOGINS)
+
+
+def _shadowed_library_roots(
+    repo_root: Path, fp_s: str, mod_name: str | None, py_modules: frozenset[str]
+) -> frozenset[str]:
+    """Library root packages shadowed at the repo root, beside ``fp_s``, or in a parent."""
+    pkg_parts = mod_name.split(".")[:-1] if mod_name else list(Path(fp_s).parent.parts)
+    file_dir = repo_root / Path(fp_s).parent
+    dirs = [repo_root]
+    cur = file_dir
+    while cur != repo_root and repo_root in cur.parents:
+        dirs.append(cur)
+        cur = cur.parent
+    shadowed: set[str] = set()
+    for root in _LIBRARY_ROOTS:
+        prefixes = tuple(".".join([*pkg_parts[:k], root]) for k in range(len(pkg_parts) + 1))
+        if any(
+            p in py_modules or any(m.startswith(f"{p}.") for m in py_modules) for p in prefixes
+        ) or any(
+            (d / f"{root}.py").is_file() or (d / root / "__init__.py").is_file() for d in dirs
+        ):
+            shadowed.add(root)
+    return frozenset(shadowed)
+
+
+@lru_cache(maxsize=256)
+def _library_login(dec: str, source: bytes, shadowed_roots: frozenset[str] = frozenset()) -> bool:
+    """Whether ``dec`` is a ``login_required`` that the file surely imports from a library."""
+    name = re.sub(r"\s+", "", dec.lstrip("@ ")).split("(", 1)[0]
+    if name != "login_required" and not name.endswith(".login_required"):
+        return False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    head = name.split(".", 1)[0]
+    bound: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            where = "." * n.level + (n.module or "")
+            bound += [f"{where}.{a.name}" for a in n.names if head == (a.asname or a.name)]
+            bound += ["*" for a in n.names if a.name == "*"]
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if head == (a.asname or a.name.split(".", 1)[0]):
+                    bound.append(a.name if a.asname else head)
+        elif isinstance(n, ast.Name):
+            bound += ["*"] if n.id == head and not isinstance(n.ctx, ast.Load) else []
+        elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
+            cur = n.value
+            while isinstance(cur, ast.Attribute):
+                cur = cur.value
+            if isinstance(cur, ast.Name) and cur.id == head:
+                bound.append("*")
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            if n.func.id in ("globals", "locals", "exec") or (
+                n.func.id == "setattr"
+                and n.args
+                and isinstance(n.args[0], ast.Name)
+                and n.args[0].id == head
+            ):
+                bound.append("*")
+        elif not isinstance(n, ast.alias) and head in (
+            getattr(n, "name", None),
+            getattr(n, "arg", None),
+        ):
+            bound.append("*")
+    if len(bound) != 1:
+        return False
+    target = bound[0] + name[len(head) :]
+    return target in LIBRARY_LOGINS and target.split(".", 1)[0] not in shadowed_roots
+
+
 def _extract_class_auth_map(
     controllers: Mapping[str, str],
     pack: RoutePack,
@@ -1598,6 +1673,7 @@ def _extract_fluent_routes_from_bytes(
     file_symbols: Mapping[str, str],
     module_fqname: str | None = None,
     shared_suffix: str = "",
+    shadowed_roots: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     lang_key = pack.language
     if lang_key == "typescript" and file_path.lower().endswith((".tsx", ".jsx")):
@@ -1935,8 +2011,7 @@ def _extract_fluent_routes_from_bytes(
         hfq = file_symbols.get(hn) if hn else None
         decs = [c for c in node.named_children if c.type == "decorator"]
         dec_texts = [_ts_text(d, source_bytes) for d in decs]
-        base_auth = _extract_decorator_auth(dec_texts, pack.auth_decorators, ())
-        for d in decs:
+        for i, d in enumerate(decs):
             d_expr = d.named_children[0] if d.named_children else None
             if d_expr is None or d_expr.type != "call":
                 continue
@@ -1965,6 +2040,14 @@ def _extract_fluent_routes_from_bytes(
                 if spec == "ANY" and methods_kw is not None
                 else [spec]
             ) or [spec]
+            # ``login_required`` counts only from a library, and only below the route.
+            non_login_decs = tuple(a for a in pack.auth_decorators if a.lower() != "login_required")
+            base_auth = _extract_decorator_auth(dec_texts, non_login_decs, ())
+            if any(a.lower() == "login_required" for a in pack.auth_decorators) and any(
+                j > i and _library_login(t, source_bytes, shadowed_roots)
+                for j, t in enumerate(dec_texts)
+            ):
+                base_auth = list(dict.fromkeys([*base_auth, "login_required"]))
             dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
             full_p = _join_route_path(builder_vars[rname], sub_p)
             dest = var_routes.setdefault(rname, [])
@@ -2153,6 +2236,13 @@ def _extract_fluent_builder_pack(
     ]
     shared_mods = shared_module_names(all_file_rows)
     file_modules = {row["path"]: row["module"] for row in all_file_rows}
+    py_modules = (
+        frozenset(
+            row["module"] for row in all_file_rows if row["language"] == "python" and row["module"]
+        )
+        if pack.language == "python"
+        else frozenset()
+    )
 
     routes: list[dict[str, Any]] = []
     for (fp,) in conn.execute(
@@ -2184,6 +2274,11 @@ def _extract_fluent_builder_pack(
                 file_symbols.get(fp_s, {}),
                 module_fqname=module_fq,
                 shared_suffix=shared_suffix,
+                shadowed_roots=(
+                    _shadowed_library_roots(repo_root, fp_s, mod_name, py_modules)
+                    if pack.language == "python"
+                    else frozenset()
+                ),
             )
         )
     if pack.framework == "hono":

@@ -25,6 +25,7 @@ from arch_indexer.core.ast_roles import (
     collect_imported_packages,
 )
 from arch_indexer.core.auth_resolver import (
+    LIBRARY_LOGINS,
     GuardRef,
     PythonReader,
     ResolvedTarget,
@@ -994,7 +995,7 @@ _DJANGO_BASE_COMMAND_TARGETS = frozenset(
     }
 )
 _DJANGO_AUTH_WRAPPERS = frozenset(
-    {"login_required", "permission_required", "staff_member_required", "user_passes_test"}
+    {"permission_required", "staff_member_required", "user_passes_test"}
 )
 _PY_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+([\w.]+\s+import\s+(?:\([^)]*\)|.*))|import\s+(.+))", re.MULTILINE
@@ -1099,7 +1100,7 @@ def _add_django_pattern_calls(
 def _decorator_wrapper_names(
     definition: Node, source_bytes: bytes, *, class_level: bool = False
 ) -> list[str]:
-    """Short names of a definition's decorators, unwrapping ``method_decorator(x, ...)``.
+    """Texts of a definition's decorators, unwrapping ``method_decorator(x, ...)``.
 
     With ``class_level`` only ``method_decorator(x, name="dispatch")`` counts, since a
     class decorator naming any other method does not guard the whole view.
@@ -1133,10 +1134,8 @@ def _decorator_wrapper_names(
                 else:
                     items = [arg0]
         for item in items:
-            if item is not None and item.type == "call":
-                item = item.child_by_field_name("function")
-            if item is not None and item.type in ("identifier", "attribute"):
-                names.append(_get_node_text(item, source_bytes).rsplit(".", 1)[-1])
+            if item is not None and item.type in ("identifier", "attribute", "call"):
+                names.append(_get_node_text(item, source_bytes))
     return names
 
 
@@ -1400,6 +1399,38 @@ def _node_reads_auth_signals(root: Node, source_bytes: bytes) -> bool:
             return True
         stack.extend(curr.children)
     return False
+
+
+def _head(decorator: str) -> str:
+    """The first name in a decorator's text: ``auth`` for ``auth.login_required(role="x")``."""
+    return re.split(r"\W", decorator, maxsplit=1)[0]
+
+
+def _names_bound_in(scope: Node, source_bytes: bytes) -> set[str]:
+    """Names a function or class body binds: parameters, nested definitions and assignments."""
+    found: set[str] = set()
+    fields = {
+        "function_definition": "name",
+        "class_definition": "name",
+        "assignment": "left",
+        "augmented_assignment": "left",
+        "for_statement": "left",
+        "as_pattern": "alias",
+        "named_expression": "name",
+    }
+    params = scope.child_by_field_name("parameters")
+    todo = [c for c in (params, scope.child_by_field_name("body")) if c is not None]
+    while todo:
+        n = todo.pop()
+        name = n.child_by_field_name(fields[n.type]) if n.type in fields else None
+        if n.type in ("import_statement", "import_from_statement"):
+            parts = [c for c in n.named_children if c.type in ("dotted_name", "aliased_import")]
+        else:
+            parts = [n] if n.type.endswith("parameters") else [name] if name is not None else []
+        for part in parts:
+            found.update(re.findall(r"\w+", _get_node_text(part, source_bytes)))
+        todo += n.named_children
+    return found
 
 
 def _record_rebinds(facts: _ModuleFacts, node: Node, source_bytes: bytes) -> None:
@@ -2255,7 +2286,12 @@ def _gather_module_facts(
                                             (mname_txt, act_verbs, is_detail, url_path)
                                         )
                             if mname_txt == "dispatch":
-                                cls_decs.extend(_decorator_wrapper_names(member_def, source_bytes))
+                                bound_cls = _names_bound_in(node, source_bytes)
+                                cls_decs.extend(
+                                    d
+                                    for d in _decorator_wrapper_names(member_def, source_bytes)
+                                    if _head(d) not in bound_cls
+                                )
                 if cls_decs:
                     facts.class_decorators[cls_name] = cls_decs
                 if body is not None:
@@ -2318,6 +2354,7 @@ class _Resolver:
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
+        self._local_names: dict[tuple[str, int], set[str]] = {}
         self._drf: DrfReader | None = None
         self._drf_cache: dict[tuple[str | None, ...], tuple[list[str], str | None]] = {}
 
@@ -2350,7 +2387,7 @@ class _Resolver:
             cls = self.resolve(t[1], callee) if callee else None
             if cls and cls[0] == "external" and cls[1].startswith("flask_httpauth."):
                 return ResolvedTarget("library", library_name="flask_httpauth", options={})
-        target = self.resolve_django_symbol(module, name)
+        target = self.login_target(module, name)
         if target is None and mod_facts is not None:
             if name in {"request", "session", "g", "abort"} and "flask" in mod_facts.star_imports:
                 return ResolvedTarget("library", library_name=f"flask.{name}")
@@ -2367,15 +2404,68 @@ class _Resolver:
         source = facts.source_bytes if facts else None
         return ResolvedTarget("function", None, target[1], source, target[2])
 
+    def login_target(self, module: str, name: str, depth: int = 0) -> _Target | None:
+        """Resolve a guard name; a module next to the importing script wins over a library."""
+        target = self.resolve_django_symbol(module, name)
+        if target is not None and target[0] == "external":
+            mod, _, symbol = target[1].rpartition(".")
+            beside = ".".join([*module.split(".")[:-1], mod])
+            if beside in self.paths:
+                if depth > MAX_RESOLVE_DEPTH or self.replaced(beside, symbol):
+                    return None
+                return self.login_target(beside, symbol, depth + 1)
+        return target
+
+    def library_login(self, module: str, name: str) -> bool:
+        """Whether ``name`` is surely a library's ``login_required``, not the project's own."""
+        facts = self.facts(module)
+        if facts is None or self.replaced(module, name):
+            return False
+        head = _head(name)
+        if re.search(rb"\b(globals|locals|exec)\s*\(", facts.source_bytes) or re.search(
+            rf"\bsetattr\s*\(\s*{re.escape(head)}\b".encode(), facts.source_bytes
+        ):
+            return False
+        target = self.login_target(module, name)
+        if target is not None or name != "login_required":
+            return target is not None and target[0] == "external" and target[1] in LIBRARY_LOGINS
+        if facts.star_imports:
+            pkg = module.split(".")[:-1]
+            mods = facts.star_imports - {"flask"}
+            if any(m in self.paths or ".".join([*pkg, m]) in self.paths for m in mods):
+                return False
+            stars = {f"{m}.login_required" for m in mods}
+            return bool(stars) and stars <= LIBRARY_LOGINS
+        # Bound nowhere in the file: importing it fails, so it serves no route at all.
+        text = re.sub(rb"(?m)^\s*@\s*login_required\b", b"", facts.source_bytes)
+        return b"login_required" not in text
+
     def login_guards(self, module: str, decorators: list[str]) -> list[str]:
         """The decorators among ``decorators`` that always refuse an anonymous caller."""
-        guards = []
+        guards, known = [], []
         for text in decorators:
             head = re.split(r"[(#]", text, maxsplit=1)[0]
             name = re.sub(r"\s+", "", head)
             called = text[len(head) :].lstrip().startswith("(")
-            guards.append(GuardRef(name, module, text if called else None))
-        return resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
+            if self.library_login(module, name):
+                known.append("login_required")
+            else:
+                guards.append(GuardRef(name, module, text if called else None))
+        read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
+        return list(dict.fromkeys([*read, *known]))
+
+    def bound_locally(self, module: str, node: Node, name: str) -> bool:
+        """Whether a function or class around ``node`` has its own ``name``."""
+        facts, scope = self.facts(module), node.parent
+        while facts is not None and scope is not None:
+            if scope.type in ("function_definition", "class_definition"):
+                key = (module, scope.start_byte)
+                if key not in self._local_names:
+                    self._local_names[key] = _names_bound_in(scope, facts.source_bytes)
+                if name in self._local_names[key]:
+                    return True
+            scope = scope.parent
+        return False
 
     def django_view_guards(self, module: str, name: str) -> list[str]:
         """Login decorators on a Django view function."""
@@ -3754,9 +3844,12 @@ def _resolve_django_view(
         if cls_key in seen_classes or cls_facts is None:
             continue
         seen_classes.add(cls_key)
-        for dec_name in cls_facts.class_decorators.get(cls_key[1], ()):
-            if dec_name in _DJANGO_AUTH_WRAPPERS and dec_name not in auth_symbols:
-                auth_symbols.append(dec_name)
+        for dec in cls_facts.class_decorators.get(cls_key[1], ()):
+            short = re.split(r"[(#]", dec, maxsplit=1)[0].strip().rsplit(".", 1)[-1]
+            named = [short] if short in _DJANGO_AUTH_WRAPPERS else []
+            if short == "login_required":
+                named = resolver.login_guards(cls_key[0], [dec])
+            auth_symbols += [n for n in named if n not in auth_symbols]
         for base in cls_facts.classes.get(cls_key[1], ()):
             base_short = base.rsplit(".", 1)[-1]
             if base_short in _DJANGO_AUTH_MIXINS:
@@ -4737,16 +4830,21 @@ class PythonPlugin(LanguagePlugin):
             ) and text not in base_auth_symbols:
                 base_auth_symbols.append(text)
 
-        if recv_kind in ("flask", "flask_restx_api", "flask_restx_ns"):
-            # A decorator above ``@app.route`` wraps a function the route never calls.
+        # A decorator above ``@app.route`` wraps a function the route never calls.
+        if call_node is not None:
             route_text = _get_node_text(call_node, source_bytes).strip()
             while decorators and decorators[0].lstrip("@ ").strip() != route_text:
                 decorators = decorators[1:]
             decorators = decorators[1:]
-            guards = [d.lstrip("@ ") for d in decorators if not d.startswith("@login_required")]
-            base_auth_symbols += resolver.login_guards(module_name, guards)
-
-        has_login_required = any(d.startswith("@login_required") for d in decorators)
+        guards = [d.lstrip("@ ") for d in decorators]
+        if recv_kind not in ("flask", "flask_restx_api", "flask_restx_ns"):
+            guards = [g for g in guards if re.match(r"([\w.]+\.)?login_required", g)]
+        for guard in resolver.login_guards(
+            module_name,
+            [g for g in guards if not resolver.bound_locally(module_name, func_node, _head(g))],
+        ):
+            if guard not in base_auth_symbols:
+                base_auth_symbols.append(guard)
 
         entries: list[dict[str, Any]] = []
         seen_routes: set[tuple[str, tuple[str, ...]]] = set()
@@ -4759,8 +4857,6 @@ class PythonPlugin(LanguagePlugin):
                     and text not in auth_symbols
                 ):
                     auth_symbols.append(text)
-            if has_login_required and "login_required" not in auth_symbols:
-                auth_symbols.append("login_required")
 
             route_key = (route_path, tuple(auth_symbols))
             if route_key in seen_routes:
@@ -4783,7 +4879,8 @@ class PythonPlugin(LanguagePlugin):
                     if h_fn is not None
                     else _node_reads_auth_signals(func_node, source_bytes)
                 )
-                reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if reads_signals else None
+                unread = reads_signals or bool(guards)
+                reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if unread else None
                 if reason is None:
                     all_deps = (
                         [(text, where) for _m, text, where, _a in found]
