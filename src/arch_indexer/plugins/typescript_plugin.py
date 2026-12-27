@@ -5761,6 +5761,9 @@ class TypeScriptPlugin(LanguagePlugin):
                         scripts.add(resolved.relative_to(repo_resolved).as_posix())
                 if scripts - texts.keys():
                     raise Unrecognised("autoload folder")
+                # The paths of these routes show the folder only when its mount was read as well.
+                if all(at != m.base_dir for m in fastify_autoload.mounts):
+                    fastify_unit.prefixed = True
                 return found
 
             shipped = [
@@ -5774,9 +5777,10 @@ class TypeScriptPlugin(LanguagePlugin):
                 known_files,
                 lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
             )
-            fastify = FastifyLogin(
-                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target, _autoloaded)
+            fastify_unit = FastifyUnit(
+                guard_names, _load, texts.__getitem__, shipped, target, _autoloaded
             )
+            fastify = FastifyLogin(fastify_unit)
             for ep in entrypoints:
                 if (at := ep.pop("_fastify_at", None)) is not None and (
                     hooks := fastify.login(

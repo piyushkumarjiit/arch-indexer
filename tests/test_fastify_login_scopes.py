@@ -714,6 +714,42 @@ def test_open_routes_stay_not_determined(tmp_path: Path, files: dict[str, str], 
     assert _statuses(tmp_path / "repo", files, route) == {"not_determined"}
 
 
+@pytest.mark.parametrize("route, wanted", [("/sub/a", "not_determined"), ("/sub/b", "protected")])
+def test_exempt_url_is_compared_with_the_folder_of_autoload(
+    tmp_path: Path, route: str, wanted: str
+):
+    (tmp_path / "repo").mkdir()
+    files = {
+        "app.mjs": """\
+import Fastify from 'fastify'
+import path from 'node:path'
+import autoload from '@fastify/autoload'
+import jwt from '@fastify/jwt'
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (request) => { if (request.url === '/sub/a') return; await request.jwtVerify() })
+app.register(autoload, { dir: path.join(import.meta.dirname, 'plugins') })
+app.register(autoload, { dir: path.join(import.meta.dirname, 'routes') })
+export default app
+""",
+        "routes/sub/index.mjs": """\
+export default async function (fastify) {
+  fastify.get('/a', async () => 'ok')
+  fastify.get('/b', async () => 'ok')
+}
+""",
+        # A library puts this prefix only before its own routes.
+        "plugins/static.mjs": """\
+import fastifyStatic from '@fastify/static'
+export const autoConfig = (fastify) => {
+  return { root: '/srv/files', prefix: `/${fastify.config.FILES}` }
+}
+export default fastifyStatic
+""",
+    }
+    assert _statuses(tmp_path / "repo", files, route) == {wanted}
+
+
 def test_await_before_fastify_creation_still_covers_outer_hook(tmp_path: Path):
     (tmp_path / "repo").mkdir()
     files = {

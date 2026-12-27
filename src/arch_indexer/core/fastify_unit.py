@@ -1337,7 +1337,6 @@ class FastifyUnit:
             if not self.fixed(own.get("dir"), rel):
                 raise Unrecognised("autoload folder")
             self.prefixes(own.get("options"))
-            self.prefixed = True
             files = self.autoloaded(opts, rel)
             cascade = {_txt(own.get("autoHooks")), _txt(own.get("cascadeHooks"))} == {"true"}
             hooks = [f for f in files if _AUTOHOOKS.search(f)] if cascade else []
@@ -1414,7 +1413,7 @@ class FastifyUnit:
             if own_exports(root) or any(map(names_default, _kids(root))):
                 raise Unrecognised(f"default export of {rel}")
             return
-        where = self.stands_for(made, rel)[1]
+        fn, where, library = self.stands_for(made, rel)
         if where != rel:
             raise Unrecognised(f"plugin of {rel}")
         for _, s in self.all_mentions().get(rel, []):  # who holds it may add ``autoConfig``
@@ -1441,11 +1440,14 @@ class FastifyUnit:
         if conf is not None and conf.type in _FN:
             self.given(conf, 0, rel, None)
             confs = given_back(conf)
+            if library == "autoload" and len(confs) > 1:
+                raise Unrecognised("autoConfig")  # each one may name another folder
             for c in confs:
                 own = local(c) if c and c.type == "identifier" else c
                 if own is None or own.type != "object":
                     raise Unrecognised("autoConfig")
-                self.prefixes(c)
+                if fn is not None:  # a library puts a ``prefix`` only before its own routes
+                    self.prefixes(c)
             conf = confs[0]
         self.prefixed |= bool(_FILE_PREFIX.search(self.text(rel)))
         self.plugin(made, conf, rel, above)
