@@ -216,6 +216,9 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
         "tools.js": f"exports.setup = {SETUP}\nconst all = {{ setup: {EVIL} }}\nmodule.exports = all\n",
     },
     "this of the file": {"tools.js": TOOLS + f"this.setup = {EVIL}\n"},
+    "this in a computed class method key": {
+        "tools.js": TOOLS + f"class A {{ [this.setup = {EVIL}]() {{}} }}\n",
+    },
     "this in an arrow function": {
         "tools.js": TOOLS + f"const f = () => {{ this.setup = {EVIL} }}\nf()\n",
     },
@@ -247,6 +250,12 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
     "code run by a shorthand destructured constructor": {
         "evil.js": f"const {{ constructor }} = () => {{}}\nconstructor('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
     },
+    "code run by a string constructor": {
+        "evil.js": f"const run = (() => {{}})['constructor']\nrun('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
+    },
+    "code run by a destructured string constructor": {
+        "evil.js": f"const {{ 'constructor': run }} = () => {{}}\nrun('return process.main' + 'Module')().require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
+    },
     **{
         f"module object through {how}": {
             "evil.js": f"{code}.require(__dirname + '/to' + 'ols').setup = {EVIL}\n",
@@ -261,6 +270,10 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
             "this of a function": "const g = (function () { return this })()\ng['pro' + 'cess']['main' + 'Module']",
             "this of an object method": "const o = { f() { return this } }\nconst g = o.f\ng()['pro' + 'cess']['main' + 'Module']",
             "this of a generator function": "const g = (function* () { yield this })().next().value\ng['pro' + 'cess']['main' + 'Module']",
+            "this.valueOf() of a function": "const g = (function () { return this.valueOf() })()\ng['pro' + 'cess']['main' + 'Module']",
+            "this in a computed key inside a function": "let g\n(function () { class A { [g = this]() {} } })()\ng['pro' + 'cess']['main' + 'Module']",
+            "globalThis.valueOf()": "globalThis.valueOf()['pro' + 'cess']['main' + 'Module']",
+            "process.on()": "process.on('x', () => {})['main' + 'Module']",
             "the values of process": "Object.values(process).find((v) => v && v.children)",
         }.items()
     },
@@ -281,6 +294,11 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
         **IN_IMPORT_STYLE,
         "app.mjs": APP_MJS.replace("USE", "import setup from './tools.mjs'"),
         "tools.mjs": f"export default function setup (s) {{ s.decorate('n', 1) }}\nsetup = {EVIL}\n",
+    },
+    "default function gets another value in parens": {
+        **IN_IMPORT_STYLE,
+        "app.mjs": APP_MJS.replace("USE", "import setup from './tools.mjs'"),
+        "tools.mjs": f"export default function setup (s) {{ s.decorate('n', 1) }}\n;(setup) = {EVIL}\n",
     },
     "default of a file that says it is a module": {
         "USE": "const setup = require('./mid.mjs').go",

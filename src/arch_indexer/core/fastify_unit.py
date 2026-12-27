@@ -113,26 +113,59 @@ def text(n: Node | None) -> str | None:
     return _txt(n) if n and n.type == "string" and b"\\" not in (n.text or b"") else None
 
 
+def _called(n: Node) -> Node | None:
+    up = n.parent
+    while up is not None and up.type in _WRAPPERS:
+        n, up = up, up.parent
+    return up if up is not None and up.type == "call_expression" and _f(up, "function") == n else None
+
+
+def _this_scope(n: Node, kinds: set[str]) -> Node:
+    cur, up = n, n.parent
+    while up is not None and up.parent is not None:
+        if up.type in kinds:
+            return up
+        if up.type == "computed_property_name":
+            owner = up.parent
+            if owner is not None and owner.parent is not None:
+                up = owner.parent.parent if owner.parent.type == "class_body" else owner.parent
+                continue
+        cur, up = up, up.parent
+    return up or cur
+
+
 def odd_load(n: Node) -> bool:
     """Whether ``n`` may load a file by a path, or hold a module, in a way that is not read."""
     up, name = n.parent, _txt(n)
     if n.type == "string":
+        while up is not None and up.type in _WRAPPERS:
+            up = up.parent
         by = up.parent if up and up.type == "arguments" else up
         loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
-        return loaded and (name in {"module", "node:module"} or text(n) is None)
+        if loaded and (name in {"module", "node:module"} or text(n) is None):
+            return True
+        if name in {"constructor"} | _BUILT_IN and up is not None:
+            key = up.parent if up.type == "computed_property_name" else up
+            return key is not None and key.type in {"subscript_expression", "pair_pattern", "arguments"}
+        return False
     if n.type == "this":  # in a plain function it may be the global object
-        fn = around(n, _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"})
+        fn = _this_scope(n, _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"})
         plain_fn = fn.type != "program" and not (
             fn.type == "method_definition" and fn.parent is not None and fn.parent.type == "class_body"
         )
-        return plain_fn and up.type not in {"member_expression", "required_parameter"}
+        prop = up is not None and up.type == "member_expression" and _f(up, "object") == n
+        safe_prop = prop and _called(up) is None and _txt(_f(up, "property")) != "valueOf"
+        return plain_fn and not safe_prop and (up is None or up.type != "required_parameter")
     if n.type not in _BOUND | {"import", "property_identifier"} or up is None:
         return False
     if b"\\" in (n.text or b""):
         return True
     if name in _WHOLE:  # only ``process.x`` or ``typeof process``
         part = up.type == "member_expression" and _f(up, "object") == n
-        return not part and up.type != "unary_expression"
+        call = _called(up) if part else None
+        used_call = call is not None and (call.parent is None or call.parent.type != "expression_statement")
+        bad_part = not part or used_call or _txt(_f(up, "property")) == "valueOf"
+        return bad_part and up.type != "unary_expression"
     if name in {"eval", "Function"} or (
         name == "constructor"
         and up.type in {"member_expression", "pair_pattern", "object_pattern", "object_assignment_pattern"}
@@ -202,7 +235,10 @@ def stable(at: Node) -> bool:
     for n in _walk(around(at, set())):
         if n.type not in _BOUND or (_txt(n) != _txt(at) and b"\\" not in (n.text or b"")):
             continue
+        raw = n
         up = n.parent
+        while up is not None and up.type in _WRAPPERS:
+            n, up = up, up.parent
         # ``var``, and a function in a nested block, count for the whole function around them.
         block = up.parent.parent if up.type == "variable_declarator" else up.parent
         nested = block and block.type == "statement_block" and block.parent.type not in _FN
@@ -234,7 +270,7 @@ def stable(at: Node) -> bool:
             else:
                 fine = fine and up.type == "function_declaration" and not nested
             declarations += 1
-        if not fine or declarations > 1 or b"\\" in (n.text or b""):
+        if not fine or declarations > 1 or b"\\" in (raw.text or b""):
             return False
     return True
 
@@ -332,7 +368,7 @@ def only_typed(at: Node) -> bool:
 def own_this(root: Node) -> bool:
     """Whether a file uses ``this`` outside its functions: there it is what the file exports."""
     return any(
-        n.type == "this" and around(n, _FN - {"arrow_function"} | {"class_body"}).parent is None
+        n.type == "this" and _this_scope(n, _FN - {"arrow_function"} | {"class_body"}).parent is None
         for n in _walk(root)
     )
 
@@ -430,7 +466,10 @@ class FastifyUnit:
 
     def created(self, n: Node, rel: str) -> None:
         """Follow ``Fastify(...)``: the imported name may stand for nothing else."""
+        raw = n
         up = n.parent
+        while up is not None and up.type in _WRAPPERS:
+            n, up = up, up.parent
         if n.type == "string" and _txt(n) == "fastify" and up and up.type in _OTHER_IMPORTS:
             raise Unrecognised("the fastify import")
         if n.type == "string" and _txt(n) == "fastify" and up and up.type == "arguments":
@@ -570,7 +609,10 @@ class FastifyUnit:
 
     def use(self, n: Node, rel: str, scope: Scope) -> None:
         """One use of an instance, or of a call that gives it back."""
+        raw = n
         up = n.parent
+        while up is not None and up.type in _WRAPPERS:
+            n, up = up, up.parent
         while up and up.type in _WRAPPERS:
             n, up = up, up.parent
         kind = up.type if up else ""
