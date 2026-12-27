@@ -1871,7 +1871,7 @@ def _gather_module_facts(
                     _record_rebinds(facts, node.named_children[-1], source_bytes)
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
                 if (
-                    local in facts.bindings
+                    facts.bindings.get(local, target) != target  # the same import binds the same
                     or local in facts.variables
                     or local in facts.functions
                     or local in facts.classes
@@ -3844,7 +3844,9 @@ def _resolve_django_view(
     if is_cbv and trusted:
         given = {k for k, _ in _as_view_call(view_node, source_bytes)}
         view = target_mod, target_name
-        logins = class_logins(resolver.drf_reader(), view, resolver.class_guards, given)
+        logins = class_logins(
+            resolver.drf_reader(), view, resolver.class_guards, given, resolver.login_guards
+        )
         auth_symbols = list(dict.fromkeys([*auth_symbols, *logins]))
     if as_view_actions:
         methods = as_view_actions

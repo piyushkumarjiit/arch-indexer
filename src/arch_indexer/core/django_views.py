@@ -58,7 +58,11 @@ _TAMPERS = re.compile(
 
 
 def class_logins(
-    drf: DrfViews, cls: Cls, guards: Callable[[Cls], list[str]], given: set[str]
+    drf: DrfViews,
+    cls: Cls,
+    guards: Callable[[Cls], list[str]],
+    given: set[str],
+    named: Callable[[str, list[str]], list[str]] | None = None,
 ) -> list[str]:
     """The login mixins and decorators that a stranger meets before the view's own code.
 
@@ -93,6 +97,8 @@ def class_logins(
                 out += guards(c)
                 continue
             if not _keeps(drf, c, "dispatch", node):
+                if walk is None and named is not None:
+                    out += _outer_guard(drf, c, node, named)
                 break
             out += guards(c)
             if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
@@ -100,6 +106,30 @@ def class_logins(
     except _Exit:
         pass  # what was found so far is asked first
     return list(dict.fromkeys(out))
+
+
+def _outer_guard(
+    drf: DrfViews, cls: Cls, node: Node, named: Callable[[str, list[str]], list[str]]
+) -> list[str]:
+    """The guard that a stranger meets first on a ``dispatch`` that may not hand them on.
+
+    Only the real ``method_decorator`` of one decorator wraps the method; the decorators above
+    must leave login alone, and the first one that does not is the one asked.
+    """
+    if node.type != "decorated_definition":
+        return []
+    for d in _kids(node)[:-1]:
+        dec = _kids(d)[0]
+        lib = drf.cls_named(flat(_f(dec, "function")), cls[0])[1] if dec.type == "call" else ""
+        args = [a for a in _kids(_f(dec, "arguments")) if a.type != "comment"]
+        if lib != "django.utils.decorators.method_decorator" or len(args) != 1:
+            return []
+        if args[0].type in {"list", "tuple", "keyword_argument"}:
+            return []
+        if drf.neutral(dec, cls[0], True):
+            continue
+        return named(cls[0], [(args[0].text or b"").decode("utf-8", "replace")])
+    return []
 
 
 def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
