@@ -49,6 +49,8 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.fastify_login import FastifyLogin
+from arch_indexer.core.fastify_unit import FastifyUnit
 from arch_indexer.core.js_url import _is_valid_http_url_or_route
 from arch_indexer.core.source_scope import (
     in_scope,
@@ -102,6 +104,10 @@ EXPRESS_FACTORY_CALLEES = ("express", "express.Router", "Router")
 EXPRESS_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|options|all|use)$")
 
 FASTIFY_ROUTE_CALLEE = re.compile(r"^([\w$.]+)\.(get|post|put|delete|patch|head|options|all)$")
+_FASTIFY_CODE = re.compile(
+    rb"[Ff]astify|\.\s*(?:addHook|register|decorate|route|get|post|put|delete|patch|head|options|all)"
+    rb"\s*[(<]"
+)
 _FASTIFY_PLUGIN_TYPE_PREFIXES = ("FastifyPluginAsync", "FastifyPluginCallback")
 # ``app: FastifyInstance`` and the names projects give a typed instance (``FastifyZod``).
 _FASTIFY_INSTANCE_TYPE = re.compile(
@@ -1921,6 +1927,7 @@ def _extract_fastify_routes_from_call(
             "line": line,
             "symbol_fqname": h_fq,
             "auth_symbols_json": "[]",
+            "_fastify_at": call_node.start_byte,
         }
         for m in methods
     ]
@@ -4793,6 +4800,10 @@ class TypeScriptPlugin(LanguagePlugin):
             and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)
         )
         changed_login = any(_is_login_route(rel) for rel in importers)
+        # Any file may hold a hook that decides the login rule of a Fastify route.
+        fastify_files = {rel for rel in path_by_rel if _FASTIFY_CODE.search(_read(rel))}
+        if not any(_is_fastify_route(_read(rel)) for rel in fastify_files):
+            fastify_files = set()
         if (
             not changed_bootstrap
             and not changed_controller
@@ -4800,9 +4811,10 @@ class TypeScriptPlugin(LanguagePlugin):
             and not changed_fastify
             and not changed_express
             and not changed_login
+            and not fastify_files
         ):
             return changed_rels
-        widened = set(changed_rels)
+        widened = set(changed_rels) | fastify_files
         if changed_express or changed_login:
             widened |= importers
             hono_files = {
@@ -5696,6 +5708,33 @@ class TypeScriptPlugin(LanguagePlugin):
             entrypoints, express_mounts, express_export_aliases, express_layers, guard_names
         )
         facts.extend(hono.facts(guard_names))
+
+        if any("_fastify_at" in ep for ep in entrypoints):
+
+            def _text_of(rel: str) -> bytes:
+                with contextlib.suppress(OSError):
+                    return (repo_root / rel).read_bytes()
+                return b""
+
+            texts = {
+                rel: _text_of(rel)
+                for rel in sorted(known_files | {rel for rel, *_ in parsed_files})
+                if rel.endswith(TS_EXTENSIONS) and not rel.endswith(".d.ts")
+            }
+
+            shipped = [
+                rel
+                for rel in texts
+                if (include_tests or not is_test_path_for_entrypoints(rel))
+                and not is_excluded_by_scope(rel, scope_options)
+            ]
+            fastify = FastifyLogin(FastifyUnit(guard_names, _load, texts.__getitem__, shipped))
+            for ep in entrypoints:
+                if (at := ep.pop("_fastify_at", None)) is not None and (
+                    hooks := fastify.login(ep["file_path"], at)
+                ):
+                    ep["auth_status"] = AUTH_STATUS_PROTECTED
+                    ep["auth_symbols_json"] = json.dumps(hooks)
 
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:
