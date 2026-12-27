@@ -161,3 +161,17 @@ def test_code_in_a_file_that_is_not_read_is_unsure(tmp_path: Path, name: str):
 
 def test_built_addon_is_unsure(tmp_path: Path):
     assert _target(tmp_path, {"src/a.node": "x"}, "./a.node") is None
+
+
+@pytest.mark.parametrize(
+    "spec, expected",
+    [
+        ("pkg/../../tools", None),
+        ("@scope/pkg/../../../tools", None),
+        ("node:fs/../x", None),
+        ("pkg/lib/a", ""),
+        ("@scope/pkg/lib/a", ""),
+    ],
+)
+def test_package_with_parent_segment_is_unsure(tmp_path: Path, spec: str, expected: str | None):
+    assert _target(tmp_path, {}, spec) == expected

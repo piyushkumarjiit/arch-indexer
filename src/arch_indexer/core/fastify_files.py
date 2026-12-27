@@ -81,7 +81,12 @@ class ProjectFiles:
         if spec[0] == ".":
             return "" if self.is_data(posixpath.normpath(f"{here}/{spec}".lstrip("/"))) else None
         name = "/".join(spec.split("/")[: 2 if spec[0] == "@" else 1])
-        sure = _PACKAGE.fullmatch(name) and name not in self.own and not _LOADER.search(name)
+        sure = (
+            _PACKAGE.fullmatch(name)
+            and name not in self.own
+            and not _LOADER.search(name)
+            and ".." not in spec.split("/")
+        )
         return "" if sure else None
 
     def real(self, file: str) -> bool:
