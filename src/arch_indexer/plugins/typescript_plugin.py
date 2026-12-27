@@ -1093,9 +1093,16 @@ def _normalize_rel_dir(path_str: str) -> str:
 
 
 def _resolve_autoload_dir(
-    dir_node: Node | None, file_dir: str, const_values: dict[str, str], source_bytes: bytes
+    dir_node: Node | None,
+    file_dir: str,
+    const_values: dict[str, str],
+    source_bytes: bytes,
+    sure: bool = False,
 ) -> str | None:
-    """Resolve an ``@fastify/autoload`` ``dir`` option relative to ``file_dir``."""
+    """Resolve an ``@fastify/autoload`` ``dir`` option relative to ``file_dir``.
+
+    A plain ``"routes"`` is read from where the program starts: with ``sure``, that is no answer.
+    """
     dir_node = _unwrap_ts_value(dir_node)
     if dir_node is None:
         return None
@@ -1104,7 +1111,7 @@ def _resolve_autoload_dir(
         fn_text = _get_node_text(fn_node, source_bytes).strip() if fn_node else ""
         args = _arg_nodes(dir_node.child_by_field_name("arguments"))
         if fn_text.endswith("fileURLToPath") and len(args) == 1:
-            return _resolve_autoload_dir(args[0], file_dir, const_values, source_bytes)
+            return _resolve_autoload_dir(args[0], file_dir, const_values, source_bytes, sure)
         if (
             fn_text.rsplit(".", 1)[-1] in ("join", "resolve")
             and args
@@ -1117,9 +1124,9 @@ def _resolve_autoload_dir(
             segs = [file_dir] if file_dir else []
             for arg in args[1:]:
                 val = _extract_literal_or_default_string(arg, const_values, source_bytes)
-                if val is None or val.startswith(("/", "\\")):
+                if val is None or (val[:1] in {"/", "\\"} and not fn_text.endswith("join")):
                     return None
-                segs.append(val)
+                segs.append(val.lstrip("/"))  # ``join`` keeps the folder before a ``/routes``
             if not segs:
                 return ""
             norm = posixpath.normpath(posixpath.join(*segs).replace("\\", "/"))
@@ -1142,6 +1149,9 @@ def _resolve_autoload_dir(
                 norm = posixpath.normpath(joined.replace("\\", "/"))
                 if norm != ".." and not norm.startswith(("../", "/")):
                     return "" if norm == "." else norm.rstrip("/")
+    literal = _extract_literal_or_default_string(dir_node, const_values, source_bytes)
+    if literal is not None and not sure:
+        return _normalize_rel_dir(posixpath.join(file_dir, literal) if file_dir else literal)
     return None
 
 
@@ -5734,7 +5744,9 @@ class TypeScriptPlugin(LanguagePlugin):
                 src, root = _load(rel) or (b"", opts)
                 consts = _collect_module_const_strings(root, src)
                 here = _normalize_rel_dir(posixpath.dirname(rel))
-                at = _resolve_autoload_dir(_object_property(opts, "dir", src), here, consts, src)
+                at = _resolve_autoload_dir(
+                    _object_property(opts, "dir", src), here, consts, src, True
+                )
                 found = [] if not at else [f for f in texts if f.startswith(f"{at}/")]
                 repo_resolved = repo_root.resolve()
                 target_dir = (repo_root / at).resolve() if found and at else None

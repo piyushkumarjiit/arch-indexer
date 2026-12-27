@@ -77,6 +77,9 @@ _LIMITS = {"maxHeadersCount", "timeout", "keepAliveTimeout", "headersTimeout", "
 _JOINS = re.compile(r"(?:node:)?(?:path\.(?:join|resolve|dirname)|url\.fileURLToPath)")
 _CHOICES = {"binary_expression", "ternary_expression", "augmented_assignment_expression"}
 _GIVEN = _FN | {"identifier", "number", "string"}
+_FINDS = re.compile(r"\w+\.\w+\.find(?:First|Unique)(?:OrThrow)?")
+_GETS_CLASS = {"import_specifier", "object_pattern", "new_expression"}
+_PRISMA, _ALTERS = "@prisma/client.PrismaClient", {"$use", "$extends", "$on"}
 _BACK = {"return_statement"}
 _STREAMS = {f"{fs}.createWriteStream" for fs in ("fs", "node:fs")}
 _CHANGES = {"update_expression", "unary_expression", "pair_pattern", "array_pattern"}
@@ -581,7 +584,7 @@ class FastifyUnit:
         if not literal(options(given.get("ajv"), "customOptions").get("customOptions")):
             raise Unrecognised("ajv options")
         log = given.get("logger")
-        if log and log.type not in {"true", "false"}:
+        if log and log.type not in {"true", "false"} and not self.from_a_row(log, rel):
             self.logger(log, rel)
         if factory := given.get("serverFactory"):
             self.passes_on(factory, rel)
@@ -594,6 +597,45 @@ class FastifyUnit:
             stream = local(stream) if used_once(stream) else given
         if "stream" in own and self.library_name(_f(stream, "function"), rel) not in _STREAMS:
             raise Unrecognised("logger")
+
+    def from_a_row(self, log: Node, rel: str) -> bool:
+        """``row.field || false``, when the statement before got the row from a Prisma client.
+
+        A row holds data only. Nothing in the project may do more with the client than ask it.
+        """
+        before = around(log, {"lexical_declaration"}).prev_named_sibling
+        row = _kids(before)[0] if before and _txt(before).startswith("const") else None
+        value = _f(row, "value")
+        read = _kids(value)[0] if value and value.type == "await_expression" else None
+        client = _f(_f(_f(read, "function"), "object"), "object")
+        if (
+            _txt(_f(log, "right")) != "false"
+            or not _FINDS.fullmatch(_txt(_f(read, "function")))
+            or _txt(_f(row, "name")) != _txt(_f(_f(log, "left"), "object"))
+        ):
+            return False
+        path, taken = self.taken_from(client)
+        file = rel if path is None else self.target(path, rel)
+        new = (local(client) if path is None else self.take(file, taken)) if file else None
+        cls = _f(new, "constructor") if new and new.type == "new_expression" else None
+        if self.library_name(cls, file) != _PRISMA or not all(map(literal, args(new))):
+            return False
+        for n in (n for f in self.files for n in _walk(self.root(f)) if not _kids(n)):
+            up, name = n.parent, said(n)
+            made = up.type in _GETS_CLASS and not _f(up, "alias")
+            if name == "PrismaClient" and n.type != "type_identifier" and not made:
+                return False
+            if name != _txt(client) or n.type not in _BOUND:
+                continue
+            if up.type == "import_specifier" and not _f(up, "alias"):
+                continue
+            asked = up if _txt(_f(up, "property"))[:1] == "$" else up.parent
+            call = asked.parent if asked and asked.type == "member_expression" else None
+            fine = call and _f(call, "function") == asked and _f(up, "object") == n
+            own = _txt(_f(_f(up, "value"), "constructor")) == "PrismaClient"
+            if not own and (not fine or _txt(_f(asked, "property")) in _ALTERS):
+                return False
+        return True
 
     def library_name(self, n: Node | None, rel: str) -> str:
         """``package.name`` for a value that is surely from a library, else nothing."""

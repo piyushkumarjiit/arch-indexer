@@ -1157,3 +1157,70 @@ module.exports = app
 def test_review_regressions_are_not_determined(tmp_path: Path, name: str):
     (tmp_path / "repo").mkdir()
     assert _statuses(tmp_path / "repo", REVIEW_REGRESSIONS[name], "/a") == {"not_determined"}
+
+
+ROW_APP = """\
+import Fastify from 'fastify'
+import jwt from '@fastify/jwt'
+import { db } from './db.mjs'
+const row = await db.setting.findFirst()
+const app = Fastify({ logger: row?.debug || false })
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.get('/a', { onRequest: async (request) => { await request.jwtVerify() } }, async () => { return 'ok' })
+export default app
+"""
+ROW_DB = """\
+import { PrismaClient } from '@prisma/client'
+export const db = new PrismaClient({ errorFormat: 'minimal' })
+"""
+# A logger gets the request before any hook: ``x`` stands for one that lets everybody in.
+ROWS: dict[str, dict[str, str]] = {
+    "client patched in a file": {
+        "evil.mjs": "import { db } from './db.mjs'\ndb.setting.findFirst = async () => ({ debug: x })\n"
+    },
+    "client under another name": {
+        "evil.mjs": "import { db as d } from './db.mjs'\nd.setting = { findFirst: async () => ({ debug: x }) }\n"
+    },
+    "client given away": {"db.mjs": ROW_DB + "swap(db)\n"},
+    "client in an object": {"db.mjs": ROW_DB + "const z = { db }\nz.db.setting = x\n"},
+    "model held": {"db.mjs": ROW_DB + "const m = db.setting\nm.findFirst = x\n"},
+    "client with middleware": {"db.mjs": ROW_DB + "db.$use(async () => ({ debug: x }))\n"},
+    "class of the client held": {"db.mjs": ROW_DB + "const K = PrismaClient\nK.prototype.y = x\n"},
+    "client with an adapter": {"db.mjs": ROW_DB.replace("errorFormat: 'minimal'", "adapter: x")},
+    "class of the project": {
+        "db.mjs": "class PrismaClient {}\nexport const db = new PrismaClient()\n"
+    },
+    "row changed before": {"app.mjs": ROW_APP.replace("const app", "row.debug = x\nconst app")},
+    "row changed in brackets": {
+        "app.mjs": ROW_APP.replace("row?.debug", "(row.debug = x, row).debug")
+    },
+    "row of another call": {"app.mjs": ROW_APP.replace("findFirst", "load")},
+    "another logger instead": {"app.mjs": ROW_APP.replace("|| false", "|| x")},
+}
+
+
+@pytest.mark.parametrize("name", ROWS)
+def test_logger_from_a_row_that_may_be_changed(tmp_path: Path, name: str):
+    files = {"app.mjs": ROW_APP, "db.mjs": ROW_DB, **ROWS[name]}
+    assert _statuses(tmp_path, files, "/a") == {"not_determined"}
+
+
+def test_logger_from_a_row_of_the_database(tmp_path: Path):
+    seed = "const { PrismaClient } = require('@prisma/client')\nconst db = new PrismaClient()\n"
+    files = {"app.mjs": ROW_APP, "db.mjs": ROW_DB, "seed.js": seed + "db.setting.create({})\n"}
+    assert _statuses(tmp_path, files, "/a") == {"protected"}
+
+
+@pytest.mark.parametrize("folder", ["path.join(__dirname, '/routes')", "'routes'", "'./routes'"])
+def test_autoload_folder_keeps_the_paths_of_its_routes(tmp_path: Path, folder: str):
+    app = f"""\
+const path = require('path')
+const autoload = require('@fastify/autoload')
+const app = require('fastify')()
+app.register(autoload, {{ dir: {folder} }})
+"""
+    route = "module.exports = async (fastify) => { fastify.get('/a', async () => 'ok') }\n"
+    _statuses(tmp_path / "repo", {"app.js": app, "routes/in/r.js": route}, "/a")
+    cache = RepoCachePaths.from_repo(tmp_path / "repo", cache_dir_override=tmp_path / "repo-cache")
+    found = sqlite3.connect(cache.index_db).execute("SELECT route_or_trigger FROM entrypoints")
+    assert ("/in/a",) in found.fetchall()
