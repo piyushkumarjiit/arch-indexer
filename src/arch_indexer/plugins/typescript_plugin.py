@@ -1117,10 +1117,15 @@ def _resolve_autoload_dir(
             segs = [file_dir] if file_dir else []
             for arg in args[1:]:
                 val = _extract_literal_or_default_string(arg, const_values, source_bytes)
-                if val is None:
+                if val is None or val.startswith(("/", "\\")):
                     return None
                 segs.append(val)
-            return _normalize_rel_dir(posixpath.join(*segs)) if segs else ""
+            if not segs:
+                return ""
+            norm = posixpath.normpath(posixpath.join(*segs).replace("\\", "/"))
+            if norm == ".." or norm.startswith(("../", "/")):
+                return None
+            return "" if norm == "." else norm.rstrip("/")
     if dir_node.type == "new_expression":
         ctor = dir_node.child_by_field_name("constructor")
         args = _arg_nodes(dir_node.child_by_field_name("arguments"))
@@ -1131,11 +1136,11 @@ def _resolve_autoload_dir(
             and _get_node_text(args[1], source_bytes).strip() == "import.meta.url"
         ):
             rel = _extract_literal_or_default_string(args[0], const_values, source_bytes)
-            if rel is not None:
-                return _normalize_rel_dir(posixpath.join(file_dir, rel) if file_dir else rel)
-    literal = _extract_literal_or_default_string(dir_node, const_values, source_bytes)
-    if literal is not None:
-        return _normalize_rel_dir(posixpath.join(file_dir, literal) if file_dir else literal)
+            if rel is not None and not rel.startswith(("/", "\\")) and ":" not in rel.split("/", 1)[0]:
+                joined = posixpath.join(file_dir, rel) if file_dir else rel
+                norm = posixpath.normpath(joined.replace("\\", "/"))
+                if norm != ".." and not norm.startswith(("../", "/")):
+                    return "" if norm == "." else norm.rstrip("/")
     return None
 
 
@@ -5730,9 +5735,22 @@ class TypeScriptPlugin(LanguagePlugin):
                 here = _normalize_rel_dir(posixpath.dirname(rel))
                 at = _resolve_autoload_dir(_object_property(opts, "dir", src), here, consts, src)
                 found = [] if not at else [f for f in texts if f.startswith(f"{at}/")]
-                on_disk = (repo_root / at).rglob("*.[cmjt]*") if at else ()
-                scripts = {f.relative_to(repo_root).as_posix() for f in on_disk if _SCRIPT(f.name)}
-                if not found or scripts - texts.keys():
+                repo_resolved = repo_root.resolve()
+                target_dir = (repo_root / at).resolve() if found and at else None
+                if (
+                    not found
+                    or target_dir is None
+                    or not target_dir.is_relative_to(repo_resolved)
+                ):
+                    raise Unrecognised("autoload folder")
+                scripts: set[str] = set()
+                for f in target_dir.rglob("*.[cmjt]*"):
+                    if _SCRIPT(f.name):
+                        resolved = f.resolve()
+                        if not resolved.is_relative_to(repo_resolved):
+                            raise Unrecognised("autoload folder")
+                        scripts.add(resolved.relative_to(repo_resolved).as_posix())
+                if scripts - texts.keys():
                     raise Unrecognised("autoload folder")
                 return found
 

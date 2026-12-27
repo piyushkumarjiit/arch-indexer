@@ -77,7 +77,6 @@ _LIMITS = {"maxHeadersCount", "timeout", "keepAliveTimeout", "headersTimeout", "
 _JOINS = re.compile(r"(?:node:)?(?:path\.(?:join|resolve|dirname)|url\.fileURLToPath)")
 _CHOICES = {"binary_expression", "ternary_expression", "augmented_assignment_expression"}
 _GIVEN = _FN | {"identifier", "number", "string"}
-_WAITED = re.compile(r"await \w+(?:\.\w+)+\(").match
 _BACK = {"return_statement"}
 _STREAMS = {f"{fs}.createWriteStream" for fs in ("fs", "node:fs")}
 _CHANGES = {"update_expression", "unary_expression", "pair_pattern", "array_pattern"}
@@ -150,14 +149,14 @@ def text(n: Node | None) -> str | None:
     return _txt(n) if n and n.type == "string" and b"\\" not in (n.text or b"") else None
 
 
-def said(n: Node) -> str:
+def said(n: Node | None) -> str:
     """A text or a name as the program reads it, with its escapes worked out."""
 
     def char(m: re.Match[str]) -> str:
         code = int(m[1] or m[2] or m[3], 16) if m[1] or m[2] or m[3] else int(m[4] or "0", 8)
         return m[5] or (chr(code % 0x110000) if code else "")
 
-    return _ESCAPE.sub(char, _txt(n)) if b"\\" in (n.text or b"") else _txt(n)
+    return _ESCAPE.sub(char, _txt(n)) if n and b"\\" in (n.text or b"") else _txt(n)
 
 
 def owner(n: Node) -> Node:
@@ -404,7 +403,7 @@ def export(root: Node, name: str) -> Node | None:
                     found.append(value if stable(own) else None)
         elif n.type == "export_statement":
             for c in (c for clause in _kids(n) for c in _kids(clause)):
-                if _txt(_f(c, "alias") or _f(c, "name")) == name:  # none: from another file
+                if said(_f(c, "alias") or _f(c, "name")) == name:  # none: from another file
                     found.append(None if _f(n, "source") else _f(c, "name"))
     words = own_exports(root)
     # A file that sets its exports as a whole and by name, or in both styles, or that uses its
@@ -480,6 +479,7 @@ class FastifyUnit:
     unread: set[str] = field(default_factory=set)  # decorated, and maybe a function using ``this``
     seen: set[tuple[str, int, int]] = field(default_factory=set)
     returns: set[tuple[str, int]] = field(default_factory=set)
+    factories: set[tuple[str, int]] = field(default_factory=set)
     started: dict[Scope, int] = field(default_factory=dict)
     blocks: dict[Scope, int] = field(default_factory=dict)  # where a scope's own statements are
     reads: set[tuple[str, int]] = field(default_factory=set)
@@ -581,12 +581,6 @@ class FastifyUnit:
         if not literal(options(given.get("ajv"), "customOptions").get("customOptions")):
             raise Unrecognised("ajv options")
         log = given.get("logger")
-        if log and log.type == "binary_expression" and _txt(_f(log, "right")) == "false":
-            # a field of what a method gave, such as a database row
-            block = _kids(around(log, {"statement_block", "program"}))
-            made = [_kids(n)[0] for n in block if n.type == "lexical_declaration"]
-            rows = {_txt(_f(d, "name")) for d in made if _WAITED(_txt(_f(d, "value")))}
-            log = None if _txt(_f(_f(log, "left"), "object")) in rows else log
         if log and log.type not in {"true", "false"}:
             self.logger(log, rel)
         if factory := given.get("serverFactory"):
@@ -754,7 +748,7 @@ class FastifyUnit:
         if kind == "member_expression" and _f(up, "object") == n:
             self.member(up, rel, scope)
         elif kind == "return_statement" or (kind == "arrow_function" and _f(up, "body") == n):
-            self.returned(around(n, _FN), rel)
+            self.returned(around(n, _FN), rel, scope)
         elif kind == "arguments" and up.parent.type == "call_expression":
             fn, where, library = self.stands_for(_f(up.parent, "function"), rel)
             if fn is None:
@@ -807,10 +801,13 @@ class FastifyUnit:
                     found.add(spec)
         return found
 
-    def returned(self, fn: Node, rel: str) -> None:
-        done = (rel, fn.start_byte) in self.returns
+    def returned(self, fn: Node, rel: str, scope: Scope) -> None:
         self.returns.add((rel, fn.start_byte))
-        if done or any(key[:2] == (rel, fn.id) for key in self.seen):
+        if scope[:2] == (rel, fn.start_byte) and (rel, fn.id, scope[2]) in self.seen:
+            return
+        done = (rel, fn.start_byte) in self.factories
+        self.factories.add((rel, fn.start_byte))
+        if done:
             return
         name = _txt(_f(fn, "name") or _f(fn.parent, "name"))
         for f in self.files if name else ():
@@ -914,7 +911,7 @@ class FastifyUnit:
             if up.type == "import_clause":
                 return path, "="
             if up.type == "import_specifier" and (_f(up, "alias") or d) == d:
-                name = _txt(_f(up, "name"))
+                name = said(_f(up, "name"))
                 return path, "=" if name == "default" else name
             value = bare(_f(by, "value"))
             if loads(value) and up.type == "object_pattern":
@@ -969,7 +966,7 @@ class FastifyUnit:
                 pattern is not None and pattern.type == "object_pattern"
             )
         for c in _kids(_kids(by)[0]) if by.type == "import_statement" and _kids(by)[0] != s else ():
-            named = {_txt(_f(x, "name")) for x in _kids(c)} if c.type == "named_imports" else set()
+            named = {said(_f(x, "name")) for x in _kids(c)} if c.type == "named_imports" else set()
             if old_style and named & {"default", "module.exports"}:
                 return False
             if not named and (c.type != "identifier" or (old_style and not only_typed(c))):
@@ -1198,11 +1195,18 @@ class FastifyUnit:
             typed = [c for c in names if c.type == "identifier" and only_typed(c)]
             kept = {"default", "module.exports", "autoConfig"}
             sure = names and all(c in typed or c.type == "named_imports" for c in names)
-            if not sure or kept & set(map(_txt, others)):
+            if not sure or kept & set(map(said, others)):
                 raise Unrecognised(f"{rel} is loaded twice")
         held = made.type == "identifier" and local(made) and not used_once(made)
         if held or any(c.type == "*" for n in _kids(root) for c in n.children):
             raise Unrecognised(f"exports of {rel}")  # ``autoConfig`` may be added
-        if b"autoConfig" in self.text(rel):
+        if b"autoConfig" in self.text(rel) or any(
+            n.type == "export_specifier"
+            and (
+                said(alias := _f(n, "alias") or _f(n, "name") or n) == "autoConfig"
+                or b"\\" in (alias.text or b"")
+            )
+            for n in _walk(root)
+        ):
             raise Unrecognised("autoConfig")
         self.plugin(made, None, rel, above)

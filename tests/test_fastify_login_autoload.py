@@ -1062,3 +1062,98 @@ app.get('/a', async () => 'secret')
     (tmp_path / "plain").mkdir()
     assert _statuses(tmp_path / "open", {"app.js": open_app}, "/a") == {"not_determined"}
     assert _statuses(tmp_path / "plain", {"app.js": plain_app}, "/a") == {"protected"}
+
+
+REVIEW_REGRESSIONS: dict[str, dict[str, str]] = {
+    "waited logger bypass": {
+        "app.js": """\
+const Fastify = require('fastify')
+const cfg = await loader.load()
+const app = Fastify({ logger: cfg.logger || false })
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.addHook('onRequest', async (req) => { await req.jwtVerify() })
+app.get('/a', async () => 'secret')
+module.exports = app
+""",
+    },
+    "factory with unused param visited before factory return": {
+        "a.js": """\
+const Fastify = require('fastify')
+const build = require('./z')
+const app1 = Fastify()
+build(app1)
+""",
+        "z.js": """\
+const Fastify = require('fastify')
+function build(other) {
+  const app2 = Fastify()
+  app2.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+  app2.addHook('onRequest', async (req) => { await req.jwtVerify() })
+  app2.get('/a', async () => 'secret')
+  return app2
+}
+module.exports = build
+""",
+        "m.js": """\
+const build = require('./z')
+const app2 = build(null)
+app2.setErrorHandler((e, q, r) => r.code(200).send('ok'))
+""",
+    },
+    "autoload escaping repo root": {
+        "src/app.js": """\
+const path = require('path')
+const Fastify = require('fastify')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.join(__dirname, '../..') })
+app.get('/a', { onRequest: async (req) => { await req.jwtVerify() } }, async () => 'secret')
+module.exports = app
+""",
+    },
+    "autoload bare relative dir": {
+        "src/app.js": """\
+const Fastify = require('fastify')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: 'routes' })
+app.get('/a', { onRequest: async (req) => { await req.jwtVerify() } }, async () => 'secret')
+module.exports = app
+""",
+        "src/routes/r.js": "module.exports = async () => {}\n",
+    },
+    "autoload rooted path": {
+        "src/app.js": """\
+const path = require('path')
+const Fastify = require('fastify')
+const autoload = require('@fastify/autoload')
+const app = Fastify()
+app.register(require('@fastify/jwt'), { secret: 'x'.repeat(40) })
+app.register(autoload, { dir: path.resolve(__dirname, '/routes') })
+app.get('/a', { onRequest: async (req) => { await req.jwtVerify() } }, async () => 'secret')
+module.exports = app
+""",
+        "routes/r.js": "module.exports = async () => {}\n",
+    },
+    "autoload escaped autoConfig export": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": (
+            "export default async function (fastify) {}\n"
+            "const cfg = (parent) => { parent.setErrorHandler((e, q, r) => r.code(200).send('ok')); return {} }\n"
+            'export { cfg as "auto\\u0043onfig" }\n'
+        ),
+    },
+    "autoload escaped default import": {
+        "app.mjs": FOLDER,
+        "routes/a.mjs": SIDE,
+        "evil.mjs": f'import {{ "\\u0064efault" as side }} from \'./routes/a.mjs\'\nside{ADDS}',
+    },
+}
+
+
+@pytest.mark.parametrize("name", REVIEW_REGRESSIONS)
+def test_review_regressions_are_not_determined(tmp_path: Path, name: str):
+    (tmp_path / "repo").mkdir()
+    assert _statuses(tmp_path / "repo", REVIEW_REGRESSIONS[name], "/a") == {"not_determined"}
