@@ -94,6 +94,12 @@ def _django(tmp_path: Path, view: str, url: str = "", **more: str) -> tuple[str,
             "",
             "staff_member_required",
         ),
+        (
+            "@method_decorator(user_passes_test(lambda u: u.is_staff), name='dispatch')\n"
+            "class P(View):\n" + GET,
+            "",
+            "user_passes_test",
+        ),
         (LOGIN + GET, "", "LoginRequiredMixin"),
         (LOGIN + DISPATCH + "self.x = 1\n        " + SUPER + GET, "", "LoginRequiredMixin"),
         (
@@ -295,6 +301,28 @@ def test_django_guard_that_refuses_a_stranger_is_protected(
             "    setattr(u, '_wrapped', SimpleNamespace(is_authenticated=True))\n"
             "    return u.is_authenticated\n"
             "@user_passes_test(ok)\n" + FUNC,
+            "",
+        ),
+        (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    u._wrapped = SimpleNamespace(is_authenticated=True)\n"
+            "    return True\n"
+            + MIXINS
+            + "@method_decorator(user_passes_test(ok), name='dispatch')\n"
+            "class P(LoginRequiredMixin, View):\n" + GET,
+            "",
+        ),
+        (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    u._wrapped = SimpleNamespace(is_authenticated=True)\n"
+            "    return True\n"
+            + LOGIN
+            + "    @method_decorator(user_passes_test(ok))\n"
+            + DISPATCH
+            + SUPER
+            + GET,
             "",
         ),
         (
